@@ -218,6 +218,7 @@ struct AudioSystem::Impl {
     std::deque<detail::Command> outbox;           // commands that did not fit into the queue yet
     std::vector<std::shared_ptr<Stream>> streams; // open or opening, owned by a slot
     std::vector<std::shared_ptr<Stream>> retired; // their sound ended while a job was running
+    std::vector<SoundHandle> musicFading;         // tracks a newer one is crossing in over (stopMusic ends them too)
     std::vector<BusInfo> buses;
     std::vector<bool> busDirty;
     bool listenerDirty = true;
@@ -397,6 +398,7 @@ void AudioSystem::endSlot(std::uint32_t index, EndReason reason) {
     if (reason == EndReason::Dropped) ++s.dropped;
     if (reason == EndReason::Failed) ++s.failed;
     if (handle == m_music) m_music = {};
+    std::erase(s.musicFading, handle);
     if (s.onEnd) s.onEnd(handle, reason);
 }
 
@@ -557,7 +559,14 @@ SoundHandle AudioSystem::playMusic(std::string_view path, const MusicParams& par
 }
 
 void AudioSystem::stopMusic(float fade) {
+    // Every track of the music ends, not only the newest: the one a track that has not started yet was to cross in
+    // from (it still plays whole), and the ones that fade out under a crossfade (no slower than this stop asks).
+    SoundHandle from;
+    if (const Slot* newest = find(m_music); newest && newest->state == Slot::State::Pending)
+        from = newest->crossfadeFrom;
     stop(m_music, fade);
+    stop(from, fade);
+    for (const SoundHandle fading : m_impl->musicFading) stop(fading, fade);
     m_music = {};
 }
 
@@ -709,8 +718,10 @@ void AudioSystem::startPending() {
         if (Slot* from = find(slot.crossfadeFrom)) {
             if (from->state == Slot::State::Pending)
                 endSlot(slot.crossfadeFrom.slot, EndReason::Stopped);
-            else
+            else {
                 s.send(detail::StopCommand{slot.crossfadeFrom.slot, slot.crossfadeFrom.generation, slot.crossfade});
+                s.musicFading.push_back(slot.crossfadeFrom);
+            }
         }
         slot.crossfadeFrom = {};
         play.params = slot.params; // after the crossfade bookkeeping: the slot may have been edited meanwhile

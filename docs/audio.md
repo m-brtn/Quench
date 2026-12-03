@@ -116,8 +116,9 @@ again), on the stream's job. A stream that runs empty plays silence and counts a
 opened or decoded is logged once and ends the sound with `Failed`.
 
 `playMusic(path, {crossfade, volume, loop, bus})` keeps one streamed track: the new one fades in while the playing
-one fades out over `crossfade` seconds (equal power); `stopMusic(fade)` ends it. Music goes to the bus named `music`
-by default.
+one fades out over `crossfade` seconds (equal power); `stopMusic(fade)` ends the music: the newest track, a track
+that still fades out under it (no slower than `fade`), and, while the newest has not started yet, the track it was to
+cross in from. Music goes to the bus named `music` by default.
 
 ## Generators
 

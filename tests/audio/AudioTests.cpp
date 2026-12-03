@@ -1109,6 +1109,44 @@ QUENCH_TEST(stream_music_crossfade) {
     CHECK(!a.alive(second) && !a.music().valid(), "music stopped");
 }
 
+// stopMusic ends every track of the music: the one that fades out under a crossfade, and the one a track that has not
+// started yet was to cross in from (found with the demo's Music on demand section, 2026-12-03: Next and Stop in one
+// frame left a stream playing that no handle reached).
+QUENCH_TEST(stream_music_stop_ends_every_track) {
+    AssetDir assets("audio_stream_music_stop_ends_every_track");
+    assets.write("a.wav", encodeWav(sineSamples(440.0f, 0.4f, 3.0), 2, kRate));
+    assets.write("b.wav", encodeWav(sineSamples(660.0f, 0.4f, 3.0), 2, kRate));
+    Rig rig;
+    AudioSystem& a = rig.audio;
+
+    // In a crossfade of 2 s: both sound, a short stop ends both.
+    SoundHandle first = a.playMusic("a.wav", {.crossfade = 0.0f});
+    rig.run(0.3);
+    SoundHandle second = a.playMusic("b.wav", {.crossfade = 2.0f});
+    std::vector<float> out = rig.run(0.3);
+    CHECK(a.alive(first) && a.alive(second), "both tracks play in the crossfade");
+    a.stopMusic(0.1f);
+    out = rig.run(0.4);
+    const float after = measureLevels(last(out, 0.2), 2).rms[0];
+    CHECK(!a.alive(first) && !a.alive(second) && !a.music().valid(), "both ended (%d %d)", int(a.alive(first)),
+          int(a.alive(second)));
+    CHECK(after < 1e-4f, "silence after the stop: rms %f", after);
+    std::printf("stop in a 2 s crossfade: rms %.6f over the last 0.2 s of 0.4 s after a 0.1 s stop\n", after);
+
+    // The next track asked for and the music stopped before it has started: the one that plays ends too.
+    first = a.playMusic("a.wav", {.crossfade = 0.0f});
+    out = rig.run(0.3);
+    CHECK(measureLevels(last(out, 0.2), 2).rms[0] > 0.1f, "the first track plays again");
+    second = a.playMusic("b.wav", {.crossfade = 2.0f});
+    a.stopMusic(0.1f);
+    out = rig.run(0.4);
+    const float left = measureLevels(last(out, 0.2), 2).rms[0];
+    CHECK(!a.alive(first) && !a.alive(second) && !a.music().valid(), "nothing left (%d %d)", int(a.alive(first)),
+          int(a.alive(second)));
+    CHECK(left < 1e-4f, "silence after a stop before the next track started: rms %f", left);
+    std::printf("stop before the next track started: rms %.6f\n", left);
+}
+
 // A streamed Vorbis file is decoded in miniaudio's push mode, which reports no length: the stream gives the frames of
 // the file decoded in memory (pull mode) and starts over where the decoder runs out, without a gap or a click.
 QUENCH_TEST(stream_vorbis_loop) {
