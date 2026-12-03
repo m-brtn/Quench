@@ -198,42 +198,77 @@ anything. What stands over the water (a pier, a boat) is not marked.
 
 Over a bed:
 
-- **The waves fade.** They are whole where the water is deeper than 1.25 times the sea's significant height plus
-  0.25 m and gone at the waterline, a smooth step between (`quenchWaterShoal` in `shaders/quench/WaterField.h`): the
-  vertices' displacement, the pixels' slopes, the folds' foam and the roughness of the short waves. The height is
-  the spectrum's (`Waves::spectrumHeight()`), so the fade is the same at every quality level, and
-  `water::Waves::shoal(depth)` gives a game the same share for what it floats near a shore. How waves slow, steepen
-  and turn toward a beach is not modelled: they only lose their height.
+- **The waves fade, the long ones first.** A wave is no higher than about 0.8 of the water's depth (it breaks), and
+  the short waves the wind raises on the spot ride on what is left of the long ones. So each cascade's waves are
+  whole where the water is deeper than 1.25 times the significant height of the sea that they and every shorter
+  wave make, plus 0.25 m (`Waves::wholeDepth(cascade)`, from `Waves::heightFrom(cascade)`), and gone at the
+  waterline, a smooth step between (`quenchWaterShoal` in `shaders/quench/WaterField.h`): the vertices'
+  displacement, the pixels' slopes, the folds' foam, the caustics and the roughness of the waves a pixel does not
+  resolve, each cascade by its own share. The first cascade's depth is the whole sea's; the demo's storm (8.05 m)
+  is whole over 10.3 m of water, the sea from its second cascade on (2.06 m) over 2.8 m, from its third (0.44 m)
+  over 0.8 m and from its last (0.09 m) over 0.36 m, so over a lagoon 2 m deep a tenth of its long waves is left,
+  0.8 of the second cascade's and all of the short ones: 1.8 m of steep short waves where the open sea has 8 m.
+  The heights are the spectrum's, so the fade is the same at every quality level and for every number of cascades.
+  `Waves::shoals(depth)` gives a game the shares (a `water::BandShares`, a number per cascade), and
+  `water::Surface`'s `height`, `normal`, `displacement` and `restPosition` take them, for what it floats near a
+  shore; `Waves::shoal(depth)` is the share of the longest waves. How waves slow, steepen and turn toward a beach
+  is not modelled: they only lose their height. Until 0.21.1 one share faded every wave, by the whole sea's height:
+  the higher the sea, the farther out from a shore all of the water lay flat, a mirror over the demo's lagoon in
+  its storm (the user's look at the section in a window, 2026-12-04).
 - **Surf.** A crest cannot stand in water much shallower than it is high: where the open sea's wave at a place
   stands higher than about 0.4 of the depth it carries foam, patchy along the crest, denser along its top, flakes
   with water showing through over the rest of it, and spent before the waterline. In the shallower part of the surf
   zone (as deep as the significant height plus 0.25 m) lines of foam travel toward the shore one after the other in
   the rhythm of the sea's peak period (3 to 9 s): not along the depth's contours (the depth they follow is bent from
-  place to place) and in pieces, their foam thickest right behind each front, patches of old foam between them. All
-  of it is a function of the depth, the place and the time: nothing is simulated, and no wave rolls over.
+  place to place) and in pieces, their foam thickest right behind each front, patches of old foam between them. The
+  lines count the washes' turns: one reaches the waterline as its wash starts up the shore, and there the surf's
+  foam ends (from the waterline on the foam is the wash's). All of it is a function of the depth, the place and the
+  time: nothing is simulated, and no wave rolls over.
 - **The wash** (2026-12-03, after the user found the shoreline too sharp and geometric). The sea's waves end at the
   waterline, where the water runs up the shore as a thin sheet and drains back. The surface's mesh stands
   `RenderStats::waterWash` m over the level wherever the bed is shallower than that (the washes' reach: 0.3 of the
   spectrum's height plus 0.06 m, between 0.06 and 0.45 m: a calm sea laps a few centimetres), and each pixel takes
   from it the water that is there at the moment, at the place on the ground behind the pixel, so the edge stays on
-  the ground when the camera moves. Two trains of washes half a period apart, each wash its own height, the first
-  three tenths of a turn up and the rest down, the higher of the two the water's edge: a wash runs up while the one
-  before it still drains, and the edge seldom stands at the level. Along a shore the washes are out of step and
-  reach unlike heights (0.45 to 0.75 of the reach), but only over tens of metres: the water's level then slopes far
-  less than a beach does and its edge stays one line (a level that changed within metres left pools and islands on
-  a flat beach). The sand's own small relief, a noise of a centimetre, bends the edge by a hand to an arm's length.
-  At the edge of a wash that runs up lies a dense line of foam, behind it flakes and strands of it over the sheet;
-  one that drains takes little foam back and leaves some on the ground for a moment.
+  the ground when the camera moves. One wash a turn (the sea's peak period, 3 to 9 s), each of its own height: its
+  edge goes up the shore for 0.38 of the turn, fast at first and slowing to a stop as a thing thrown up a slope
+  does, and back down until 1.12 of it, slowly at first. So a wash sets out while the last of the one before still
+  drains low on the shore (the level's lowest is about a fifth of a wash's height), and the water's edge is the
+  higher of the two. Along a shore the washes are out of step and reach unlike heights (0.45 to 0.75 of the reach,
+  and lobes of a metre or two along each front, other ones for every wash), the step only over tens of metres: the
+  water's level then slopes far less than a beach does and its edge stays one line (a level that changed within
+  metres left pools and islands on a flat beach). The sand's own small relief, a noise of a centimetre, bends the
+  edge by a hand to an arm's length.
+- **The wash's foam.** From the moment a front leaves the waterline it carries a dense line of foam and a ragged
+  band behind it, and a thinner sheet of flakes lies on the water behind that. Where the front comes to rest its
+  foam is left on the ground and dries (a third of it is left after a tenth of a turn); the sheet's foam thins as
+  the water drains.
+  The flakes travel with the water: they are placed by coordinates carried 0.7 of the edge's way along the bed's
+  slope (from two more samples of the bed map, 0.6 m apart), up the shore behind the front and back down with the
+  water that drains; on a bed without a slope they stay where they are. (As released with 0.21.0 the wash was two
+  trains of a level half a period apart, and the foam's strength followed which of the two stood higher: when one
+  overtook the other, twice a turn, all the thin water of a stretch of shore turned white within about 0.08 s, and
+  that moment ran along the shore with the washes' step. The user saw it as a lightning-fast wave of foam filling
+  the shore. It was found in space-time images: the same column of pixels across the shore, taken from every frame
+  of a 60 Hz recording from over the beach and laid side by side. There the old foam appears in all of the
+  column's rows within five frames, in a pattern that stands still on the ground; the new front is a slanted band
+  that bends over toward its top, and its foam stays there and fades.)
 - **Wet ground.** Up to the line the washes reach at a place, and fading over a quarter of the reach above it, the
   ground is darker (0.58 of its colour: the water between the grains keeps light in); right behind a wash that
-  drains a film still lies on it and mirrors the sky. The ground under the first of a wash's water is darkened the
+  drains a film still lies on it and mirrors the sky, by the time since the wash's edge went back past the place
+  (a third of it is left after three tenths of a turn). The ground under the first of a wash's water is darkened the
   same, so there is no line between wet ground and ground under water; deeper down it is what the game drew (a game
   draws its beds as they look under water). This is the engine's default for any ground: a game that knows its
   ground adds its own (the demo's sand, below).
 - **The waterline is soft**: the water fades in over the first 8 cm of depth along the view.
 
 Above the reach of the washes nothing changes: a pixel there is the picture without water, to the level
-(`renderer_water_washes_up_a_shore`). The wash is the picture's only: `water::Surface` and `Buoyancy` do not know it.
+(`renderer_water_washes_up_a_shore`, which follows a slope through one turn in 64 steps: the edge comes 0.201 m over
+the level on average in 92 columns and 0.228 at most with a reach of 0.45 m, moves 12.6 rows, stands at 0.024 to
+0.149 m in one picture, and 1748 pixels are wet). That case also bounds how much of a column a wash's foam comes to
+in one step (0.29 of its rows at most, 0.17 on average; the bounds are 0.5 and 0.3), but in the case's small scene
+the wash as released reads 0.40 and 0.17 there, so this number would not have caught the defect above: what shows
+it are the recordings of the demo's beach. The wash is the picture's only: `water::Surface` and `Buoyancy` do not
+know it.
 
 ## The scene's reflection
 
@@ -295,11 +330,19 @@ timed range `water_wakes`): a square of 128 m around a point 32 m ahead of the c
 side), two 16-bit float targets that take turns, stepped at 60 Hz (three steps a frame at most) by the wave equation
 with waves of 1.6 m/s, which fade by 14% a second and are absorbed at the rim. A hull pushes the water aside at its
 bow and lets it back at its stern, by its draught times its speed: a body at rest (slower than 0.05 m/s) writes
-nothing. Foam is churned up behind the middle of the hull from 0.6 m/s on (all of it from 3 m/s), and wherever the
-wake's own waves stand higher than 7 cm; it spreads a little and fades by 16% a second. The surface reads the map: the
-waves lift the vertices where the grid is fine enough to show them and tilt the normal, and the foam is drawn as the
-crests' is. The 16 bodies nearest the camera write into it; the map is made when the first one moves inside its reach
-and released 30 s after the last one did (`RenderStats::waterWakes`, `waterWakeSteps`, `waterWakeMap`;
+nothing. Behind its stern, in an ellipse 1.25 times as wide as the hull, a body churns up foam and beats air into the
+water from 0.6 m/s on (all of it from 3 m/s), at a rate that goes with its speed over its length, so the stern leaves
+the same cover at every speed: the foam unevenly from place to place (a noise of the place in the world: clumps, not
+a band), the air evenly. Foam also rises where the wake's own waves stand higher than 6 cm (the bow wave's two
+lines), as unevenly. Both spread by an area a second, the same on a map of any size (the foam 0.04 m2/s, the air
+0.12), and fade, the foam by 15% a second and the air by 12%; the air is the map's fourth channel. The surface reads
+the map: the waves lift the vertices where the grid is fine enough to show them and tilt the normal; the foam is
+drawn as the crests' is, in clumps and over at most 0.9 of the water; and where air is in the water it is paler,
+milkier and smoother (half the short waves' roughness) for as long as the air lasts, a pale track that outlives the
+foam on it. (As released with 0.21.0 the foam came from a narrow stamp behind the middle of the hull and from the
+ridge the wave equation leaves behind a stern: one thin, sharp white line behind a boat, which the user found to
+look like a drawn stripe.) The 16 bodies nearest the camera write into it; the map is made when the first one moves
+inside its reach and released 30 s after the last one did (`RenderStats::waterWakes`, `waterWakeSteps`, `waterWakeMap`;
 `RenderSettings::waterWakes` off: none).
 
 The map's waves all travel at one speed, so a wake is a wedge like a ship's at a boat's speeds but not Kelvin's
@@ -324,8 +367,9 @@ buoyancy.add(hull, {.linearDrag = 0.25f, .angularDrag = 0.3f, .footprint = 1.8f}
 surface.evaluate(waves, time);
 buoyancy.apply(world, [&](glm::vec3 p) {
     const glm::vec2 xz(p.x, p.z);
-    const float left = waves.shoal(sea.level - groundHeight(xz)); // the waves a shore leaves, where there is one
-    return Buoyancy::Water{.height = sea.level + surface.height(xz) * left, .normal = surface.normal(xz)};
+    // What a shore's bed leaves of each cascade's waves there (all of them over deep water).
+    const water::BandShares left = waves.shoals(sea.level - groundHeight(xz));
+    return Buoyancy::Water{.height = sea.level + surface.height(xz, left), .normal = surface.normal(xz, left)};
 }, step);
 world.step(step);
 ```
@@ -489,6 +533,38 @@ wash 2.78, 2.77 (0.85 less); without the scene's reflection 2.71, 2.72 (0.9 less
 scenario's later settings (the wake, the view from under the water, the night); the settings above agree within
 0.05 ms except `water_waves`.
 
+**With 0.21.1, after the wash and the wake were changed** (2026-12-03 21:55 to 22:00; the same scenario, the
+build of 0.21.0 and the new one in turns, two runs of each, `water` in ms): over the lagoon `Low` 2.08, 2.34 before
+and 2.39, 2.62 after, `Medium` 3.60, 3.88 and 3.94, 4.12, `High` 6.03, 7.28 and 6.45, 6.74; the whole frame (`game`)
+at `Medium` 9.44, 10.15 and 9.92, 10.41. On the open sea, where no shore is in view, `Low` 1.16, 1.25 and 1.19,
+1.21, `Medium` 2.37, 2.57 and 2.42, 2.50, `High` 4.75, 5.01 and 4.87, 5.28. So the new wash costs about 0.3 ms of
+GPU time at 1080p where a shore fills the lower part of the picture (two more samples of the bed map and up to two
+more evaluations of the foam's lace where a wash's foam lies, and more noise in the surf's lines) and nothing that
+these runs can tell on the open sea. The runs differ by as much between themselves (the second of each read 5 to
+20% more), and the ranges nobody touched agree between the builds in these settings (`taa`, `bloom` and `tonemap`
+together 0.71 to 0.80 ms in all four). With the boat's wake in view `water` reads 3.55, 3.72 before and 4.24, 3.90
+after, but the first run of the new build drifted in its later settings (its untouched ranges read 0.77 to 0.86 ms
+there against 0.69 to 0.76), so only the second pair counts: about 0.2 ms more. The wake map's own step was not
+timed apart (see below).
+
+**With the waves over the shallows as well** (2026-12-04 00:50 to 00:56; the same scenario, the package of 0.21.0
+and the build released as 0.21.1 in turns, two runs of each, `water` in ms): over the lagoon `Low` 2.08, 2.44
+before and 2.67, 2.83 after, `Medium` 3.62, 5.09 and 4.40, 4.73, `High` 6.08, 8.38 and 7.54, 7.78; the whole frame
+at `Medium` 9.54, 12.78 and 10.86, 11.58. The second run of 0.21.0 drifted (its untouched ranges read up to 1.01 ms
+where its first read 0.72 to 0.76), and its first run reads what the evening's did (`Medium` 3.60 then, 3.62 now),
+so the first runs are compared across the two sessions: where the build with the wash alone read 2.39, 3.94 and
+6.45, the one with the waves over the lagoon reads 2.67, 4.40 and 7.54, about 0.3, 0.5 and 1.1 ms more at the three
+levels. The lagoon is no longer flat water in this view: a sea of short waves stands on it. The surface's samples
+per pixel are what they were, so the cost is probably the waves' faces that hide one another, each shaded in full
+(the water has no depth pre-pass), and more folded water with foam on it; this was not measured apart. With the
+shores off (no bed map, every cascade whole) the two builds agree within the runs' drift (`water_parts_no_shores`
+2.77, 3.17 and 3.29, 3.01; `water_parts_none` 1.59, 1.88 and 2.15, 1.78), as they do on the open sea (`Medium`
+2.37, 2.75 and 2.81, 2.62). The ranges nobody touched (`taa`, `bloom` and `tonemap` together) read 0.79 to 0.89 ms
+in the new build's lagoon settings against 0.72 to 0.76 in the first run of 0.21.0: they read more when a frame's
+other draws are heavier, as noted above for 0.21.0. So 0.21.1 as released adds about 0.6, 0.8 and 1.5 ms to
+0.21.0's water over the demo's lagoon at `Low`, `Medium` and `High` at 1080p, and nothing these runs can tell
+where no marked bed is in view.
+
 - **The reflection's march costs where it finds nothing too**: on the open sea in the demo 0.83 ms at `Medium` (`water`
   2.14 ms with it, 1.31 without, one run). The renderer leaves the march out of a frame in which no opaque instance
   in view reaches over the water's level, but the demo's island and seabed are one mesh that is in view from
@@ -537,7 +613,7 @@ surface in any view (its pitch reaches 80 degrees below the horizon).
 **The shore** (part 2): the island, the seabed and the rocks are the water's bed, so the waves fade over the shallows,
 surf washes up the beach and breaks over the reef, the pier, the rocks and the boat are mirrored in the lagoon and
 the sun's lines lie on the sand. **Shores**, **Reflections of the scene**, **Caustics** and **Wakes** turn each off.
-The boat and the buoys take the same calmer water near the shore (`water::Waves::shoal`).
+The boat and the buoys take the same water near the shore, cascade by cascade (`water::Waves::shoals`).
 
 **The beach** (2026-12-03): the island's coast runs in lobes and, along the beach, in cusps and small coves (a noise
 of 31 m and one of 11 m move the coast by up to 7 m), and its foreshore rises 6 to 8 cm a metre, so a wash runs
@@ -596,7 +672,9 @@ because a `wait` in seconds ends a frame sooner or later depending on the time t
 are identical on SDL GPU's Metal driver and the native Metal backend and within one level on Vulkan through MoltenVK
 (2026-12-03). The lagoon's golden image was renewed with part 2 (4.00 levels from part 1's on average, 10.1% of its
 pixels more than 16 apart: the surf, the caustics, the rocks' images); the open sea's is part 1's (0.0001 levels
-apart).
+apart). Both were renewed for the release's foam and wash, and the lagoon's once more with the wash as one wash a
+turn (the evening of 2026-12-03: 0.4812 levels from the released one on average, the largest difference 130, 0.79%
+of its pixels more than 16 apart, on the beach and in its shallows; the open sea's did not change, 0.0000).
 
 Tests:
 
@@ -605,20 +683,25 @@ Tests:
   the same waves for the same seed and after one period, the two long cascades alone as the long waves, waves
   travelling downwind (a correlation of 0.97 a moment later downwind against 0.19 upwind), sharper crests with the
   choppiness, the queries on the moved surface (the normal within 0.8 degrees of the height's slope), the
-  unresolved slopes per mip level, the shoaling (a sea of 2.68 m is whole over 3.60 m of water and 0.189 of it is
-  left over 1 m) with a water's bounds, and the costs below.
-- `render.renderer_water_*`, `render.effects_water_falls_back` (`tests/render/WaterRenderTests.cpp`, 11 cases): the
+  unresolved slopes per mip level, the shoaling (a sea of 2.68 m is whole over 3.60 m of water and 0.189 of its
+  long waves is left over 1 m; of the demo's storm over 2 m of water 0.098, 0.795, 1 and 1 of its four cascades,
+  1.82 m of waves, and never more than the water is deep: 0.52 to 0.91 of the depth from 0.25 to 8 m; the same
+  depths with 2 cascades of 64 modes; the surface with every cascade's share is the open sea's, with none flat
+  water, and its cascades add up) with a water's bounds, and the costs below.
+- `render.renderer_water_*`, `render.effects_water_falls_back` (`tests/render/WaterRenderTests.cpp`, 16 cases): the
   waves evaluated on the GPU and on the CPU give the same picture (0.000 levels apart on average, no pixel of 9216
   more than 12 apart); a pale bed under 0.5 m of calm water is turquoise and under 8 m blue (186 186 186 bare, 157 181
   183 and 6 113 161); a box above the water is not bent into it (none of its 786 pixels changed, no red in 2208 water
   pixels); a lamp 2 m under a calm coastal sea with nothing else in the picture makes the water glow green (25 122 100
   of 255 at 1.2 m beside it, 10 61 49 at 2.2 m, 6 35 28 at 3.2 m; 0 0 0 with the lamp off), and the same lamp 2 m over
   the water lights the water under it less (16 46 37); a bed 10 cm under a sea of 0.69 m stands dry in 3073 of 9216
-  pixels unmarked and in none as the water's bed, and its bed map is drawn once; a lit red box of 862 pixels over
+  pixels unmarked and in none as the water's bed, and its bed map is drawn once; over a shelf 2 m under the demo's
+  storm 5238 of 9216 pixels change by more than 8 levels in 0.4 s and none is dry (669 with every cascade faded as
+  the first, the rule until 0.21.1); a lit red box of 862 pixels over
   still water has 438 pixels of image in the water at `Medium`, none with the reflections off or at `Low`; caustics
-  spread a bed's light (171.7 +- 21.9 against 174.1 +- 8.6 without); a body at 4 m/s leaves foam behind it (138 143
-  151 where still water is 34 45 73) and none ahead, the map stepped 181 times in 91 frames of 1/30 s, no map for a
-  body 600 m away, at rest or with the wakes off; from 2 m under still water the sky stands in Snell's window (68 164
+  spread a bed's light (171.7 +- 21.9 against 174.1 +- 8.6 without); a body at 4 m/s leaves foam behind it (185 188
+  191 with the stern's wash of 2026-12-03, 138 143 151 before it, where still water is 34 45 73) and none ahead,
+  the map stepped 181 times in 91 frames of 1/30 s, no map for a body 600 m away, at rest or with the wakes off; from 2 m under still water the sky stands in Snell's window (68 164
   215 at the zenith, 5 29 82 outside the window) and a red box 6 m away has lost its red (195 45 50 in air, 22 37 57);
   a pond of 8 m by 8 m is water in all of its 1980 pixels and in none of the 5852 outside it; the fallbacks by device.
   The same numbers on SDL GPU's Metal driver and the native Metal backend (both with the Metal validation layer) and
@@ -640,14 +723,25 @@ The gate of version 0.21.0 (2026-12-03 19:57 to 20:13, [its notes](releases/v0.2
 released, the wash and the foam included: the 13 water render cases on the Mac's three backends, in Release, Debug
 and the sanitizer builds and in the iOS Simulator (both Metal backends there), the headless cases there and under
 Node.js, the demo's water part with its 89 checks and two captures on the three backends, and the same part in
-headless Chrome on the Mac. What follows is the state after parts 2 to 4, in the afternoon:
+headless Chrome on the Mac. The wash as one wash a turn and the wake's churned water (the evening of 2026-12-03)
+were released with 0.21.1, whose gate ([its notes](releases/v0.21.1.md)) ran them as that of 0.21.0 did. Before
+it, that evening, they ran on the Mac's three backends in Release: `ctest -L "render|water|demo|physics|weather"`,
+526 tests, none failed in three runs after `demo_water.png` was renewed on purpose (one earlier run of the same set
+counted a fourth failure beside the three expected ones; its name was not kept, and it did not come back); in the
+Debug build `ctest -L "water|render|physics"` (348 tests, none failed) and the demo's smoke runs; and `step web` in
+headless Chrome on the Mac (the demo's batch 1168 passed, 0 failed, 49 captures within the thresholds). Not in the
+sanitizer builds or the iOS Simulator until that gate. The fade by cascade over a bed (2026-12-04, also released
+with 0.21.1) ran in that gate as well, with its render case and `demo_water.png` renewed once more. The user
+looked at the Water section in a window on the Mac on 2026-12-04, before that last change (and found the flat
+water it mends); nobody has seen the waves over the shallows in a window. What follows is the state after parts 2
+to 4, in the afternoon of 2026-12-03:
 
 - **macOS**: run offscreen on the M4 Pro on SDL GPU's Metal driver, the native Metal backend and Vulkan through
   MoltenVK, a translation layer over Metal (not a real Vulkan driver): the demo's part with its 86 checks and two
   captures and the 11 water render cases on all three, in Release; the render cases, the headless water cases and
   the buoyancy cases also in Debug, with AddressSanitizer and with ThreadSanitizer, and the demo's water part in the
   Debug build on both Metal backends (86 passed, no assertion). The surface's underside is its triangles' back face
-  on all three (the Snell's window case would fail otherwise). Nobody has looked at it in a window.
+  on all three (the Snell's window case would fail otherwise). Nobody had looked at it in a window then.
 - **Under Node.js** (`wasm-node`): the headless `quench_water` cases and the buoyancy cases of `quench_physics`.
 - **The iOS Simulator**: the `quench_water` cases, the buoyancy cases and the 11 water render cases, on SDL GPU's
   Metal driver and on the native Metal backend there. Not on an iPhone.
@@ -671,11 +765,18 @@ Not built (the rest of part 4 of the [Roadmap](roadmap.md), and what the parts l
 - **Not in ray tracing**: the water is in no acceleration structure, so traced reflections, shadows and indirect
   light do not see it, and where the sun's shadows are traced the water itself is unshadowed. None in the path
   tracer's frame.
-- **The waves only fade at a shore.** They do not slow, steepen, turn toward a beach or roll over: the surf is foam
-  drawn by the depth, the place and the time. One `SeaState::depth` for the spectrum of the whole sea.
+- **The waves only fade at a shore**, the long ones first. They do not slow, steepen, turn toward a beach or roll
+  over: the surf is foam drawn by the depth, the place and the time, and what a long wave loses over a shelf does
+  not become a bore of white water. The waves left over a shallow bed are higher than a real sea's there (up to
+  0.91 of the depth in the demo's storm, where an irregular sea breaks down to about 0.6 of it). One
+  `SeaState::depth` for the spectrum of the whole sea.
 - **The wash is a level, not a flow**: the water's edge goes up and down a shore by the place and the time; it does
-  not run around a rock, into a hollow or back down a channel, and it is no wave that arrives from the sea (the
-  surf's lines of foam and the washes are not tied to each other). The lifted mesh shows the water's surface up to
+  not run around a rock, into a hollow or back down a channel, and it is no wave that arrives from the sea (a line
+  of the surf's foam reaches the waterline as its wash starts, but no water is carried from the one into the other).
+  A wash takes the sea's peak period whatever the beach: on a real one the time goes with the run-up's height and
+  the slope, so on a flat beach under a high sea the front is fast (the largest reach of 0.45 m on a slope of 6 cm a
+  metre is 7.5 m of ground in 0.38 of a turn). Its foam's travel follows the bed's slope at the pixel, not a flow.
+  The lifted mesh shows the water's surface up to
   0.45 m higher than it stands, so what the shallows mirror and refract is shifted a little near a shore. By the
   numbers a wash of the largest reach tilts the level by up to about 6 cm a metre while it runs up, so a shore
   flatter than that can still show pools in a high sea (not measured). Not in `water::Surface`, the

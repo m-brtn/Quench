@@ -224,6 +224,13 @@ Waves::Waves(const SeaState& sea, const WaveSettings& settings) : m_sea(sea) {
         bandFrom[std::size_t(c)] = c == 0 ? 0.0 : double(kWavesAcross) * 2.0 * kPi / length;
     }
     bandFrom[kMaxCascades] = 1e30;
+    // What a shore leaves of a band goes by the height of the sea from that band on (Waves::wholeDepth): from the
+    // spectrum, so the same for every number of cascades and modes.
+    for (int c = 0; c < kMaxCascades; ++c) {
+        m_heightsFrom[std::size_t(c)] =
+            float(4.0 * std::sqrt(spectrum.integrate([&](double w, double) { return spectrum.omegaDensity(w); },
+                                                     bandFrom[std::size_t(c)])));
+    }
 
     const int size = m_resolution;
     const int half = size / 2;
@@ -286,8 +293,7 @@ Waves::Waves(const SeaState& sea, const WaveSettings& settings) : m_sea(sea) {
         }
     }
     m_significantHeight = float(4.0 * std::sqrt(variance));
-    m_spectrumHeight =
-        float(4.0 * std::sqrt(spectrum.integrate([&](double w, double) { return spectrum.omegaDensity(w); })));
+    m_spectrumHeight = m_heightsFrom[0];
     // What no texture holds: the waves shorter than two texels of the last cascade's.
     const double finest = kPi * double(size) / double(m_lengths[std::size_t(m_cascades) - 1]);
     m_subgridSlopes =
@@ -297,6 +303,16 @@ Waves::Waves(const SeaState& sea, const WaveSettings& settings) : m_sea(sea) {
 std::span<const shader::QuenchWaveMode> Waves::spectrum(int cascade) const {
     QUENCH_ASSERT(cascade >= 0 && cascade < m_cascades, "Waves::spectrum: no such cascade");
     return m_modes[std::size_t(cascade)];
+}
+
+float Waves::heightFrom(int cascade) const {
+    return m_heightsFrom[std::size_t(std::clamp(cascade, 0, kMaxCascades - 1))];
+}
+
+BandShares Waves::shoals(float depth) const {
+    BandShares left{};
+    for (int c = 0; c < kMaxCascades; ++c) left[std::size_t(c)] = shoal(depth, c);
+    return left;
 }
 
 float Waves::unresolvedSlopes(int cascade, int mip) const {

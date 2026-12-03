@@ -56,9 +56,12 @@ struct QUENCH_ALIGN16 WaterDrawUniforms {
     float4 slopes[QUENCH_WATER_SLOPE_LEVELS];
     // The bed map's layers, the finest first: xy: the centre (world xz, m), z: 1 / the side (1/m; 0: no layer).
     float4 bed[QUENCH_WATER_BED_LAYERS];
-    // The shore: x: 1 / the depth (m) from which the waves are whole (they fade to nothing at the waterline), y: the
-    // depth of the surf zone (m), z: the time between two washes up the shore (s), w: 1 when the bed map is read
+    // The shore: x: unused, y: the depth of the surf zone (m), z: the time between two washes up the shore (s),
+    // w: 1 when the bed map is read
     float4 shore;
+    // Per cascade: 1 / the depth (m) from which its waves are whole over a bed (water::Waves::wholeDepth); they fade
+    // to nothing at the waterline, the long waves from far out, the short ones over the last of the way
+    float4 shoal;
     // x: steps of the march for the scene's reflection (0: the sky's only), y: the caustics' strength (0: none),
     // z: 1 when the rain's rings are drawn, w: 1 when the wind's gusts roughen the water
     float4 effects;
@@ -86,6 +89,9 @@ struct QUENCH_ALIGN16 WaterWakeUniforms {
     // Per stamp: x: half its length, y: half its width (m), z: its draught times its speed (m^2/s: the water it
     // pushes aside at the bow and lets back at the stern), w: the foam it churns up (cover per second)
     float4 shape[QUENCH_WATER_WAKES];
+    // x: what is left after the step of the air a body has beaten into the water, y: the share of its foam and
+    // z: of that air a texel takes from its four neighbours in a step (they spread), w: unused
+    float4 churned;
 };
 
 QUENCH_SHARED_END

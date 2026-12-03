@@ -250,8 +250,10 @@ QUENCH_TEST(water_unresolved_slopes) {
 }
 
 // The waves fade toward a shore: none at the waterline and on land, all of them where the sea is deeper than about
-// 1.25 of its height, more with every step out; a flat sea fades over its last quarter of a metre. A water with an
-// end holds what lies in its rectangle.
+// 1.25 of its height, more with every step out; a flat sea fades over its last quarter of a metre. The long waves
+// go first: each cascade's are whole from about 1.25 of the height of the sea from that cascade on, so a storm's
+// swell ends far out over a lagoon and its chop does not, and the surface a game asks takes each cascade's share.
+// A water with an end holds what lies in its rectangle.
 QUENCH_TEST(water_shoals_and_ends) {
     const Waves waves(breeze());
     const float whole = 1.25f * waves.spectrumHeight() + 0.25f;
@@ -274,6 +276,76 @@ QUENCH_TEST(water_shoals_and_ends) {
     const Waves flat;
     CHECK(flat.shoal(0.25f) == 1.0f && flat.shoal(0.125f) == 0.5f, "a flat sea: %.3f at 0.25 m, %.3f at 0.125 m",
           double(flat.shoal(0.25f)), double(flat.shoal(0.125f)));
+
+    // The long waves first. The demo's storm (28 m/s, a swell of 4.5 m and 15 s) over a lagoon 2 m deep.
+    SeaState gale;
+    gale.windSpeed = 28.0f;
+    gale.swellHeight = 4.5f;
+    gale.swellPeriod = 15.0f;
+    const Waves storm(gale);
+    CHECK(storm.heightFrom(0) == storm.spectrumHeight() &&
+              storm.wholeDepth(0) == 1.25f * storm.spectrumHeight() + 0.25f,
+          "the first cascade's depth is the sea's: %.2f m of %.2f", double(storm.heightFrom(0)),
+          double(storm.spectrumHeight()));
+    bool shorter = true, sooner = true;
+    for (int c = 1; c < kMaxCascades; ++c) {
+        shorter = shorter && storm.heightFrom(c) < storm.heightFrom(c - 1) && storm.heightFrom(c) > 0.0f;
+        for (const float depth : {0.2f, 1.0f, 2.0f, 5.0f})
+            sooner = sooner && storm.shoal(depth, c) >= storm.shoal(depth, c - 1);
+    }
+    CHECK(shorter, "the sea from a later cascade on is lower");
+    CHECK(sooner, "a later cascade's waves are whole nearer the waterline");
+    const BandShares lagoon = storm.shoals(2.0f);
+    std::printf("a storm of %.2f m: from each cascade on %.2f %.2f %.2f %.2f m, whole over %.2f %.2f %.2f %.2f m; over "
+                "2 m of water %.3f %.3f %.3f %.3f of them\n",
+                double(storm.spectrumHeight()), double(storm.heightFrom(0)), double(storm.heightFrom(1)),
+                double(storm.heightFrom(2)), double(storm.heightFrom(3)), double(storm.wholeDepth(0)),
+                double(storm.wholeDepth(1)), double(storm.wholeDepth(2)), double(storm.wholeDepth(3)),
+                double(lagoon[0]), double(lagoon[1]), double(lagoon[2]), double(lagoon[3]));
+    CHECK(lagoon[0] < 0.15f && lagoon[0] == storm.shoal(2.0f), "the storm's long waves are nearly gone there: %.3f",
+          double(lagoon[0]));
+    CHECK(lagoon[2] > 0.9f && lagoon[3] == 1.0f, "its chop is not: %.3f, %.3f", double(lagoon[2]), double(lagoon[3]));
+    // The waves left there are no higher than the water can carry (about 0.8 of its depth; the fade's curve lets
+    // them a little over it half way).
+    for (const float depth : {0.25f, 0.5f, 1.0f, 2.0f, 4.0f, 8.0f}) {
+        const BandShares left = storm.shoals(depth);
+        double variance = 0.0;
+        for (int c = 0; c < kMaxCascades; ++c) {
+            const double from = double(storm.heightFrom(c)),
+                         next = c + 1 < kMaxCascades ? double(storm.heightFrom(c + 1)) : 0.0;
+            variance += (from * from - next * next) * double(left[std::size_t(c)]) * double(left[std::size_t(c)]);
+        }
+        const double height = std::sqrt(std::max(variance, 0.0));
+        std::printf("  over %.2f m of water %.2f m of waves are left (%.2f of the depth)\n", double(depth), height,
+                    height / double(depth));
+        CHECK(height < 1.0 * double(depth), "waves of %.2f m over %.2f m of water", height, double(depth));
+    }
+    // The same for every number of cascades and modes.
+    const Waves coarse(gale, {.cascades = 2, .resolution = 64});
+    CHECK(coarse.heightFrom(3) == storm.heightFrom(3) && coarse.wholeDepth(1) == storm.wholeDepth(1),
+          "the depths do not follow the settings: %.3f and %.3f m", double(coarse.wholeDepth(1)),
+          double(storm.wholeDepth(1)));
+
+    // The surface with a shore's shares: all of every cascade is the open sea's, none is flat water, and a cascade
+    // left out is the sum without it.
+    Surface surface;
+    surface.evaluate(storm, 3.0, 2, 64);
+    BandShares all{}, none{}, first{}, second{};
+    all.fill(1.0f);
+    first[0] = 1.0f;
+    second[1] = 1.0f;
+    float apart = 0.0f, parts = 0.0f, high = 0.0f;
+    for (const glm::vec2 p : lattice(8, 23.0f)) {
+        apart = std::max(apart, std::abs(surface.height(p, all) - surface.height(p)));
+        apart = std::max(apart, glm::length(surface.normal(p, all) - surface.normal(p)));
+        apart = std::max(apart, std::abs(surface.height(p, none)));
+        const glm::vec3 sum = surface.displacement(p, first) + surface.displacement(p, second);
+        parts = std::max(parts, glm::length(sum - surface.displacement(p)));
+        high = std::max(high, std::abs(surface.height(p, second)));
+    }
+    CHECK(apart == 0.0f, "all of every cascade is the open sea, none of them flat water: %.5f apart", double(apart));
+    CHECK(parts < 1e-4f, "the cascades add up: %.6f m apart", double(parts));
+    CHECK(high > 0.05f, "the second cascade alone still has waves: %.3f m", double(high));
 
     WaterDesc sea;
     CHECK(!sea.bounded() && sea.contains({1e6f, -1e6f}), "a sea has no end");

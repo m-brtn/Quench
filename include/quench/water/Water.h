@@ -34,6 +34,8 @@ inline constexpr float kPeriod = QUENCH_WATER_PERIOD;
 // kWavesAcross fit into its patch and fewer than that into the next one (the first also the longer ones).
 inline constexpr float kCascadeRatio = 4.87f;
 inline constexpr float kWavesAcross = 6.0f;
+// A number per cascade, the longest waves' first: what a shore's bed leaves of each one's waves (Waves::shoals).
+using BandShares = std::array<float, kMaxCascades>;
 
 // What the wind has made of the sea.
 struct SeaState {
@@ -126,13 +128,23 @@ public:
     // The same of the spectrum itself, integrated over every length and direction: what significantHeight() nears as
     // the cascades cover more of it.
     float spectrumHeight() const { return m_spectrumHeight; }
-    // The share of the waves left over a bed `depth` m under the water's level (negative: land): 1 where the sea is
-    // deeper than about 1.25 of its height, 0 at the waterline. The renderer fades the waves by it over what a scene
-    // names as the water's bed (render::InstanceDesc::waterBed); a game that floats things near a shore scales the
-    // Surface's heights and displacements there by the same number.
-    float shoal(float depth) const {
-        return shader::quenchWaterShoal(depth, 1.0f / shader::quenchWaterWholeDepth(m_spectrumHeight));
-    }
+    // The significant height (m) of the sea that a cascade's waves and every shorter wave make, sampled here or not
+    // (the same whatever the settings); the first cascade's is spectrumHeight().
+    float heightFrom(int cascade) const;
+    // The depth (m) from which a cascade's waves are whole over a bed: about 1.25 of heightFrom(). The bed takes the
+    // long waves first (a wave is no higher than about 0.8 of the water's depth), and the short ones the wind
+    // raises ride on what is left: the first cascade's waves are whole where the whole sea is, the last one's
+    // nearly up to the waterline.
+    float wholeDepth(int cascade) const { return shader::quenchWaterWholeDepth(heightFrom(cascade)); }
+    // The share of a cascade's waves left over a bed `depth` m under the water's level (negative: land): 1 from
+    // wholeDepth() on, 0 at the waterline. The renderer fades each cascade by it over what a scene names as the
+    // water's bed (render::InstanceDesc::waterBed).
+    float shoal(float depth, int cascade) const { return shader::quenchWaterShoal(depth, 1.0f / wholeDepth(cascade)); }
+    // The same of the longest waves (the first cascade's), which a shore takes first.
+    float shoal(float depth) const { return shoal(depth, 0); }
+    // Of every cascade: what a game hands Surface's queries for the things it floats near a shore, so that they
+    // ride the water the renderer draws there.
+    BandShares shoals(float depth) const;
     // The wind sea's peak: the length (m) and the period (s) of its dominant waves; 0 without a wind sea.
     float peakLength() const { return m_peakLength; }
     float peakPeriod() const { return m_peakPeriod; }
@@ -156,6 +168,7 @@ private:
     std::array<std::vector<float>, kMaxCascades> m_slopesFrom;
     float m_significantHeight = 0.0f;
     float m_spectrumHeight = 0.0f;
+    std::array<float, kMaxCascades> m_heightsFrom{};
     float m_peakLength = 0.0f;
     float m_peakPeriod = 0.0f;
     float m_subgridSlopes = 0.0f;
@@ -184,6 +197,12 @@ public:
     glm::vec3 normal(glm::vec2 position) const;
     // The rest position of the water point that is above `position` now.
     glm::vec2 restPosition(glm::vec2 position) const;
+    // The same four over a shore's bed: `left` is what the bed under the place leaves of each cascade's waves
+    // (Waves::shoals with the water's depth there), as the renderer draws them over a marked bed.
+    glm::vec3 displacement(glm::vec2 rest, const BandShares& left) const;
+    float height(glm::vec2 position, const BandShares& left) const;
+    glm::vec3 normal(glm::vec2 position, const BandShares& left) const;
+    glm::vec2 restPosition(glm::vec2 position, const BandShares& left) const;
 
     // The fields of a cascade as textures hold them (a renderer's upload, tests): size * size texels, row by row
     // (z, then x), texel (i, j) at the patch position (i, j) * length / size.
@@ -200,7 +219,7 @@ private:
         glm::vec4 a{0.0f};
         glm::vec4 b{0.0f};
     };
-    Sample sample(glm::vec2 rest) const;
+    Sample sample(glm::vec2 rest, const BandShares& left) const;
 
     std::vector<Layer> m_layers;
     std::vector<float> m_work; // the transforms' scratch memory, kept between evaluations

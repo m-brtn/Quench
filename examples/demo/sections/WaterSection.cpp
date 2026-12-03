@@ -8,8 +8,9 @@
 // water).
 //
 //
-// The island and its rocks are the water's bed (InstanceDesc::waterBed): the waves fade over their shallows, foam
-// washes up the beach, and what floats takes the same calmer water (water::Waves::shoal). Under way the boat is a body
+// The island and its rocks are the water's bed (InstanceDesc::waterBed): the waves fade over their shallows, the long
+// ones first, foam washes up the beach, and what floats takes the same water (water::Waves::shoals). Under way the
+// boat is a body
 // in a physics world of its own: quench_physics' Buoyancy holds it on the waves, an engine and a rudder move it, it
 // leaves a wake (Scene::addWake) and throws spray at the bow (a particle system); moored it rides the waves where it
 // lies, as the buoys do.
@@ -1171,8 +1172,11 @@ private:
 
     // The share of the waves left at a place, as the renderer has it over the water's bed, and the water's height
     // there over its level.
-    float shoalAt(glm::vec2 p) const { return m_shores ? m_waves.shoal(m_desc.level - groundAt(p).height) : 1.0f; }
-    float waterAt(glm::vec2 p) const { return m_surface.height(p) * shoalAt(p); }
+    // What the island's bed leaves of each cascade's waves at a place: as the renderer draws them there.
+    water::BandShares shoalsAt(glm::vec2 p) const {
+        return m_shores ? m_waves.shoals(m_desc.level - groundAt(p).height) : m_waves.shoals(1e6f);
+    }
+    float waterAt(glm::vec2 p) const { return m_surface.height(p, shoalsAt(p)); }
 
     void floatThings() {
         m_surface.evaluate(m_waves, sectionTime);
@@ -1271,7 +1275,7 @@ private:
         JPH::BodyInterface& bodies = m_world->bodies();
         const auto water = [&](glm::vec3 p) {
             const glm::vec2 xz(p.x, p.z);
-            return Buoyancy::Water{.height = m_desc.level + waterAt(xz), .normal = m_surface.normal(xz)};
+            return Buoyancy::Water{.height = m_desc.level + waterAt(xz), .normal = m_surface.normal(xz, shoalsAt(xz))};
         };
         while (m_owed >= double(kTick)) {
             m_owed -= double(kTick);

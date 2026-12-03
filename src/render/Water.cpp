@@ -37,7 +37,12 @@ constexpr float kWakeSide = 128.0f;
 constexpr double kWakeStep = 1.0 / 60.0;
 constexpr float kWakeSpeed = 1.6f;
 constexpr float kWakeKept = 0.86f;
-constexpr float kWakeFoamKept = 0.84f;
+constexpr float kWakeFoamKept = 0.85f;
+// What a second leaves of the air a body has beaten into the water, and how fast its foam and that air spread
+// (m^2/s).
+constexpr float kWakeAirKept = 0.88f;
+constexpr float kWakeFoamSpread = 0.04f;
+constexpr float kWakeAirSpread = 0.12f;
 constexpr double kWakeRunsOn = 30.0;
 // m/s: a body slower than this through the water leaves it alone.
 constexpr float kWakeRest = 0.05f;
@@ -602,6 +607,10 @@ bool WaterRenderer::simulateWakes(gpu::CommandBuffer& commands, const WakeFrame&
     ww.wave = glm::vec4(perTexel * perTexel, std::pow(kWakeKept, float(kWakeStep)),
                         std::pow(kWakeFoamKept, float(kWakeStep)), float(count));
     ww.place = glm::vec4(centre, kWakeSide, 1.0f / float(n));
+    // The share a texel takes from its four neighbours in a step, for a spread in m^2/s.
+    const float perStep = 4.0f * float(kWakeStep) / (texel * texel);
+    ww.churned = glm::vec4(std::pow(kWakeAirKept, float(kWakeStep)), std::min(kWakeFoamSpread * perStep, 0.8f),
+                           std::min(kWakeAirSpread * perStep, 0.8f), 0.0f);
     // The first pass moves the map to its new centre; a frame without a step (the clock stands) only moves it.
     const int passes = std::max(steps, scrolled || !history ? 1 : 0);
     for (int pass = 0; pass < passes; ++pass) {
@@ -745,19 +754,20 @@ void WaterRenderer::draw(gpu::RenderPass& pass, const water::WaterDesc& desc, co
     wd.waves = glm::vec4(m_waves.subgridSlopes(), m_waves.significantHeight(), whitecaps, 0.0f);
     for (int level = 0; level < QUENCH_WATER_SLOPE_LEVELS; ++level)
         for (int c = 0; c < kCascades; ++c) wd.slopes[level][c] = m_waves.unresolvedSlopes(c, level);
-    // The shore: waves are no higher than about 0.8 of the water's depth (they break), so the sea's are whole from
-    // about 1.25 of their significant height and fade from there to the waterline; the surf's foam washes over the
-    // shallower part of that, a wash every peak period (within what looks like a wash).
+    // The shore: waves are no higher than about 0.8 of the water's depth (they break), the long ones first, so each
+    // cascade's are whole from about 1.25 of the height of the sea from that cascade on and fade from there to the
+    // waterline; the surf's foam washes over the shallower part of the sea's own depth, a wash every peak period
+    // (within what looks like a wash).
     const bool bed = bedLayers() > 0;
     for (int layer = 0; bed && layer < kBedLayers; ++layer) {
         const BedLayer& has = m_bedLayers[std::size_t(layer)];
         if (has.valid) wd.bed[layer] = glm::vec4(has.square.centre, 1.0f / has.square.side, 0.0f);
     }
-    // The spectrum's height, not the sampled modes': the same at every quality level, and what water::Waves::shoal
+    // The spectrum's heights, not the sampled modes': the same at every quality level, and what water::Waves::shoals
     // gives a game for the things it floats.
     const float height = m_waves.spectrumHeight();
-    wd.shore = glm::vec4(1.0f / shader::quenchWaterWholeDepth(height), 1.0f * height + 0.25f,
-                         std::clamp(m_waves.peakPeriod(), 3.0f, 9.0f), bed ? 1.0f : 0.0f);
+    wd.shore = glm::vec4(0.0f, 1.0f * height + 0.25f, std::clamp(m_waves.peakPeriod(), 3.0f, 9.0f), bed ? 1.0f : 0.0f);
+    for (int c = 0; c < kCascades; ++c) wd.shoal[c] = 1.0f / m_waves.wholeDepth(c);
     // The wash up a shore: how high over the level the water runs up it (a calm sea laps a few centimetres; the
     // height is bounded so that the lifted mesh stays near the level).
     wd.waves.w = washReach();

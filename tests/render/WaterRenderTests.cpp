@@ -13,6 +13,7 @@
 
 #include <glm/ext/matrix_transform.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -554,10 +555,70 @@ QUENCH_TEST(renderer_water_fades_its_waves_at_a_shore) {
           double(waves.shoal(0.1f)), double(waves.shoal(40.0f)));
 }
 
-// A dark beach that rises out of the sea at 6 cm a metre, seen from above: the sea's waves end at the waterline and
-// run up the beach in washes (docs/water.md, "Shores"). The foam at the water's edge is the lightest thing in the
-// picture: the edge stands over the level, is not the same height all along the shore, moves with time, and stays
-// under the reach of the washes; the ground the washes have left is darker than dry; above the reach nothing changes.
+// A shelf 2 m under the level of a storm's sea (28 m/s, a swell of 4.5 m): the bed takes the long waves, which so
+// little water cannot carry, and leaves the short ones the wind raises on the spot (docs/water.md, "Shores"). The
+// water over the shelf is not still: from one moment to the next a good part of the picture changes, and the bed
+// stays under water. (With every cascade faded as the first one, as until 0.21.0, a tenth of the waves is left and
+// the shelf's water is nearly a mirror.)
+QUENCH_TEST(renderer_water_keeps_its_short_waves_over_a_shelf) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::Low));
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    scene.addLight({.type = LightType::Directional,
+                    .color = glm::vec3(2.4f),
+                    .direction = glm::normalize(glm::vec3(0.3f, -1.0f, 0.2f))});
+    Result<MeshId> plane = scene.addMesh(planeMesh(glm::vec2(60.0f)).desc());
+    REQUIRE(plane, "%s", plane.error().c_str());
+    const MaterialId pale = scene.addMaterial({.baseColor = glm::vec4(0.8f, 0.8f, 0.8f, 1.0f), .roughness = 1.0f});
+    const InstanceId bed = scene.addInstance(
+        {.mesh = *plane, .material = pale, .transform = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, -2.0f, 0.0f))});
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 28.0f;
+    desc.sea.swellHeight = 4.5f;
+    desc.sea.swellPeriod = 15.0f;
+    desc.look.foam = 0.0f;
+    scene.setWater(desc);
+    scene.setWaterBed(bed, true);
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    // From 40 m above: 39 m of sea across, at two moments 0.4 s apart.
+    View view{.view = glm::lookAt(glm::vec3(0.0f, 40.0f, 0.0f), glm::vec3(0.0f), glm::vec3(0, 0, -1)),
+              .fovY = 0.9f,
+              .nearPlane = 0.1f,
+              .time = 12.5};
+    const int pixels = int(kSize * kSize);
+    const std::vector<Rgba8> first = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(renderer->stats().water == Water::Low && renderer->stats().waterBedLayers >= 1, "water over a marked bed");
+    const float height = renderer->stats().waterHeight;
+    view.time = 12.9;
+    const std::vector<Rgba8> second = renderOnce(device, *renderer, scene, view, *target);
+    const int moved = changedPixels(first, second, 8);
+
+    renderer->setSettings(plainSettings(Water::Off));
+    const std::vector<Rgba8> dry = renderOnce(device, *renderer, scene, view, *target);
+    const int uncovered = pixels - changedPixels(second, dry, 0);
+
+    const water::Waves waves(desc.sea, {.cascades = 4, .resolution = 64});
+    const water::BandShares left = waves.shoals(2.0f);
+    std::printf(
+        "  a sea of %.2f m over a shelf 2 m deep: %.3f %.3f %.3f %.3f of its cascades' waves are left; %d of %d "
+        "pixels change by more than 8 levels in 0.4 s, %d are dry\n",
+        double(height), double(left[0]), double(left[1]), double(left[2]), double(left[3]), moved, pixels, uncovered);
+    CHECK(height > 4.0f, "a storm: %.2f m", double(height));
+    CHECK(left[0] < 0.15f && left[3] == 1.0f, "the long waves go, the short ones stay: %.3f, %.3f", double(left[0]),
+          double(left[3]));
+    CHECK(moved > pixels / 5, "the water over the shelf moves: %d of %d pixels changed", moved, pixels);
+    CHECK(uncovered < pixels / 100, "and covers the shelf: %d pixels dry", uncovered);
+}
+
+// A dark beach that rises out of the sea at 6 cm a metre, seen from above over one turn of the washes: the sea's
+// waves end at the waterline and run up the beach in washes (docs/water.md, "Shores"). The foam at the water's edge
+// is the lightest thing in the picture: the edge comes well over the level, is not the same height all along the
+// shore, moves up and down the beach and stays under the reach of the washes; a wash's foam comes up the beach with
+// its front, row after row, not over the whole of it at once; the ground the washes have left is darker than dry;
+// above the reach nothing changes.
 QUENCH_TEST(renderer_water_washes_up_a_shore) {
     QUENCH_GPU_DEVICE(device);
     Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::Low));
@@ -592,43 +653,105 @@ QUENCH_TEST(renderer_water_washes_up_a_shore) {
     // The ground's height at a row of the picture (m over the level).
     const float metresAPixel = 2.0f * kHeight * std::tan(kFov * 0.5f) / float(size);
     const auto groundAtRow = [&](int row) { return kSlope * (float(row) + 0.5f - 0.5f * float(size)) * metresAPixel; };
+    const float pixel = kSlope * metresAPixel;
 
-    const std::vector<Rgba8> first = renderOnce(device, *renderer, scene, view, *target);
+    // One turn of the washes (a wash every peak period of the sea, within what looks like one), in 64 steps.
+    const water::Waves waves(desc.sea, {.cascades = 4, .resolution = 64});
+    const double turn = double(std::clamp(waves.peakPeriod(), 3.0f, 9.0f));
+    constexpr int kSteps = 64;
+    std::vector<std::vector<Rgba8>> frames;
+    for (int step = 0; step <= kSteps; ++step) {
+        view.time = 20.0 + turn * double(step) / double(kSteps);
+        frames.push_back(renderOnce(device, *renderer, scene, view, *target));
+    }
     const RenderStats stats = renderer->stats();
     const float reach = stats.waterWash;
     CHECK(stats.waterBedLayers >= 1, "the bed map: %u layers", stats.waterBedLayers);
     CHECK(reach >= 0.06f && reach <= 0.45f, "the washes' reach: %.3f m", double(reach));
-    view.time = 20.0 + 0.4 * 4.0;
-    const std::vector<Rgba8> later = renderOnce(device, *renderer, scene, view, *target);
     renderer->setSettings(plainSettings(Water::Off));
     const std::vector<Rgba8> dry = renderOnce(device, *renderer, scene, view, *target);
     const int ground = at(dry, size / 2, size - 4).g;
+    const auto foam = [&](const std::vector<Rgba8>& picture, int x, int y) {
+        return at(picture, x, y).g > ground + 40;
+    };
 
-    const float pixel = kSlope * metresAPixel;
     // The water's edge in a column: the row nearest the land with foam on it, where a wash carries foam at its
-    // edge at the moment (-1 where it does not: one that drains takes little with it, and the foam nearest the
-    // land is then the surf's, out in the water).
+    // edge at the moment (-1 where none does: between two washes the foam nearest the land is the surf's, out in
+    // the water).
     const auto edgeRow = [&](const std::vector<Rgba8>& picture, int x) {
         for (int y = size - 1; y >= 0; --y)
-            if (at(picture, x, y).g > ground + 40) return groundAtRow(y) > -2.0f * pixel ? y : -1;
+            if (foam(picture, x, y)) return groundAtRow(y) > -2.0f * pixel ? y : -1;
         return -1;
     };
-    float lowest = 1e9f, highest = -1e9f, mean = 0.0f, moved = 0.0f;
-    int columns = 0;
+    // Over the turn, per column: how high the edge comes, how far it moves, and the largest share of the rows a
+    // wash's foam reaches that it comes to within the same step (a 64th of the turn).
+    float highest = -1e9f, top = 0.0f, moved = 0.0f, atOnce = 0.0f, atOnceMean = 0.0f;
+    int columns = 0, counted = 0;
     for (int x = 2; x < size - 2; ++x) {
-        const int a = edgeRow(first, x), b = edgeRow(later, x);
-        if (a < 0 || b < 0) continue;
-        const float h = groundAtRow(a);
-        lowest = std::min(lowest, std::min(h, groundAtRow(b)));
-        highest = std::max(highest, std::max(h, groundAtRow(b)));
-        mean += h;
-        moved += std::abs(float(a - b));
+        int high = -1, low = size;
+        for (const std::vector<Rgba8>& frame : frames) {
+            const int row = edgeRow(frame, x);
+            if (row < 0) continue;
+            high = std::max(high, row);
+            low = std::min(low, row);
+        }
+        if (high < 0) continue;
         ++columns;
+        highest = std::max(highest, groundAtRow(high));
+        top += groundAtRow(high);
+        moved += float(high - low);
+        // When a wash's foam comes to each row of this column over the level: the step in which the row lightens
+        // the most. Rows that it comes to in the same step, as a share of the rows it reaches.
+        int arrivals[kSteps] = {};
+        int reached = 0;
+        for (int y = 0; y < size; ++y) {
+            if (groundAtRow(y) <= 0.0f) continue;
+            int lightest = 0, rise = 0, when = 0;
+            for (int step = 0; step <= kSteps; ++step) {
+                const int now = at(frames[std::size_t(step)], x, y).g;
+                lightest = std::max(lightest, now);
+                if (step > 0 && now - int(at(frames[std::size_t(step) - 1], x, y).g) > rise) {
+                    rise = now - int(at(frames[std::size_t(step) - 1], x, y).g);
+                    when = step - 1;
+                }
+            }
+            if (lightest <= ground + 40) continue;
+            ++reached;
+            ++arrivals[when];
+        }
+        if (reached >= 6) {
+            const float share = float(*std::max_element(arrivals, arrivals + kSteps)) / float(reached);
+            atOnce = std::max(atOnce, share);
+            atOnceMean += share;
+            ++counted;
+        }
     }
     REQUIRE(columns > size / 3, "foam at the water's edge in %d columns", columns);
-    mean /= float(columns);
+    REQUIRE(counted > size / 4, "a wash's foam reaches 6 rows and more in %d columns", counted);
+    top /= float(columns);
     moved /= float(columns);
+    atOnceMean /= float(counted);
+    // In one picture the edge is not the beach's contour: the one with foam at the edge in the most columns.
+    float lowestNow = 1e9f, highestNow = -1e9f;
+    int most = 0;
+    for (const std::vector<Rgba8>& frame : frames) {
+        float low = 1e9f, high = -1e9f;
+        int with = 0;
+        for (int x = 2; x < size - 2; ++x) {
+            const int row = edgeRow(frame, x);
+            if (row < 0) continue;
+            ++with;
+            low = std::min(low, groundAtRow(row));
+            high = std::max(high, groundAtRow(row));
+        }
+        if (with > most) {
+            most = with;
+            lowestNow = low;
+            highestNow = high;
+        }
+    }
     // Wet ground: darker than dry, on the land side of the water's edge. Untouched: the rows above the reach.
+    const std::vector<Rgba8>& first = frames.front();
     int wet = 0, changedAbove = 0;
     for (int y = 0; y < size; ++y)
         for (int x = 2; x < size - 2; ++x) {
@@ -637,16 +760,22 @@ QUENCH_TEST(renderer_water_washes_up_a_shore) {
             if (y > edgeRow(first, x) && h > 0.0f && now.g < was.g - 6) ++wet;
             if (h > reach + 0.03f && (now.r != was.r || now.g != was.g || now.b != was.b)) ++changedAbove;
         }
-    std::printf("  reach %.3f m; the water's edge in %d columns %.3f to %.3f m over the level, mean %.3f; %.2f rows "
-                "moved in 1.6 s; %d wet pixels, %d changed above the reach\n",
-                double(reach), columns, double(lowest), double(highest), double(mean), double(moved), wet,
-                changedAbove);
+    std::printf("  reach %.3f m, a turn %.2f s; the water's edge in %d columns comes %.3f m over the level on average, "
+                "%.3f at most, and moves %.1f rows; in one picture %.3f to %.3f m; of the rows a wash's foam reaches "
+                "it comes to %.2f in the same step at most, %.2f on average (%d columns); %d wet pixels, %d changed "
+                "above the reach\n",
+                double(reach), turn, columns, double(top), double(highest), double(moved), double(lowestNow),
+                double(highestNow), double(atOnce), double(atOnceMean), counted, wet, changedAbove);
     CHECK(highest < reach + 2.0f * pixel, "the water's edge stays under the reach: up to %.3f m of %.3f",
           double(highest), double(reach));
-    CHECK(mean > 0.1f * reach, "the washes stand over the level: %.3f m of %.3f", double(mean), double(reach));
-    CHECK(highest - lowest > 2.5f * pixel, "the edge is not the beach's contour: %.3f to %.3f m", double(lowest),
-          double(highest));
-    CHECK(moved > 0.5f, "the edge moves: %.2f rows in 1.6 s", double(moved));
+    CHECK(top > 0.2f * reach, "the washes come well over the level: %.3f m of %.3f", double(top), double(reach));
+    CHECK(highestNow - lowestNow > 2.5f * pixel, "the edge is not the beach's contour: %.3f to %.3f m",
+          double(lowestNow), double(highestNow));
+    CHECK(moved > 4.0f, "the edge moves up and down the beach: %.1f rows in a turn", double(moved));
+    CHECK(atOnceMean < 0.3f && atOnce < 0.5f,
+          "a wash's foam comes up the beach with its front, not at once: to %.2f of its rows in one step, %.2f on "
+          "average",
+          double(atOnce), double(atOnceMean));
     CHECK(wet > 30, "the ground the washes left is darker than dry: %d pixels", wet);
     CHECK(changedAbove == 0, "nothing changes above the reach: %d pixels", changedAbove);
 }

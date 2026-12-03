@@ -2816,7 +2816,10 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                                   .halfLength = wake->desc.halfLength,
                                   .halfWidth = wake->desc.halfWidth,
                                   .draft = std::max(wake->desc.draft, 0.0f),
-                                  .foam = 1.3f * churn * std::max(wake->desc.foam, 0.0f)});
+                                  // By its speed over its length: a place is as long under the stern as that,
+                                  // so the cover the stern leaves is the same at every speed.
+                                  .foam = 3.2f * churn * std::max(wake->desc.foam, 0.0f) * std::abs(wake->speed) /
+                                          std::max(wake->desc.halfLength, 0.1f)});
         }
         const glm::vec2 eye(cameraPos.x, cameraPos.z);
         if (wakeStamps.size() > std::size_t(WaterRenderer::kMaxWakes)) {

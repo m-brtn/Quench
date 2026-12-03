@@ -537,7 +537,12 @@ the work and not frame rates. Not run on the screen, on a phone or on another ma
 As released with 0.21.0 (2026-12-03 20:13, after parts 2 to 4, the wash and the foam as flakes; the same scenario,
 two runs): the water adds 3.2, 5.9 to 6.0 and 9.5 ms to the frame over the lagoon at `Low`, `Medium` and `High` and
 2.0, 3.9 and 7.3 ms on the open sea; `water` 2.08, 3.60 to 3.61 and 6.06 to 6.07 ms over the lagoon and 1.16, 2.37
-and 4.76 on the open sea. The table and what is not understood in it: [Water](water.md#cost).
+and 4.76 on the open sea. The table and what is not understood in it: [Water](water.md#cost). With 0.21.1 (the
+wash as a front, 2026-12-03 21:55) `water` reads about 0.3 ms more over the lagoon at every level (`Medium` 3.60,
+3.88 in 0.21.0 and 3.94, 4.12 in two runs of each, in turns) and the same on the open sea. With its waves over the
+shallows as well (2026-12-04 00:50: the lagoon is a sea of short waves, not flat water) 0.21.1 as released reads
+2.67, 4.40 and 7.54 ms over the lagoon at `Low`, `Medium` and `High` in its first run where 0.21.0 read 2.08, 3.62
+and 6.08 in the same session, and the same as 0.21.0 on the open sea and with the shores off.
 
 The local lights on the water, 2026-12-03 15:35, the same scenario (its last four settings: the pier at night in a
 breeze, the section's 13 lamps off and on, 12 of them in the frame), two runs, GPU busy time p50 and the frame's

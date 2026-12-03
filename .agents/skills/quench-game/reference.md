@@ -523,9 +523,10 @@ m_buoyancy.add(m_hull, {.linearDrag = 0.25f, .angularDrag = 0.3f, .footprint = 1
 m_surface.evaluate(m_waves, m_time);
 m_buoyancy.apply(*m_world, [&](glm::vec3 p) {
     const glm::vec2 xz(p.x, p.z);
-    const float left = m_waves.shoal(m_sea.level - groundHeight(xz)); // 1 over deep water
-    return quench::Buoyancy::Water{.height = m_sea.level + m_surface.height(xz) * left,
-                                   .normal = m_surface.normal(xz)};
+    // What the bed leaves of each cascade's waves there (all of them over deep water)
+    const quench::water::BandShares left = m_waves.shoals(m_sea.level - groundHeight(xz));
+    return quench::Buoyancy::Water{.height = m_sea.level + m_surface.height(xz, left),
+                                   .normal = m_surface.normal(xz, left)};
 }, float(step));
 m_world->step(float(step));
 

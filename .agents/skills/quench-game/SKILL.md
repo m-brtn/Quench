@@ -178,7 +178,8 @@ Link what the game uses beside `quench_add_game()`:
   forwardXz, speed)` every frame. A pond or a lake: `WaterDesc::centre` and `halfExtent` (one water per scene). The
   camera may go under the surface; nothing to set up.
   For what floats, make a `water::Waves` from the same `SeaState` once and `water::Surface::evaluate(waves, time)`
-  on the same clock, then `height(xz)` and `normal(xz)` (times `waves.shoal(depth)` near a shore); bodies of the
+  on the same clock, then `height(xz)` and `normal(xz)` (near a shore `height(xz, waves.shoals(depth))`: what the
+  bed leaves of each cascade's waves there, the long ones first); bodies of the
   physics float with `quench::Buoyancy` (`quench/physics/Buoyancy.h`: `add(body)`, `apply(world, waterAt, step)`
   before each `PhysicsWorld::step`). Change the sea state in steps (it makes the waves anew), not every frame. Not
   there: rivers and currents in the picture, two waters in a scene, waves that break, the water in ray tracing.

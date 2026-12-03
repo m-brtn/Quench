@@ -119,9 +119,20 @@ void Surface::evaluate(const Waves& waves, double time, int cascades, int resolu
     }
 }
 
-Surface::Sample Surface::sample(glm::vec2 rest) const {
+namespace {
+constexpr BandShares kWhole = [] {
+    BandShares all{};
+    for (float& share : all) share = 1.0f;
+    return all;
+}();
+} // namespace
+
+Surface::Sample Surface::sample(glm::vec2 rest, const BandShares& left) const {
     Sample out;
-    for (const Layer& layer : m_layers) {
+    for (std::size_t c = 0; c < m_layers.size(); ++c) {
+        const Layer& layer = m_layers[c];
+        const float share = left[std::min(c, left.size() - 1)];
+        if (share <= 0.0f) continue;
         const glm::vec2 p = rest * (float(layer.size) / layer.length);
         const glm::vec2 base = glm::vec2(std::floor(p.x), std::floor(p.y));
         const glm::vec2 f = p - base;
@@ -135,36 +146,41 @@ Surface::Sample Surface::sample(glm::vec2 rest) const {
             const glm::vec4 far = at(texels, x0, z1) * (1.0f - f.x) + at(texels, x1, z1) * f.x;
             return near * (1.0f - f.y) + far * f.y;
         };
-        out.a += bilinear(layer.a);
-        out.b += bilinear(layer.b);
+        out.a += bilinear(layer.a) * share;
+        out.b += bilinear(layer.b) * share;
     }
     return out;
 }
 
-glm::vec3 Surface::displacement(glm::vec2 rest) const {
-    const Sample s = sample(rest);
+glm::vec3 Surface::displacement(glm::vec2 rest) const { return displacement(rest, kWhole); }
+glm::vec2 Surface::restPosition(glm::vec2 position) const { return restPosition(position, kWhole); }
+float Surface::height(glm::vec2 position) const { return height(position, kWhole); }
+glm::vec3 Surface::normal(glm::vec2 position) const { return normal(position, kWhole); }
+
+glm::vec3 Surface::displacement(glm::vec2 rest, const BandShares& left) const {
+    const Sample s = sample(rest, left);
     return {s.a.x * m_choppiness, s.a.z, s.a.y * m_choppiness};
 }
 
-glm::vec2 Surface::restPosition(glm::vec2 position) const {
+glm::vec2 Surface::restPosition(glm::vec2 position, const BandShares& left) const {
     // The water point above `position` rests at q with q + choppiness D(q) = position: a few steps of a fixed point,
     // which converges while the waves do not fold (the stretch stays above -1).
     glm::vec2 q = position;
     for (int i = 0; i < 4; ++i) {
-        const Sample s = sample(q);
+        const Sample s = sample(q, left);
         q = position - glm::vec2(s.a.x, s.a.y) * m_choppiness;
     }
     return q;
 }
 
-float Surface::height(glm::vec2 position) const {
+float Surface::height(glm::vec2 position, const BandShares& left) const {
     if (m_layers.empty()) return 0.0f;
-    return sample(restPosition(position)).a.z;
+    return sample(restPosition(position, left), left).a.z;
 }
 
-glm::vec3 Surface::normal(glm::vec2 position) const {
+glm::vec3 Surface::normal(glm::vec2 position, const BandShares& left) const {
     if (m_layers.empty()) return {0.0f, 1.0f, 0.0f};
-    const Sample s = sample(restPosition(position));
+    const Sample s = sample(restPosition(position, left), left);
     // The height's slope over the moved water. A water point resting at q is above p = q + choppiness D(q), so the
     // slope over p is the slope over q through the inverse of dp/dq = 1 + choppiness dD/dq, which is symmetric (the
     // horizontal motion is a gradient). Where the waves fold (the determinant nears 0) the slope is held.
