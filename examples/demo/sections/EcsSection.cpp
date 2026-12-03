@@ -246,15 +246,28 @@ private:
             });
 
         // ---- the fixed step, in this order.
-        m_spawn = w.system("Spawn").kind<ecs::FixedStep>().run([this](flecs::iter& it) {
-            m_spawnBudget = std::min(m_spawnBudget + m_spawnRate * it.delta_time(), 400.0f);
-            int room = m_target - movers();
-            while (m_spawnBudget >= 1.0f && room > 0) {
-                spawnOne();
-                m_spawnBudget -= 1.0f;
-                --room;
-            }
-        });
+        // While systems run, the world is read-only: what a system makes or changes goes through its stage
+        // (it.stage(), and the entities an iterator hands out), which queues the change until Flecs merges it. write()
+        // names what Spawn's commands add, so the pipeline merges them before the next system that matches one of
+        // them: a new mover is steered, moved and aged in the step it was made in.
+        m_spawn = w.system("Spawn")
+                      .kind<ecs::FixedStep>()
+                      .write<Position>()
+                      .write<Velocity>()
+                      .write<Lifetime>()
+                      .write<Visual>()
+                      .write<Seeker>()
+                      .write<Drifter>()
+                      .run([this](flecs::iter& it) {
+                          m_spawnBudget = std::min(m_spawnBudget + m_spawnRate * it.delta_time(), 400.0f);
+                          int room = m_target - movers();
+                          const flecs::world stage = it.stage();
+                          while (m_spawnBudget >= 1.0f && room > 0) {
+                              spawnOne(stage);
+                              m_spawnBudget -= 1.0f;
+                              --room;
+                          }
+                      });
         m_steer = w.system<Velocity, const Position>("Steer").kind<ecs::FixedStep>().with<Seeker>().each(
             [this](flecs::iter& it, size_t, Velocity& v, const Position& p) {
                 const glm::vec3 to = m_beaconPosition - p.value;
@@ -303,7 +316,9 @@ private:
             });
     }
 
-    void spawnOne() {
+    // Makes a mover in `into`: a system's stage while the systems run (the entity is there after the next merge), the
+    // world itself outside them (at once).
+    void spawnOne(const flecs::world& into) {
         const bool seeker = m_random.uniform() < 0.6f;
         const float x = m_random.uniform(-kArena.x, kArena.x);
         const float y = m_random.uniform(0.6f, kArena.y);
@@ -320,8 +335,7 @@ private:
                                                           .transform = placed(position, glm::vec3(size), angle),
                                                           .color = seeker ? kSeekerColor : kDrifterColor,
                                                           .castsShadows = false});
-        flecs::entity e = m_world->flecs()
-                              .entity()
+        flecs::entity e = into.entity()
                               .set<Position>({position})
                               .set<Velocity>({velocity})
                               .set<Lifetime>({life})
@@ -333,8 +347,9 @@ private:
         ++m_spawned;
     }
 
+    // From the controls and the scenario, between the steps: straight into the world.
     void burst(int count) {
-        for (int i = 0; i < count && movers() < kMaxTarget; ++i) spawnOne();
+        for (int i = 0; i < count && movers() < kMaxTarget; ++i) spawnOne(m_world->flecs());
     }
 
     void clear() {

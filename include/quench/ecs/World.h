@@ -11,11 +11,17 @@
 //   `World::fixedStep(dt)`, called from `Game::fixedStep`; every other system (Flecs's phases, `flecs::OnUpdate` by
 //   default) runs in `World::update(dt)`, called from `Game::update`. Systems of one phase run in the order they
 //   were made.
-// - Flecs's messages go to the engine's log (category "ecs").
+// - Flecs's messages go to the engine's log (category "ecs"), with a line beside its assertion on a world that was
+//   changed while its systems run.
 // - Flecs starts no thread: its thread functions are taken out, so asking it for worker threads is an error it
 //   reports. Systems run on the thread that calls fixedStep and update (a game's main thread). Work for other
 //   threads goes to the engine's job system from inside a system.
 // - Counters for a debug panel and for scenario values (`World::stats()`).
+//
+// While fixedStep and update run, the world is read-only (docs/ecs.md, "Rules"): a system makes and changes entities
+// through its stage, which queues the change until Flecs merges it (`it.stage()`, and the entities its iterator hands
+// out), never through `World::flecs()`, which is the world itself. Flecs asserts on that in Debug builds; without
+// assertions the tables change under the system that iterates them. Between the steps the world is written directly.
 //
 // Not thread-safe: one thread uses a world. The Flecs build has no reflection, JSON, script, REST or statistics
 // addons (cmake/Dependencies.cmake).
@@ -47,7 +53,8 @@ public:
     World(const World&) = delete;
     World& operator=(const World&) = delete;
 
-    // The Flecs world: entities, components, queries and systems are made with its API.
+    // The Flecs world: entities, components, queries and systems are made with its API. Inside a system it is for
+    // reading only: what a system makes or changes goes through its stage (above).
     flecs::world& flecs() { return m_world; }
     const flecs::world& flecs() const { return m_world; }
 

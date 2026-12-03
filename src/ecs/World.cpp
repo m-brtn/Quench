@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <string_view>
 
 namespace quench::ecs {
 
@@ -15,6 +16,12 @@ void logMessage(std::int32_t level, const char* file, std::int32_t line, const c
     const char* text = message ? message : "";
     if (level <= -3) {
         log::error("ecs", "{} ({}:{})", text, file ? file : "?", line);
+        // Flecs's assertions on a world that is changed while its systems run name this flag and nothing else.
+        if (std::string_view(text).find("EcsWorldReadonly") != std::string_view::npos) {
+            log::error("ecs", "the world itself was changed while its systems run: in a system, write through its "
+                              "stage (it.stage(), the iterator's entities) or make the system immediate "
+                              "(docs/ecs.md, \"Rules\")");
+        }
     } else if (level == -2) {
         log::warning("ecs", "{} ({}:{})", text, file ? file : "?", line);
     } else if (level == 0) {

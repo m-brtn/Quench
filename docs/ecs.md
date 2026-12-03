@@ -13,7 +13,7 @@ API for entities, components, queries, systems and observers (its manual:
 | What | How |
 |---|---|
 | Systems that follow the game interface | `ecs::World::fixedStep(dt)` runs the systems of the fixed step, `ecs::World::update(dt)` every other system |
-| The engine's log | Flecs's messages go to `quench::log`, category `ecs` |
+| The engine's log | Flecs's messages go to `quench::log`, category `ecs`; beside Flecs's assertion on a world that was changed while its systems run, a line says what to do (see "Rules") |
 | No threads of its own | Flecs's thread functions are taken out; asking it for worker threads is an error it reports |
 | Counters | `ecs::World::stats()`: entities, tables, systems, calls and wall time of the two steps |
 
@@ -41,7 +41,14 @@ ecs.system<const Position, const Visual>("Draw").each(
 ecs.observer<const Visual>().event(flecs::OnRemove).each(
     [&scene](const Visual& v) { scene.removeInstance(v.instance); });
 
+// Outside the systems the world is written directly.
 ecs.entity().set<Position>({{0, 1, 0}}).set<Velocity>({{1, 0, 0}}).set<Visual>({instance});
+
+// Inside a system, through its stage (see "Rules"): it.stage() for new entities, the iterator's entities for
+// those it visits. write() names what the commands add, so that Move sees a new entity in the same step.
+ecs.system("Spawn").kind<quench::ecs::FixedStep>().write<Position>().write<Velocity>().run([](flecs::iter& it) {
+    it.stage().entity().set<Position>({{0, 1, 0}}).set<Velocity>({{1, 0, 0}});
+});
 
 void Game::fixedStep(App&, double dt) { world.fixedStep(float(dt)); }
 void Game::update(App&, double frameDt) { world.update(float(frameDt)); }
@@ -57,10 +64,35 @@ void Game::update(App&, double frameDt) { world.update(float(frameDt)); }
   run in the order they were made.
 - Both take a time above 0 (a `QUENCH_ASSERT`). Flecs reads 0 as "measure the time yourself", which a deterministic
   run must never get, so a value at or below 0 becomes one microsecond in builds without assertions.
-- Changes to what an entity is made of (adding or removing a component, deleting the entity) inside a system are
-  deferred by Flecs and applied before the next system that needs them, at the latest at the end of the step.
+- While the systems of a step run, the world is read-only. A system changes what entities are made of (making or
+  deleting one, adding or removing a component) through its stage, which queues the change. Flecs merges the queue
+  into the world at the end of the step, or earlier: before the next system that matches a component the writing
+  system named with `.write<T>()`. A system that matches no entity yet is not in the schedule; the merge that gives
+  it its first one puts it there, and it runs in that step.
 
 ## Rules
+
+- **Inside a system, write through its stage, never through the world.** `World::flecs()` is the world itself, and
+  so is `it.world()`. Flecs 4.2.0 does not queue what is done to the world while systems run (its `flecs.h`, "Begin
+  readonly mode"; `docs/Systems.md`, "Staging"): making or changing an entity through it from inside a system,
+  `world.flecs().entity().set<Position>(...)` in a system's function or in one it calls, is a Flecs assertion in
+  Debug builds
+  (`assert(!(world->flags & EcsWorldReadonly))`; the engine logs a line beside it that names this rule) and,
+  without assertions, a change of the tables under the system that iterates them. Reading through the world
+  (`count`, `get`, a query) is fine. What to use instead:
+  - the entities the iterator hands out (`flecs::entity e` in `each`, `it.entity(row)`): they belong to the stage,
+    so `e.set<T>()`, `e.add<T>()`, `e.remove<T>()` and `e.destruct()` are queued;
+  - `it.stage()`, the stage as a `flecs::world`, to make entities: `it.stage().entity().set<T>(...)`. A function
+    that makes entities for systems and for code outside them takes the `flecs::world` to write to, the stage or
+    the world (the demo's `spawnOne`);
+  - `entity.stage(it)` for a handle that was kept from outside;
+  - `.write<T>()` on the system for every component its commands add, when a later system of the same step has to
+    see them; without it they arrive at the end of the step;
+  - `.immediate()` for a system that has to see its own changes at once: it runs while the world is writable and
+    writes to `it.world()`, but must not move the entities it iterates into or out of their table.
+
+  The demo's section made its entities through the world from its Spawn system until 2026-12-03: its Debug and
+  sanitizer runs aborted at the first entity, its Release runs did not show it.
 
 - **One thread uses a world.** Systems run on the thread that calls `fixedStep` and `update`, a game's main thread.
   Work for other threads goes to the engine's job system from inside a system (`app.jobs()`), as everywhere else.
@@ -100,9 +132,22 @@ instances back and change colours. Its panel switches systems off and on while t
   end and are replaced while the scene's instance count stays the same (none leaked); with a system switched off its
   part stops; a burst; a clear gives every instance back. Its capture is identical on the three backends.
 
-Not run: the Debug build (the assertions), the sanitizers, the tests as WebAssembly under Node.js, the iOS Simulator,
-a phone, a browser. Not measured: the cost of a step (the section shows it; no numbers were recorded). The user has
-not looked at the section in motion.
+2026-12-03, on the Mac (M4 Pro), after the section's Spawn system was moved onto its stage (until then the Debug and
+sanitizer builds of the demo aborted in the section on Flecs's assertion, which a Release build compiles out):
+
+- `quench_ecs_tests`, 9 cases, 9 passed in the Debug, ASan, TSan and Release builds: the five above; a system makes
+  entities through its stage in both steps, the world read-only and unchanged inside it, and a later system of the
+  same step meets them; commands nobody announced arrive at the end of the step; an immediate system writes to the
+  world; Flecs's assertion on a world changed under its systems comes with the engine's explanation.
+- The demo's smoke run, which fills the section's swarm, on SDL GPU's Metal driver and on the native Metal backend
+  in the Debug, ASan and TSan builds: passed (it aborted there before). The section's own scenario in the Debug
+  build on both: 27 checks, 0 failed.
+- Release, `ctest -L "ecs|demo"`: the section's part and its capture pass unchanged on the three backends (Vulkan
+  through MoltenVK).
+
+Not run: the tests as WebAssembly under Node.js and in the iOS Simulator since the change, a phone, a browser. Not
+measured: the cost of a step (the section shows it; no numbers were recorded). The user has not looked at the section
+in motion.
 
 ## Open
 
