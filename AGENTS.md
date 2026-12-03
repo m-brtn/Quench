@@ -21,7 +21,7 @@ which carry their own copy of an engine today:
 Both games are to build on the engine, and future games start from it. Long-term features (hardware ray tracing,
 skeletal animation, navigation, asset streaming) are listed in `docs/roadmap.md`.
 
-**Current state (2026-12-03, version 0.21.0 (`docs/releases/v0.21.0.md`): stage 16, water, and the demo's Music on demand and Assistant sections, described in their own paragraphs below; before it 2026-11-15, version 0.20.2, a patch of `quench_ui` (`docs/releases/v0.20.2.md`), after 0.20.1: 0.20.0 added `quench_ecs` (`docs/ecs.md`), 64 local lights a frame
+**Current state (2026-12-04, version 0.21.1, a patch of the water's look and of the demo (`docs/releases/v0.21.1.md`, its own paragraph below), after 0.21.0 of 2026-12-03 (`docs/releases/v0.21.0.md`): stage 16, water, and the demo's Music on demand and Assistant sections, described in their own paragraphs below; before it 2026-11-15, version 0.20.2, a patch of `quench_ui` (`docs/releases/v0.20.2.md`), after 0.20.1: 0.20.0 added `quench_ecs` (`docs/ecs.md`), 64 local lights a frame
 shaded by screen tiles and flat decals (`docs/render.md`, "Many lights", "Decals") and `quench_ui` (`docs/ui.md`),
 each with a demo section (16 to 19), and 0.20.1 fixed three defects of the demo; both were released without the
 full gate by the user's decision (`docs/releases/v0.20.0.md`, `v0.20.1.md`); what follows describes 0.19.1): stages 1 to 3 and 5 to 10 of `docs/roadmap.md` are in place, stage 4
@@ -416,6 +416,31 @@ after the gate; 1.5 ms more at `Medium` over the lagoon than in the afternoon, o
 work did not change, not looked into; `docs/water.md`, "Cost"); the rain's range reads what it did before the lamps
 lit it. Not run with it: an iPhone, Windows (MSVC has not compiled it), a window on a screen; nobody has listened to
 anything of it.
+
+The 0.21.1 patch (2026-12-04; `docs/releases/v0.21.1.md`; `docs/water.md`, "Shores" and "Wakes") is three fixes
+of the water's look, all found by the user, and one of the demo. In the video of 0.21.0 the user found the wash
+"very mathematical" (its foam filled a stretch of shore at once, twice a turn: caught in space-time images of a
+60 Hz offscreen recording) and the boat's wake a sharp white stripe: the wash is now one wash a turn whose front
+runs up from the waterline and slows, leaves its foam at the top and drains, with foam that travels with the water
+and the surf's lines arriving with it; a wake is a stern wash as wide as the hull, uneven, over paler aerated water
+that outlives it (the wake map's fourth channel). In the demo's window (2026-12-04, the first look at the water in a
+window) the user found that the higher the sea, the farther out from a shore all of its water lay flat: one share
+faded every wave by the whole sea's height. Now a bed takes the long waves first: each cascade's waves are whole
+from 1.25 times the height of the sea that they and every shorter wave make (`Waves::heightFrom`, `wholeDepth`,
+`shoal(depth, cascade)`, `shoals(depth)`; `water::BandShares`; `Surface`'s queries take the shares; the uniform
+`WaterDrawUniforms::shoal`), so a storm's swell ends far out over a shelf and its chop reaches the beach. The demo's
+Music section turns its records clockwise seen from above and moves a deck's needle from the record's edge to its
+label over the track (they turned the other way, the needle in one place).
+On its tree before the commit `tools/check.sh full` passes (Debug, ASan and TSan 918 tests each with 70 skipped,
+Release 1085 with 69 skipped on the Mac's three backends, Vulkan through MoltenVK, `wasm-node` 356 with 12 skipped
+under Node.js, the iOS Simulator 714 with 70 skipped, the Xcode project, a new game); `demo_water.png` was renewed
+on purpose, for the wash and again for the waves over the shallows; the water over the demo's lagoon costs about
+0.6, 0.8 and 1.5 ms more of GPU time than in 0.21.0 at `Low`, `Medium` and `High` at 1080p on the native Metal
+backend (offscreen; nothing where no marked bed is in view); its `step web` run and the deployment are in
+`devlog/2026-12-04.md`. Not run with it: an iPhone,
+Windows; nobody has seen the waves over the shallows or the decks in a window (offscreen stills and clips only; the
+user looked at clips of the wash and the wake on 2026-12-03: "all fine, better"). The tag, the web demo, the Mac
+package and the release video are of this version.
 
 Windows (since 2026-11-09, the user's request; developed in the branch `windows-build`): the engine, the sample and
 the demo build with MSVC (`/W4 /WX`) on GitHub's `windows-2025` runner (`.github/workflows/windows.yml`, the

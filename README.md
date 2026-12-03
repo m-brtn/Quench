@@ -6,7 +6,7 @@
 
 <p align="center">
   A game engine designed for making games entirely with AI coding agents.<br>
-  Version 0.21.0 · macOS and iOS · MIT
+  Version 0.21.1 · macOS and iOS · MIT
 </p>
 
 <p align="center">
@@ -25,7 +25,7 @@
 
 <p align="center">
   Frames of the engine's demo, rendered on a Mac.
-  <a href="https://github.com/m-brtn/Quench/releases/download/v0.21.0/quench-water-0.21.0.mp4"><b>Watch the water in motion</b></a>
+  <a href="https://github.com/m-brtn/Quench/releases/download/v0.21.1/quench-water-0.21.1.mp4"><b>Watch the water in motion</b></a>
   (a video of captured frames, 1080p).
 </p>
 
