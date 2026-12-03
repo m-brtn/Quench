@@ -134,6 +134,9 @@ quench_add_game(quench_demo
     ICON icon/icon.png
     ORIENTATIONS all
     ASSETS assets
+    # The Music on demand section's tracks (assets/music/CREDITS.md): a web build leaves them out of the page's
+    # package, beside the page in quench-demo.assets/, and fetches each when the section asks for it.
+    DEFERRED_ASSETS music/*.mp3
     COOKED_ASSETS quench_demo_cooked quench_demo_basis_etc1s quench_demo_basis_uastc quench_demo_sounds
                   quench_demo_character quench_demo_strider quench_demo_retargeted quench_demo_blob
                   quench_demo_tunnel quench_demo_weather_sounds quench_demo_licences
