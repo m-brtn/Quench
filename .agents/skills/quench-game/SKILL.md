@@ -164,6 +164,18 @@ Link what the game uses beside `quench_add_game()`:
   `RenderSettings::particles`) and draws them after TAA, so colors above 1 glow through bloom. Every slot costs
   whether alive or not: a quality preset lowers `maxParticles` (and `particleDensity`, the rates). Hidden systems
   are not stepped. [reference.md](reference.md), "Particles and trails"; `docs/particles.md`.
+- **Water.** Headless `quench_water` (linked with `quench_render`): a sea with `scene.setWater(water::WaterDesc)`
+  (`include/quench/water/Water.h`: a level, a `SeaState` of wind speed and direction, fetch, depth, swell,
+  choppiness and a seed, and a `WaterLook` of absorption, scattering and foam); no asset or texture. The renderer
+  evaluates its waves at `View::time` (by compute, or on the CPU) and draws it to the horizon, coloured by the
+  depth of what is under it: give the seabed a mesh. The scene's point and spot lights light it (a glint, the
+  foam), and one under the water makes the water around it glow in its own colour: a lamp on a seabed or under a
+  hull needs nothing else. `RenderSettings::water` is `Off`, `Low`, `Medium` or `High`.
+  For what floats, make a `water::Waves` from the same `SeaState` once and `water::Surface::evaluate(waves, time)`
+  on the same clock, then `height(xz)` and `normal(xz)`. Change the sea state in steps (it makes the waves anew),
+  not every frame. Not there yet: waves that know the shore, reflections of the scene, wakes, buoyancy in
+  `quench_physics`, lakes and rivers, the view from under water. [reference.md](reference.md), "Water";
+  `docs/water.md`.
 - **Physics.** `quench::PhysicsWorld` on `&app.jobs()` (Jolt, its jobs on the engine's pool); bodies through
   `bodies()` with `PhysicsLayers::kStatic` or `kMoving`; `step(float(dt))` in `fixedStep`.
 - **Audio.** `app.audio()`: `load`, `play` with `PlayParams` (buses `"music"`, `"effects"`, `"ui"` by default;

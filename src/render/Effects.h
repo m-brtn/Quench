@@ -25,6 +25,8 @@ struct DeviceSupport {
     bool rain = false;      // Rgba16Float targets and a 2D depth texture that can be sampled, and the rain's pipelines
     bool particles = false; // sampledDepth and the particles' draw pipelines
     bool particleCompute = false; // gpu::Caps::computeShaders and the particles' step pipeline
+    bool water = false;           // sampledDepth, the water's texture formats as targets and its draw pipelines
+    bool waterCompute = false;    // gpu::Caps::computeShaders and the waves' compute pipelines
 };
 
 ActiveEffects selectEffects(const RenderSettings& settings, const DeviceSupport& support);

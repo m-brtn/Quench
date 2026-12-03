@@ -159,6 +159,7 @@ struct SceneImpl {
     ParticlePool particlePool;
     Environment environment;
     std::optional<weather::Weather> weather;
+    std::optional<water::WaterDesc> water;
     // The area lights' shapes (rect, disk, tube), made with the first light of each, and the scene's own entries
     // in the maps above.
     std::array<MeshId, 3> areaShapes{};

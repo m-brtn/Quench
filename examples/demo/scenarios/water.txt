@@ -1,0 +1,115 @@
+# Water (ctest: demo_water_<backend>, a part of the batches): the sea around the island. The waves are a function of
+# the section's clock, which the script sets: a breeze, the waves evaluated on the GPU and on the CPU, the quality
+# levels, the boat and a buoy on the waves; the capture over the lagoon after three seconds of waves (the foam keeps
+# where they broke), then a fresh wind on the open sea. Each capture holds the waves, sets their clock once
+# more, cuts to its view and waits 48 frames (still_frames): a wait in seconds ends a frame sooner or later by the
+# time the run has behind it, and the waves and the anti-aliasing's jitter would stand a frame apart.
+section water
+reset_section
+reset_camera
+
+set dither 0
+set clock 10
+wait 0.3
+expect water == 2
+expect water_modes == 128
+expect water_rings == 10
+expect water_triangles > 100000
+expect significant_height > 0.8
+expect significant_height < 1.6
+expect wave_height > 0.3
+expect peak_period > 2
+# The boat and the first buoy ride the waves: near the level, not on it.
+expect boat_height > -0.6
+expect boat_height < 0.6
+expect boat_tilt < 20
+expect buoy_height > -0.8
+expect buoy_height < 0.8
+set compute 0
+wait 0.1
+expect water == 2
+expect water_compute == 0
+set compute 1
+set quality low
+wait 0.1
+expect water_modes == 64
+set quality high
+wait 0.1
+expect water_modes == 256
+set quality off
+wait 0.1
+expect water == 0
+expect water_triangles == 0
+set quality medium
+set clock 10
+wait 3
+set freeze 1
+set clock 13
+set view lagoon
+windows off
+until still_frames >= 48 2
+expect water == 2
+capture demo_water.png
+
+# A fresh wind on the open sea: higher waves, whitecaps.
+set freeze 0
+set sea fresh
+set view sea
+set clock 40
+wait 3
+set freeze 1
+set clock 43
+set view sea
+until still_frames >= 48 2
+expect significant_height > 2.0
+expect wind == 11
+capture demo_water_sea.png
+windows on
+set freeze 0
+set sea breeze
+set view lagoon
+
+# The weather over the sea: the rain and the snow at the water's quality level, lightning in the storm, and back to
+# the fair sky the captures above were taken under.
+set sky rain
+until rain == 2 2
+expect coverage == 1
+expect snow == 0
+set sky snow
+until snow == 2 2
+expect rain == 0
+set sky storm
+until rain == 2 2
+expect next_flash >= 0
+set sky fair
+until rain == 0 2
+expect snow == 0
+expect next_flash == -1
+
+# The night and its lamps: the lamps are the scene's point and spot lights, and the water takes their light (those
+# under it glow in it). The storm, the strongest of the seas; the boat taken out to sea and followed.
+expect water_lights == 0
+set night 1
+set lamps 1
+until water_lights >= 10 2
+expect lamps == 1
+expect night == 1
+set lamps 0
+until water_lights == 0 2
+set night 0
+set sea storm
+expect wind == 28
+expect significant_height > 6
+set boat_x -300
+set boat_z -1500
+set follow 1
+wait 0.1
+expect boat_x == -300
+expect boat_height > -9
+expect boat_height < 9
+set follow 0
+set boat_x 17.1
+set boat_z -164
+set sea breeze
+set view lagoon
+quit

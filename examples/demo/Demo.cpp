@@ -125,10 +125,10 @@ Result<void> DemoGame::init(App& app) {
     m_emptyScene.emplace(app.device());
 
     for (const SectionFactory make :
-         {makeMaterialsSection, makeShadowsSection, makeSkySection, makePostSection, makeHdrSection, makePhysicsSection,
-          makeInputSection, makeAssetsSection, makeAudioSection, makeAnimationSection, makeRayTracingSection,
-          makeTunnelSection, makeNavigationSection, makeWeatherSection, makeParticlesSection, makeEcsSection,
-          makeLightsSection, makeHudSection, makeDecalsSection}) {
+         {makeMaterialsSection,  makeShadowsSection, makeSkySection,        makePostSection,    makeHdrSection,
+          makePhysicsSection,    makeInputSection,   makeAssetsSection,     makeAudioSection,   makeAnimationSection,
+          makeRayTracingSection, makeTunnelSection,  makeNavigationSection, makeWeatherSection, makeParticlesSection,
+          makeEcsSection,        makeLightsSection,  makeHudSection,        makeDecalsSection,  makeWaterSection}) {
         Slot slot{.make = make, .section = make()};
         slot.home = slot.section->camera;
         m_slots.push_back(std::move(slot));
@@ -985,7 +985,7 @@ constexpr const char* kHelp =
     "  --section ID            start in a section: materials, shadows, sky, post, hdr, physics, input, assets,\n"
     "                          audio, animation, raytracing, tunnel, navigation, weather, particles, ecs, lights, "
     "hud,\n"
-    "                          decals\n"
+    "                          decals, water\n"
     "                          (default: the last one, from the settings)\n"
     "  --tour [SECONDS]        show every section in turn, SECONDS each (default 8); any input stops it\n"
     "  --checks                the check mode: the checks waiting for a person, marked OK or problem with a note,\n"

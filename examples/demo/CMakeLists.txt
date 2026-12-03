@@ -164,6 +164,7 @@ quench_add_game(quench_demo
         sections/ShadowsSection.cpp
         sections/SkySection.cpp
         sections/TunnelSection.cpp
+        sections/WaterSection.cpp
         sections/WeatherSection.cpp)
 quench_configure_target(quench_demo)
 target_link_libraries(quench_demo PRIVATE quench_render quench_physics quench_animation quench_navigation quench_ecs

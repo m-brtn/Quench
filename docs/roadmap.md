@@ -763,7 +763,130 @@ itself).
   `gpu::Caps`, with the fallbacks elsewhere. The quench-game skill says so.
 - [ ] Looked at by the user on the PC on both native backends, with frame rates; the result in the release notes.
 
+## Stage 16: water (part 1, the sea's surface and its light, built 2026-12-03 except the checks by eye and its runs off the Mac; parts 2 to 4 not started)
+
+Requested by the user on 2026-12-03, after reference pictures of water in a large open-world game (a clear turquoise
+shallow with the seabed and its plants showing through, boats with wakes and foam, a coast from the air with the
+shoals' colors, an open sea with whitecaps): realistic water, a sea and rivers, drawn by shaders. Agreed in the reply:
+the technique is within reach (it is published: Tessendorf's FFT waves, the spectra of Horvath's survey, the shading
+of the water talks named below), a picture like the references also needs content (a city, boats, a seabed) that is
+not the engine's, and breaking surf and a full fluid simulation are out of scope. Built in `quench_water` (headless)
+and `quench_render` ([Water](water.md), which says where it differs from the design below).
+
+**Goal.** Water a game places and sails on: a sea whose waves follow the wind, whose colour comes from its depth and
+from what is under it, that reflects the sky and the scene and is the same surface for the eye and for the physics.
+For any genre (a driving game's coast, a top-down game's lake): no game's boats or rules in it.
+
+**Scope.** A wave field (an ocean spectrum in cascades, evaluated by FFT on the GPU and, for queries and as the
+fallback, on the CPU); the water's surface drawn with level of detail to the horizon; its shading (reflection,
+refraction, absorption and scattering by depth, the sun's glint, light through wave crests); foam (crests, shores,
+wakes); buoyancy and wakes of bodies; rivers and lakes; caustics; the view from under water; a demo section with its
+checks. Order inside the stage: the sea's surface and its light; foam and shores; bodies in the water; rivers,
+caustics and the underwater view.
+
+**Design.**
+
+- **One wave field for the eye and the physics.** A sea state (wind speed and direction, fetch, depth, swell,
+  choppiness, a seed) gives a directional spectrum (JONSWAP with the TMA depth correction and a directional
+  spreading, after Horvath 2015) sampled in up to four cascades of different patch sizes (each takes its band of
+  wavelengths, so none is counted twice and their tiling does not line up). The field is a pure function of the sea
+  state and the time: the renderer evaluates it on the GPU every frame, `quench_water` evaluates the same spectrum
+  on the CPU (the long cascades, at a lower resolution) for height, normal and velocity queries, headless, so
+  buoyancy and a game's rules see the surface that is drawn. Frequencies are whole multiples of a base frequency
+  (Tessendorf), so the field repeats after its period and the clock wraps without losing precision.
+- **On the GPU:** the spectrum of the frame's time and its inverse FFT in compute passes over storage buffers (the
+  GPU layer's compute passes write buffers, not textures), then one pass per cascade into two texture arrays with
+  mips: the displacement with the foam, and the slopes with the horizontal stretch. A device without compute
+  shaders (`gpu::Caps::computeShaders`) takes the CPU's cascades as textures.
+- **The surface:** nested square rings of one grid around the camera, each twice as coarse as the one inside it,
+  snapped to its own cells and morphed into the next ring toward its edge (no cracks, no popping), out to the
+  horizon; vertices take the displacement filtered to their spacing, pixels the slopes with their mips.
+- **Its place in the frame:** after the opaque surfaces and the sky, before the transparent ones: the HDR pass is
+  cut there (as for the clouds in front of the scene), the image and the depth are copied, and the water is drawn
+  with depth test and write, reading the copies. Water is not a material of the standard surface: one engine shader,
+  with a description of how the water looks (absorption, scattering, foam) that a game sets.
+- **Its light:** Fresnel reflection of the sky (the sky cube with its clouds where there is one), of the scene by a
+  march through the copied depth, and of the sun as a glint whose width grows with the slopes the pixel no longer
+  resolves (the variance of the waves below a mip, from the spectrum); under the surface the scene behind it,
+  refracted, dimmed per colour by the path through the water, plus the water's own scattered light; sunlight
+  through thin crests; the sun's shadow maps and the clouds' shadow on all of it; the scene's fog.
+- **Foam** where waves fold (the Jacobian of the horizontal displacement), kept and faded over time; in part 2 at
+  shores by the water's depth and behind bodies.
+- **Weather:** a game may take the sea state's wind from the weather (`weather::Weather`), the rain's rings fall on
+  the water, the clouds shade it. The water does not change the weather.
+
+**Fallbacks by `gpu::Caps`** (effects as slots, never by platform `#ifdef`): the GPU's FFT or the CPU's cascades;
+quality levels (cascade count and resolution, rings and their cells, the scene's reflection march on or off) that a
+game picks for a device, as the rain's levels; no water without a depth texture to sample (logged, as the particles).
+With `Caps::rayTracing` the traced effects do not see the water in part 1 (it is not in the acceleration structures).
+
+**Checks.** Headless tests of the wave field (the significant wave height against the spectrum's integral, the
+dispersion relation, determinism for a seed and a time, the height query against the displaced surface), also under
+Node.js; render tests with pixel checks (the GPU's displacement against the CPU's for the same sea state, the
+seabed's colour through shallow and deep water, a body above the water not refracted into it, every backend
+variant); the demo's part with golden captures per backend (the clock set by the script); costs per quality level
+on the Mac; a check mode item for a person: water is mostly motion, which still captures do not show.
+
+Sources: Tessendorf, "Simulating Ocean Water" (2001); Horvath, "Empirical directional wave spectra for computer
+graphics" (2015); Mihelich and Tcheblokov, "Wakes, Explosions and Lighting: Interactive Water Simulation in Atlas"
+(GDC 2019); Bruneton, Neyret and Holzschuch, "Real-time Realistic Ocean Lighting using Seamless Transitions from
+Geometry to BRDF" (2010). No code is taken from them.
+
+Part 1: the sea's surface and its light (2026-12-03; in the working tree, not released).
+
+- [x] `quench_water`: the sea state, the spectrum in cascades, the CPU evaluation and its queries (height, normal,
+  displacement, rest position; no velocity yet); 9 test cases, also under Node.js.
+- [x] The GPU's wave field: the time's spectrum and the FFT by compute, the displacement, derivative and foam
+  arrays (three, not the design's two: the foam mark keeps its own history).
+- [x] The surface's rings and their morph; the water's pass in the frame with the copies of the image and the depth.
+- [x] The shading: sky and sun reflection with the unresolved slopes' roughness, refraction, absorption and
+  scattering by depth, light through crests, crest foam, shadows, fog.
+- [x] `Scene::setWater`, `RenderSettings::water`, statistics, timed ranges; render tests on the Mac's three
+  backends (Vulkan through MoltenVK).
+- [x] Demo section "Water" (20) with its batch part, golden captures and a check mode item; costs on the Mac
+  ([Performance](performance.md#water)): `Medium` 1.3 to 1.8 ms of GPU time at 1080p on the M4 Pro, `High` about 5.
+- [x] The CPU's cascades as textures where there are no compute shaders (64 modes at most).
+- [x] The scene's point and spot lights on the water (2026-12-03, asked by the user after a picture of a boat in a
+  storm at night over water lit green from below): a glint, their light on the foam, and the light the water
+  scatters toward the viewer, so a lamp under the water glows in the water's colour; no shadows. A render test on
+  the Mac's three backends; in the demo's section a night with a moon, lamps on the pier, on the boat and under the
+  water, a Storm sea (28 m/s) and a camera that follows the boat. Also in the iOS Simulator's tests and, through
+  `step web`, in headless Chrome on the Mac. 12
+  lamps in view add 1.6 to 1.8 ms to the water's GPU time at 1080p on the M4 Pro ([Water](water.md#cost)).
+- [ ] Looked at in motion by a person (the check item `water.motion`); so far only offscreen clips, shown to the
+  user on 2026-12-03.
+- [x] In a browser: `tools/check.sh step web` in headless Chrome on the Mac (the WGSL shaders, the demo's water
+  part with its captures against the Metal golden images); in the iOS Simulator's tests.
+- [ ] Its runs on an iPhone and on Windows; a phone's cost and defaults.
+- [ ] The look into a low sun (the glitter saturates, the foam turns brown against it); the cost of `High`.
+
+Part 2: foam and shores.
+
+- [ ] The scene's reflection in the water by a march through the copied depth.
+- [ ] Shore foam and the waves' fading by the water's depth (a top-down depth map around the camera); a soft
+  waterline.
+- [ ] The rain's rings and the wind's gusts on the water.
+
+Part 3: bodies in the water.
+
+- [ ] Buoyancy and drag on the bodies a game adds (`quench_physics`, as `WindDrag`), from the CPU's wave field.
+- [ ] Wakes and their foam behind moving bodies (a simulated map around the camera that bodies write into); spray
+  as particles.
+- [ ] The demo's boat.
+
+Part 4: rivers, caustics, under water.
+
+- [ ] Bounded water (lakes) and rivers along a path with a flow map.
+- [ ] Caustics on what lies under the water.
+- [ ] The camera under the surface: the waterline, the fog of the water, the sky through Snell's window.
+- [ ] The water in the acceleration structures for the traced reflections.
+
 ## What is next
+
+Asked by the user on 2026-12-03: water, stage 16 above. Part 1 (the sea's surface and its light) is built and runs
+offscreen on the Mac's three backends ([Water](water.md)); next the user's look at it, then part 2 (shores, the
+scene's reflection, the weather on the water), part 3 (bodies in the water) and part 4 (rivers, caustics, under
+water).
 
 The plan the user left (stages 6 to 10) has been worked through with version 0.8.0, stage 11 with 0.9.0, stage 12
 (area lights, anisotropy, the tunnel) with most of the earlier stages' remaining work with 0.10.0, and the user's

@@ -508,6 +508,51 @@ measurement. The bounded extra GPU work is accepted for the corrected joins; the
 called unchanged. Details: [0.12.1 release notes](releases/v0.12.1.md#trail-cost) and
 [devlog](../devlog/2026-11-09.md).
 
+### Water
+
+2026-12-03 14:18, offscreen on the native Metal backend at 1920 x 1080 (`examples/demo/scenarios/water_cost.txt`: the
+demo's Water section with its clouds off, the lagoon in a breeze and the open sea in a fresh wind; 3 s per setting
+after 1 s to settle; two runs, both given where they differ; GPU busy time p50, ms).
+
+| Range | Off | `Low` | `Medium` | `High` | `Low`, CPU waves | `Medium`, CPU waves |
+|---|---|---|---|---|---|---|
+| Lagoon: `water_waves` | | 1.03 / 0.92 | 1.22 / 1.38 | 3.68 / 3.65 | 0.49 / 0.48 | 0.49 / 0.50 |
+| Lagoon: `water` (in `hdr`) | | 0.87 | 1.18 | 2.20 / 2.18 | 0.87 | 1.05 |
+| Lagoon: `hdr` | 1.12 | 2.00 | 2.34 | 3.24 / 3.23 | 1.98 | 2.09 |
+| Lagoon: the frame (`game`) | 2.33 | 3.58 / 3.53 | 3.97 / 4.11 | 7.35 / 7.38 | 3.22 / 3.24 | 3.32 / 3.34 |
+| Open sea: `water_waves` | | 0.46 / 0.45 | 0.81 / 0.64 | 3.07 / 3.04 | | |
+| Open sea: `water` (in `hdr`) | | 0.78 | 0.98 | 1.95 | | |
+| Open sea: `hdr` | 0.56 | 1.35 | 1.58 | 2.45 / 2.46 | | |
+| Open sea: the frame (`game`) | 1.55 | 2.49 | 2.89 / 2.80 | 6.17 / 6.18 | | |
+
+Triangles of the surface: 65,736 (`Low`), 258,504 (`Medium`), 1,024,968 (`High`). `hdr` grows by what `water`
+takes (within 0.1 ms). At `High` the TAA range also rose from 0.38 to 0.58 to 0.60 ms in both runs (not looked
+into). The frame's CPU time p50 over the lagoon: 1.18 ms without the water, 1.63 to 1.73 at `Low`, 1.72 to 1.73 at
+`Medium`, 2.03 to 2.04 at `High`, 1.89 to 1.90 and 1.90 to 1.93 with the waves on the CPU (p99 up to 3.2 ms at
+`High`); 15 to 100 % of the process's time on the performance cores between the settings, so the CPU numbers vary.
+The demo's `water::Surface::evaluate` for its boat and buoys (0.30 to 0.38 ms on its own, `water.water_costs`) runs
+in every setting, the one without the water included. Offscreen: frames are not presented, so these are costs of
+the work and not frame rates. Not run on the screen, on a phone or on another machine. [Water](water.md#cost).
+
+The local lights on the water, 2026-12-03 15:35, the same scenario (its last four settings: the pier at night in a
+breeze, the section's 13 lamps off and on, 12 of them in the frame), two runs, GPU busy time p50 and the frame's
+interval p50 in ms. The ten settings of the table above read as they did in these runs (`water` 0.89, 1.19 to 1.20
+and 2.20 to 2.23 ms over the lagoon, 0.79 to 0.80, 1.00 and 1.97 to 1.99 on the open sea).
+
+| Range | `Medium`, lamps off | `Medium`, lamps on | `High`, lamps off | `High`, lamps on |
+|---|---|---|---|---|
+| `water` (in `hdr`) | 1.09 / 1.11 | 2.69 | 2.12 / 2.10 | 3.87 / 3.86 |
+| `hdr` | 2.28 / 2.31 | 4.46 | 3.13 / 3.11 | 5.36 / 5.42 |
+| `water_waves` | 1.16 | 1.70 / 1.59 | 3.64 / 3.63 | 6.05 / 6.15 |
+| The frame (`game`) | 3.93 / 4.03 | 6.49 / 6.43 | 7.21 / 7.15 | 11.83 / 12.07 |
+| From one frame to the next | 2.97 / 3.03 | 5.18 | 4.01 / 3.99 | 6.42 / 6.47 |
+
+`water_waves` does the same work with the lamps on and reads 0.4 to 2.5 ms more: in these unpaced runs a frame's
+ranges add up to more than the time between two frames (11.8 against 6.4 ms at `High` with the lamps), so frames
+overlap on the GPU and a range's time includes work of its neighbours; taken as the reason, not looked into. The
+frame's CPU time p50: 1.91 to 1.92 ms without the lamps and 2.23 to 2.29 with them at `Medium`, 2.17 and 2.43 to
+2.50 at `High`.
+
 ### Tracy on and off
 
 2026-11-07 18:58-19:19, the Mac (Apple M4 Pro), offscreen, the native backend (the default), `--frame-size 480x270

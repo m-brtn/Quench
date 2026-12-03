@@ -611,6 +611,10 @@ void Scene::setWeather(const weather::Weather& weather) { m_impl->weather = weat
 void Scene::clearWeather() { m_impl->weather.reset(); }
 const weather::Weather* Scene::weather() const { return m_impl->weather ? &*m_impl->weather : nullptr; }
 
+void Scene::setWater(const water::WaterDesc& water) { m_impl->water = water; }
+void Scene::clearWater() { m_impl->water.reset(); }
+const water::WaterDesc* Scene::water() const { return m_impl->water ? &*m_impl->water : nullptr; }
+
 bool Scene::contains(MeshId mesh) const { return m_impl->meshes.get(mesh) != nullptr; }
 bool Scene::contains(TextureId texture) const { return m_impl->textures.get(texture) != nullptr; }
 bool Scene::contains(MaterialId material) const { return m_impl->materials.get(material) != nullptr; }

@@ -16,6 +16,7 @@
 #include <quench/particles/Particles.h>
 #include <quench/particles/Trail.h>
 #include <quench/render/Handles.h>
+#include <quench/water/Water.h>
 #include <quench/weather/Weather.h>
 
 #include <glm/mat4x4.hpp>
@@ -288,6 +289,15 @@ public:
     void setWeather(const weather::Weather& weather);
     void clearWeather();
     const weather::Weather* weather() const; // null: none
+
+    // The scene's water (RenderSettings::water; docs/water.md): a sea at a level, endless in x and z, with the waves
+    // of its sea state at View::time. A change of the sea state makes its waves anew (some milliseconds): change it
+    // in steps, not every frame. A game that asks where the surface is (buoyancy) makes its own water::Waves from
+    // the same sea state and evaluates a water::Surface at the same time. Without one (the default, or after
+    // clearWater) no water is drawn.
+    void setWater(const water::WaterDesc& water);
+    void clearWater();
+    const water::WaterDesc* water() const; // null: none
 
     // Particle systems (docs/particles.md). A system spawns at its emitter's place (transform: the emitter's space to
     // world) as its desc says, and the renderer steps it every frame by View::time's change (at most 0.25 s; on the

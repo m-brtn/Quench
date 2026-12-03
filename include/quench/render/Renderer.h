@@ -154,6 +154,12 @@ enum class ParticleSimulation : std::uint8_t {
     Cpu,
 };
 
+// The scene's water (Scene::setWater; docs/water.md): a sea whose waves are evaluated every frame and drawn after the
+// opaque surfaces and the sky. The levels differ in the modes of the waves' cascades (64, 128 or 256 per side: how
+// short the shortest waves in the textures are, and how finely the long ones are sampled) and in the cells of the
+// rings of its surface (as many per side; the nearest cells 0.5, 0.25 or 0.125 m).
+enum class Water : std::uint8_t { Off, Low, Medium, High };
+
 // Ray-traced shadows of at most this many local lights per frame (RenderSettings::localLightShadows).
 inline constexpr int kMaxRayLocalShadows = 4;
 // Cascades of the probe grid (RenderSettings::probeCascades).
@@ -261,6 +267,10 @@ struct RenderSettings {
     ParticleSimulation particles = ParticleSimulation::Gpu;
     // Times every system's spawn rate (quality presets: fewer particles on slow devices); not bursts.
     float particleDensity = 1.0f;
+    // The scene's water. Its waves are evaluated by compute passes where the device has compute shaders; without
+    // them, or with waterCompute off, on the CPU with 64 modes per side at most.
+    Water water = Water::Medium;
+    bool waterCompute = true;
     ToneCurve toneCurve = ToneCurve::Aces;
     float vignette = 0.28f;
     bool dither = true;
@@ -304,6 +314,11 @@ struct ActiveEffects {
     // Particles need a depth texture to sample (they are drawn after TAA, tested against the scene's depth) and their
     // pipelines; Gpu also compute shaders and the step's pipeline, else Cpu. None in the path tracer's frame.
     ParticleSimulation particles = ParticleSimulation::Off;
+    // The water needs a depth texture to sample, 16-bit float texture arrays and an R32Float target to render to
+    // and its pipelines; its waves on the GPU also compute shaders and their pipelines, else they are evaluated on
+    // the CPU. None in the path tracer's frame.
+    Water water = Water::Off;
+    bool waterCompute = false;
 
     friend bool operator==(const ActiveEffects&, const ActiveEffects&) = default;
 };
@@ -486,6 +501,16 @@ struct RenderStats {
     std::uint32_t particleSpawns = 0;
     std::uint32_t trails = 0;
     std::uint32_t trailVertices = 0;
+    // The water drawn this frame (Off: none, or the scene has none), whether its waves were evaluated on the GPU, the
+    // modes per side of their cascades, the rings and triangles of its surface, the significant height of its
+    // waves (m), and the frame's point and spot lights, which light it where they reach (`lights` counts them too).
+    Water water = Water::Off;
+    bool waterCompute = false;
+    std::uint32_t waterModes = 0;
+    std::uint32_t waterRings = 0;
+    std::uint32_t waterTriangles = 0;
+    float waterHeight = 0.0f;
+    std::uint32_t waterLights = 0;
 };
 
 class Renderer {

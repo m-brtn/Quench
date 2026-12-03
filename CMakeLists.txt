@@ -183,6 +183,16 @@ add_library(quench_particles STATIC
 quench_configure_target(quench_particles)
 target_link_libraries(quench_particles PUBLIC quench_core quench_gpu_shaders quench_glm)
 
+# ------------------------------------------------------------------ water
+# Headless: a sea's waves from its state (a wind sea's spectrum, a swell) in cascades, and the surface evaluated on the
+# CPU for a game's queries (docs/water.md). A mode's motion is shared with the renderer's compute pass
+# (shaders/quench/WaterField.h).
+add_library(quench_water STATIC
+    src/water/Surface.cpp
+    src/water/Waves.cpp)
+quench_configure_target(quench_water)
+target_link_libraries(quench_water PUBLIC quench_core quench_gpu_shaders quench_glm)
+
 # ------------------------------------------------------------------ ecs
 # Headless, optional: an entity component system for a game's own objects (docs/ecs.md): a Flecs world with the
 # engine's log, no threads of its own, and two ways to run systems that match the game interface (fixedStep, update).
@@ -371,10 +381,11 @@ if(NOT QUENCH_HEADLESS)
         src/render/SceneParticles.cpp
         src/render/ScreenSpace.cpp
         src/render/TemporalFilter.cpp
-        src/render/ToneMap.cpp)
+        src/render/ToneMap.cpp
+        src/render/Water.cpp)
     quench_configure_target(quench_render)
     target_link_libraries(quench_render PUBLIC quench_core quench_assets quench_gpu quench_gpu_shaders quench_glm
-                                               quench_particles quench_weather)
+                                               quench_particles quench_weather quench_water)
     quench_add_shaders(quench_render NAME render_frame SOURCE src/render/shaders/frame.hlsl
         ENTRIES fullscreen_vs:vertex shadow_vs:vertex shadow_fs:fragment depth_vs:vertex sky_fs:fragment
                 velocity_fs:fragment velocity_obj_vs:vertex velocity_skin_vs:vertex velocity_obj_fs:fragment
@@ -411,6 +422,11 @@ if(NOT QUENCH_HEADLESS)
     # and the trails' draws.
     quench_add_shaders(quench_render NAME render_particles SOURCE src/render/shaders/particles.hlsl
         ENTRIES particle_step_cs:compute particle_vs:vertex particle_fs:fragment trail_vs:vertex trail_fs:fragment)
+    # The water (Scene::setWater; docs/water.md): its waves on the GPU (the spectrum at a time, the inverse FFT's
+    # stages, the cascades' textures), the copies of what is behind it and its surface.
+    quench_add_shaders(quench_render NAME render_water SOURCE src/render/shaders/water.hlsl
+        ENTRIES water_spectrum_cs:compute water_fft_cs:compute water_resolve_fs:fragment water_copy_fs:fragment
+                water_vs:vertex water_fs:fragment)
     # Ray tracing (gpu::Caps::rayTracing): the rayquery entries need DXC (cmake/QuenchDxc.cmake); without it the sets
     # have the other entries only and the renderer uses the shadow maps and the sky's light.
     quench_add_shaders(quench_render NAME render_raytrace SOURCE src/render/shaders/raytrace.hlsl

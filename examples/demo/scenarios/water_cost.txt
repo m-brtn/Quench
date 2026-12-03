@@ -1,0 +1,113 @@
+# The cost of the water per quality level (docs/performance.md, "Water"): the water section's sea in a breeze over
+# the lagoon and in a fresh wind on the open sea, with the clouds off (their march is not the water's cost), 3 s per
+# setting after 1 s to settle; the GPU busy time per range comes from the line after each perf line (water_waves: the
+# spectrum, the transform and the cascades' textures with their mips; water: the copies of the image and the depth
+# and the surface's draw). `compute 0` evaluates the waves on the CPU (water::Surface) and uploads them. Offscreen,
+# at any size, for example on the native Metal backend:
+#   quench-demo --gpu-backend metal --window 1920x1080 --audio-device null --script water_cost.txt
+section water
+reset_section
+reset_camera
+set dither 0
+set clouds 0
+set sea breeze
+set view lagoon
+
+set quality off
+wait 1
+perf_begin water_off
+wait 3
+perf_end
+
+set quality low
+wait 1
+perf_begin water_low
+wait 3
+perf_end
+
+set quality medium
+wait 1
+perf_begin water_medium
+wait 3
+perf_end
+
+set quality high
+wait 1
+perf_begin water_high
+wait 3
+perf_end
+
+# The waves on the CPU, at the low and the medium level.
+set compute 0
+set quality low
+wait 1
+perf_begin water_low_cpu
+wait 3
+perf_end
+
+set quality medium
+wait 1
+perf_begin water_medium_cpu
+wait 3
+perf_end
+set compute 1
+
+# The open sea in a fresh wind: the surface fills the lower half of the image, with foam.
+set sea fresh
+set view sea
+set quality off
+wait 1
+perf_begin water_sea_off
+wait 3
+perf_end
+
+set quality low
+wait 1
+perf_begin water_sea_low
+wait 3
+perf_end
+
+set quality medium
+wait 1
+perf_begin water_sea_medium
+wait 3
+perf_end
+
+set quality high
+wait 1
+perf_begin water_sea_high
+wait 3
+perf_end
+# The lamps on the water (docs/water.md, "The light"): the pier at night in a breeze with the section's 13 point and
+# spot lights off and on, at the medium and the high level. `water` is the water's share; `hdr` also has the lamps'
+# light on the pier and the boat.
+set sea breeze
+set view pier
+set night 1
+set quality medium
+set lamps 0
+wait 1
+perf_begin water_night_medium
+wait 3
+perf_end
+
+set lamps 1
+wait 1
+perf_begin water_lamps_medium
+wait 3
+perf_end
+
+set quality high
+set lamps 0
+wait 1
+perf_begin water_night_high
+wait 3
+perf_end
+
+set lamps 1
+wait 1
+expect water_lights > 0
+perf_begin water_lamps_high
+wait 3
+perf_end
+quit

@@ -63,6 +63,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT CMAKE_CROSSCOMPILING_EMULATOR)
             navigation/NavigationTests.cpp
             weather/WeatherTests.cpp
             particles/ParticlesTests.cpp
+            water/WaterTests.cpp
             net/NetTests.cpp
             net/WebSocketTests.cpp
             assistant/AssistantTests.cpp
@@ -94,12 +95,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT CMAKE_CROSSCOMPILING_EMULATOR)
             render/ParticleTests.cpp
             render/RenderMathTests.cpp
             render/RendererTests.cpp
-            render/SceneAssetsTests.cpp)
+            render/SceneAssetsTests.cpp
+            render/WaterRenderTests.cpp)
     quench_configure_target(quench_device_tests)
     target_include_directories(quench_device_tests PRIVATE harness gpu)
     target_link_libraries(quench_device_tests PRIVATE quench_physics quench_assets quench_audio_device quench_render
                                                       quench_animation quench_navigation quench_particles
-                                                      quench_weather)
+                                                      quench_weather quench_water)
     target_compile_definitions(quench_device_tests PRIVATE
         QUENCH_TEST_SDL_MAIN=1
         QUENCH_TEST_METALLIB=$<BOOL:${QUENCH_SHADER_METAL_OK}>)
@@ -124,8 +126,8 @@ target_include_directories(quench_test_harness PUBLIC harness)
 target_compile_definitions(quench_test_harness PRIVATE QUENCH_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp")
 
 # Every test has the label of the module it checks (ctest -L <label>; tools/check.sh quick picks them from the changed
-# files): core, physics, assets, audio, animation, navigation, weather, particles, ecs, net, assistant, cook, gpu, render,
-# app, hello, demo. The variants on Vulkan through MoltenVK also have the label vulkan: tools/check.sh quick leaves them out
+# files): core, physics, assets, audio, animation, navigation, weather, particles, water, ecs, net, assistant, cook, gpu,
+# render, app, hello, demo. The variants on Vulkan through MoltenVK also have the label vulkan: tools/check.sh quick leaves them out
 # (-LE vulkan), full and release run them.
 # quench_add_test_executable(<name> PREFIX <ctest prefix> LABEL <label> SOURCES <file>... LIBS <target>...
 #                            [ENVIRONMENT <NAME=value>...])
@@ -220,6 +222,10 @@ quench_add_test_executable(quench_weather_tests PREFIX weather LABEL weather
 quench_add_test_executable(quench_particles_tests PREFIX particles LABEL particles
     SOURCES particles/ParticlesTests.cpp
     LIBS quench_particles)
+
+quench_add_test_executable(quench_water_tests PREFIX water LABEL water
+    SOURCES water/WaterTests.cpp
+    LIBS quench_water)
 
 quench_add_test_executable(quench_ecs_tests PREFIX ecs LABEL ecs
     SOURCES ecs/EcsTests.cpp
@@ -429,6 +435,7 @@ if(NOT QUENCH_HEADLESS)
             render/RenderMathTests.cpp
             render/RendererTests.cpp
             render/SceneAssetsTests.cpp
+            render/WaterRenderTests.cpp
             ${basis_test_data}
         LIBS quench_render quench_gpu SDL3::SDL3-static
         ENVIRONMENT ${gpu_environment})
@@ -608,7 +615,7 @@ if(NOT QUENCH_HEADLESS)
                 snow:demo_snow:demo_snow_building:demo_snow_thaw:demo_snow_sky
                 wind:demo_wind_calm:demo_wind:demo_wind_gust:demo_wind_flash physics_wind
                 particles:demo_particles:demo_particles_fire load ecs:demo_ecs lights:demo_lights hud:demo_hud
-                decals:demo_decals)
+                decals:demo_decals water:demo_water:demo_water_sea)
             set(demo_args --window 960x540 --gpu-debug --hdr-headroom 4)
             if(QUENCH_TEST_CAPTURES)
                 quench_add_batch(demo metal APP quench_demo SCRIPT ${demo_scenarios}/batch.txt BACKEND metal
@@ -694,8 +701,8 @@ add_library(quench_header_check OBJECT ${header_sources})
 quench_configure_target(quench_header_check)
 target_link_libraries(quench_header_check PRIVATE quench_core quench_physics quench_assets quench_audio
                                                   quench_animation quench_navigation quench_particles
-                                                  quench_weather quench_net quench_assistant quench_gpu_shaders
-                                                  quench_ecs)
+                                                  quench_weather quench_water quench_net quench_assistant
+                                                  quench_gpu_shaders quench_ecs)
 if(NOT QUENCH_HEADLESS)
     target_link_libraries(quench_header_check PRIVATE quench_app quench_render)
 endif()

@@ -32,8 +32,11 @@
 
 namespace quench::shader {
 // The HLSL intrinsics the particles use beyond the weather field's, for float only.
+#ifndef QUENCH_SHADER_TRIG // also quench/WaterField.h's
+#define QUENCH_SHADER_TRIG
 inline float sin(float v) { return std::sin(v); }
 inline float cos(float v) { return std::cos(v); }
+#endif
 inline float pow(float a, float b) { return std::pow(a, b); }
 inline float ceil(float v) { return std::ceil(v); }
 inline float min(float a, float b) { return a < b ? a : b; }

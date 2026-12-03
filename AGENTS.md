@@ -21,7 +21,7 @@ which carry their own copy of an engine today:
 Both games are to build on the engine, and future games start from it. Long-term features (hardware ray tracing,
 skeletal animation, navigation, asset streaming) are listed in `docs/roadmap.md`.
 
-**Current state (2026-11-15, version 0.20.2, a patch of `quench_ui` (`docs/releases/v0.20.2.md`), after 0.20.1: 0.20.0 added `quench_ecs` (`docs/ecs.md`), 64 local lights a frame
+**Current state (2026-12-03: stage 16 part 1, water, in the working tree, described in its own paragraph below; otherwise 2026-11-15, version 0.20.2, a patch of `quench_ui` (`docs/releases/v0.20.2.md`), after 0.20.1: 0.20.0 added `quench_ecs` (`docs/ecs.md`), 64 local lights a frame
 shaded by screen tiles and flat decals (`docs/render.md`, "Many lights", "Decals") and `quench_ui` (`docs/ui.md`),
 each with a demo section (16 to 19), and 0.20.1 fixed three defects of the demo; both were released without the
 full gate by the user's decision (`docs/releases/v0.20.0.md`, `v0.20.1.md`); what follows describes 0.19.1): stages 1 to 3 and 5 to 10 of `docs/roadmap.md` are in place, stage 4
@@ -236,7 +236,7 @@ the asset system, the engine's audio, animation, navigation, weather or particle
 remaining work) is built with the web build below and not listened to; what comes next is listed in
 `docs/roadmap.md`, "What is next".**
 `docs/migration.md` describes what exists in the two games; `docs/app.md`, `docs/render.md`, `docs/assets.md`,
-`docs/audio.md`, `docs/animation.md`, `docs/navigation.md`, `docs/weather.md`, `docs/particles.md`, `docs/net.md`,
+`docs/audio.md`, `docs/animation.md`, `docs/navigation.md`, `docs/weather.md`, `docs/particles.md`, `docs/water.md`, `docs/net.md`,
 `docs/assistant.md`, `docs/live.md`, `docs/demo.md`,
 `docs/performance.md` and `docs/platforms.md` describe what is built, `docs/architecture.md` the design with the
 native backend and ray tracing as built; the rest of `docs/` is design and plan beyond stage 14. Update this paragraph whenever that changes.
@@ -312,6 +312,39 @@ OpenAI preset sends `max_completion_tokens` and `reasoning_effort: "none"` (new 
 `reasoningEffort`; a model that does not know the effort gets its round again without it); its gate was the format
 check, the Release tests and `wasm-node` (no debug, sanitizers, iOS, xcode, new game, package or web: no platform
 code changed).
+
+Stage 16, water (since 2026-12-03, the user's request; part 1 of 4, the sea's surface and its light; in the working
+tree after 0.20.2, not committed or released): `quench_water` (headless: a sea state of wind, fetch, depth, swell and
+choppiness, a JONSWAP spectrum with the TMA depth correction and a directional spreading sampled in up to 4 cascades,
+deterministic and periodic, the surface by an inverse FFT on the CPU with height, normal, displacement and rest
+position queries on the moved surface, the modes' motion shared with the shaders in `shaders/quench/WaterField.h`) and
+the water in `quench_render` (`Scene::setWater`, `RenderSettings::water` with three quality levels; nothing of it runs
+until a scene has a water: the waves by compute where `gpu::Caps::computeShaders`, else from the CPU with 64 modes at
+most; rings of one grid around the camera to the horizon; drawn after the opaque surfaces and the sky with copies of
+the image and the depth: Fresnel reflection of the sky and the sun, refraction, absorption and scattering by depth,
+light through crests, crest foam, shadow maps, the clouds' shadow, fog; the frame's point and spot lights on it by
+their screen tiles: a glint, their light on the foam and the light the water scatters toward the viewer, so a lamp
+under the water glows in the water's colour, without shadows; not in the ray tracing structures or the path tracer's
+frame), the demo's Water section (20) with its batch part, two golden captures per backend and a check item (its
+Weather presets put the engine's rain, snow and a thunderstorm over the sea; they fall through the air and on the
+island, the water does not know them yet; a Night with a moon, Lamps on the pier, on the boat and under the water, a
+Storm sea of 28 m/s and a camera that follows the boat), `docs/water.md`. Run on the Mac only, offscreen: its tests
+and render cases on the three backends (Vulkan through MoltenVK), the headless part under Node.js, costs on the native
+Metal backend (`Medium` 1.3 to 1.8 ms of GPU time at 1080p, `High` about 5; `docs/performance.md`, "Water"). Its tests
+and render cases also pass in the iOS Simulator (SDL GPU's Metal driver and the native backend there), and `step web`
+passes in headless Chrome on the Mac (the demo's batch 920 passed, 0 failed, 47 captures within the thresholds, the
+water's two among them, its waves by compute). The lights on the water, the night, the lamps and the Storm sea were
+added in the afternoon of 2026-12-03, after those gates: a render case and the demo's batch on the Mac's three
+backends, the render case in the iOS Simulator (both Metal backends there) and `step web` once more in headless Chrome
+on the Mac (the demo's batch 940 passed, 0 failed, 47 captures within the thresholds), not in the Debug or sanitizer
+builds; 12 lamps over the water in view add 1.6 to 1.8 ms to the water's GPU time at 1080p on the native Metal
+backend (`docs/water.md`, "Cost"). Offscreen clips of it were shown
+to the user on 2026-12-03; nobody has looked at it in a window. Not built or run with it: an iPhone, Windows. Not
+built yet (parts 2 to 4): shores and shore foam, the scene's reflection in the water, wakes and buoyancy, rivers and
+lakes, caustics, the view from under water. Open after its gate (`devlog/2026-12-03.md`): `demo_cycle_vulkan`'s memory
+bound fails on Vulkan through MoltenVK with 20 sections in the cycle (unstable since 0.18.0), and the Debug, ASan and
+TSan demo smoke runs abort in the ECS section on a Flecs assertion that is there since 0.20.0 (those gates did not run
+for 0.20.0 to 0.20.2).
 
 Windows (since 2026-11-09, the user's request; developed in the branch `windows-build`): the engine, the sample and
 the demo build with MSVC (`/W4 /WX`) on GitHub's `windows-2025` runner (`.github/workflows/windows.yml`, the
@@ -440,7 +473,7 @@ build/debug/quench_cook --help
 ```
 
 Every test case is its own CTest test (`core.json_round_trip`, `physics.physics_sphere_settles`, ...) with its
-module's label (`ctest -L animation`; labels: core, physics, assets, audio, animation, navigation, weather, particles, ecs, net, assistant, cook,
+module's label (`ctest -L animation`; labels: core, physics, assets, audio, animation, navigation, weather, particles, water, ecs, net, assistant, cook,
 gpu, app, render, hello, demo; the variants on Vulkan through MoltenVK also have `vulkan`). A test executable runs one case by
 name (`build/debug/tests/quench_core_tests json_round_trip`), all cases
 without arguments, and lists them with `--list`. A case that cannot run in a build (threads in the single-threaded
@@ -535,7 +568,7 @@ Details and rationale: `docs/architecture.md`.
 - **Names.** Namespace `quench`; CMake prefix `QUENCH_`; targets `quench_<module>`; shader entry guards
   `QUENCH_ENTRY_<name>` and `QUENCH_STAGE_VERTEX` / `QUENCH_STAGE_FRAGMENT` / `QUENCH_STAGE_COMPUTE`. Games keep
   their own namespaces and prefixes.
-- **Headless core.** Simulation, physics, assets, animation, navigation, weather, particles, network requests, the assistant and the audio mixer must not depend on
+- **Headless core.** Simulation, physics, assets, animation, navigation, weather, particles, water, network requests, the assistant and the audio mixer must not depend on
   windowing, the GPU or rendering, so they run in CTest without a window (and under Node.js for the web check).
 - **Graphics goes through `quench::gpu`.** Backends: SDL GPU (portable, the first one, the default off Apple
   platforms, `--gpu-backend sdl`), native Metal (since stage 9, `--gpu-backend metal`; the default on Apple
@@ -814,7 +847,7 @@ cmake/                 Dependencies (runtime pins), ShaderToolchain (shader comp
                        SdlLevelSize: SDL GPU's shader blit and render passes with levels at least 1 x 1;
                        SdlVulkanDefrag: no Vulkan defragmentation while another command buffer is open)
 include/quench/        public headers per module: core/, physics/, assets/, audio/, animation/, navigation/,
-                       weather/, particles/, net/, assistant/, gpu/, app/, render/
+                       weather/, particles/, water/, net/, assistant/, gpu/, app/, render/
 src/                   sources and internal headers per module (src/core/Platform.h: QUENCH_PLATFORM_*;
                        src/core/Jobs.cpp: the job system; src/physics/JoltJobSystem: Jolt's jobs on it;
                        src/physics/WindDrag: the wind's drag on chosen bodies;
@@ -829,7 +862,8 @@ src/                   sources and internal headers per module (src/core/Platfor
                        (ozz-animation inside); src/navigation/: navmesh builds on jobs (Build.cpp), tiles and
                        obstacles (NavMesh.cpp), .qnav data and the asset type, queries, the crowd, debug geometry
                        (Recast & Detour inside); src/weather/: the weather map, its cells, queries, wetness,
-                       the wind and lightning; src/particles/: descs and curves (Particles.cpp), spawns
+                       the wind and lightning; src/water/: the sea's spectrum and its cascades (Waves.cpp), the
+                       surface on the CPU and its queries (Surface.cpp); src/particles/: descs and curves (Particles.cpp), spawns
                        (Emitter.cpp), the CPU simulation, trails, paths; src/net/: the HTTP client, its rules and
                        log (Client.cpp, Rules.cpp), the backend interface (Backend.h), NSURLSession
                        (AppleBackend.m and .cpp), fetch (WebBackend.cpp), none (NoneBackend.cpp,
@@ -849,14 +883,17 @@ src/                   sources and internal headers per module (src/core/Platfor
                        occlusion map, the weather maps' rain regions, streaks, splashes, the snow's flakes and the
                        shafts of rain and snow (rain.hlsl, RainUniforms.h); Particles: the particles' step, the
                        trails' strips and their draws (particles.hlsl, ParticleUniforms.h); SceneParticles: the
-                       scene's systems and trails)
+                       scene's systems and trails; Water: the sea's waves on the GPU (the spectrum and the FFT by
+                       compute) or from the CPU, their textures, the surface's rings and its draw (water.hlsl,
+                       WaterUniforms.h))
 shaders/quench/        the engine shader library (#include "quench/..."): BRDF (also anisotropic), shadows, sky, fog,
                        tone curves, surface shaders, the probe grid, area lights (AreaLights.hlsli: LTC), the
                        clouds' shadow and the sky cube (Clouds.hlsli, Cube.hlsli), the rain and snow on surfaces
                        (Rain.hlsli: wetness, puddles, ripples, the snow cover), plants in the wind (Wind.hlsli:
                        the field in a shader, sway); SceneUniforms.h, the uniform structs shared by C++ and HLSL;
                        WeatherField.h, the weather and wind field shared by quench_weather and the shaders;
-                       ParticleField.h, the particles' motion and look shared by quench_particles and the shaders
+                       ParticleField.h, the particles' motion and look shared by quench_particles and the shaders;
+                       WaterField.h, the waves' modes and their motion shared by quench_water and the shaders
 examples/hello/        the sample game: lit mesh, ImGui, input and benchmark scenarios, icon; NetCheck.h: HTTP requests
                        for the web check (scenarios/net_web.txt); MicCheck.h: the manual microphone check
                        (--mic-check SECONDS); scenarios/mic.txt (the fake microphone), mic_web.txt (Chrome's fake
@@ -864,7 +901,8 @@ examples/hello/        the sample game: lit mesh, ImGui, input and benchmark sce
 examples/assistant_check/ quench-assistant-check: the assistant's manual check against OpenRouter (macOS, no window;
                        the key from OPENROUTER_API_KEY)
 examples/demo/         the engine demo: a menu of sections (rendering features, HDR output, physics, input, assets,
-                       audio, animation, ray tracing, the tunnel, navigation, weather, particles), one file each in sections/ behind
+                       audio, animation, ray tracing, the tunnel, navigation, weather, particles, the ECS, many lights,
+                       the game UI, decals, water), one file each in sections/ behind
                        Demo.h's Section interface (shaders/: the checker and plant surfaces); the app around them (DemoGame.h: the layouts in Ui.cpp, the camera in
                        Camera.cpp, the tour, check and benchmark modes in Modes.cpp and Checks.cpp, the settings); per
                        section a scenario with a golden capture, scenarios for the menu, the modes, the settings and the
@@ -872,7 +910,8 @@ examples/demo/         the engine demo: a menu of sections (rendering features, 
                        MetalFX options and the tunnel; raytracing_phone*.txt, tunnel_phone*.txt: the same on a phone;
                        weather_cost.txt, rain_cost.txt, snow_cost.txt and wind_cost.txt: the clouds', the rain's,
                        the snow's and the wind's cost per quality level, offscreen; particles_cost.txt: the
-                       particles' on the GPU and the CPU, by density and by part);
+                       particles' on the GPU and the CPU, by density and by part; water_cost.txt: the water's per
+                       quality level, with its waves on the GPU and the CPU, and with lamps on it at night);
                        assets_src/ (procedural sources cooked at build time) and assets/ (files used as they are)
 templates/game/        starting point for a new game (copied by tools/new_game.py)
 tools/shaderc/         quench_shaderc, the build-time shader compiler
@@ -903,16 +942,16 @@ tools/format.sh        clang-format over the C and C++ sources (--check)
 tests/                 harness/, core/ (job system included), physics/, assets/ (data/: CC0 Basis Universal test files
                        written by cook.cook_basis_test_data), audio/ (mixer, streams, decoders, device; data/: CC0 test
                        sounds; MicrophoneTests.cpp: the microphone with the fake source), animation/, navigation/,
-                       weather/, particles/, net/ (the fake's cases; the
+                       weather/, particles/, water/, net/ (the fake's cases; the
                        NSURLSession cases and net_test_server.py, their local HTTP server), assistant/ (the fake's
                        turns, the stream parser, the tools, speech; Rig.h; data/: two streams in the shape of
                        recorded ones), cook/ (and CookCli.cmake), gpu/ (shader tests; GPU
                        device tests and their shaders; RayTracingTests: acceleration structures, MetalFX;
                        VolumeTests: 3D textures from 2D array layers, cube faces), app/, render/ (scene,
-                       scene assets, skinning, particle and frame tests), header check, RunBatch.cmake and CheckPart.cmake (the
+                       scene assets, skinning, particle, water and frame tests), header check, RunBatch.cmake and CheckPart.cmake (the
                        apps' batch runs and their parts); golden/ (reference captures)
 docs/                  documentation (index docs/README.md): architecture, app shell, jobs, assets and the cook, audio,
-                       animation, navigation, weather, particles, network, the assistant, render module, engine demo, performance, platforms, dependencies,
+                       animation, navigation, weather, particles, water, network, the assistant, render module, engine demo, performance, platforms, dependencies,
                        migration, roadmap, releases/
 docs/images/           the README's screenshots (a few small JPEG files from the demo, each under about 300 KB)
 dist/                  demo packages from tools/package_demo.sh, the web site from tools/publish_web.sh (not committed)

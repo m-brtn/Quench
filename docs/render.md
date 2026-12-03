@@ -100,7 +100,10 @@ on how many were rendered before it (in a scripted run, the frames spent waiting
    gets a second pass into its transmittance map (below).
 2. **HDR pass** (`Rgba16Float`, reversed depth: near 1, far 0, infinite far plane): opaque surfaces sorted by
    pipeline and material, then game `Opaque` passes, then the sky (atmosphere or gradient, sun disc, fog toward the
-   horizon; with clouds, the sky with the clouds over it), then alpha-blended and additive surfaces back to front, then game `Transparent` passes.
+   horizon; with clouds, the sky with the clouds over it), then, with water on the scene, the water's surface
+   ([Water](water.md#in-the-frame): the pass is cut for copies of the image and the depth, which the surface shows
+   bent and dimmed behind it; its waves were evaluated into their textures before the pass), then alpha-blended and
+   additive surfaces back to front, then game `Transparent` passes.
    With rain or snow and clouds, the shafts of rain and snow and the rainbow over the HDR image.
 3. **Motion vectors and TAA**: camera motion from the depth, moved instances drawn again into an `Rg16Float` target
    (cut-out ones only where the depth is their own, so their holes keep what is behind them);
@@ -216,6 +219,22 @@ sparkles shed into a system). `RenderSettings::particles` (`Gpu` by compute, the
 `particleDensity`; `RenderStats::particleSystems`, `particles`, `particleSlots`, `particleSpawns`, `trails`,
 `trailVertices`. They are drawn after TAA and upscaling, glow through bloom, are fogged and are not in the ray
 tracing structures or the path tracer's frames.
+
+### Water
+
+Since 2026-12-03 (stage 16, part 1; [Water](water.md)): a sea on the scene (`Scene::setWater` with a
+`water::WaterDesc`: a level, a sea state of wind, fetch, depth and swell, and how the water looks; `clearWater`).
+Its waves are a spectrum sampled in four cascades and evaluated every frame at `View::time`, by compute passes (an
+inverse FFT) or on the CPU, into array textures; its surface is drawn in the HDR pass after the sky from rings of a
+grid around the camera out to the horizon, over copies of the image and the depth: the sky's reflection and the
+sun's glitter with the roughness of the waves a pixel does not resolve, what is under the water bent and dimmed per
+colour by its depth, the water's own colour where no bed shows, light through crests, the foam of breaking crests,
+the sun's shadow maps, the clouds' shadow and the fog. The frame's point and spot lights light it too, by the screen
+tiles they reach: a glint, their light on the foam, and the light the water scatters toward the viewer, so a lamp
+under the water glows in the water's colour (no shadows; [Water](water.md#in-the-frame)). `RenderSettings::water`
+(`Off`, `Low`, `Medium` the default, `High`) and `waterCompute`; `RenderStats::water`, `waterCompute`, `waterModes`,
+`waterRings`, `waterTriangles`, `waterHeight`, `waterLights`. A scene without water costs nothing. The water reflects the sky only, is not in the ray tracing
+structures or the path tracer's frames, and writes no motion vectors of its own.
 
 ### Tone mapping and HDR output
 
@@ -844,6 +863,8 @@ maps"), so a game can show them (the demo's "Frame and fallbacks" panel); it is 
 | Rain | renderable, sampleable `Rgba16Float` 2D textures and a sampleable depth format (the cascades'); not in the path tracer's frame | no rain |
 | Snow | the same as the rain | no snow |
 | Rain shafts | the rain or the snow, and clouds (they read the clouds' weather map) | none |
+| Water | a sampleable depth format, renderable and sampleable `Rgba16Float` and `Rg16Float` 2D arrays and an `R32Float` target; not in the path tracer's frame | no water |
+| The water's waves on the GPU | `gpu::Caps::computeShaders` and their compute pipelines | on the CPU, 64 modes per side at most |
 
 Shadow lookups use `Gather` on the depth texture and compare in the shader (1, 4 or 12 Poisson taps, each a bilinear
 2 x 2 comparison) instead of a comparison sampler: MoltenVK reports no `mutableComparisonSamplers`, and SDL GPU's
@@ -1015,7 +1036,8 @@ denoiser
 bloom (strength, threshold), sky on or off and the clear color, the clouds (off, 2D layer, volumetric) with their
 resolution, accumulation, steps and shadows and the sky cube's size and faces per frame, the rain (off, low, medium,
 high) with its shafts and rainbow, the snow (off, low, medium, high), the lightning (off, on), the particles (off, GPU,
-CPU) and their density, tone curve (ACES, AgX), vignette, dither.
+CPU) and their density, the water (off, low, medium, high) and its waves on the GPU or the CPU, tone curve (ACES,
+AgX), vignette, dither.
 `setSettings` can be called every frame; the targets are recreated only when a size, the shadow map size or the set
 of active effects changes.
 
@@ -1042,7 +1064,10 @@ snow drawn, the snowfall and the snow's share of the precipitation at the camera
 `snowAtCamera`, `snowShareAtCamera`, `snowFlakes`), and the lightning's light at the camera and the flashes lit
 (`lightning`, `lightningFlashes`), and (stage 14) the particle systems drawn, their live particles, their slots and
 this frame's spawns, the trails drawn and their strips' vertices (`particleSystems`, `particles`, `particleSlots`,
-`particleSpawns`, `trails`, `trailVertices`).
+`particleSpawns`, `trails`, `trailVertices`), and (stage 16) the water drawn, whether its waves came from the GPU,
+their modes per side, the surface's rings and triangles, the significant wave height and the point and spot lights
+that light it (`water`, `waterCompute`, `waterModes`, `waterRings`, `waterTriangles`, `waterHeight`,
+`waterLights`).
 The demo shows them and its scenarios check them (`draws`, `shadow_draws`, `transmittance_draws`, `lights`,
 `area_lights`, `local_shadow_changes`, `local_map_lights`, `local_maps`, `local_map_draws`, `moved`,
 `render_w`, `skinned_instances`, `skinned_vertices`, `ray_instances`, `ray_builds`, `ray_refits`,
@@ -1059,6 +1084,8 @@ reflections: the march and the resolve), `cloud_noise` (once), `weather`, `cloud
 `rain_map` (the rain occlusion map and the weather maps' rain regions), `rain_shafts` (after `hdr`), `rain` (the
 streaks and splashes, after `taa` or `upscale`) and `snow` (the flakes, after `rain`), `particles_sim` (the
 particles' compute step) and `particles` (the particles', the trails' and the heads' draws, after `snow`),
+`water_waves` (the water's waves: the spectrum, the transform and the cascades' textures) and `water` (the copies of
+the image and the depth and the surface's draw, inside `hdr`),
 `shadows` (the
 cascades and their
 transmittance maps), `local_shadows` (the local lights' shadow maps), `local_filter` (their screen pass where an area

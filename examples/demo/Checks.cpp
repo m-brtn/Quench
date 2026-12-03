@@ -268,6 +268,16 @@ constexpr std::array kItems{
               "and its smoke drifts downwind; no particle shows a hard edge where it meets the ground or a stone. "
               "Simulation CPU looks the same; Dusk 0 thins the field.",
               ""},
+    CheckItem{"water.motion", "water", "The sea in motion",
+              "Over the lagoon in a breeze: the waves run downwind in groups, long ones slowly and short ones fast, "
+              "without a pattern that repeats across the sea or jumps where the grid gets coarser toward the "
+              "horizon; the water is turquoise over the sand and deepens to blue, the seabed and the rocks show "
+              "through it bent by the waves, and the sun's glitter sparkles without crawling noise. The boat and "
+              "the buoys ride the waves they float on. Sea Fresh wind, view Open sea: whitecaps break at the "
+              "crests and leave foam that fades behind them; Gale: longer, higher waves with streaks of foam. "
+              "Known and not part of this check: the waves pass through the beach at full height, and the water "
+              "reflects the sky only, not the island.",
+              "set sea breeze\nset view lagoon\nset freeze 0"},
     CheckItem{"demo.frame_rate", "materials", "Frame rate",
               "The Performance header shows the display's rate (120 fps on a ProMotion iPhone) in every section.", ""},
     CheckItem{"demo.layout", "materials", "Layout",

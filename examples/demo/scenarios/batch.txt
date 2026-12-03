@@ -49,5 +49,6 @@ include ecs.txt
 include lights.txt
 include hud.txt
 include decals.txt
+include water.txt
 include cycle.txt
 quit

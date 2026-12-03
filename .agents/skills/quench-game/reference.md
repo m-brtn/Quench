@@ -10,6 +10,7 @@ Code for the modules in [SKILL.md](SKILL.md), as a game uses them. Names come fr
 - Cooked assets in the scene
 - Weather and clouds
 - Particles and trails
+- Water
 - Physics
 - Audio
 - Input and ImGui
@@ -460,6 +461,56 @@ if (fire && hit) m_scene->burstParticles(*fire, 40);
   keep them faint. Particles are not in the ray tracing structures and light nothing: a fire wants a point light.
 - `docs/particles.md` (costs: about 0.12 ms of compute and 0.35 to 0.39 ms of draws for 23488 slots and 20 trails on
   the M4 Pro); the demo's Particles section (`examples/demo/sections/ParticlesSection.cpp`).
+
+## Water
+
+A sea on the scene: its waves follow a sea state and the clock a game passes with the view, the same in every run.
+
+```cpp
+#include <quench/render/Scene.h>
+#include <quench/water/Water.h>
+
+namespace water = quench::water;
+
+water::WaterDesc m_sea;
+water::Waves m_waves;       // the same waves on the CPU, for what floats
+water::Surface m_surface;
+
+// init: a fresh breeze from the west and a swell; clear water over the scene's own seabed
+m_sea.level = 0.0f;
+m_sea.sea.windSpeed = 9.0f;
+m_sea.sea.windDirection = {1.0f, 0.0f};     // the way the air moves (world xz)
+m_sea.sea.swellHeight = 0.6f;
+m_sea.sea.swellPeriod = 11.0f;
+m_sea.look.absorption = {0.42f, 0.063f, 0.019f};
+m_scene->setWater(m_sea);
+m_waves = water::Waves(m_sea.sea, {.cascades = 2, .resolution = 64});
+
+// update: where the surface is under a boat, at the time the frame is drawn with
+m_surface.evaluate(m_waves, m_time);
+const float y = m_sea.level + m_surface.height({boat.x, boat.z});
+const glm::vec3 up = m_surface.normal({boat.x, boat.z});
+
+// render: the waves' clock
+m_renderer->render(*m_scene, {.view = view, .fovY = fov, .time = m_time}, frame.commands, frame.target);
+```
+
+- `RenderSettings::water` is `Off`, `Low`, `Medium` (the default) or `High` (64, 128 or 256 modes per side of the
+  waves' cascades, and as many cells per side of the surface's rings); `waterCompute = false` evaluates the waves on
+  the CPU. `effects().water` and `fallbacks()` say what runs; `stats().water`, `waterModes`, `waterTriangles`,
+  `waterHeight` what was drawn; the GPU ranges `water_waves` and `water` on the native backend. A scene without
+  water costs nothing.
+- The water shows what is under it: a pale seabed makes shallows turquoise, deep water is blue by itself. Murkier
+  water: more `look.absorption` and `look.scattering`. `look.foam = 0` leaves the whitecaps out.
+- A new `SeaState` makes the waves anew (milliseconds, on the calling thread) and the surface jumps to them: follow
+  the weather in steps (`m_sea.sea.windSpeed = glm::length(weather.windAt(p))` when it has changed by a metre a
+  second, say), and make the game's own `water::Waves` again from the same state.
+- `Surface::height` and `normal` take a world xz position relative to the water's own origin and return heights
+  relative to `level`. Two cascades of 64 modes are the waves that move a boat; the ripples the renderer adds are
+  not in them. Buoyancy is the game's code for now (`quench_physics` has nothing for water yet).
+- Not there yet: waves that slow and break at a shore (they run through a beach at full height), reflections of the
+  scene in the water, wakes and splashes, lakes and rivers, the view from under water, the water in ray tracing.
+  `docs/water.md`, "Limitations"; the demo's Water section (`examples/demo/sections/WaterSection.cpp`).
 
 ## Physics
 

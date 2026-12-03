@@ -8,6 +8,7 @@
 #include "RayTracing.h"
 #include "SceneImpl.h"
 #include "ScreenSpace.h"
+#include "Water.h"
 #include "shaders/PostUniforms.h"
 
 #include <quench/core/Log.h>
@@ -408,6 +409,9 @@ struct RendererImpl {
     // The scene's particles and trails (RenderSettings::particles), made when a scene first has some.
     ParticleRenderer particles;
     bool particlesTried = false;
+    // The scene's water (RenderSettings::water), made when a scene first has some.
+    WaterRenderer water;
+    bool waterTried = false;
     gpu::Texture weatherMaps;
     bool weatherMapsFailed = false;
     std::vector<Item> rainItems;
@@ -514,6 +518,8 @@ Result<void> RendererImpl::init() {
     support.rain = support.shadowArray && RainRenderer::supported(*device, shadowFormat);
     support.particles = support.sampledDepth; // and their pipelines, made when a scene first has particles
     support.particleCompute = caps.computeShaders;
+    support.water = support.sampledDepth && WaterRenderer::supported(*device); // and its pipelines, made when needed
+    support.waterCompute = caps.computeShaders;
     if (!supports(ldrFormat, gpu::TextureType::Texture2D, targetSampled))
         return Error{"render: Rgba8Unorm cannot be rendered to and sampled"};
 
@@ -864,6 +870,14 @@ void RendererImpl::applySettings() {
         fallbacks.emplace_back(device->caps().computeShaders
                                    ? "particles on the GPU: the step's compute pipeline failed; on the CPU"
                                    : "particles on the GPU: no compute shaders (gpu::Caps); on the CPU");
+    if (settings.water != Water::Off && next.water == Water::Off)
+        fallbacks.emplace_back(next.pathTracer ? "water: not in the path tracer's frame; none"
+                                               : "water: no depth texture to sample, no 16-bit float texture arrays "
+                                                 "or R32Float target to render to, or its pipelines failed; none");
+    if (next.water != Water::Off && settings.waterCompute && !next.waterCompute)
+        fallbacks.emplace_back(device->caps().computeShaders
+                                   ? "water's waves on the GPU: their compute pipelines failed; on the CPU"
+                                   : "water's waves on the GPU: no compute shaders (gpu::Caps); on the CPU");
     if (next == effects && effectsChosen) return;
     for (const std::string& line : fallbacks) log::warning("render", "{}", line);
     effects = next;
@@ -1872,6 +1886,18 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         particleMode = particles.ready() ? effects.particles : ParticleSimulation::Off;
     }
     if (particleMode == ParticleSimulation::Off && settings.particles == ParticleSimulation::Off) particles.release();
+    // The water: its pipelines when a scene first has some.
+    Water waterMode = scene.water && !pathTracing ? effects.water : Water::Off;
+    if (waterMode != Water::Off && !water.ready()) {
+        if (!waterTried) {
+            if (!water.init(*device, hdrFormat, depthFormat, pipelineCount)) support.water = false; // logged
+            support.waterCompute = water.computes();
+            applySettings();
+        }
+        waterTried = true;
+        waterMode = water.ready() ? effects.water : Water::Off;
+    }
+    if (waterMode == Water::Off && (settings.water == Water::Off || !scene.water)) water.release();
     if ((rainMode != Rain::Off || snowMode != Snow::Off || (cloudMode != Clouds::Off && settings.cloudShadows)) &&
         !ensureWeatherMaps()) {
         rainMode = Rain::Off;
@@ -2678,7 +2704,17 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         commands.endTiming();
     }
 
-    // ---- 2. HDR pass: opaque surfaces, game passes, sky, transparent surfaces
+    // ---- 1w. The water's waves at the frame's time, into their textures (the surface is drawn in the HDR pass)
+    bool waterDrawn = waterMode != Water::Off && !pathFrame;
+    if (waterDrawn) {
+        commands.beginTiming("water_waves");
+        waterDrawn = water.simulate(commands, *scene.water,
+                                    {.quality = waterMode, .compute = effects.waterCompute, .time = view.time},
+                                    pointClamp, stats);
+        commands.endTiming();
+    }
+
+    // ---- 2. HDR pass: opaque surfaces, game passes, sky, the water, transparent surfaces
     bool hasLaterPasses = false;
     for (const PassId id : passOrder)
         if (const PassEntry* e = passes.get(id);
@@ -2735,7 +2771,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     if (!pathFrame) {
         const gpu::ColorTarget color{.texture = hdr, .clear = {clear.r, clear.g, clear.b, 1.0f}, .cycle = true};
         const gpu::DepthTarget dt{.texture = depth,
-                                  .store = keepDepth || cloudsOver ? gpu::StoreOp::Store : gpu::StoreOp::DontCare,
+                                  .store = keepDepth || cloudsOver || waterDrawn ? gpu::StoreOp::Store
+                                                                                 : gpu::StoreOp::DontCare,
                                   .clearDepth = 0.0f,
                                   .cycle = true};
         gpu::RenderPass pass = commands.beginRenderPass(color, &dt);
@@ -2790,23 +2827,51 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 pass.bindPipeline(skyPipeline);
                 pass.draw(3);
             }
+            bool transparentPasses = false;
+            for (const PassId id : passOrder)
+                if (const PassEntry* e = passes.get(id); e && e->stage == PassStage::Transparent)
+                    transparentPasses = true;
+            const bool more = !transparentBatches.empty() || transparentPasses;
+            // The pass again with the image and the depth as they are (the frame's uniforms stay pushed).
+            const auto reopen = [&](bool storeDepth) {
+                const gpu::ColorTarget moreColor{.texture = hdr, .load = gpu::LoadOp::Load};
+                const gpu::DepthTarget moreDepth{.texture = depth,
+                                                 .load = gpu::LoadOp::Load,
+                                                 .store = storeDepth ? gpu::StoreOp::Store : gpu::StoreOp::DontCare};
+                pass = commands.beginRenderPass(moreColor, &moreDepth);
+                return static_cast<bool>(pass);
+            };
+            if (waterDrawn) {
+                // The water shows what is behind it through itself: the pass is cut here for copies of the image and
+                // the depth, and the surface is drawn in a pass of its own (it writes depth: what comes later, the
+                // clouds over the scene, the transparent surfaces, TAA, the particles, sees the water).
+                pass.end();
+                commands.beginTiming("water");
+                if (water.copyBehind(commands, hdr, depth, pointClamp) && reopen(keepDepth || cloudsOver || more)) {
+                    water.draw(pass, *scene.water,
+                               {.camera = cameraPos,
+                                .proj = proj,
+                                .nearPlane = view.nearPlane,
+                                .shadowMap = shadowBinding,
+                                .weatherMaps = weatherMapsBinding,
+                                .skyCube = clouds.cubeBinding(noSkyCube, linearClamp),
+                                .lights = &lu,
+                                .linearClamp = &linearClamp,
+                                .pointClamp = &pointClamp},
+                               stats);
+                    stats.water = waterMode;
+                    stats.waterCompute = effects.waterCompute;
+                    pass.end();
+                }
+                commands.endTiming();
+                if (!cloudsOver && more && reopen(keepDepth)) bindFrame(true);
+            }
             if (cloudsOver) {
                 // The second half of the pass goes on with the image and the depth as they are (the frame's uniforms
                 // stay pushed: Clouds::drawOver pushes the same ones).
                 pass.end();
                 clouds.drawOver(commands, hdr, depth, fu);
-                bool transparentPasses = false;
-                for (const PassId id : passOrder)
-                    if (const PassEntry* e = passes.get(id); e && e->stage == PassStage::Transparent)
-                        transparentPasses = true;
-                if (!transparentBatches.empty() || transparentPasses) {
-                    const gpu::ColorTarget more{.texture = hdr, .load = gpu::LoadOp::Load};
-                    const gpu::DepthTarget moreDepth{.texture = depth,
-                                                     .load = gpu::LoadOp::Load,
-                                                     .store = keepDepth ? gpu::StoreOp::Store : gpu::StoreOp::DontCare};
-                    pass = commands.beginRenderPass(more, &moreDepth);
-                    if (pass) bindFrame(true); // what a game's pass finds bound after the sky
-                }
+                if (more && reopen(keepDepth)) bindFrame(true); // what a game's pass finds bound after the sky
             }
             if (pass) {
                 if (!transparentBatches.empty()) {
