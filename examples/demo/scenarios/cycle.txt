@@ -90,9 +90,12 @@ wait 0.03
 section music
 reset_section
 wait 0.03
+section assistant
+reset_section
+wait 0.03
 section materials
 wait 0.2
-expect sections_ready == 21
+expect sections_ready == 22
 mark gpu_resources
 mark memory_mb
 mark memory_unpooled_mb
@@ -140,6 +143,8 @@ wait 0.03
 section water
 wait 0.03
 section music
+wait 0.03
+section assistant
 wait 0.03
 section materials
 wait 0.2
@@ -219,9 +224,12 @@ wait 0.03
 section music
 reset_section
 wait 0.03
+section assistant
+reset_section
+wait 0.03
 section materials
 wait 0.3
-expect sections_ready == 21
+expect sections_ready == 22
 expect d_gpu_resources < 4
 expect d_gpu_resources > -4
 expect d_scene_instances == 0

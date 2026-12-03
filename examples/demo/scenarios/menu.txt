@@ -8,10 +8,10 @@ section materials
 # of batch.txt from here to load.txt are taken at the frame numbers they had). A part's `time` and a `wait` are
 # differences of the run's time: a part that starts a few frames later can round to a frame more or less, and
 # raytracing_maps.txt then captured a frame earlier (raytracing_screen.txt after it left its golden image's
-# thresholds).
+# thresholds). The 22nd section is reached by the tap that used to wrap to the first: no step more.
 wait 0.0875
 expect section == 0
-expect sections == 21
+expect sections == 22
 tap ]
 until section == 1 1
 tap PageDown
@@ -40,7 +40,7 @@ gamepad button rightshoulder tap
 until section == 8 1
 gamepad button rightshoulder tap
 until section == 9 1
-# The eleventh to twenty-first sections have no key; the shoulders reach them.
+# The eleventh to twenty-second sections have no key; the shoulders reach them.
 gamepad button rightshoulder tap
 until section == 10 1
 gamepad button rightshoulder tap
@@ -63,8 +63,10 @@ gamepad button rightshoulder tap
 until section == 19 1
 gamepad button rightshoulder tap
 until section == 20 1
+# The last section, and back. (The wrap from the last to the first and back is in assistant.txt, the last
+# section's part: a step more here would move the frame clock of every capture after this part.)
 gamepad button rightshoulder tap
-until section == 0 1
+until section == 21 1
 gamepad button leftshoulder tap
 until section == 20 1
 gamepad detach

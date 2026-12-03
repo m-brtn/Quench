@@ -1,0 +1,159 @@
+# Assistant (ctest: demo_assistant_<backend>, a part of the batches): turns of quench_assistant from a question to
+# its answer with the section's scripted provider behind net::FakeNetwork. The engine builds each chat request, the
+# provider reads it and streams a chat completion back, the engine parses the stream, checks every tool call against
+# the tool's schema, runs it and sends the results with the next round. Nothing leaves the machine, and Live cannot
+# start in a scripted run. The capture shows the workshop after three turns: a cube and a ball on the table, the
+# evening, the lamp warm.
+section assistant
+reset_section
+reset_camera
+
+set dither 0
+wait 0.2
+expect assistant_tools == 6
+expect assistant_mode == 0
+expect assistant_state == 0
+expect lamp_on == 1
+expect lamp_color == 1
+expect time_hour == 15
+expect sun_elevation > 40
+expect table_objects == 0
+# Live: not in a scripted run, whatever is asked.
+expect assistant_live_allowed == 0
+set assistant_live 1
+wait 0.05
+expect assistant_mode == 0
+expect assistant_key_set == 0
+
+# "Put a red cube and a blue ball on the table.": two calls in the first round, the answer in the second. At the
+# default 80 characters a second the answer's text grows over many frames.
+set assistant_prompt 1
+expect assistant_busy == 1
+until assistant_state == 5 10
+expect assistant_rounds == 2
+expect assistant_tool_calls == 2
+expect assistant_tool_errors == 0
+expect assistant_requests == 2
+expect assistant_pieces > 5
+expect assistant_answer_chars > 20
+expect assistant_answered == 1
+expect table_objects == 2
+# Place 0: a cube (shape 0), red (colour 0); place 1: a ball (1), blue (4).
+expect table_shape0 == 0
+expect table_color0 == 0
+expect table_shape1 == 1
+expect table_color1 == 4
+expect table_shape2 == -1
+
+# The rest at a faster stream, to keep the part short.
+set assistant_speed 600
+
+# "Make it evening.": the scripted model sends the hour as a word first. The schema check refuses the call before
+# the tool runs, the error goes back with the next request, and the model corrects itself: three rounds, two calls,
+# one of them refused.
+set assistant_prompt 2
+until assistant_state == 5 10
+expect assistant_rounds == 3
+expect assistant_tool_calls == 2
+expect assistant_tool_errors == 1
+# Half past seven: the sun on the horizon.
+expect time_hour == 19.5
+expect sun_elevation < 1
+expect sun_elevation > -1
+
+# "Make the lamp warm and a little dimmer."
+set assistant_prompt 0
+until assistant_state == 5 10
+expect assistant_rounds == 2
+expect assistant_tool_calls == 1
+expect assistant_tool_errors == 0
+expect lamp_on == 1
+expect lamp_color == 0
+expect lamp_brightness > 0.59
+expect lamp_brightness < 0.61
+expect assistant_answered == 3
+expect assistant_history == 3
+windows off
+wait 0.1
+capture demo_assistant.png
+windows on
+
+# The chat pane itself: a prompt's button ("What is on the table?": a read-only tool with a structured result) ...
+click @assistant:prompt3
+until assistant_busy == 1 1
+until assistant_state == 5 10
+expect assistant_rounds == 2
+expect assistant_tool_calls == 1
+expect table_objects == 2
+# ... and a typed line the scripted provider has no script for: one round, no tool, the fixed answer that says so.
+click @assistant:input
+wait 0.1
+text tell me a joke
+wait 0.1
+tap Return
+until assistant_busy == 1 1
+until assistant_state == 5 10
+expect assistant_rounds == 1
+expect assistant_tool_calls == 0
+expect assistant_answer_chars > 60
+expect table_objects == 2
+
+# "Swap the cube for a green ring.": the second round's calls take the cube's id from the first round's result.
+set assistant_prompt 4
+until assistant_state == 5 10
+expect assistant_rounds == 3
+expect assistant_tool_calls == 3
+expect assistant_tool_errors == 0
+expect table_objects == 2
+# The ring (shape 2), green (colour 3), lies where the cube stood.
+expect table_shape0 == 2
+expect table_color0 == 3
+expect table_shape1 == 1
+
+# Cancel while the model thinks: no tool has run, the table is as it was, and the next turn starts at once.
+set assistant_prompt 5
+expect assistant_busy == 1
+wait 0.02
+set assistant_cancel 1
+expect assistant_busy == 0
+expect assistant_cancelled == 1
+expect table_objects == 2
+# "Clear the table.": the destructive tool.
+set assistant_prompt 5
+until assistant_state == 5 10
+expect assistant_tool_calls == 1
+expect table_objects == 0
+expect assistant_answered == 7
+expect assistant_failed == 0
+
+# The other tabs draw (the tool list as the registry presents it, the scene by hand, the provider), and a new chat
+# forgets the conversation.
+set assistant_tab 1
+until assistant_tab == 1 1
+set assistant_tab 2
+until assistant_tab == 2 1
+set assistant_tab 3
+until assistant_tab == 3 1
+set assistant_tab 0
+until assistant_tab == 0 1
+expect assistant_transcript > 10
+set assistant_new 1
+expect assistant_transcript == 0
+expect assistant_history == 0
+
+# The last section of the menu: the next one is the first, and the one before the first is this one.
+expect section == 21
+tap ]
+until section == 0 1
+tap [
+until section == 21 1
+gamepad attach
+until gamepad == 1 2
+gamepad button rightshoulder tap
+until section == 0 1
+gamepad button leftshoulder tap
+until section == 21 1
+gamepad detach
+until gamepad == 0 2
+expect imgui_id_conflicts == 0
+quit

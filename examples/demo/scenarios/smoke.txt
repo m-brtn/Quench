@@ -2,7 +2,7 @@
 # the frame at 1.5 s (the HDR output section, in SDR).
 
 wait 0.2
-expect sections == 21
+expect sections == 22
 section materials
 wait 0.25
 expect draws > 0
@@ -78,4 +78,10 @@ set play 0
 until playing == 0 20
 until track0_turning == 1 5
 expect tracks_failed == 0
+
+# The assistant section registers its tools; in a scripted run its provider is the scripted one.
+section assistant
+wait 0.2
+expect assistant_tools == 6
+expect assistant_mode == 0
 quit

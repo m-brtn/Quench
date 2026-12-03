@@ -167,6 +167,7 @@ std::unique_ptr<Section> makeHudSection();
 std::unique_ptr<Section> makeDecalsSection();
 std::unique_ptr<Section> makeWaterSection();
 std::unique_ptr<Section> makeMusicSection();
+std::unique_ptr<Section> makeAssistantSection();
 
 // ---- helpers shared by the sections (Common.cpp)
 

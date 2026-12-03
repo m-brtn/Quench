@@ -14,6 +14,11 @@ speech). The target is headless (core, net and, for MP3 speech, the audio module
 it into every game, like `quench_net`, so a game only includes it. The module neither records nor plays: the app's
 microphone (`App::microphone()`, [Audio](audio.md#microphone)) and audio system do.
 
+The engine demo's Assistant section ([Engine demo](demo.md#sections), `examples/demo/sections/AssistantSection.cpp`,
+since 2026-12-03) shows the API at work: six tools with schemas and annotations, a chat pane with the turn's state
+and counters, a scripted provider on `net::FakeNetwork` that runs the whole turn without a network, and a Live mode
+with the player's own key.
+
 ## Use
 
 ```cpp

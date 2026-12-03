@@ -151,6 +151,7 @@ quench_add_game(quench_demo
         Ui.cpp
         sections/AnimationSection.cpp
         sections/AssetsSection.cpp
+        sections/AssistantSection.cpp
         sections/AudioSection.cpp
         sections/DecalsSection.cpp
         sections/EcsSection.cpp
