@@ -8,6 +8,7 @@
 #include <quench/ui/Ui.h>
 
 #include <glm/ext/matrix_transform.hpp>
+#include <glm/geometric.hpp>
 #include <glm/trigonometric.hpp>
 #include <imgui.h>
 
@@ -167,7 +168,7 @@ public:
             {
                 const Canvas::Scope grown = canvas.transform(body.min + glm::vec2(0.0f, body.size().y * 0.5f), 0.0f,
                                                              ui::easeOutCubic(shown), shown);
-                canvas.bubble(body, face + glm::vec2(46.0f * u, 10.0f * u), rgb(0xfbfbf6), rgb(0x0b0d12), 16.0f * u,
+                canvas.bubble(body, face + glm::vec2(52.0f * u, 15.0f * u), rgb(0xfbfbf6), rgb(0x0b0d12), 16.0f * u,
                               3.0f * u);
                 canvas.halftone({{body.max.x - 150.0f * u, body.min.y + 4.0f * u}, body.max - glm::vec2(6.0f * u)},
                                 rgb(0x1ad9cc, 0.35f), 9.0f * u, 0.0f, 0.8f);
@@ -328,51 +329,264 @@ private:
         canvas.circle(center + glm::vec2(-radius * 0.3f, -radius * 0.32f), radius * 0.2f, rgb(0xffffff, 0.7f));
     }
 
-    // The speaker: a face cut out as a sticker, from ellipses and polygons.
+    // The speaker: a radio operator's bust cut out as a sticker, drawn from flat shapes with one ink weight: dark
+    // hair swept from a parting, a headset with a microphone, teal eyes, a raised brow and a smirk, an orange jacket.
+    // Its outlines are smooth lines through a few knots, given in the sticker's own units (its radius from its
+    // centre, y down).
     static void drawFace(Canvas& canvas, glm::vec2 c, float r) {
+        using Path = std::vector<glm::vec2>;
+        using Knots = std::initializer_list<glm::vec2>;
+        const Color inkColor = rgb(0x0b0d12), skin = rgb(0xf6c9a4), skinShade = rgb(0xe5a988), skinLine = rgb(0xc27a5c);
+        const Color hair = rgb(0x2b3354), hairBack = rgb(0x222947), hairLight = rgb(0x5265a3), teal = rgb(0x1ad9cc),
+                    white = rgb(0xffffff);
+        const Color shell = rgb(0xdfe4ec), slate = rgb(0x2a2f3a), jacket = rgb(0xff5a3c), jacketShade = rgb(0xdb4429),
+                    paper = rgb(0xfbfbf6);
+        const float ink = r * 0.055f, fine = ink * 0.7f;
+        glm::vec2 origin = c;
+        float unit = r;
+        const auto at = [&](glm::vec2 p) { return origin + p * unit; };
+        // A smooth line through the knots (Catmull-Rom): from the first to the last, or around all of them.
+        const auto curve = [&](Knots knots, bool closed = false) {
+            const int count = int(knots.size());
+            const auto knot = [&](int i) {
+                return knots.begin()[closed ? (i + count) % count : std::clamp(i, 0, count - 1)];
+            };
+            Path points;
+            for (int i = 0; i < (closed ? count : count - 1); ++i) {
+                const glm::vec2 a = knot(i - 1), b = knot(i), d = knot(i + 1), e = knot(i + 2);
+                for (int step = 0; step < 6; ++step) {
+                    const float t = float(step) / 6.0f;
+                    points.push_back(at(0.5f * (2.0f * b + (d - a) * t + (2.0f * a - 5.0f * b + 4.0f * d - e) * t * t +
+                                                (3.0f * b - a - 3.0f * d + e) * t * t * t)));
+                }
+            }
+            if (!closed) points.push_back(at(knot(count - 1)));
+            return points;
+        };
+        const auto corners = [&](Knots knots) {
+            Path points;
+            for (const glm::vec2 knot : knots) points.push_back(at(knot));
+            return points;
+        };
+        // An ellipse, or its arc between two angles (clockwise on the screen from its right end).
         const auto ellipse = [&](glm::vec2 center, glm::vec2 radii, float from = 0.0f, float to = 6.2831853f) {
-            std::vector<glm::vec2> points;
-            for (int i = 0; i <= 28; ++i) {
-                const float a = from + (to - from) * float(i) / 28.0f;
-                points.push_back(center + glm::vec2(std::cos(a) * radii.x, std::sin(a) * radii.y));
+            const int steps = 24;
+            Path points;
+            for (int i = 0; i < (to - from > 6.28f ? steps : steps + 1); ++i) {
+                const float a = from + (to - from) * float(i) / float(steps);
+                points.push_back(at(center + glm::vec2(std::cos(a), std::sin(a)) * radii));
             }
             return points;
         };
-        const Color inkColor = rgb(0x0b0d12);
-        const float ink = r * 0.07f;
-        // The cut: the head and the shoulders together.
-        std::vector<glm::vec2> cut = ellipse(c + glm::vec2(0.0f, -r * 0.1f), {r * 0.95f, r * 1.05f}, 2.6f, 6.83f);
-        cut.push_back(c + glm::vec2(r * 1.15f, r * 1.05f));
-        cut.push_back(c + glm::vec2(-r * 1.15f, r * 1.05f));
-        canvas.sticker(cut, r * 0.16f);
-        // The coat and its collar.
-        const glm::vec2 coat[5] = {c + glm::vec2(-r * 1.1f, r * 1.02f), c + glm::vec2(-r * 0.75f, r * 0.55f),
-                                   c + glm::vec2(0.0f, r * 0.78f), c + glm::vec2(r * 0.75f, r * 0.55f),
-                                   c + glm::vec2(r * 1.1f, r * 1.02f)};
-        canvas.polygon(coat, rgb(0xeef1f5));
-        canvas.polyline(coat, inkColor, ink, false);
-        // The head, the hair over it, the ink around both.
-        const std::vector<glm::vec2> head = ellipse(c, {r * 0.66f, r * 0.8f});
-        canvas.polygon(head, rgb(0xe8b99a));
-        std::vector<glm::vec2> hair = ellipse(c + glm::vec2(0.0f, -r * 0.12f), {r * 0.74f, r * 0.82f}, 3.0f, 6.42f);
-        hair.push_back(c + glm::vec2(r * 0.3f, -r * 0.3f));
-        hair.push_back(c + glm::vec2(-r * 0.5f, -r * 0.36f));
-        canvas.polygon(hair, rgb(0x2a2f3a));
-        canvas.polyline(head, inkColor, ink, true);
-        // Glasses with a cracked lens, the eyes behind them, a dry mouth.
+        // Lines that meet in corners (a lock's tip): one outline of several, without a point twice.
+        const auto join = [](std::initializer_list<Path> pieces) {
+            Path points;
+            for (const Path& piece : pieces)
+                for (const glm::vec2 p : piece)
+                    if (points.empty() || glm::distance(points.back(), p) > 0.01f) points.push_back(p);
+            if (points.size() > 1 && glm::distance(points.front(), points.back()) <= 0.01f) points.pop_back();
+            return points;
+        };
+        // A fill wants its outline clockwise on the screen (ImGui's; the other way round it comes out wrong).
+        const auto clockwise = [](Path points) {
+            float area = 0.0f;
+            for (std::size_t i = 0; i < points.size(); ++i) {
+                const glm::vec2 a = points[i], b = points[(i + 1) % points.size()];
+                area += a.x * b.y - b.x * a.y;
+            }
+            if (area < 0.0f) std::reverse(points.begin(), points.end());
+            return points;
+        };
+        const auto fill = [&](const Path& points, const Color& color) { canvas.polygon(clockwise(points), color); };
+        const auto shape = [&](const Path& points, const Color& color) {
+            fill(points, color);
+            canvas.polyline(points, inkColor, ink, true);
+        };
+        const auto disc = [&](glm::vec2 center, float radius, const Color& color) {
+            fill(ellipse(center, glm::vec2(radius)), color);
+        };
+
+        // The cut: the head with its headset, and the shoulders.
+        canvas.sticker(clockwise(curve({{-1.14f, 1.05f},
+                                        {-1.07f, 0.86f},
+                                        {-0.86f, 0.70f},
+                                        {-0.75f, 0.48f},
+                                        {-0.83f, 0.20f},
+                                        {-0.85f, -0.30f},
+                                        {-0.76f, -0.66f},
+                                        {-0.47f, -1.02f},
+                                        {-0.08f, -1.17f},
+                                        {0.47f, -1.02f},
+                                        {0.76f, -0.66f},
+                                        {0.85f, -0.30f},
+                                        {0.83f, 0.20f},
+                                        {0.75f, 0.48f},
+                                        {0.86f, 0.70f},
+                                        {1.07f, 0.86f},
+                                        {1.14f, 1.05f}})),
+                       r * 0.16f);
+
+        // The jacket, the shirt in its opening, the neck with the chin's shadow, the collar, a patch.
+        const Path coat = curve({{-1.12f, 1.05f},
+                                 {-1.05f, 0.88f},
+                                 {-0.80f, 0.77f},
+                                 {-0.36f, 0.70f},
+                                 {0.36f, 0.70f},
+                                 {0.80f, 0.77f},
+                                 {1.05f, 0.88f},
+                                 {1.12f, 1.05f}});
+        fill(coat, jacket);
+        fill(join({curve({{-1.12f, 1.05f}, {-1.05f, 0.88f}, {-0.80f, 0.77f}}), corners({{-0.88f, 1.05f}})}),
+             jacketShade);
+        canvas.polyline(coat, inkColor, ink, true);
+        shape(corners({{-0.24f, 0.70f}, {0.24f, 0.70f}, {0.10f, 1.05f}, {-0.10f, 1.05f}}), slate);
+        const Path neck = corners({{-0.155f, 0.40f}, {0.155f, 0.40f}, {0.18f, 0.76f}, {0.0f, 0.88f}, {-0.18f, 0.76f}});
+        fill(neck, skin);
+        fill(corners({{-0.155f, 0.40f}, {0.155f, 0.40f}, {0.17f, 0.66f}, {0.0f, 0.74f}, {-0.17f, 0.66f}}), skinShade);
+        canvas.polyline(neck, inkColor, ink, true);
         for (const float side : {-1.0f, 1.0f}) {
-            const glm::vec2 lens = c + glm::vec2(side * r * 0.3f, -r * 0.05f);
-            canvas.circle(lens, r * 0.22f, rgb(0xffffff, 0.55f));
-            canvas.ring(lens, r * 0.22f, inkColor, ink);
-            canvas.circle(lens + glm::vec2(side * r * 0.02f, r * 0.02f), r * 0.06f, inkColor);
+            shape(corners({{side * 0.16f, 0.60f}, {side * 0.46f, 0.74f}, {side * 0.30f, 0.99f}, {side * 0.11f, 0.87f}}),
+                  paper);
+            canvas.line(at({side * 0.80f, 0.77f}), at({side * 0.88f, 1.05f}), inkColor, fine);
         }
-        canvas.line(c + glm::vec2(-r * 0.08f, -r * 0.05f), c + glm::vec2(r * 0.08f, -r * 0.05f), inkColor, ink);
-        canvas.line(c + glm::vec2(r * 0.2f, -r * 0.2f), c + glm::vec2(r * 0.38f, r * 0.08f), inkColor, ink * 0.5f);
-        canvas.line(c + glm::vec2(-r * 0.2f, r * 0.42f), c + glm::vec2(r * 0.16f, r * 0.38f), inkColor, ink);
-        // The headset: a band, a microphone with a teal light.
-        canvas.line(c + glm::vec2(r * 0.66f, r * 0.05f), c + glm::vec2(r * 0.42f, r * 0.5f), inkColor, ink);
-        canvas.circle(c + glm::vec2(r * 0.4f, r * 0.52f), r * 0.09f, rgb(0x1ad9cc));
-        canvas.ring(c + glm::vec2(r * 0.4f, r * 0.52f), r * 0.09f, inkColor, ink * 0.6f);
+        shape(corners({{0.52f, 0.885f}, {0.71f, 0.885f}, {0.71f, 0.98f}, {0.52f, 0.98f}}), teal);
+
+        // The head is a little smaller than the bust and sits higher: its shapes are in a frame of their own.
+        origin = c + glm::vec2(0.0f, -0.07f) * r;
+        unit = r * 0.93f;
+
+        // The hair behind the head: a bob whose ends turn in at the jaw.
+        shape(join({curve({{-0.74f, 0.12f},
+                           {-0.80f, -0.15f},
+                           {-0.70f, -0.64f},
+                           {-0.40f, -0.94f},
+                           {0.0f, -1.02f},
+                           {0.40f, -0.94f},
+                           {0.70f, -0.64f},
+                           {0.80f, -0.15f},
+                           {0.75f, 0.30f},
+                           {0.57f, 0.56f}}),
+                    curve({{0.57f, 0.56f}, {0.50f, 0.34f}, {0.50f, 0.12f}})}),
+              hairBack);
+
+        // The face: the shadow along one cheek and the one the fringe casts, a blush.
+        const Path head = curve({{0.0f, -0.84f},
+                                 {0.36f, -0.76f},
+                                 {0.56f, -0.45f},
+                                 {0.60f, -0.05f},
+                                 {0.54f, 0.26f},
+                                 {0.31f, 0.55f},
+                                 {0.0f, 0.66f},
+                                 {-0.31f, 0.55f},
+                                 {-0.54f, 0.26f},
+                                 {-0.60f, -0.05f},
+                                 {-0.56f, -0.45f},
+                                 {-0.36f, -0.76f}},
+                                true);
+        // The fringe's edge on the forehead, from temple to temple: swept from a parting, a lock's tip on the way.
+        const Path edge = join({curve({{-0.60f, -0.17f}, {-0.52f, -0.38f}, {-0.38f, -0.55f}, {-0.22f, -0.66f}}),
+                                curve({{-0.22f, -0.66f}, {-0.10f, -0.50f}, {0.04f, -0.40f}, {0.16f, -0.35f}}),
+                                curve({{0.25f, -0.52f}, {0.42f, -0.44f}, {0.54f, -0.32f}, {0.60f, -0.17f}})});
+        fill(head, skin);
+        fill(join({curve({{-0.57f, -0.30f}, {-0.60f, -0.05f}, {-0.54f, 0.26f}, {-0.31f, 0.55f}, {-0.08f, 0.645f}}),
+                   curve({{-0.08f, 0.645f}, {-0.30f, 0.47f}, {-0.495f, 0.20f}, {-0.575f, -0.05f}, {-0.57f, -0.30f}})}),
+             skinShade);
+        Path cast(edge.rbegin(), edge.rend());
+        for (glm::vec2& p : cast) p.y += unit * 0.09f;
+        fill(join({edge, cast}), skinShade);
+        canvas.polyline(head, inkColor, ink, true);
+        for (const float side : {-1.0f, 1.0f})
+            fill(ellipse({side * 0.37f, 0.27f}, {0.10f, 0.06f}), rgb(0xff7a6a, 0.32f));
+
+        // The eyes under their lids, looking at the bubble.
+        for (const float side : {-1.0f, 1.0f}) {
+            const glm::vec2 eye(side * 0.28f, 0.04f);
+            const auto from = [&](float x, float y) { return eye + glm::vec2(side * x, y); };
+            fill(ellipse(eye, {0.17f, 0.14f}), white);
+            const glm::vec2 iris = eye + glm::vec2(0.03f, 0.01f);
+            disc(iris, 0.105f, inkColor);
+            disc(iris, 0.085f, rgb(0x0f8f8c));
+            disc(iris + glm::vec2(0.0f, 0.03f), 0.05f, teal);
+            disc(iris, 0.045f, inkColor);
+            disc(iris + glm::vec2(-0.042f, -0.03f), 0.036f, white);
+            // The lid over the eye's top and the lash along it, drawn out past the corner.
+            const Path lid =
+                curve({from(-0.175f, 0.01f), from(-0.08f, -0.07f), from(0.05f, -0.085f), from(0.16f, -0.05f)});
+            Path cover = ellipse(eye, {0.175f, 0.145f}, 3.1415927f, 6.2831853f);
+            if (side > 0.0f) std::reverse(cover.begin(), cover.end());
+            fill(join({lid, cover}), skinShade);
+            canvas.polyline(curve({from(-0.175f, 0.01f), from(-0.08f, -0.07f), from(0.05f, -0.085f),
+                                   from(0.16f, -0.05f), from(0.235f, -0.07f)}),
+                            inkColor, ink * 1.15f, false);
+            canvas.polyline(side > 0.0f ? ellipse(eye, {0.17f, 0.14f}, 0.2f, 1.3f)
+                                        : ellipse(eye, {0.17f, 0.14f}, 1.84f, 2.94f),
+                            skinLine, fine, false);
+        }
+        // A nose, the lower lip, a smirk.
+        canvas.polyline(curve({{0.05f, 0.17f}, {0.08f, 0.25f}, {0.03f, 0.28f}}), skinLine, fine * 1.2f, false);
+        fill(ellipse({0.03f, 0.485f}, {0.09f, 0.035f}), rgb(0xe98674));
+        canvas.polyline(curve({{-0.13f, 0.41f}, {-0.02f, 0.455f}, {0.10f, 0.44f}, {0.19f, 0.385f}, {0.23f, 0.33f}}),
+                        inkColor, ink, false);
+
+        // The fringe over the forehead with its shine; the brows over it, one raised.
+        fill(join({edge, curve({{0.60f, -0.17f},
+                                {0.67f, -0.42f},
+                                {0.63f, -0.66f},
+                                {0.46f, -0.86f},
+                                {0.22f, -0.96f},
+                                {0.0f, -0.98f},
+                                {-0.22f, -0.96f},
+                                {-0.46f, -0.86f},
+                                {-0.63f, -0.66f},
+                                {-0.67f, -0.42f},
+                                {-0.60f, -0.17f}})}),
+             hair);
+        canvas.polyline(edge, inkColor, ink, false);
+        canvas.polyline(curve({{-0.06f, -0.78f}, {0.16f, -0.72f}, {0.36f, -0.62f}, {0.50f, -0.48f}}), hairLight,
+                        unit * 0.06f, false);
+        canvas.polyline(curve({{-0.34f, -0.76f}, {-0.46f, -0.64f}, {-0.53f, -0.50f}}), hairLight, unit * 0.05f, false);
+        fill(join({curve({{-0.49f, -0.175f}, {-0.31f, -0.255f}, {-0.11f, -0.225f}}),
+                   curve({{-0.11f, -0.16f}, {-0.31f, -0.195f}, {-0.48f, -0.145f}})}),
+             inkColor);
+        fill(join({curve({{0.10f, -0.26f}, {0.29f, -0.35f}, {0.48f, -0.285f}}),
+                   curve({{0.47f, -0.255f}, {0.29f, -0.29f}, {0.10f, -0.195f}})}),
+             inkColor);
+
+        // The headset: a band over the hair, the ear cups on their cushions, a microphone with a teal light.
+        const Path band = curve({{-0.77f, -0.10f},
+                                 {-0.74f, -0.52f},
+                                 {-0.48f, -0.88f},
+                                 {0.0f, -1.01f},
+                                 {0.48f, -0.88f},
+                                 {0.74f, -0.52f},
+                                 {0.77f, -0.10f}});
+        canvas.polyline(band, inkColor, unit * 0.085f + ink * 2.0f, false);
+        canvas.polyline(band, shell, unit * 0.085f, false);
+        // A lock that will not stay under the band.
+        const Path lock = join({curve({{-0.25f, -0.91f}, {-0.25f, -1.03f}, {-0.17f, -1.12f}, {-0.04f, -1.16f}}),
+                                curve({{-0.04f, -1.16f}, {-0.11f, -1.09f}, {-0.13f, -1.00f}, {-0.11f, -0.91f}})});
+        fill(lock, hair);
+        canvas.polyline(lock, inkColor, ink, false);
+        for (const float side : {-1.0f, 1.0f}) {
+            shape(curve({{side * 0.60f, -0.10f}, {side * 0.70f, -0.14f}, {side * 0.70f, 0.20f}, {side * 0.60f, 0.16f}},
+                        true),
+                  slate);
+            shape(curve({{side * 0.70f, -0.17f},
+                         {side * 0.86f, -0.14f},
+                         {side * 0.88f, 0.03f},
+                         {side * 0.86f, 0.20f},
+                         {side * 0.70f, 0.23f},
+                         {side * 0.67f, 0.03f}},
+                        true),
+                  shell);
+        }
+        disc({0.78f, 0.03f}, 0.065f, inkColor);
+        disc({0.78f, 0.03f}, 0.04f, teal);
+        canvas.polyline(curve({{-0.79f, 0.20f}, {-0.76f, 0.42f}, {-0.60f, 0.56f}, {-0.38f, 0.54f}}), inkColor,
+                        ink * 1.2f, false);
+        disc({-0.34f, 0.53f}, 0.105f, inkColor);
+        disc({-0.34f, 0.53f}, 0.07f, teal);
+        disc({-0.36f, 0.51f}, 0.025f, rgb(0xffffff, 0.8f));
     }
 
     std::optional<Scene> m_scene;

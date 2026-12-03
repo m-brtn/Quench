@@ -88,8 +88,9 @@ void Game::ui(app::App& app) {
 `quench_app`. Not headless: it needs ImGui's context, which the app makes.
 
 The demo's section 18, `hud` ("Game UI", [Engine demo](demo.md#sections)): three meters, a radio line whose
-speaker pops in as a sticker (a face drawn from ellipses and polygons, turned 7 degrees) with a bubble, halftone
-dots and a turned tag, an inventory of 12 slots with five kinds of items, two buttons, tips, the touch stick.
+speaker pops in as a sticker (a radio operator's bust drawn from polygons, lines and discs: hair, a headset, eyes,
+a smirk, a jacket; turned 7 degrees) with a bubble, halftone dots and a turned tag, an inventory of 12 slots with
+five kinds of items, two buttons, tips, the touch stick.
 
 ## Verified
 
