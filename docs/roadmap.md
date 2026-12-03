@@ -763,7 +763,7 @@ itself).
   `gpu::Caps`, with the fallbacks elsewhere. The quench-game skill says so.
 - [ ] Looked at by the user on the PC on both native backends, with frame rates; the result in the release notes.
 
-## Stage 16: water (part 1, the sea's surface and its light, built 2026-12-03 except the checks by eye and its runs off the Mac; parts 2 to 4 not started)
+## Stage 16: water (parts 1 to 3 and most of part 4 built 2026-12-03 except the checks by eye and its runs off the Mac; rivers, several waters and the water in ray tracing not built)
 
 Requested by the user on 2026-12-03, after reference pictures of water in a large open-world game (a clear turquoise
 shallow with the seabed and its plants showing through, boats with wakes and foam, a coast from the air with the
@@ -860,33 +860,47 @@ Part 1: the sea's surface and its light (2026-12-03; in the working tree, not re
 - [ ] Its runs on an iPhone and on Windows; a phone's cost and defaults.
 - [ ] The look into a low sun (the glitter saturates, the foam turns brown against it); the cost of `High`.
 
-Part 2: foam and shores.
+Part 2: foam and shores (built 2026-12-03, [Water](water.md#shores)).
 
-- [ ] The scene's reflection in the water by a march through the copied depth.
-- [ ] Shore foam and the waves' fading by the water's depth (a top-down depth map around the camera); a soft
-  waterline.
-- [ ] The rain's rings and the wind's gusts on the water.
+- [x] The scene's reflection in the water by a march through the copied depth (12 steps at `Medium`, 24 at `High`;
+  the screen's only, and smooth for thin things with TAA only).
+- [x] Shore foam and the waves' fading by the water's depth (a top-down depth map around the camera, two squares of
+  256 m and 2048 m over the instances a scene marks as the water's bed); a soft waterline. The waves only lose their
+  height: they do not slow, steepen or roll over.
+- [x] The rain's rings and the wind's gusts on the water (with a scene's weather; the rings near the camera).
 
-Part 3: bodies in the water.
+Part 3: bodies in the water (built 2026-12-03, [Water](water.md#wakes)).
 
-- [ ] Buoyancy and drag on the bodies a game adds (`quench_physics`, as `WindDrag`), from the CPU's wave field.
-- [ ] Wakes and their foam behind moving bodies (a simulated map around the camera that bodies write into); spray
-  as particles.
-- [ ] The demo's boat.
+- [x] Buoyancy and drag on the bodies a game adds (`quench::Buoyancy` in `quench_physics`, on Jolt's buoyancy
+  impulse), from the water a game hands it: the CPU's wave field, a current.
+- [x] Wakes and their foam behind moving bodies (a simulated map of 128 m around the camera that up to 16 bodies
+  write into). Spray is a game's particles: the demo's boat throws them from its bow.
+- [x] The demo's boat: cast off, a body that floats, with a throttle and a rudder.
 
-Part 4: rivers, caustics, under water.
+Part 4: rivers, caustics, under water (built 2026-12-03 except the rivers and the acceleration structures).
 
-- [ ] Bounded water (lakes) and rivers along a path with a flow map.
-- [ ] Caustics on what lies under the water.
-- [ ] The camera under the surface: the waterline, the fog of the water, the sky through Snell's window.
-- [ ] The water in the acceleration structures for the traced reflections.
+- [x] Bounded water: a pond or a lake in a rectangle (`WaterDesc::centre`, `halfExtent`), drawn by its own pipeline.
+- [ ] Rivers along a path with a flow map; a current in the picture. Not started.
+- [ ] More than one water in a scene (a sea and a lake, lakes at different levels). Not started: `Scene::setWater`
+  holds one.
+- [x] Caustics on what lies under the water (an estimate from the surface's curvature, the sun's only).
+- [x] The camera under the surface: the waterline, the fog of the water, the sky through Snell's window, the
+  mirror outside it. No shafts of light, bubbles or sound.
+- [ ] The water in the acceleration structures for the traced reflections. Not started.
+
+Parts 2 to 4 ran where part 1 did (offscreen on the Mac's three backends, the iOS Simulator's tests, headless Chrome
+on the Mac, the headless parts under Node.js; [Water](water.md#platforms)), and cost about as much again as part 1 at
+`Medium` over a shore ([Water](water.md#cost)).
+
+- [ ] Parts 2 to 4 looked at in motion by a person: the surf, the mirrored image, the wake and the spray, the dive.
+- [ ] The reflection march where it finds nothing (0.8 ms of an open sea's frame at `Medium` on the M4 Pro).
 
 ## What is next
 
-Asked by the user on 2026-12-03: water, stage 16 above. Part 1 (the sea's surface and its light) is built and runs
-offscreen on the Mac's three backends ([Water](water.md)); next the user's look at it, then part 2 (shores, the
-scene's reflection, the weather on the water), part 3 (bodies in the water) and part 4 (rivers, caustics, under
-water).
+Asked by the user on 2026-12-03: water, stage 16 above. Parts 1 to 3 and most of part 4 are built and run
+offscreen on the Mac's three backends ([Water](water.md)); next the user's look at it in a window, then what is
+left of part 4: rivers along a path with a flow map, more than one water in a scene, and the water in the ray
+tracing structures; then its runs and costs on an iPhone.
 
 The plan the user left (stages 6 to 10) has been worked through with version 0.8.0, stage 11 with 0.9.0, stage 12
 (area lights, anisotropy, the tunnel) with most of the earlier stages' remaining work with 0.10.0, and the user's

@@ -271,6 +271,13 @@ struct RenderSettings {
     // them, or with waterCompute off, on the CPU with 64 modes per side at most.
     Water water = Water::Medium;
     bool waterCompute = true;
+    // What stands over the water mirrored in it, where the image shows it (a march through the depth of what was
+    // drawn before the water: Medium and High; off, and where the march finds nothing, the sky's reflection only).
+    bool waterReflections = true;
+    // The sun's light gathered by the waves into bright lines on what lies under the water (Medium and High).
+    bool waterCaustics = true;
+    // The wakes of the bodies a game adds (Scene::addWake): their waves and foam, simulated around the camera.
+    bool waterWakes = true;
     ToneCurve toneCurve = ToneCurve::Aces;
     float vignette = 0.28f;
     bool dither = true;
@@ -511,6 +518,20 @@ struct RenderStats {
     std::uint32_t waterTriangles = 0;
     float waterHeight = 0.0f;
     std::uint32_t waterLights = 0;
+    // The water's bed map: the instances marked as the water's bed (InstanceDesc::waterBed), the layers the surface
+    // read this frame, and the layers drawn again in it (the camera moved on, or the bed changed). The steps of the
+    // scene's reflection in the water (0: the sky's only) and whether caustics were drawn.
+    std::uint32_t waterBedInstances = 0;
+    std::uint32_t waterBedLayers = 0;
+    std::uint32_t waterBedDraws = 0;
+    std::uint32_t waterReflectionSteps = 0;
+    bool waterCaustics = false;
+    // The bodies that wrote into the wake map this frame, the steps the map was simulated by, and whether the surface
+    // read it (it is left out again some time after the last body stopped).
+    std::uint32_t waterWakes = 0;
+    std::uint32_t waterWakeSteps = 0;
+    bool waterWakeMap = false;
+    bool waterUnder = false; // the camera's lens was in the water: the view from under it was drawn
 };
 
 class Renderer {

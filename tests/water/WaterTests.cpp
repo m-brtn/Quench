@@ -249,6 +249,47 @@ QUENCH_TEST(water_unresolved_slopes) {
     CHECK(total > 0.02f && total < 0.12f, "mean square slope %.5f", double(total));
 }
 
+// The waves fade toward a shore: none at the waterline and on land, all of them where the sea is deeper than about
+// 1.25 of its height, more with every step out; a flat sea fades over its last quarter of a metre. A water with an
+// end holds what lies in its rectangle.
+QUENCH_TEST(water_shoals_and_ends) {
+    const Waves waves(breeze());
+    const float whole = 1.25f * waves.spectrumHeight() + 0.25f;
+    CHECK(waves.shoal(0.0f) == 0.0f && waves.shoal(-3.0f) == 0.0f, "no waves at the waterline or on land: %.3f, %.3f",
+          double(waves.shoal(0.0f)), double(waves.shoal(-3.0f)));
+    CHECK(waves.shoal(whole) == 1.0f && waves.shoal(1000.0f) == 1.0f, "the whole sea from %.2f m on: %.3f",
+          double(whole), double(waves.shoal(whole)));
+    CHECK(std::abs(waves.shoal(0.5f * whole) - 0.5f) < 1e-4f, "half of them half way: %.3f",
+          double(waves.shoal(0.5f * whole)));
+    float last = 0.0f;
+    bool rising = true;
+    for (int i = 1; i <= 20; ++i) {
+        const float share = waves.shoal(whole * float(i) / 20.0f);
+        rising = rising && share > last;
+        last = share;
+    }
+    CHECK(rising, "the waves grow with the depth");
+    std::printf("a sea of %.2f m is whole over %.2f m of water; %.3f of it over 1 m\n", double(waves.spectrumHeight()),
+                double(whole), double(waves.shoal(1.0f)));
+    const Waves flat;
+    CHECK(flat.shoal(0.25f) == 1.0f && flat.shoal(0.125f) == 0.5f, "a flat sea: %.3f at 0.25 m, %.3f at 0.125 m",
+          double(flat.shoal(0.25f)), double(flat.shoal(0.125f)));
+
+    WaterDesc sea;
+    CHECK(!sea.bounded() && sea.contains({1e6f, -1e6f}), "a sea has no end");
+    WaterDesc lake;
+    lake.centre = {40.0f, -10.0f};
+    lake.halfExtent = {25.0f, 12.0f};
+    CHECK(lake.bounded(), "a lake has one");
+    CHECK(lake.contains({40.0f, -10.0f}) && lake.contains({65.0f, 2.0f}) && lake.contains({15.0f, -22.0f}),
+          "its middle and its corners are in it");
+    CHECK(!lake.contains({65.1f, -10.0f}) && !lake.contains({40.0f, 2.1f}) && !lake.contains({0.0f, 0.0f}),
+          "what lies beyond its sides is not");
+    lake.halfExtent.y = 0.0f;
+    CHECK(!lake.bounded() && lake.contains({0.0f, 0.0f}), "half an extent is no end");
+    CHECK(lake != sea, "the bounds are a part of the water's description");
+}
+
 // What making the waves and evaluating a surface cost (printed; a loose bound so that a regression shows).
 QUENCH_TEST(water_costs) {
     using Clock = std::chrono::steady_clock;

@@ -94,14 +94,22 @@ float quenchPuddleHeight(float2 xz) { return valueNoise(xz / 6.0) * 0.7 + valueN
 // and strike harder in some puddles than in others (value noise at 3 m, as gusts and drips do). The waves are finer
 // than a pixel from a few metres on: quenchRippleReach says how much of them a surface that far away shows, and
 // quenchRippleRoughness what the rest does to its gloss.
+//
+// quenchRipplesAt also gives the drops' splashes, for open water (a drop on the film of a puddle or on the ground
+// gets the rain pass's upright crown instead): `splash` is the cover (0..1) of white water where a drop has just
+// fallen, seen from above: the crown's rim, a ring that widens from about 1 to 3 cm in QUENCH_SPLASH_LIFE and breaks
+// up, and the jet that rises from its middle right after. `pixel`: the width of a pixel there (m); a rim thinner
+// than that is drawn that wide and fainter by as much, so that it does not flicker.
 static const float QUENCH_RIPPLE_CELL = 0.22;
 static const float QUENCH_RIPPLE_LIFE = 0.55;
+static const float QUENCH_SPLASH_LIFE = 0.14;
 
-float2 quenchRipples(float2 xz, float t, float rain) {
+float2 quenchRipplesAt(float2 xz, float t, float rain, float pixel, out float splash) {
     const float place = valueNoise(xz / 3.0 + 41.7);
     const float density = rain * lerp(0.6, 1.5, place);
     const float period = lerp(0.9, 0.5, saturate(rain));
     float2 slope = float2(0.0, 0.0);
+    splash = 0.0;
     [unroll] for (int layer = 0; layer < 2; ++layer) {
         const float2 p = xz / QUENCH_RIPPLE_CELL + float(layer) * float2(0.37, 0.71);
         const float2 base = floor(p);
@@ -119,6 +127,20 @@ float2 quenchRipples(float2 xz, float t, float rain) {
                 // neighbours looked at).
                 const float2 d = (p - (id + 0.2 + 0.6 * hash22(id * 2.11 + drop + 5.0))) * QUENCH_RIPPLE_CELL;
                 const float r = length(d);
+                // The splash: the crown's rim and, from half its life on, the jet in its middle.
+                const float young = age * (QUENCH_RIPPLE_LIFE / QUENCH_SPLASH_LIFE);
+                if (young < 1.6 && r < 0.06) {
+                    const float rimWidth = 0.004 * size;
+                    const float drawn = max(rimWidth, pixel);
+                    const float rim = saturate(1.0 - abs(r - (0.008 + 0.022 * young) * size) / drawn) *
+                                      (rimWidth / drawn) * saturate(1.0 - young * young);
+                    // The rim breaks into droplets as it rises.
+                    const float lobes = lerp(1.0, 0.55 + 0.45 * cos(atan2(d.y, d.x + 1e-6) * 9.0 + own.y * 6.2832), young);
+                    const float jetWidth = max(0.007 * size, pixel);
+                    const float jet = saturate(1.0 - r / jetWidth) * (0.007 * size / jetWidth) *
+                                      smoothstep(0.4, 0.8, young) * saturate((1.6 - young) * 2.5);
+                    splash = max(splash, max(rim * lobes, jet) * lerp(0.7, 1.0, own.x));
+                }
                 const float front = (0.02 + age * QUENCH_RIPPLE_LIFE * 0.3) * size;
                 const float wavelength = 0.02 * size * lerp(0.8, 1.2, own.y);
                 // Wavelengths behind the packet's front.
@@ -133,6 +155,11 @@ float2 quenchRipples(float2 xz, float t, float rain) {
         }
     }
     return slope * (0.5 * lerp(0.7, 1.3, place));
+}
+
+float2 quenchRipples(float2 xz, float t, float rain) {
+    float splash;
+    return quenchRipplesAt(xz, t, rain, 0.0, splash);
 }
 
 // How much of the rings a surface `distance` m from the camera shows (1 near .. 0 from about 14 m at 1080 lines:

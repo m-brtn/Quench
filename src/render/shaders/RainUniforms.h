@@ -37,6 +37,10 @@ struct QUENCH_ALIGN16 RainUniforms {
                        // drawn
     float4 behind;     // x: 1 when the shafts lie behind the clouds along every ray (a camera at the cloud base or
                        // higher): rain_shafts_up_fs dims them by the clouds' transmittance; yzw: unused
+    float4 lamps;      // the share of a point or spot light's irradiance at a drop that it sends toward the camera:
+                       // x: in the forward lobe (as the sun's), y: to every side; zw: unused
+    float4 water;      // the scene's sea, through which a lamp under it lights the drops over it: rgb: its
+                       // extinction (1/m), w: its level (m; far below everything without a sea)
 };
 
 QUENCH_SHARED_END

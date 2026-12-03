@@ -416,6 +416,10 @@ struct RendererImpl {
     bool weatherMapsFailed = false;
     std::vector<Item> rainItems;
     std::vector<Batch> rainBatches;
+    // The water's bed, by the layer of its map (drawn only when a layer is out of date).
+    std::array<std::vector<Item>, WaterRenderer::kBedLayers> bedItems;
+    std::array<std::vector<Batch>, WaterRenderer::kBedLayers> bedBatches;
+    std::vector<WaterRenderer::WakeStamp> wakeStamps;
     bool targetVelocity = false; // the velocity target was made (TAA, or the temporal ray denoiser)
     // The light (scene slot + 1, 0: none) of each local shadow channel in the previous frame.
     std::array<std::uint32_t, QUENCH_RT_LOCAL_SHADOWS> shadowChannels{};
@@ -1890,7 +1894,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     Water waterMode = scene.water && !pathTracing ? effects.water : Water::Off;
     if (waterMode != Water::Off && !water.ready()) {
         if (!waterTried) {
-            if (!water.init(*device, hdrFormat, depthFormat, pipelineCount)) support.water = false; // logged
+            const TextureFormat bedFormat = support.shadowArray ? shadowFormat : TextureFormat::Invalid;
+            if (!water.init(*device, hdrFormat, depthFormat, bedFormat, pipelineCount)) support.water = false; // logged
             support.waterCompute = water.computes();
             applySettings();
         }
@@ -1915,6 +1920,14 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                                       fu, stats);
     const std::array<Plane, 5> rainPlanes = raining ? frustumPlanes(rain.viewProj()) : std::array<Plane, 5>{};
     rainItems.clear();
+    // The water's bed map: the instances marked as the bed, by the squares of its layers they reach into, and a
+    // stamp of which they are and where (the map is drawn again when it changes).
+    std::array<WaterRenderer::BedSquare, WaterRenderer::kBedLayers> bedSquares{};
+    for (int layer = 0; layer < WaterRenderer::kBedLayers; ++layer) {
+        bedSquares[std::size_t(layer)] = WaterRenderer::bedSquare(layer, cameraPos);
+        bedItems[std::size_t(layer)].clear();
+    }
+    std::uint64_t bedStamp = 0;
     // Local lights with ray-traced shadows: the nearest ones that cast shadows, one channel each.
     int channels = 0;
     std::array<std::uint32_t, QUENCH_RT_LOCAL_SHADOWS> owners{};
@@ -2150,6 +2163,40 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                     {i, inst, mesh, material, {}, caster, translucent, m.doubleSided, surface->rayHit});
             }
         }
+        if (waterMode != Water::Off && inst->desc.waterBed) {
+            // Drawn from above as the rain's occluders are (no depth bias), cut-outs with their holes.
+            Item item{0, 0.0f, i, nullptr, true};
+            const std::uint64_t bedMesh = std::uint64_t(inst->desc.mesh.index & 0xffffff);
+            if (m.alphaCutoff > 0.0f) {
+                item.pipeline = surfaceMaskPipeline(*surface, true);
+                item.key = (std::uint64_t(1) << 62) | (std::uint64_t(surfaceIndex & 0xfff) << 48) |
+                           (std::uint64_t(inst->desc.material.index & 0xffffff) << 24) | bedMesh;
+            } else {
+                item.pipeline = surfaceShadowPipeline(*surface, m.doubleSided, true);
+                item.key = (std::uint64_t(surface->shadowVertex ? surfaceIndex : 0) << 49) |
+                           (std::uint64_t(m.doubleSided ? 1 : 0) << 48) | bedMesh;
+                item.material = false;
+            }
+            if (item.pipeline) {
+                const auto mix = [&](std::uint64_t v) {
+                    bedStamp ^= v + 0x9e3779b97f4a7c15ull + (bedStamp << 6) + (bedStamp >> 2);
+                };
+                std::uint32_t words[16];
+                std::memcpy(words, &model, sizeof words);
+                mix((std::uint64_t(i) << 32) | inst->desc.mesh.index);
+                for (int w = 0; w < 16; w += 2) mix((std::uint64_t(words[w]) << 32) | words[w + 1]);
+                bedStamp |= 1;
+                ++stats.waterBedInstances;
+                for (std::size_t layer = 0; layer < bedSquares.size(); ++layer) {
+                    const WaterRenderer::BedSquare& square = bedSquares[layer];
+                    const float reach = 0.5f * square.side + radius;
+                    if (std::abs(center.x - square.centre.x) > reach || std::abs(center.z - square.centre.y) > reach)
+                        continue;
+                    skinnedOffset(*inst, i, *mesh);
+                    bedItems[layer].push_back(item);
+                }
+            }
+        }
         if (!inst->desc.castsShadows || shadowMode == ShadowMode::None) continue;
         // Plain casters write depth with the position only; cut-out ones (and translucent ones dithered into the
         // depth) run the surface to discard; translucent ones go into the transmittance maps.
@@ -2260,6 +2307,15 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     std::sort(rainItems.begin(), rainItems.end(), byKey);
     buildBatches(scene, rainItems, rainBatches);
     stats.rainOccluders = std::uint32_t(rainItems.size());
+    // The layers of the water's bed map that are out of date (the camera moved on, the bed or the level changed).
+    std::array<bool, WaterRenderer::kBedLayers> bedStale{};
+    if (waterMode != Water::Off) bedStale = water.prepareBed(*scene.water, cameraPos, waterMode, bedStamp);
+    for (std::size_t layer = 0; layer < bedItems.size(); ++layer) {
+        bedBatches[layer].clear();
+        if (!bedStale[layer]) continue;
+        std::sort(bedItems[layer].begin(), bedItems[layer].end(), byKey);
+        buildBatches(scene, bedItems[layer], bedBatches[layer]);
+    }
     velocityData.clear();
     velocityBatches.clear();
     velocityCutoutBatches.clear();
@@ -2455,6 +2511,31 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         commands.pushUniforms(kVertex, 0, fu);
         commands.pushUniforms(kFragment, 0, fu);
         rain.updateMaps(commands, weatherMaps, *scene.weather, pointClamp, stats);
+        commands.endTiming();
+    }
+    // ---- 0d. The water's bed map: the layers that are out of date, each from the depth of the bed's instances seen
+    // from straight above (drawn as cascade 0 of a frame with the layer's projection).
+    if (bedStale[0] || bedStale[1]) {
+        commands.beginTiming("water_bed");
+        for (int layer = 0; layer < WaterRenderer::kBedLayers; ++layer) {
+            if (!bedStale[std::size_t(layer)]) continue;
+            shader::FrameUniforms mapFrame = fu;
+            mapFrame.shadowViewProj[0] = water.bedViewProj(layer);
+            const gpu::DepthTarget dt{
+                .texture = water.bedDepth(), .store = gpu::StoreOp::Store, .clearDepth = 1.0f, .cycle = true};
+            if (gpu::RenderPass pass = commands.beginRenderPass(std::span<const gpu::ColorTarget>{}, &dt)) {
+                pass.pushUniforms(kVertex, 0, mapFrame);
+                pass.pushUniforms(kFragment, 0, mapFrame);
+                pass.bindStorageBuffers(kVertex, 0, {&instances, 1});
+                pass.bindSampler(kFragment, 0, noShadowBinding);
+                std::uint32_t draws = 0;
+                drawBatches(pass, bedBatches[std::size_t(layer)], 0, draws);
+                pass.end();
+                if (water.resolveBed(commands, layer, pointClamp)) ++stats.waterBedDraws;
+            }
+        }
+        commands.pushUniforms(kVertex, 0, fu);
+        commands.pushUniforms(kFragment, 0, fu);
         commands.endTiming();
     }
     // Surface sampler 14 (the clouds' shadow and the rain's maps) and the samplers of the HDR pass's frame that the
@@ -2706,12 +2787,58 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
 
     // ---- 1w. The water's waves at the frame's time, into their textures (the surface is drawn in the HDR pass)
     bool waterDrawn = waterMode != Water::Off && !pathFrame;
+    // Nothing is mirrored where no opaque surface in view stands over the water (the open sea): no march then,
+    // except from under the surface, which mirrors the bed.
+    const bool mirrored =
+        waterDrawn && settings.waterReflections && waterMode != Water::Low &&
+        (sceneTop > scene.water->level + 0.05f || water.cameraNearSurface(*scene.water, cameraPos, view.nearPlane));
+    const int waterReflectionSteps = !mirrored ? 0 : waterMode == Water::High ? 24 : 12;
+    const bool waterCaustics = settings.waterCaustics && waterMode != Water::Low;
     if (waterDrawn) {
         commands.beginTiming("water_waves");
         waterDrawn = water.simulate(commands, *scene.water,
                                     {.quality = waterMode, .compute = effects.waterCompute, .time = view.time},
                                     pointClamp, stats);
         commands.endTiming();
+    }
+    // The wakes of the scene's bodies in the water: the nearest to the camera write into the wake map.
+    if (waterDrawn && settings.waterWakes) {
+        wakeStamps.clear();
+        const std::uint32_t wakeSlots = scene.wakes.capacity();
+        for (std::uint32_t i = 0; i < wakeSlots; ++i) {
+            const WakeEntry* wake = scene.wakes.slot(i);
+            if (!wake || !wake->placed) continue;
+            // The foam a body churns up grows with its speed through the water, from a slow walk on.
+            const float churn = std::clamp((std::abs(wake->speed) - 0.6f) / 2.4f, 0.0f, 1.0f);
+            wakeStamps.push_back({.position = wake->position,
+                                  .forward = wake->forward,
+                                  .speed = wake->speed,
+                                  .halfLength = wake->desc.halfLength,
+                                  .halfWidth = wake->desc.halfWidth,
+                                  .draft = std::max(wake->desc.draft, 0.0f),
+                                  .foam = 1.3f * churn * std::max(wake->desc.foam, 0.0f)});
+        }
+        const glm::vec2 eye(cameraPos.x, cameraPos.z);
+        if (wakeStamps.size() > std::size_t(WaterRenderer::kMaxWakes)) {
+            std::partial_sort(wakeStamps.begin(), wakeStamps.begin() + WaterRenderer::kMaxWakes, wakeStamps.end(),
+                              [&](const WaterRenderer::WakeStamp& a, const WaterRenderer::WakeStamp& b) {
+                                  const glm::vec2 da = a.position - eye, db = b.position - eye;
+                                  return glm::dot(da, da) < glm::dot(db, db);
+                              });
+            wakeStamps.resize(std::size_t(WaterRenderer::kMaxWakes));
+        }
+        const glm::vec2 forward(-view.view[0][2], -view.view[2][2]);
+        const float length = glm::length(forward);
+        commands.beginTiming("water_wakes");
+        water.simulateWakes(commands,
+                            {.quality = waterMode,
+                             .camera = cameraPos,
+                             .ahead = length > 1e-4f ? forward / length : glm::vec2(0.0f),
+                             .time = view.time},
+                            wakeStamps, pointClamp, stats);
+        commands.endTiming();
+    } else if (waterMode != Water::Off) {
+        water.releaseWakes();
     }
 
     // ---- 2. HDR pass: opaque surfaces, game passes, sky, the water, transparent surfaces
@@ -2857,10 +2984,19 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                                 .skyCube = clouds.cubeBinding(noSkyCube, linearClamp),
                                 .lights = &lu,
                                 .linearClamp = &linearClamp,
-                                .pointClamp = &pointClamp},
+                                .pointClamp = &pointClamp,
+                                .reflectionSteps = waterReflectionSteps,
+                                .caustics = waterCaustics ? 1.0f : 0.0f,
+                                .rain = raining,
+                                .gusts = static_cast<bool>(scene.weather),
+                                .under = water.cameraNearSurface(*scene.water, cameraPos, view.nearPlane)},
                                stats);
                     stats.water = waterMode;
                     stats.waterCompute = effects.waterCompute;
+                    stats.waterBedLayers = std::uint32_t(water.bedLayers());
+                    stats.waterReflectionSteps = std::uint32_t(waterReflectionSteps);
+                    stats.waterCaustics = waterCaustics;
+                    stats.waterWakeMap = water.wakeMap();
                     pass.end();
                 }
                 commands.endTiming();
@@ -2884,8 +3020,11 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         }
     }
     commands.endTiming();
+    // A camera under the water's level with water on its lens sees no rain or snow: they are drawn around a camera
+    // in the air.
+    const bool cameraInWater = stats.waterUnder && scene.water && cameraPos.y < scene.water->level;
     // ---- 2b. The rain's shafts and rainbow over the HDR image (they read the clouds' weather map)
-    if (raining && !pathFrame && effects.rainShafts && clouds.drawsSky()) {
+    if (raining && !pathFrame && !cameraInWater && effects.rainShafts && clouds.drawsSky()) {
         commands.beginTiming("rain_shafts");
         rain.drawShafts(
             commands,
@@ -2983,18 +3122,34 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     }
     // ---- 3b. The rain's streaks and splashes and the snow's flakes, after TAA and upscaling (TAA's history is kept
     // as it is)
-    if (raining && !pathFrame) {
+    if (raining && !pathFrame && !cameraInWater) {
+        // A lamp under a sea lights the drops through its water (a water with an end is left out: its level holds
+        // only inside its bounds).
+        glm::vec4 sea(0.0f, 0.0f, 0.0f, -1.0e9f);
+        if (scene.water && !scene.water->bounded()) {
+            const water::WaterLook& look = scene.water->look;
+            sea = glm::vec4(glm::max(look.absorption, glm::vec3(0.0f)) + glm::max(look.scattering, glm::vec3(0.0f)),
+                            scene.water->level);
+        }
         const RainRenderer::Drops drops{.image = image,
                                         .keepImage = taaResolve && !upscaling,
                                         .depth = &depth,
                                         .viewProjStable = viewProjStable,
-                                        .proj = proj};
+                                        .proj = proj,
+                                        .lights = &lu,
+                                        .water = sea};
         commands.beginTiming("rain");
         image = rain.drawDrops(commands, drops, weatherMaps, pointClamp, linearClamp, fu, stats);
         commands.endTiming();
         if (rain.snowing()) {
             commands.beginTiming("snow");
-            rain.drawFlakes(commands, {.image = image, .depth = &depth, .viewProjStable = viewProjStable, .proj = proj},
+            rain.drawFlakes(commands,
+                            {.image = image,
+                             .depth = &depth,
+                             .viewProjStable = viewProjStable,
+                             .proj = proj,
+                             .lights = &lu,
+                             .water = sea},
                             weatherMaps, pointClamp, linearClamp, fu, stats);
             commands.endTiming();
         }

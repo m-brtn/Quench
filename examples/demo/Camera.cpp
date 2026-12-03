@@ -164,7 +164,7 @@ void CameraControls::update(app::App& app, Section& section, float dt, bool scen
     if (turn != glm::vec2(0.0f) || pan != glm::vec2(0.0f) || zoom != 1.0f) m_touched = true;
 
     camera.yaw -= turn.x;
-    camera.pitch = std::clamp(camera.pitch + turn.y, glm::radians(-5.0f), glm::radians(85.0f));
+    camera.pitch = std::clamp(camera.pitch + turn.y, camera.minPitch, glm::radians(85.0f));
     camera.distance = std::clamp(camera.distance * zoom, camera.minDistance, camera.maxDistance);
     if (pan != glm::vec2(0.0f)) camera.pan(pan, height);
 }

@@ -25,11 +25,12 @@ and melts and white shafts; wind with gusts that moves the rain, the snow, the c
 and that sounds, lightning and thunder; looked at in motion and listened to by the user on the Mac and the iPhone 17,
 its costs on a phone not measured), stage 14, particles and trails (systems stepped by compute or on the CPU, spawns in
 shapes and along paths, curl noise and the weather's wind, twinkling glows, sparks and smoke, ribbons of light with
-bright heads and fading tails that shed sparkles; not yet run on a phone or looked at in motion), stage 16, water,
-part 1 (a sea whose waves follow the wind, evaluated on the GPU or the CPU, drawn to the horizon and coloured by its
-depth, with glitter and the foam of breaking crests, and the same surface on the CPU for what floats; run offscreen on
-the Mac, in the iOS Simulator's tests and in headless Chrome on the Mac, seen by nobody in motion on a screen; no shores, reflections of the scene, wakes, rivers or underwater
-view yet, [Water](water.md)), HTTPS requests
+bright heads and fading tails that shed sparkles; not yet run on a phone or looked at in motion), stage 16, water
+(a sea whose waves follow the wind, evaluated on the GPU or the CPU, drawn to the horizon and coloured by its
+depth, with glitter and the foam of breaking crests, and the same surface on the CPU for what floats; shores with
+surf, the scene's reflection, caustics, rain rings and gusts, wakes, buoyancy, the view from under the water and a
+water with an end; run offscreen on the Mac, in the iOS Simulator's tests and in headless Chrome on the Mac, seen by
+nobody in motion on a screen; no rivers, one water per scene, not in ray tracing, [Water](water.md)), HTTPS requests
 (`quench_net`, released with 0.18.0: NSURLSession on Apple platforms, fetch in a browser, a fake for tests;
 checked on the Mac and in headless Chrome only, [Network](net.md)), the assistant on it (`quench_assistant`, also
 released with 0.18.0: a language model that operates a game through tools it registers, typed or spoken turns, speech;
@@ -62,7 +63,7 @@ in `images/`.
 | [Navigation](navigation.md) | Navmeshes built at run time on jobs or cooked (`.qnav`), area types, off-mesh links, obstacles and rebuilds, queries, crowds and their link events, debug geometry, cooking, threads, cost, the demo section and tests, platforms, limitations |
 | [Weather](weather.md) | Stage 13's design and what is built: the headless weather map, its queries and the wetness and snow cover it remembers, the clouds (volumetric and the 2D layer), their light and shadows, the sky cube, the rain (occlusion map, streaks, splashes, wet surfaces, puddles, ripples, shafts, rainbow) and its sound, the snow (flakes, the cover on surfaces, shafts, quiet), the wind (gusts and eddies, plants' sway, drag on bodies, its sound), lightning and thunder, phone defaults, cost, the demo section and tests, platforms, limitations |
 | [Particles](particles.md) | Stage 14: particle systems in the retained scene (spawning, motion with curl noise and the weather's wind, the look, GPU and CPU simulation), trails behind moving points, paths, where they are in the frame, budgets, cost, the demo section and tests, platforms, limitations |
-| [Water](water.md) | Stage 16, part 1: the sea state and its spectrum, the waves in cascades and their queries on the CPU (`quench_water`), the waves on the GPU, the surface's rings and its light in the frame, quality levels and fallbacks, cost, the demo section and tests, platforms, limitations (what parts 2 to 4 will add) |
+| [Water](water.md) | Stage 16: the sea state and its spectrum, the waves in cascades and their queries on the CPU (`quench_water`), the waves on the GPU, the surface's rings and its light in the frame, shores and surf, the scene's reflection, caustics, rain and gusts, wakes, buoyancy (`quench::Buoyancy`), the view from under the water, bounded water, quality levels and fallbacks, cost, the demo section and tests, platforms, limitations (no rivers, one water per scene, not in ray tracing) |
 | [ECS](ecs.md) | `quench_ecs`, optional: a Flecs world for a game's own objects, with systems of the fixed step and of the frame, the engine's log and no threads of its own; the demo's swarm; what was verified |
 | [Game UI](ui.md) | `quench_ui`: a game's interface through ImGui's draw lists: fonts with merged subsets, text, shapes, turning and scaling, speech bubbles, stickers and halftone, buttons, slots with drag and drop, tips, a touch stick, the gamepad's focus; the demo's HUD; what was verified |
 | [Network](net.md) | `quench_net`: asynchronous HTTPS requests (streamed bodies, cancel, timeouts, a size limit) delivered on the main thread, the HTTPS rule, the log's redaction, redirects, the backends per platform (NSURLSession, fetch, none), the fake for tests; the WebSocket client (wss only, whole messages, pings, closes, NSURLSessionWebSocketTask, its fake server), what is not there |
@@ -74,7 +75,7 @@ in `images/`.
 | [Platforms](platforms.md) | Target platforms, what has run where, backend and shader formats, known constraints (the experimental web build, Android, texture formats) |
 | [Dependencies](dependencies.md) | Pinned libraries, planned libraries with licences and verified capabilities |
 | [Migration](migration.md) | Inventory of the engine code in TrailForge and Ashfall, how far the copies diverged, the procedure for moving code, progress per game |
-| [Roadmap](roadmap.md) | Stages from the skeleton to ray tracing and the finished demo, the weather stage (its four parts built), particles and trails, water (part 1 built), what is next, the requested features and their priorities |
+| [Roadmap](roadmap.md) | Stages from the skeleton to ray tracing and the finished demo, the weather stage (its four parts built), particles and trails, water (built except rivers, several waters and ray tracing), what is next, the requested features and their priorities |
 | [Releases](releases/) | Release notes per version, the latest [0.20.2](releases/v0.20.2.md) |
 
 Coding agents: see [AGENTS.md](../AGENTS.md). The daily development log is in [devlog/](../devlog/).

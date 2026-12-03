@@ -1,6 +1,7 @@
 // The scene's water in a frame (docs/water.md): small offscreen renders checked by their pixels. The waves evaluated
 // on the GPU against the CPU's, the bed's colour through shallow and deep water, what stands above the water, the
-// glow of a lamp in the water, and the fallbacks.
+// glow of a lamp in the water, the shore's fading waves, the scene's reflection, caustics, a wake, the view from
+// under the water, a water with an end, and the fallbacks.
 
 #include "GpuTest.h"
 #include "render/Effects.h"
@@ -8,6 +9,7 @@
 #include <quench/render/MeshBuilder.h>
 #include <quench/render/Renderer.h>
 #include <quench/water/Water.h>
+#include <quench/weather/Weather.h>
 
 #include <glm/ext/matrix_transform.hpp>
 
@@ -332,6 +334,584 @@ QUENCH_TEST(renderer_water_glows_around_a_lamp) {
           double(mid.r / std::max(mid.g, 1.0f)));
     CHECK(under.g > 12.0f && under.g < near.g,
           "a lamp over the water lights the water under it, less: %.0f against %.0f", double(under.g), double(near.g));
+}
+
+// A lamp that rides over the water's rest level under a crest, as a boat's does in a storm: the glow around it is
+// smooth. (With the share of the lamp's way that is in the water taken at the rest level, each of the glow's samples
+// along a line of sight left a step along a level line of the waves.)
+QUENCH_TEST(renderer_water_glow_has_no_steps_over_waves) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::Low));
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    Environment e;
+    e.skyAmbient = e.groundAmbient = glm::vec3(0.0f);
+    e.skyZenith = e.skyHorizon = e.skyGround = e.sunGlow = e.sunDisc = glm::vec3(0.0f);
+    e.atmosphere = 0.0f;
+    scene.setEnvironment(e);
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 20.0f;
+    desc.sea.swellHeight = 4.0f;
+    desc.sea.swellPeriod = 9.0f;
+    desc.sea.choppiness = 0.6f; // no folded crests: their edges are not the glow's
+    desc.look.absorption = glm::vec3(0.52f, 0.11f, 0.12f);
+    desc.look.scattering = glm::vec3(0.012f, 0.03f, 0.022f);
+    desc.look.foam = 0.0f;
+    scene.setWater(desc);
+    // The highest water within 120 m at the view's time, and a lamp a metre under it.
+    const double time = 12.0;
+    const water::Waves waves(desc.sea, {.cascades = 4, .resolution = 64});
+    water::Surface surface;
+    surface.evaluate(waves, time, 4, 64);
+    glm::vec2 crest(0.0f);
+    float top = -1e9f;
+    for (float z = -120.0f; z <= 120.0f; z += 1.5f)
+        for (float x = -120.0f; x <= 120.0f; x += 1.5f) {
+            const float h = surface.height({x, z});
+            if (h > top) {
+                top = h;
+                crest = {x, z};
+            }
+        }
+    REQUIRE(top > 1.6f, "a crest of %.2f m", double(top));
+    const glm::vec3 lampAt(crest.x, top - 1.0f, crest.y);
+    scene.addLight(
+        {.type = LightType::Point, .color = glm::vec3(1.0f), .intensity = 600.0f, .position = lampAt, .range = 30.0f});
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    // From 12 m straight over the crest: the picture is about 13 m of water across, a pixel 14 cm.
+    const View view{.view = glm::lookAt(glm::vec3(crest.x, top + 12.0f, crest.y), glm::vec3(crest.x, top, crest.y),
+                                        glm::vec3(0, 0, -1)),
+                    .fovY = 1.0f,
+                    .nearPlane = 0.1f,
+                    .time = time};
+    const std::vector<Rgba8> lit = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(renderer->stats().waterLights == 1, "%u lights on the water", renderer->stats().waterLights);
+    // The largest step between two neighbouring pixels of the glow, as a share of the brighter one, away from the
+    // lamp itself (where the glow is steep) and from the dark.
+    const int middle = int(kSize) / 2;
+    float largest = 0.0f;
+    int counted = 0, bright = 0;
+    for (int y = 1; y < int(kSize) - 1; ++y)
+        for (int x = 1; x < int(kSize) - 1; ++x) {
+            const int dx = x - middle, dy = y - middle;
+            if (dx * dx + dy * dy < 12 * 12) continue;
+            const float here = float(at(lit, x, y).g);
+            if (here < 40.0f) continue;
+            ++bright;
+            for (const float there : {float(at(lit, x + 1, y).g), float(at(lit, x, y + 1).g)}) {
+                if (there < 40.0f) continue;
+                largest = std::max(largest, std::abs(here - there) / std::max(here, there));
+                ++counted;
+            }
+        }
+    std::printf("  a crest of %.2f m, the lamp %.2f m over the rest level; %d bright pixels, the largest step between "
+                "two of them %.3f\n",
+                double(top), double(lampAt.y), bright, double(largest));
+    CHECK(bright > 800 && counted > 1200, "the glow covers the picture: %d pixels", bright);
+    CHECK(largest < 0.12f, "the glow has no steps: the largest %.3f of the brighter pixel", double(largest));
+}
+
+namespace {
+
+// A black sky and no ambient light: what is in the picture is the sun's light and the water's own.
+Environment sunOnly() {
+    Environment e;
+    e.skyAmbient = e.groundAmbient = glm::vec3(0.0f);
+    e.skyZenith = e.skyHorizon = e.skyGround = e.sunGlow = e.sunDisc = glm::vec3(0.0f);
+    e.atmosphere = 0.0f;
+    return e;
+}
+
+// The pixels of two pictures that differ by more than `levels` in a channel.
+int changedPixels(const std::vector<Rgba8>& a, const std::vector<Rgba8>& b, int levels = 2) {
+    int changed = 0;
+    for (std::size_t i = 0; i < a.size(); ++i)
+        if (std::abs(a[i].r - b[i].r) > levels || std::abs(a[i].g - b[i].g) > levels ||
+            std::abs(a[i].b - b[i].b) > levels)
+            ++changed;
+    return changed;
+}
+
+} // namespace
+
+// Where it rains on the water each drop leaves a splash beside its rings: white water for an instant where it fell,
+// lit as the foam is.
+QUENCH_TEST(renderer_water_shows_the_rains_splashes) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings(Water::Low);
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    // Grey light from every side and a black sky: the rings have nothing to mirror, the splashes are lit.
+    Environment e;
+    e.skyAmbient = e.groundAmbient = glm::vec3(1.0f);
+    e.skyZenith = e.skyHorizon = e.skyGround = e.sunGlow = e.sunDisc = glm::vec3(0.0f);
+    e.atmosphere = 0.0f;
+    scene.setEnvironment(e);
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 0.0f;
+    scene.setWater(desc);
+    weather::Weather w(weather::Settings{.coverage = 0.0f, .cirrus = 0.0f, .wind = {.speed = 0.0f}});
+    w.addCell({.position = {0.0f, 0.0f}, .radius = 8000.0f, .precipitation = 1.0f, .drifts = false});
+    w.setTime(4000.0);
+    scene.setWeather(w);
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    // From 0.4 m straight over the water: the picture is 29 cm across, a pixel 3 mm. The falling drops' streaks fade
+    // out this near the camera, and their crowns land on solid ground only.
+    View view{.view = glm::lookAt(glm::vec3(0.0f, 0.4f, 0.0f), glm::vec3(0.0f), glm::vec3(0, 0, -1)),
+              .fovY = 0.7f,
+              .nearPlane = 0.05f,
+              .time = 1.0};
+    int splashed = 0, frames = 0, changedDry = 0;
+    for (int k = 0; k < 12; ++k) {
+        view.time = 1.0 + 0.13 * double(k);
+        settings.rain = Rain::Off;
+        renderer->setSettings(settings);
+        const std::vector<Rgba8> dry = renderOnce(device, *renderer, scene, view, *target);
+        const std::vector<Rgba8> again = renderOnce(device, *renderer, scene, view, *target);
+        settings.rain = Rain::High;
+        renderer->setSettings(settings);
+        std::vector<Rgba8> wet;
+        for (int frame = 0; frame < 3; ++frame) wet = renderOnce(device, *renderer, scene, view, *target);
+        int here = 0;
+        for (std::size_t i = 0; i < wet.size(); ++i) {
+            if (int(wet[i].g) > int(dry[i].g) + 60) ++here;
+            if (int(again[i].g) > int(dry[i].g) + 60) ++changedDry;
+        }
+        splashed += here;
+        frames += here > 0 ? 1 : 0;
+    }
+    std::printf("  splashes in %d of 12 pictures, %d pixels in all; %d without rain\n", frames, splashed, changedDry);
+    CHECK(changedDry == 0, "still water without rain: %d pixels", changedDry);
+    CHECK(frames >= 4 && splashed > 40, "the drops' splashes show: %d pixels in %d of 12 pictures", splashed, frames);
+}
+
+// A flat bed 10 cm under the level of a sea whose troughs go deeper than that: marked as the water's bed, the waves
+// fade over it and the water covers all of it; unmarked, the bed stands dry in every trough. The bed map is drawn
+// once, not every frame.
+QUENCH_TEST(renderer_water_fades_its_waves_at_a_shore) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::Low));
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    scene.addLight({.type = LightType::Directional,
+                    .color = glm::vec3(2.4f),
+                    .direction = glm::normalize(glm::vec3(0.05f, -1.0f, 0.05f))});
+    Result<MeshId> plane = scene.addMesh(planeMesh(glm::vec2(60.0f)).desc());
+    REQUIRE(plane, "%s", plane.error().c_str());
+    const MaterialId pale = scene.addMaterial({.baseColor = glm::vec4(0.8f, 0.8f, 0.8f, 1.0f), .roughness = 1.0f});
+    const InstanceId bed = scene.addInstance(
+        {.mesh = *plane, .material = pale, .transform = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, -0.1f, 0.0f))});
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 5.0f; // short waves: several of them in the picture
+    desc.look.foam = 0.0f;
+    scene.setWater(desc);
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    // From 40 m above: 39 m of sea across.
+    const View view{.view = glm::lookAt(glm::vec3(0.0f, 40.0f, 0.0f), glm::vec3(0.0f), glm::vec3(0, 0, -1)),
+                    .fovY = 0.9f,
+                    .nearPlane = 0.1f,
+                    .time = 12.5};
+    const int pixels = int(kSize * kSize);
+
+    // Unmarked: an endless deep sea as far as the water knows.
+    const std::vector<Rgba8> open = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(renderer->stats().water == Water::Low, "water drawn");
+    CHECK(renderer->stats().waterBedInstances == 0 && renderer->stats().waterBedLayers == 0,
+          "no bed map without a bed: %u instances, %u layers", renderer->stats().waterBedInstances,
+          renderer->stats().waterBedLayers);
+    const float height = renderer->stats().waterHeight;
+
+    scene.setWaterBed(bed, true);
+    const std::vector<Rgba8> shore = renderOnce(device, *renderer, scene, view, *target);
+    const RenderStats first = renderer->stats();
+    CHECK(first.waterBedInstances == 1 && first.waterBedLayers >= 1 && first.waterBedDraws >= 1,
+          "the bed map: %u instances, %u layers, %u drawn", first.waterBedInstances, first.waterBedLayers,
+          first.waterBedDraws);
+    renderOnce(device, *renderer, scene, view, *target);
+    CHECK(renderer->stats().waterBedDraws == 0 && renderer->stats().waterBedLayers == first.waterBedLayers,
+          "the bed map is kept while nothing moves: %u drawn", renderer->stats().waterBedDraws);
+
+    renderer->setSettings(plainSettings(Water::Off));
+    const std::vector<Rgba8> dry = renderOnce(device, *renderer, scene, view, *target);
+    // A pixel the water does not touch is the dry picture's, to the level.
+    const int dryInTheOpen = pixels - changedPixels(open, dry, 0),
+              dryAtTheShore = pixels - changedPixels(shore, dry, 0);
+    std::printf("  waves of %.2f m over a bed 0.1 m deep: %d of %d pixels dry unmarked, %d with the bed map\n",
+                double(height), dryInTheOpen, pixels, dryAtTheShore);
+    CHECK(height > 0.3f, "the sea's troughs reach the bed: %.2f m", double(height));
+    CHECK(dryInTheOpen > pixels / 10, "unmarked, the bed stands out of the troughs: %d pixels", dryInTheOpen);
+    CHECK(dryAtTheShore < pixels / 100, "with the bed map the waves fade and the water covers it: %d pixels dry",
+          dryAtTheShore);
+
+    // The same fade for a game that asks: water::Waves::shoal.
+    const water::Waves waves(desc.sea, {.cascades = 4, .resolution = 64});
+    CHECK(waves.shoal(0.1f) < 0.1f && waves.shoal(40.0f) == 1.0f, "shoal %.3f at 0.1 m, %.3f at 40 m",
+          double(waves.shoal(0.1f)), double(waves.shoal(40.0f)));
+}
+
+// A lit red box over still water under a black sky: at Medium its mirror image lies in the water under it; with the
+// reflections off, and at Low, the water mirrors the sky only.
+QUENCH_TEST(renderer_water_mirrors_what_stands_over_it) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::Medium));
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    // The sun behind the viewer, on the box's near face.
+    scene.addLight({.type = LightType::Directional,
+                    .color = glm::vec3(3.0f),
+                    .direction = glm::normalize(glm::vec3(0.1f, -0.4f, -0.9f))});
+    Result<MeshId> box = scene.addMesh(boxMesh(glm::vec3(1.5f, 1.0f, 0.5f)).desc());
+    REQUIRE(box, "%s", box.error().c_str());
+    const MaterialId red = scene.addMaterial({.baseColor = glm::vec4(0.9f, 0.05f, 0.05f, 1.0f), .roughness = 0.9f});
+    scene.addInstance(
+        {.mesh = *box, .material = red, .transform = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 1.6f, -9.0f))});
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 0.0f;
+    scene.setWater(desc);
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const View view{.view = glm::lookAt(glm::vec3(0.0f, 1.5f, 0.0f), glm::vec3(0.0f, 0.0f, -9.0f), glm::vec3(0, 1, 0)),
+                    .fovY = 0.9f,
+                    .nearPlane = 0.1f,
+                    .time = 3.0};
+    const auto isRed = [](Rgba8 c) { return c.r > 24 && c.r > 2 * c.g && c.r > 2 * c.b; };
+    // The box's lowest row in the picture, then the red pixels under it: its image in the water.
+    const auto count = [&](const std::vector<Rgba8>& pixels, const std::vector<Rgba8>& dry) {
+        int lowest = 0;
+        for (int y = 0; y < int(kSize); ++y)
+            for (int x = 0; x < int(kSize); ++x)
+                if (isRed(at(dry, x, y))) lowest = std::max(lowest, y);
+        int mirrored = 0;
+        for (int y = lowest + 1; y < int(kSize); ++y)
+            for (int x = 0; x < int(kSize); ++x)
+                if (isRed(at(pixels, x, y))) ++mirrored;
+        return mirrored;
+    };
+
+    const std::vector<Rgba8> mirror = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(renderer->stats().water == Water::Medium && renderer->stats().waterReflectionSteps == 12,
+          "water %d with %u reflection steps", int(renderer->stats().water), renderer->stats().waterReflectionSteps);
+    RenderSettings plain = plainSettings(Water::Medium);
+    plain.waterReflections = false;
+    renderer->setSettings(plain);
+    const std::vector<Rgba8> skyOnly = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(renderer->stats().waterReflectionSteps == 0, "reflections off: %u steps",
+          renderer->stats().waterReflectionSteps);
+    renderer->setSettings(plainSettings(Water::Low));
+    const std::vector<Rgba8> low = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(renderer->stats().waterReflectionSteps == 0, "none at Low: %u steps", renderer->stats().waterReflectionSteps);
+    renderer->setSettings(plainSettings(Water::Off));
+    const std::vector<Rgba8> dry = renderOnce(device, *renderer, scene, view, *target);
+
+    int boxPixels = 0;
+    for (const Rgba8& c : dry)
+        if (isRed(c)) ++boxPixels;
+    const int inMirror = count(mirror, dry), inSky = count(skyOnly, dry), inLow = count(low, dry);
+    std::printf("  the box: %d pixels; red in the water under it: %d mirrored, %d with reflections off, %d at Low\n",
+                boxPixels, inMirror, inSky, inLow);
+    CHECK(boxPixels > 150, "the box is in the picture: %d pixels", boxPixels);
+    CHECK(inMirror > boxPixels / 4, "the box's image lies in the water: %d pixels", inMirror);
+    CHECK(inSky == 0 && inLow == 0, "no image without the march: %d and %d pixels", inSky, inLow);
+}
+
+// A pale bed under two metres of a sea with waves, seen from above under a high sun and a black sky: with caustics the
+// sun's light on the bed is gathered into bright lines with darker water between them.
+QUENCH_TEST(renderer_water_gathers_the_sun_on_the_bed) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::Medium));
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    scene.addLight({.type = LightType::Directional,
+                    .color = glm::vec3(2.4f),
+                    .direction = glm::normalize(glm::vec3(0.05f, -1.0f, 0.05f))});
+    Result<MeshId> plane = scene.addMesh(planeMesh(glm::vec2(40.0f)).desc());
+    REQUIRE(plane, "%s", plane.error().c_str());
+    const MaterialId pale = scene.addMaterial({.baseColor = glm::vec4(0.8f, 0.8f, 0.8f, 1.0f), .roughness = 1.0f});
+    scene.addInstance({.mesh = *plane,
+                       .material = pale,
+                       .transform = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, -2.0f, 0.0f)),
+                       .waterBed = true});
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 5.0f;
+    desc.look.foam = 0.0f;
+    scene.setWater(desc);
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const View view{.view = glm::lookAt(glm::vec3(0.0f, 9.0f, 0.0f), glm::vec3(0.0f), glm::vec3(0, 0, -1)),
+                    .fovY = 0.7f,
+                    .nearPlane = 0.1f,
+                    .time = 8.0};
+    // The spread of the green over the picture: its mean and its standard deviation.
+    const auto spread = [](const std::vector<Rgba8>& pixels) {
+        double sum = 0.0, squares = 0.0;
+        for (const Rgba8& c : pixels) {
+            sum += double(c.g);
+            squares += double(c.g) * double(c.g);
+        }
+        const double mean = sum / double(pixels.size());
+        return glm::dvec2(mean, std::sqrt(std::max(squares / double(pixels.size()) - mean * mean, 0.0)));
+    };
+
+    const std::vector<Rgba8> with = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(renderer->stats().waterCaustics, "caustics drawn at Medium");
+    RenderSettings plain = plainSettings(Water::Medium);
+    plain.waterCaustics = false;
+    renderer->setSettings(plain);
+    const std::vector<Rgba8> without = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(!renderer->stats().waterCaustics, "caustics off");
+    renderer->setSettings(plainSettings(Water::Low));
+    renderOnce(device, *renderer, scene, view, *target);
+    CHECK(!renderer->stats().waterCaustics, "none at Low");
+
+    const glm::dvec2 lit = spread(with), even = spread(without);
+    std::printf("  the bed's green: %.1f +- %.1f with caustics, %.1f +- %.1f without\n", lit.x, lit.y, even.x, even.y);
+    CHECK(lit.y > 1.5 * even.y + 2.0, "caustics pattern the bed: a spread of %.1f against %.1f", lit.y, even.y);
+    CHECK(std::abs(lit.x - even.x) < 0.25 * even.x, "and keep its light on the whole: %.1f against %.1f", lit.x,
+          even.x);
+}
+
+// A body that moves across still water leaves foam behind it and none ahead; at rest it leaves the water alone, and
+// there is no wake map without a moving body in reach or with the wakes off.
+QUENCH_TEST(renderer_water_keeps_a_wake_behind_a_body) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::Low));
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    scene.addLight({.type = LightType::Directional,
+                    .color = glm::vec3(2.4f),
+                    .direction = glm::normalize(glm::vec3(0.05f, -1.0f, 0.05f))});
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 0.0f;
+    scene.setWater(desc);
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    // From 30 m straight above: the picture is 21.9 m of water across, +x to the right.
+    View view{.view = glm::lookAt(glm::vec3(0.0f, 30.0f, 0.0f), glm::vec3(0.0f), glm::vec3(0, 0, -1)),
+              .fovY = 0.7f,
+              .nearPlane = 0.1f,
+              .time = 1.0};
+    const float perMetre = float(kSize) / 21.9f;
+    const auto column = [&](float x) { return int(kSize) / 2 + int(std::lround(x * perMetre)); };
+    const int middle = int(kSize) / 2;
+
+    const std::vector<Rgba8> still = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(renderer->stats().waterWakes == 0 && !renderer->stats().waterWakeMap, "no wake map without a body");
+
+    // A body far outside the map's reach makes none either.
+    const WakeId wake = scene.addWake({.halfLength = 2.4f, .halfWidth = 0.8f, .draft = 0.25f});
+    scene.setWake(wake, glm::vec3(600.0f, 0.0f, 0.0f), glm::vec2(1.0f, 0.0f), 4.0f);
+    renderOnce(device, *renderer, scene, view, *target);
+    CHECK(renderer->stats().waterWakes == 0 && !renderer->stats().waterWakeMap, "none for a body 600 m away");
+
+    // Three seconds at 4 m/s along +x, from 8 m left of the middle to 4 m right of it.
+    const double tick = 1.0 / 30.0;
+    std::uint32_t steps = 0, stamped = 0;
+    std::vector<Rgba8> under;
+    for (int frame = 0; frame <= 90; ++frame) {
+        view.time += tick;
+        scene.setWake(wake, glm::vec3(-8.0f + 4.0f * float(frame * tick), 0.0f, 0.0f), glm::vec2(1.0f, 0.0f), 4.0f);
+        under = renderOnce(device, *renderer, scene, view, *target);
+        steps += renderer->stats().waterWakeSteps;
+        stamped += renderer->stats().waterWakes;
+    }
+    CHECK(renderer->stats().waterWakeMap, "the surface reads the wake map");
+    CHECK(stamped == 91, "the body wrote into the map every frame: %u of 91", stamped);
+    CHECK(steps >= 170 && steps <= 190, "the map was stepped at 60 Hz: %u steps in 3 s", steps);
+    std::printf("  the wake map: %u steps in 91 frames of 1/30 s\n", steps);
+    // The body's middle is 4 m right of the picture's now, its bow at 6.4 m.
+    const glm::vec3 behind = meanAround(under, column(-3.0f), middle, 3),
+                    ahead = meanAround(under, column(9.4f), middle, 3),
+                    before = meanAround(still, column(-3.0f), middle, 3),
+                    beforeAhead = meanAround(still, column(9.4f), middle, 3);
+    std::printf("  4.6 m behind the stern %.0f %.0f %.0f (still water %.0f %.0f %.0f), 3 m ahead of the bow %.0f %.0f "
+                "%.0f (still %.0f %.0f %.0f)\n",
+                double(behind.r), double(behind.g), double(behind.b), double(before.r), double(before.g),
+                double(before.b), double(ahead.r), double(ahead.g), double(ahead.b), double(beforeAhead.r),
+                double(beforeAhead.g), double(beforeAhead.b));
+    CHECK(behind.g > before.g + 20.0f && behind.r > before.r + 20.0f, "foam lies behind the body: %.0f %.0f %.0f",
+          double(behind.r), double(behind.g), double(behind.b));
+    CHECK(glm::distance(ahead, beforeAhead) < 4.0f, "the water ahead of it is untouched: %.0f %.0f %.0f",
+          double(ahead.r), double(ahead.g), double(ahead.b));
+
+    // At rest it writes nothing; the map lives on and its foam fades.
+    scene.setWake(wake, glm::vec3(4.0f, 0.0f, 0.0f), glm::vec2(1.0f, 0.0f), 0.0f);
+    view.time += tick;
+    renderOnce(device, *renderer, scene, view, *target);
+    CHECK(renderer->stats().waterWakes == 0 && renderer->stats().waterWakeMap, "at rest: %u bodies, the map %d",
+          renderer->stats().waterWakes, int(renderer->stats().waterWakeMap));
+
+    // With the wakes off the water is still again.
+    RenderSettings plain = plainSettings(Water::Low);
+    plain.waterWakes = false;
+    renderer->setSettings(plain);
+    view.time += tick;
+    const std::vector<Rgba8> off = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(!renderer->stats().waterWakeMap && renderer->stats().waterWakes == 0, "wakes off");
+    CHECK(glm::distance(meanAround(off, column(-3.0f), middle, 3), before) < 4.0f, "and no foam in the picture");
+    scene.removeWake(wake);
+    CHECK(!scene.contains(wake), "the wake is gone");
+}
+
+// From two metres under still water, looking straight up with a wide lens: the sky stands in Snell's window, a disc
+// of 48.6 degrees around the zenith, and outside it the surface mirrors the dark water below. What lies in the water
+// is seen through it: a red box six metres away has lost its red. From high above the lens is not in the water.
+QUENCH_TEST(renderer_water_from_under_the_surface) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::Low));
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    Environment e;
+    e.sunGlow = e.sunDisc = glm::vec3(0.0f);
+    scene.setEnvironment(e);
+    scene.addLight({.type = LightType::Directional,
+                    .color = glm::vec3(3.0f),
+                    .direction = glm::normalize(glm::vec3(0.6f, -0.5f, -0.6f))});
+    Result<MeshId> box = scene.addMesh(boxMesh(glm::vec3(1.0f)).desc());
+    REQUIRE(box, "%s", box.error().c_str());
+    const MaterialId red = scene.addMaterial({.baseColor = glm::vec4(0.9f, 0.05f, 0.05f, 1.0f), .roughness = 0.9f});
+    scene.addInstance(
+        {.mesh = *box, .material = red, .transform = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, -2.0f, -7.0f))});
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 0.0f;
+    scene.setWater(desc);
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const glm::vec3 eye(0.0f, -2.0f, 0.0f);
+    const int middle = int(kSize) / 2;
+
+    // Straight up, 126 degrees from edge to edge: the window's rim is 57.6% of the way from the middle to an edge.
+    const View up{.view = glm::lookAt(eye, eye + glm::vec3(0, 1, 0), glm::vec3(0, 0, -1)),
+                  .fovY = 2.2f,
+                  .nearPlane = 0.1f,
+                  .time = 2.0};
+    const std::vector<Rgba8> window = renderOnce(device, *renderer, scene, up, *target);
+    CHECK(renderer->stats().waterUnder, "the lens is in the water");
+    const glm::vec3 zenith = meanAround(window, middle, middle, 4), inside = meanAround(window, middle + 18, middle, 3),
+                    outside = meanAround(window, middle + 40, middle, 3);
+    std::printf("  looking up from 2 m: the zenith %.0f %.0f %.0f, 30 degrees off %.0f %.0f %.0f, outside the window "
+                "%.0f %.0f %.0f\n",
+                double(zenith.r), double(zenith.g), double(zenith.b), double(inside.r), double(inside.g),
+                double(inside.b), double(outside.r), double(outside.g), double(outside.b));
+    CHECK(zenith.b > 90.0f && zenith.b > zenith.r, "the sky stands over the viewer: %.0f %.0f %.0f", double(zenith.r),
+          double(zenith.g), double(zenith.b));
+    CHECK(inside.b > 0.6f * zenith.b, "and around the zenith: %.0f against %.0f", double(inside.b), double(zenith.b));
+    CHECK(outside.b < 0.6f * zenith.b && outside.g < 0.6f * zenith.g,
+          "outside the window the surface mirrors the deep: %.0f %.0f %.0f", double(outside.r), double(outside.g),
+          double(outside.b));
+
+    // Level, at the box 6 m away in the water.
+    const View level{.view = glm::lookAt(eye, glm::vec3(0.0f, -2.0f, -7.0f), glm::vec3(0, 1, 0)),
+                     .fovY = 0.9f,
+                     .nearPlane = 0.1f,
+                     .time = 2.0};
+    const std::vector<Rgba8> wet = renderOnce(device, *renderer, scene, level, *target);
+    CHECK(renderer->stats().waterUnder, "the lens is in the water");
+    const glm::vec3 inWater = meanAround(wet, middle, middle, 3);
+    renderer->setSettings(plainSettings(Water::Off));
+    const std::vector<Rgba8> dry = renderOnce(device, *renderer, scene, level, *target);
+    CHECK(!renderer->stats().waterUnder, "no water, no view from under it");
+    const glm::vec3 inAir = meanAround(dry, middle, middle, 3);
+    std::printf("  a red box 6 m away: %.0f %.0f %.0f in air, %.0f %.0f %.0f through the water\n", double(inAir.r),
+                double(inAir.g), double(inAir.b), double(inWater.r), double(inWater.g), double(inWater.b));
+    CHECK(inAir.r > 80.0f && inAir.r > 3.0f * inAir.b, "the box is red in air: %.0f %.0f %.0f", double(inAir.r),
+          double(inAir.g), double(inAir.b));
+    CHECK(inWater.r < 0.5f * inAir.r && inWater.b > inWater.r, "the water takes its red: %.0f %.0f %.0f",
+          double(inWater.r), double(inWater.g), double(inWater.b));
+
+    // The whole picture is in the water: no pixel is left as it was in air.
+    CHECK(changedPixels(wet, dry) > int(kSize * kSize) * 95 / 100, "%d of %d pixels fogged", changedPixels(wet, dry),
+          int(kSize * kSize));
+
+    renderer->setSettings(plainSettings(Water::Low));
+    const View high{.view = glm::lookAt(glm::vec3(0.0f, 30.0f, 0.0f), glm::vec3(0.0f), glm::vec3(0, 0, -1)),
+                    .fovY = 0.7f,
+                    .nearPlane = 0.1f,
+                    .time = 2.0};
+    renderOnce(device, *renderer, scene, high, *target);
+    CHECK(renderer->stats().water == Water::Low && !renderer->stats().waterUnder, "from 30 m above the lens is dry");
+}
+
+// A water with an end: a pond of 8 m by 8 m over a pale ground a metre under its level. Inside the rectangle the
+// ground is seen through water, outside it the picture is the dry one, and a camera under the level outside the
+// rectangle is not in the water.
+QUENCH_TEST(renderer_water_ends_at_its_bounds) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::Low));
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    scene.addLight({.type = LightType::Directional,
+                    .color = glm::vec3(2.4f),
+                    .direction = glm::normalize(glm::vec3(0.05f, -1.0f, 0.05f))});
+    Result<MeshId> plane = scene.addMesh(planeMesh(glm::vec2(40.0f)).desc());
+    REQUIRE(plane, "%s", plane.error().c_str());
+    const MaterialId pale = scene.addMaterial({.baseColor = glm::vec4(0.8f, 0.8f, 0.8f, 1.0f), .roughness = 1.0f});
+    scene.addInstance(
+        {.mesh = *plane, .material = pale, .transform = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, -1.0f, 0.0f))});
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 0.0f;
+    desc.centre = glm::vec2(2.0f, 0.0f);
+    desc.halfExtent = glm::vec2(4.0f, 4.0f);
+    CHECK(desc.bounded() && desc.contains({5.9f, 3.9f}) && !desc.contains({-2.1f, 0.0f}) &&
+              !desc.contains({2.0f, 4.1f}),
+          "the pond's rectangle");
+    CHECK(!water::WaterDesc{}.bounded() && water::WaterDesc{}.contains({1e6f, -1e6f}), "a sea has no end");
+    scene.setWater(desc);
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    // From 14 m straight above the origin: 16 m of ground across (15 m to the ground), 6 pixels a metre.
+    const View view{.view = glm::lookAt(glm::vec3(0.0f, 14.0f, 0.0f), glm::vec3(0.0f), glm::vec3(0, 0, -1)),
+                    .fovY = 0.98f,
+                    .nearPlane = 0.1f,
+                    .time = 1.0};
+    const std::vector<Rgba8> wet = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(renderer->stats().water == Water::Low && !renderer->stats().waterUnder, "the pond is drawn");
+    renderer->setSettings(plainSettings(Water::Off));
+    const std::vector<Rgba8> dry = renderOnce(device, *renderer, scene, view, *target);
+
+    // The picture's metres per pixel on the water's level (14 m away).
+    const float perPixel = 2.0f * 14.0f * std::tan(0.49f) / float(kSize);
+    int inside = 0, wetInside = 0, outside = 0, wetOutside = 0;
+    for (int y = 0; y < int(kSize); ++y)
+        for (int x = 0; x < int(kSize); ++x) {
+            const glm::vec2 xz((float(x) + 0.5f - 0.5f * float(kSize)) * perPixel,
+                               (float(y) + 0.5f - 0.5f * float(kSize)) * perPixel);
+            const glm::vec2 from = glm::abs(xz - desc.centre);
+            const Rgba8 a = at(dry, x, y), b = at(wet, x, y);
+            const bool changed = std::abs(a.r - b.r) > 2 || std::abs(a.g - b.g) > 2 || std::abs(a.b - b.b) > 2;
+            if (from.x < 3.5f && from.y < 3.5f) {
+                ++inside;
+                if (changed) ++wetInside;
+            } else if (from.x > 4.5f || from.y > 4.5f) {
+                ++outside;
+                if (changed) ++wetOutside;
+            }
+        }
+    std::printf("  the pond: %d of %d pixels inside it are water, %d of %d outside it\n", wetInside, inside, wetOutside,
+                outside);
+    CHECK(inside > 1000 && wetInside == inside, "water all over the pond: %d of %d pixels", wetInside, inside);
+    CHECK(outside > 2000 && wetOutside == 0, "none outside it: %d of %d pixels", wetOutside, outside);
+
+    // Under the pond's level beside it (a cellar): not in the water. In the pond: in it.
+    renderer->setSettings(plainSettings(Water::Low));
+    const auto under = [&](glm::vec3 eye) {
+        const View v{.view = glm::lookAt(eye, eye + glm::vec3(0.0f, 0.0f, -1.0f), glm::vec3(0, 1, 0)),
+                     .fovY = 0.9f,
+                     .nearPlane = 0.1f,
+                     .time = 1.0};
+        renderOnce(device, *renderer, scene, v, *target);
+        return renderer->stats().waterUnder;
+    };
+    CHECK(under(glm::vec3(2.0f, -0.5f, 0.0f)), "a camera in the pond is in the water");
+    CHECK(!under(glm::vec3(-6.0f, -0.5f, 0.0f)), "a camera beside the pond is not");
 }
 
 QUENCH_TEST(effects_water_falls_back) {

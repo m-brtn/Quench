@@ -97,6 +97,14 @@ struct ParticleEntry {
     std::unique_ptr<particles::Simulation> cpu;
 };
 
+struct WakeEntry {
+    WakeDesc desc;
+    glm::vec2 position{0.0f}; // world xz
+    glm::vec2 forward{1.0f, 0.0f};
+    float speed = 0.0f;
+    bool placed = false; // setWake was called
+};
+
 struct TrailEntry {
     particles::Trail trail;
     bool visible = true;
@@ -156,6 +164,7 @@ struct SceneImpl {
     SlotMap<LightId, LightEntry> lights;
     SlotMap<ParticleSystemId, ParticleEntry> particleSystems;
     SlotMap<TrailId, TrailEntry> trails;
+    SlotMap<WakeId, WakeEntry> wakes;
     ParticlePool particlePool;
     Environment environment;
     std::optional<weather::Weather> weather;

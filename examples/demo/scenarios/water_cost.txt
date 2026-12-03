@@ -1,5 +1,7 @@
 # The cost of the water per quality level (docs/performance.md, "Water"): the water section's sea in a breeze over
-# the lagoon and in a fresh wind on the open sea, with the clouds off (their march is not the water's cost), 3 s per
+# the lagoon (with its shore: the bed map, the surf, the scene's reflection and caustics) and in a fresh wind on the
+# open sea, then the shore's parts one by one, the boat's wake, the view from under the water and the lamps at
+# night, with the clouds off (their march is not the water's cost), 3 s per
 # setting after 1 s to settle; the GPU busy time per range comes from the line after each perf line (water_waves: the
 # spectrum, the transform and the cascades' textures with their mips; water: the copies of the image and the depth
 # and the surface's draw). `compute 0` evaluates the waves on the CPU (water::Surface) and uploads them. Offscreen,
@@ -78,6 +80,86 @@ wait 1
 perf_begin water_sea_high
 wait 3
 perf_end
+# The shore's parts over the lagoon at the medium level (docs/water.md, "Cost"): all of them, then without the bed
+# map and its surf (shores), without the scene's reflection, without caustics, and without the three (the water as
+# it was before them). `water_bed` is the bed map's draw, in the frames in which it moves.
+set sea breeze
+set view lagoon
+set quality medium
+wait 1
+perf_begin water_parts_all
+wait 3
+perf_end
+
+set shores 0
+wait 1
+perf_begin water_parts_no_shores
+wait 3
+perf_end
+set shores 1
+
+set reflections 0
+wait 1
+perf_begin water_parts_no_reflections
+wait 3
+perf_end
+set reflections 1
+
+set caustics 0
+wait 1
+perf_begin water_parts_no_caustics
+wait 3
+perf_end
+
+set shores 0
+set reflections 0
+wait 1
+perf_begin water_parts_none
+wait 3
+perf_end
+set shores 1
+set reflections 1
+set caustics 1
+
+# The boat under way and followed, at the medium level: its wake in the wake map (`water_wakes` is the map's
+# simulation), its spray, and the physics of its hull on the CPU; then the same without the wake map.
+set sail 1
+set follow 1
+set throttle 1
+set rudder 0.25
+wait 4
+expect water_wake_map == 1
+perf_begin water_wake_medium
+wait 3
+perf_end
+
+set wakes 0
+wait 1
+perf_begin water_wake_off
+wait 3
+perf_end
+set wakes 1
+set sail 0
+set follow 0
+
+# From under the water beside the pier, at the medium and the high level: the pass that draws the water between the
+# eye and the scene, and the surface from below.
+set view under
+set quality medium
+wait 1
+expect water_under == 1
+perf_begin water_under_medium
+wait 3
+perf_end
+
+set quality high
+wait 1
+perf_begin water_under_high
+wait 3
+perf_end
+set quality medium
+set view lagoon
+
 # The lamps on the water (docs/water.md, "The light"): the pier at night in a breeze with the section's 13 point and
 # spot lights off and on, at the medium and the high level. `water` is the water's share; `hdr` also has the lamps'
 # light on the pier and the boat.

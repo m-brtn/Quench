@@ -553,6 +553,51 @@ overlap on the GPU and a range's time includes work of its neighbours; taken as 
 frame's CPU time p50: 1.91 to 1.92 ms without the lamps and 2.23 to 2.29 with them at `Medium`, 2.17 and 2.43 to
 2.50 at `High`.
 
+Parts 2 to 4 (shores, the scene's reflection, caustics, wakes, the view from under the water), 2026-12-03 17:02, the
+same scenario with its new settings, two runs (the second slower throughout from the parts' block on), GPU busy
+time p50 in ms. The lagoon's rows are with its shore's parts on, as the demo has them.
+
+| Range | Off | `Low` | `Medium` | `High` | `Low`, CPU waves | `Medium`, CPU waves |
+|---|---|---|---|---|---|---|
+| Lagoon: `water_waves` | | 0.82 | 1.29 / 1.20 | 1.87 | 0.30 / 0.34 | 0.50 / 0.52 |
+| Lagoon: `water` (in `hdr`) | | 1.43 | 2.86 | 5.20 / 5.21 | 1.43 / 1.44 | 2.64 / 2.69 |
+| Lagoon: `hdr` | 1.13 | 2.53 | 4.20 / 4.21 | 6.73 / 6.74 | 2.51 / 2.54 | 3.85 / 3.91 |
+| Lagoon: the frame (`game`) | 2.38 / 2.36 | 4.36 / 4.37 | 6.85 / 6.78 | 10.08 / 10.09 | 3.86 / 3.92 | 5.72 / 5.83 |
+| Open sea: `water_waves` | | 0.43 / 0.44 | 0.56 / 0.64 | 1.30 / 1.32 | | |
+| Open sea: `water` (in `hdr`) | | 0.99 / 1.05 | 2.12 / 2.28 | 4.35 / 4.71 | | |
+| Open sea: `hdr` | 0.56 / 0.63 | 1.56 / 1.65 | 2.82 / 3.04 | 5.19 / 5.65 | | |
+| Open sea: the frame (`game`) | 1.58 / 1.72 | 2.95 / 3.10 | 4.72 / 5.06 | 8.03 / 8.53 | | |
+
+Against the morning's table `water` grew from 0.87 to 1.43 ms at `Low`, from 1.18 to 2.86 at `Medium` and from 2.20
+to 5.20 at `High` over the lagoon, and from 0.98 to 2.12 to 2.28 at `Medium` on the open sea. `water_waves` does the
+same work as in the morning and reads less at `High` (1.87 against 3.68): the ranges' intervals overlap in these
+unpaced runs (above), so the frame's time is the number to compare. The frame's CPU time p50 over the lagoon: 0.88
+to 1.25 ms without the water, 1.92 to 1.95 at `Low`, 2.20 to 2.22 at `Medium`, 2.58 to 2.63 at `High`, 2.06 to 2.09
+and 2.33 to 2.35 with the waves on the CPU.
+
+| Setting, `Medium` over the lagoon | `water` | `hdr` | The frame (`game`) |
+|---|---|---|---|
+| All of the shore's parts | 2.86 / 3.18 | 4.21 / 4.74 | 6.85 / 7.72 |
+| Without the bed map and its surf | 2.52 / 2.66 | 3.88 / 4.10 | 6.42 / 6.84 |
+| Without the scene's reflection | 1.96 / 2.29 | 3.18 / 3.70 | 5.41 / 6.29 |
+| Without caustics | 2.65 / 2.91 | 3.97 / 4.32 | 6.47 / 7.02 |
+| Without the three | 1.33 / 1.56 | 2.52 / 2.93 | 4.59 / 5.42 |
+| The boat under way, the camera following: wakes on | 2.80 / 3.08 | | 5.43 / 6.79 |
+| The same, wakes off | 2.71 / 3.00 | | 6.09 / 7.31 |
+| From under the water beside the pier | 1.94 / 2.25 | | 4.84 / 5.68 |
+| The same at `High` | 3.49 / 3.79 | | 7.62 / 8.43 |
+| The pier at night, lamps off | 2.22 / 2.63 | 3.54 / 4.16 | |
+| The pier at night, 12 lamps in view | 3.76 / 4.14 | 5.76 / 6.36 | |
+
+The wakes' rows differ by the camera's path more than by the map (the boat's turn takes it past other parts of the
+island): with a fixed camera and the boat circling, the frame read 6.84 (on), 6.55 (off), 6.40 (on) and 6.97 ms
+(off) at `Medium` and 9.69 (on) and 10.32 (off) at `High`, no difference outside the runs' spread. `water_bed` reads
+0.65 to 2.5 ms in the frames in which a square of the bed map moves and nothing in the others; `water_wakes` reads
+2.0 to 2.4 ms while `shadows` reads 0.6 ms less, an overlap of the ranges and not the map's cost. Before the bounded
+water got a fragment shader of its own, its `discard` in the sea's shader cost the sea 0.2 to 0.6 ms (`water` 1.61
+against 1.43 ms at `Low`, 3.45 against 2.85 at `Medium`, 2.49 against 2.11 on the open sea). Offscreen, the native
+Metal backend, this Mac only. [Water](water.md#cost).
+
 ### Tracy on and off
 
 2026-11-07 18:58-19:19, the Mac (Apple M4 Pro), offscreen, the native backend (the default), `--frame-size 480x270

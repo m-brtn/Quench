@@ -165,6 +165,19 @@ struct InstanceDesc {
     bool visible = true;
     bool castsShadows = true;             // as the material's ShadowMode says; false: none
     Skinning skinning = Skinning::Linear; // for skinned meshes
+    // The instance is ground under the scene's water (a seabed, an island, a shore): the water's bed map holds the
+    // water's depth over it, where the waves fade and the surf's foam lies (docs/water.md, "Shores"). The highest
+    // such surface at a place counts; one over the water (a pier, a boat) is not the water's bed.
+    bool waterBed = false;
+};
+
+// A body that moves through the scene's water and leaves a wake (Scene::addWake; docs/water.md, "Wakes"): the part of
+// it in the water, as an ellipse along its heading.
+struct WakeDesc {
+    float halfLength = 2.0f; // m, along the heading
+    float halfWidth = 0.8f;  // m
+    float draft = 0.25f;     // how deep it lies in the water (m): with its speed, the height of its waves
+    float foam = 1.0f;       // how much foam it churns up at speed (0: none)
 };
 
 // Rect, Disk and Tube are area lights: an emitting rectangle, disk or cylinder (a light strip, a neon tube).
@@ -261,6 +274,8 @@ public:
     // InstanceDesc::castsShadows: false takes the instance out of the shadow maps, the traced shadows and occlusion
     // and the rain's occluders (a shell around another instance, such as an inverted-hull outline, shadows it).
     void setCastsShadows(InstanceId instance, bool castsShadows);
+    // InstanceDesc::waterBed.
+    void setWaterBed(InstanceId instance, bool waterBed);
     void setInstanceMaterial(InstanceId instance, MaterialId material);
     void setInstanceColor(InstanceId instance, const glm::vec4& color, const glm::vec4& custom = glm::vec4(0.0f));
     // An instance of a skinned mesh: one matrix per joint of the mesh, each taking a bind-pose vertex to its posed
@@ -298,6 +313,15 @@ public:
     void setWater(const water::WaterDesc& water);
     void clearWater();
     const water::WaterDesc* water() const; // null: none
+    // Bodies that leave wakes in the scene's water: waves and foam in a map the renderer simulates around the
+    // camera (a square of 128 m that lies 32 m ahead of it; outside it, and at RenderSettings::waterWakes off, none).
+    // A game moves a wake every frame to where its body is: the middle of the body's part in the water (y is not
+    // used), its heading (world xz; normalized where used) and its speed through the water (m/s; the foam follows
+    // it). The renderer takes the 16 nearest the camera. A body at rest (slower than 0.05 m/s) leaves the water
+    // alone, and the map is there only while something moves in it and for half a minute after.
+    WakeId addWake(const WakeDesc& desc);
+    void setWake(WakeId wake, const glm::vec3& position, const glm::vec2& forward, float speed);
+    void removeWake(WakeId wake);
 
     // Particle systems (docs/particles.md). A system spawns at its emitter's place (transform: the emitter's space to
     // world) as its desc says, and the renderer steps it every frame by View::time's change (at most 0.25 s; on the
@@ -348,6 +372,7 @@ public:
     bool contains(LightId light) const;
     bool contains(ParticleSystemId system) const;
     bool contains(TrailId trail) const;
+    bool contains(WakeId wake) const;
     // Instances that use a mesh or a material (0 for a stale handle).
     std::uint32_t meshUsers(MeshId mesh) const;
     std::uint32_t materialUsers(MaterialId material) const;

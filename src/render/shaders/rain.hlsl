@@ -16,7 +16,8 @@
 // snowfall's share: small soft discs, drawn out a little along their motion, lit as white diffuse scatterers.
 //
 // Bindings: uniform slot 0 FrameUniforms (quench/Frame.hlsli), slot 1 RainUniforms (RainUniforms.h), vertex and
-// fragment; rain_shafts_fs also slot 2 WeatherUniforms (quench/WeatherField.h); textures per entry below.
+// fragment; rain_shafts_fs also slot 2 WeatherUniforms (quench/WeatherField.h); the drops' and the flakes' vertex
+// entries also slot 2 LightUniforms (quench/SceneUniforms.h), the frame's local lights; textures per entry below.
 
 #include "quench/Bindings.hlsli"
 #include "quench/Clouds.hlsli"
@@ -87,6 +88,55 @@ RainDropOut rainCulled() {
 #if defined(QUENCH_ENTRY_rain_streak_vs) || defined(QUENCH_ENTRY_rain_splash_vs) || defined(QUENCH_ENTRY_rain_flake_vs)
 Texture2D<float4> mapsTex : QUENCH_TEXTURE(0);
 SamplerState mapsSampler : QUENCH_SAMPLER(0);
+
+// The frame's local lights, as the surfaces have them (quench/SceneUniforms.h). Of them the point and spot lights
+// light the drops and the flakes: at night rain shows where a lamp's light falls through it, brightest toward the
+// lamp, and hardly anywhere else. Without shadows: a lamp behind a wall lights the rain in front of it.
+cbuffer RainLightBlock : QUENCH_UNIFORM(2) {
+    LightUniforms rainLights;
+};
+
+// The nearest a drop is taken to be to a lamp (m): a point's light grows without bound toward the point.
+static const float kRainLampNear = 0.3;
+
+// The light of the point and spot lights that a drop or flake at P sends toward the camera: `forward` of their
+// irradiance there in the lobe the sun's light takes through a drop (Henyey-Greenstein, g 0.7), `around` of it to
+// every side.
+float3 rainLampLight(float3 P, float forward, float around) {
+    const int lights = int(rainLights.count.x);
+    float3 sum = float3(0.0, 0.0, 0.0);
+    [branch] if (lights > 0 && forward + around > 0.0) {
+        const float3 toCamera = normalize(quenchFrame.cameraPos.xyz - P);
+        for (int k = 0; k < lights; ++k) {
+            const LocalLight light = rainLights.lights[k];
+            const int type = int(light.color.w);
+            if (type != 1 && type != 2) continue;
+            const float3 toLight = light.positionRange.xyz - P;
+            const float d2 = dot(toLight, toLight);
+            const float range = light.positionRange.w;
+            if (d2 >= range * range) continue;
+            // The window to zero at its range and a spot's cone, as the surfaces have them.
+            const float r = d2 / max(range * range, 1e-6);
+            const float window = saturate(1.0 - r * r);
+            float share = window * window;
+            const float3 from = -toLight * rsqrt(max(d2, 1e-6)); // the way its light travels here
+            if (type == 2) {
+                const float t = saturate((dot(from, light.direction.xyz) - light.direction.w) * light.cone.x);
+                share *= t * t;
+            }
+            float3 arrives = light.color.rgb * (share / max(d2, kRainLampNear * kRainLampNear));
+            // A lamp under the sea's level lights what is over it through the water, which takes its share on the
+            // part of the straight way that is under the level (the surface's bending of the light is left out).
+            const float sunk = rain.water.w - light.positionRange.y;
+            [branch] if (sunk > 0.0) {
+                const float rise = P.y - light.positionRange.y;
+                arrives *= exp(-rain.water.rgb * (sqrt(d2) * (rise > sunk ? sunk / rise : 1.0)));
+            }
+            sum += arrives * (phaseHG(dot(from, toCamera), 0.7) * forward + around);
+        }
+    }
+    return sum;
+}
 #endif
 
 #if defined(QUENCH_ENTRY_rain_streak_vs)
@@ -151,7 +201,8 @@ RainDropOut rain_streak_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     o.position = float4(ndc, depth, 1.0);
     o.coord = float3(corner.x, along / radius, pixels / radius);
     const float opacity = rain.lens.z * (sharp / drawn) * fade;
-    o.color = float4(rainDropLight(mapsTex, mapsSampler, head) * opacity, opacity);
+    const float3 light = rainDropLight(mapsTex, mapsSampler, head) + rainLampLight(head, rain.lamps.x, rain.lamps.y);
+    o.color = float4(light * opacity, opacity);
     return o;
 }
 #endif
@@ -199,6 +250,8 @@ RainDropOut rain_splash_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     [branch] if (rain.sun.w > 0.0) {
         light += rain.sun.rgb * quenchCloudShadow(mapsTex, mapsSampler, ground + float3(0.0, size, 0.0)) * kSplashSun;
     }
+    // The lamps' light as the sky's and the sun's: twice what a falling drop sends on, and the glint to every side.
+    light += rainLampLight(ground + float3(0.0, 0.5 * size, 0.0), 2.0 * rain.lamps.x, 2.0 * rain.lamps.y + kSplashSun);
     o.color = float4(light * opacity, opacity);
     return o;
 }
@@ -263,6 +316,8 @@ RainDropOut rain_flake_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     const float opacity = 0.9 * small * small * spread * fade;
     float3 light = rain.flakeLight.rgb;
     [branch] if (rain.sun.w > 0.0) light += rain.sun.rgb * quenchCloudShadow(mapsTex, mapsSampler, P) * rain.flakes.w;
+    // A flake is a white diffuse scatterer for a lamp's light as for the sun's.
+    light += rainLampLight(P, 0.0, rain.flakes.w);
     o.color = float4(light * opacity, opacity);
     return o;
 }
@@ -278,6 +333,22 @@ bool rainHidden(float4 position) {
 }
 #endif
 
+#if defined(QUENCH_ENTRY_rain_streak_fs) || defined(QUENCH_ENTRY_rain_splash_fs)
+Texture2D<float4> behindTex : QUENCH_TEXTURE(1);
+SamplerState behindSampler : QUENCH_SAMPLER(1);
+
+// Clear water over the image: a drop bends the light from behind and around it toward the camera. Where what is
+// behind it is about as bright as the light around (the sky by day), the drop shows its own light in its place: a
+// faint line, darker or brighter. Where it is much brighter than that (a lamp's glow in the water at night, a lit
+// window, the sun's glitter), most of what the drop gathers is that light: it takes from what is behind it at most as
+// much as it sends itself, so a drop in the dark draws no dark line over a light. `color`: the light it sends toward
+// the camera times its opacity, and that opacity.
+float4 rainOver(float4 position, float4 color) {
+    const float3 behind = behindTex.SampleLevel(behindSampler, position.xy * rain.target.zw, 0.0).rgb;
+    return float4(max(color.rgb, behind * color.a - color.rgb), color.a);
+}
+#endif
+
 #if defined(QUENCH_ENTRY_rain_streak_fs)
 // The drop's blurred disc drawn out along its motion: even along the streak, soft across it and at its ends.
 float4 rain_streak_fs(RainDropOut vin) : SV_Target0 {
@@ -285,7 +356,7 @@ float4 rain_streak_fs(RainDropOut vin) : SV_Target0 {
     const float y = vin.coord.y;
     const float dy = y < 0.0 ? y : max(y - vin.coord.z, 0.0);
     const float d = saturate(1.0 - (vin.coord.x * vin.coord.x + dy * dy));
-    return vin.color * (d * d);
+    return rainOver(vin.position, vin.color * (d * d));
 }
 #endif
 
@@ -305,7 +376,7 @@ float4 rain_splash_fs(RainDropOut vin) : SV_Target0 {
         const float2 c = float2(outward * (0.6 + age), 0.06 + 2.4 * age * (1.0 - age) * (1.0 - abs(outward) * 0.6));
         a += saturate(1.0 - length(vin.coord.xy - c) * 14.0) * 1.5;
     }
-    return vin.color * saturate(a);
+    return rainOver(vin.position, vin.color * saturate(a));
 }
 #endif
 

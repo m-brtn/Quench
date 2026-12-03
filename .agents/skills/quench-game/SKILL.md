@@ -171,11 +171,18 @@ Link what the game uses beside `quench_add_game()`:
   depth of what is under it: give the seabed a mesh. The scene's point and spot lights light it (a glint, the
   foam), and one under the water makes the water around it glow in its own colour: a lamp on a seabed or under a
   hull needs nothing else. `RenderSettings::water` is `Off`, `Low`, `Medium` or `High`.
+  A shore: mark the ground under the water (`InstanceDesc{.waterBed = true}`: a seabed, an island, rocks; not a pier
+  or a boat) and the waves fade over the shallows and surf washes up the beach. At `Medium` and `High` the water
+  mirrors what stands over it and the sun's caustics lie on the bed (`RenderSettings::waterReflections`,
+  `waterCaustics`). A moving hull leaves a wake: `scene.addWake({...})` once and `scene.setWake(id, position,
+  forwardXz, speed)` every frame. A pond or a lake: `WaterDesc::centre` and `halfExtent` (one water per scene). The
+  camera may go under the surface; nothing to set up.
   For what floats, make a `water::Waves` from the same `SeaState` once and `water::Surface::evaluate(waves, time)`
-  on the same clock, then `height(xz)` and `normal(xz)`. Change the sea state in steps (it makes the waves anew),
-  not every frame. Not there yet: waves that know the shore, reflections of the scene, wakes, buoyancy in
-  `quench_physics`, lakes and rivers, the view from under water. [reference.md](reference.md), "Water";
-  `docs/water.md`.
+  on the same clock, then `height(xz)` and `normal(xz)` (times `waves.shoal(depth)` near a shore); bodies of the
+  physics float with `quench::Buoyancy` (`quench/physics/Buoyancy.h`: `add(body)`, `apply(world, waterAt, step)`
+  before each `PhysicsWorld::step`). Change the sea state in steps (it makes the waves anew), not every frame. Not
+  there: rivers and currents in the picture, two waters in a scene, waves that break, the water in ray tracing.
+  [reference.md](reference.md), "Water"; `docs/water.md`.
 - **Physics.** `quench::PhysicsWorld` on `&app.jobs()` (Jolt, its jobs on the engine's pool); bodies through
   `bodies()` with `PhysicsLayers::kStatic` or `kMoving`; `step(float(dt))` in `fixedStep`.
 - **Audio.** `app.audio()`: `load`, `play` with `PlayParams` (buses `"music"`, `"effects"`, `"ui"` by default;

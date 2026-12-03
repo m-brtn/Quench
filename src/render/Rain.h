@@ -82,9 +82,14 @@ public:
         const gpu::Texture* depth = nullptr; // the scene's (render size)
         glm::mat4 viewProjStable{1.0f};
         glm::mat4 proj{1.0f};
+        // The frame's local lights: the point and spot lights light the drops and the flakes (nullptr: none)
+        const shader::LightUniforms* lights = nullptr;
+        // The scene's sea, through which a lamp under its level lights the drops over it: rgb its extinction (1/m),
+        // w its level (m); far below everything without one
+        glm::vec4 water{0.0f, 0.0f, 0.0f, -1.0e9f};
     };
-    // Outside passes, after TAA and upscaling: the streaks and splashes; returns the image they were drawn into (the
-    // flakes' too, also without rain).
+    // Outside passes, after TAA and upscaling: the streaks and splashes, which read what is behind them from a copy
+    // of the image; returns the image they were drawn into (the flakes' too, also without rain).
     gpu::TextureRef drawDrops(gpu::CommandBuffer& commands, const Drops& drops, const gpu::Texture& maps,
                               const gpu::Sampler& pointSampler, const gpu::Sampler& linearSampler,
                               const shader::FrameUniforms& fu, RenderStats& stats);
@@ -107,7 +112,8 @@ private:
     gpu::GraphicsPipeline m_mapPipeline, m_streakPipeline, m_splashPipeline, m_flakePipeline, m_shaftsPipeline,
         m_shaftsBlurPipeline, m_shaftsUpPipeline;
     gpu::Texture m_occlusion;
-    gpu::Texture m_image;        // the copy drawn into when the image must stay as it is
+    gpu::Texture m_image;        // the image's copy: drawn into when the image must stay as it is, else what
+                                 // the drops read behind them
     gpu::Texture m_shafts;       // the shafts at a reduced size (color, transmittance)
     gpu::Texture m_shaftsSmooth; // the same, smoothed
     gpu::TransferBuffer m_gridTransfer;

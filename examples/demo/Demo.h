@@ -32,6 +32,9 @@ struct OrbitCamera {
     float distance = 8.0f;
     float yaw = 0.0f;   // radians; 0: the camera is on +z looking toward -z
     float pitch = 0.4f; // radians above the target
+    // The lowest pitch the controls reach: below 0 the camera looks up at its target from under it (the water's
+    // section, whose camera dives).
+    float minPitch = -0.0872665f; // -5 degrees
     float minDistance = 1.5f;
     float maxDistance = 60.0f;
     float fovY = glm::radians(50.0f);

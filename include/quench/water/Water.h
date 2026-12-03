@@ -20,6 +20,7 @@
 #include <glm/vec4.hpp>
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -91,6 +92,16 @@ struct WaterDesc {
     float level = 0.0f; // the height of the water at rest (world y, m)
     SeaState sea{};
     WaterLook look{};
+    // A water with an end (a lake, a pond): only inside this rectangle of world xz, around `centre`; a half extent of
+    // 0 (the default): a sea without end. Its waves are still the sea state's: give a lake its fetch and its depth.
+    // What the rectangle cuts off should lie in the ground (the lake's basin), and a game asks contains() before it
+    // floats something.
+    glm::vec2 centre{0.0f};
+    glm::vec2 halfExtent{0.0f};
+    bool bounded() const { return halfExtent.x > 0.0f && halfExtent.y > 0.0f; }
+    bool contains(glm::vec2 xz) const {
+        return !bounded() || (std::abs(xz.x - centre.x) <= halfExtent.x && std::abs(xz.y - centre.y) <= halfExtent.y);
+    }
     bool operator==(const WaterDesc&) const = default;
 };
 
@@ -115,6 +126,13 @@ public:
     // The same of the spectrum itself, integrated over every length and direction: what significantHeight() nears as
     // the cascades cover more of it.
     float spectrumHeight() const { return m_spectrumHeight; }
+    // The share of the waves left over a bed `depth` m under the water's level (negative: land): 1 where the sea is
+    // deeper than about 1.25 of its height, 0 at the waterline. The renderer fades the waves by it over what a scene
+    // names as the water's bed (render::InstanceDesc::waterBed); a game that floats things near a shore scales the
+    // Surface's heights and displacements there by the same number.
+    float shoal(float depth) const {
+        return shader::quenchWaterShoal(depth, 1.0f / shader::quenchWaterWholeDepth(m_spectrumHeight));
+    }
     // The wind sea's peak: the length (m) and the period (s) of its dominant waves; 0 without a wind sea.
     float peakLength() const { return m_peakLength; }
     float peakPeriod() const { return m_peakPeriod; }

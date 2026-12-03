@@ -222,8 +222,9 @@ tracing structures or the path tracer's frames.
 
 ### Water
 
-Since 2026-12-03 (stage 16, part 1; [Water](water.md)): a sea on the scene (`Scene::setWater` with a
-`water::WaterDesc`: a level, a sea state of wind, fetch, depth and swell, and how the water looks; `clearWater`).
+Since 2026-12-03 (stage 16; [Water](water.md)): a sea on the scene, or a pond in a rectangle (`Scene::setWater` with
+a `water::WaterDesc`: a level, a sea state of wind, fetch, depth and swell, how the water looks, and bounds;
+`clearWater`).
 Its waves are a spectrum sampled in four cascades and evaluated every frame at `View::time`, by compute passes (an
 inverse FFT) or on the CPU, into array textures; its surface is drawn in the HDR pass after the sky from rings of a
 grid around the camera out to the horizon, over copies of the image and the depth: the sky's reflection and the
@@ -233,8 +234,28 @@ the sun's shadow maps, the clouds' shadow and the fog. The frame's point and spo
 tiles they reach: a glint, their light on the foam, and the light the water scatters toward the viewer, so a lamp
 under the water glows in the water's colour (no shadows; [Water](water.md#in-the-frame)). `RenderSettings::water`
 (`Off`, `Low`, `Medium` the default, `High`) and `waterCompute`; `RenderStats::water`, `waterCompute`, `waterModes`,
-`waterRings`, `waterTriangles`, `waterHeight`, `waterLights`. A scene without water costs nothing. The water reflects the sky only, is not in the ray tracing
-structures or the path tracer's frames, and writes no motion vectors of its own.
+`waterRings`, `waterTriangles`, `waterHeight`, `waterLights`. A scene without water costs nothing.
+
+Parts 2 to 4 (the same day), each with nothing to pay where a scene does not use it:
+
+- **Shores**: instances marked `InstanceDesc::waterBed` (`Scene::setWaterBed`) are the ground under the water. A bed
+  map (the depth over them from straight above, two squares around the camera, drawn when a square moves: the range
+  `water_bed`) fades the waves toward the waterline, and foam breaks over shallows and washes up beaches
+  ([Water](water.md#shores)).
+- **The scene's reflection** (`RenderSettings::waterReflections`, `Medium` and `High`): a march through the copied
+  depth, 12 or 24 steps, in place of the sky's reflection where it meets something
+  ([Water](water.md#the-scenes-reflection)).
+- **Caustics** (`waterCaustics`, `Medium` and `High`) on what lies under the water, from the surface's curvature.
+- **The weather on it**: the rain's rings near the camera and the gusts' darker patches, with a scene's weather.
+- **Wakes** (`Scene::addWake`, `setWake`, `removeWake`; `waterWakes`): the waves and the foam of moving bodies in a
+  map simulated around the camera (the range `water_wakes`; [Water](water.md#wakes)).
+- **From under the water**: when the camera's lens reaches the surface, a fullscreen pass draws the water between
+  the eye and the scene and the surface is shaded from below (the sky in Snell's window, the mirror outside it);
+  the rain and the snow are not drawn under the level ([Water](water.md#under-the-water)).
+
+`RenderStats::waterBedInstances`, `waterBedLayers`, `waterBedDraws`, `waterReflectionSteps`, `waterCaustics`,
+`waterWakes`, `waterWakeSteps`, `waterWakeMap` and `waterUnder` say what ran. The water is not in the ray tracing
+structures or the path tracer's frames, writes no motion vectors of its own, and a scene has one.
 
 ### Tone mapping and HDR output
 
@@ -865,6 +886,10 @@ maps"), so a game can show them (the demo's "Frame and fallbacks" panel); it is 
 | Rain shafts | the rain or the snow, and clouds (they read the clouds' weather map) | none |
 | Water | a sampleable depth format, renderable and sampleable `Rgba16Float` and `Rg16Float` 2D arrays and an `R32Float` target; not in the path tracer's frame | no water |
 | The water's waves on the GPU | `gpu::Caps::computeShaders` and their compute pipelines | on the CPU, 64 modes per side at most |
+| The water's shores (the bed map) | a renderable and sampleable `R16Float` 2D array and a sampleable depth format; instances marked as the bed | the sea as deep everywhere: the waves whole to the waterline, no surf |
+| The scene's reflection in the water, caustics | `Water::Medium` or `High` (`waterReflections`, `waterCaustics`) | the sky's reflection only; no caustics |
+| Wakes | the wake map's pipeline (`waterWakes`, a wake body in reach) | none |
+| The view from under the water, a water with an end | their pipelines | the surface from above only; a bounded water is not drawn |
 
 Shadow lookups use `Gather` on the depth texture and compare in the shader (1, 4 or 12 Poisson taps, each a bilinear
 2 x 2 comparison) instead of a comparison sampler: MoltenVK reports no `mutableComparisonSamplers`, and SDL GPU's
@@ -1067,7 +1092,9 @@ this frame's spawns, the trails drawn and their strips' vertices (`particleSyste
 `particleSpawns`, `trails`, `trailVertices`), and (stage 16) the water drawn, whether its waves came from the GPU,
 their modes per side, the surface's rings and triangles, the significant wave height and the point and spot lights
 that light it (`water`, `waterCompute`, `waterModes`, `waterRings`, `waterTriangles`, `waterHeight`,
-`waterLights`).
+`waterLights`), its bed map, the steps of the scene's reflection, caustics, the wake map and the view from under it
+(`waterBedInstances`, `waterBedLayers`, `waterBedDraws`, `waterReflectionSteps`, `waterCaustics`, `waterWakes`,
+`waterWakeSteps`, `waterWakeMap`, `waterUnder`).
 The demo shows them and its scenarios check them (`draws`, `shadow_draws`, `transmittance_draws`, `lights`,
 `area_lights`, `local_shadow_changes`, `local_map_lights`, `local_maps`, `local_map_draws`, `moved`,
 `render_w`, `skinned_instances`, `skinned_vertices`, `ray_instances`, `ray_builds`, `ray_refits`,
@@ -1084,8 +1111,9 @@ reflections: the march and the resolve), `cloud_noise` (once), `weather`, `cloud
 `rain_map` (the rain occlusion map and the weather maps' rain regions), `rain_shafts` (after `hdr`), `rain` (the
 streaks and splashes, after `taa` or `upscale`) and `snow` (the flakes, after `rain`), `particles_sim` (the
 particles' compute step) and `particles` (the particles', the trails' and the heads' draws, after `snow`),
-`water_waves` (the water's waves: the spectrum, the transform and the cascades' textures) and `water` (the copies of
-the image and the depth and the surface's draw, inside `hdr`),
+`water_waves` (the water's waves: the spectrum, the transform and the cascades' textures), `water_bed` (the bed
+map, in the frames in which it moves), `water_wakes` (the wake map's steps) and `water` (the copies of the image and
+the depth, the view from under the water and the surface's draw, inside `hdr`),
 `shadows` (the
 cascades and their
 transmittance maps), `local_shadows` (the local lights' shadow maps), `local_filter` (their screen pass where an area

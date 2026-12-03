@@ -4,6 +4,8 @@
 # where they broke), then a fresh wind on the open sea. Each capture holds the waves, sets their clock once
 # more, cuts to its view and waits 48 frames (still_frames): a wait in seconds ends a frame sooner or later by the
 # time the run has behind it, and the waves and the anti-aliasing's jitter would stand a frame apart.
+# After the captures: the weather over the sea, the night's lamps, the shores (the bed map, the scene's reflection,
+# caustics), the boat under way with its wake and spray, and the view from under the water.
 section water
 reset_section
 reset_camera
@@ -112,4 +114,86 @@ set boat_x 17.1
 set boat_z -164
 set sea breeze
 set view lagoon
+
+# The shores: the island and the seabed are the water's bed, so the bed map is there, the scene is mirrored in the
+# water and the sun's light is gathered on the sand; each of them can be turned off, and the mirror marches twice as
+# far at High.
+wait 0.1
+expect shores == 1
+expect water_bed_instances > 0
+expect water_bed_layers == 2
+expect water_reflection_steps == 12
+expect water_caustics == 1
+set shores 0
+wait 0.1
+expect water_bed_instances == 0
+expect water_bed_layers == 0
+set shores 1
+set reflections 0
+set caustics 0
+wait 0.1
+expect water_bed_layers == 2
+expect water_reflection_steps == 0
+expect water_caustics == 0
+set reflections 1
+set caustics 1
+set quality high
+wait 0.1
+expect water_reflection_steps == 24
+set quality low
+wait 0.1
+expect water_reflection_steps == 0
+expect water_caustics == 0
+set quality medium
+
+# The boat casts off: a body of the physics that floats by its buoyancy, a third to a half of its box in the water
+# as the waves pass; the engine takes it up to speed, its wake is written into the wake map and its bow throws
+# spray; the rudder turns it.
+expect sail == 0
+expect water_wakes == 0
+expect water_wake_map == 0
+expect water_under == 0
+set sail 1
+wait 1.5
+expect sail == 1
+expect boat_submerged > 0.2
+expect boat_submerged < 0.75
+expect boat_height > -0.5
+expect boat_height < 0.5
+expect boat_tilt < 12
+expect water_wakes == 0
+set throttle 1
+until boat_speed > 3 8
+expect water_wakes == 1
+expect water_wake_map == 1
+expect water_wake_steps >= 1
+until spray > 40 4
+set rudder 0.7
+wait 2
+expect boat_yaw < -10
+expect boat_speed > 2
+set wakes 0
+wait 0.1
+expect water_wake_map == 0
+expect water_wakes == 0
+set wakes 1
+wait 0.1
+expect water_wake_map == 1
+# Back at the mooring, lying on the waves as before.
+set sail 0
+wait 0.1
+expect sail == 0
+expect boat_speed == 0
+expect boat_x == 17.1
+expect boat_z == -164
+expect boat_yaw == 4
+expect water_wakes == 0
+
+# Under the water beside the pier: the lens is in the water, and no longer when the camera is back over it.
+set view under
+wait 0.2
+expect water_under == 1
+set view lagoon
+wait 0.2
+expect water_under == 0
 quit

@@ -10,6 +10,7 @@
 #include <glm/matrix.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 
@@ -51,9 +52,15 @@ constexpr float kNearShare = 0.5f;
 constexpr float kNearBox = 0.4f;
 constexpr float kSkyShare = 0.7f;
 constexpr float kSunForward = 0.06f;
+// A lamp's light on a drop: the forward lobe as the sun's, and kLampAround of its irradiance to every side (what a
+// drop reflects and sends back, which the sun's share leaves to the sky's light): rain shows all around a lamp at
+// night, brightest toward it.
+constexpr float kLampAround = 0.012f;
 // An overcast sky is brighter above than at its horizon (three times at the zenith in the CIE's overcast sky); a
 // drop seen across the view refracts mostly the sky above the horizon, this many times the cover's mean radiance.
 constexpr float kDropSky = 1.6f;
+// The drops' and the flakes' lights where a frame has none.
+const shader::LightUniforms kNoLights{};
 // The splashes: each lives this long, this big (half their width and their height, give or take 30 %). A raindrop's
 // crown on a hard surface is a centimetre or two across and its droplets fly a few centimetres for a tenth of a
 // second; drawn bigger and longer they read as white prints scattered on the ground.
@@ -415,6 +422,7 @@ void RainRenderer::lightUniforms(const shader::FrameUniforms& fu, float deck) {
     m_uniforms.sun =
         fu.sunDir.w > 0.0f && fu.sunDir.y > 0.0f ? glm::vec4(glm::vec3(fu.sunColor), kSunForward) : glm::vec4(0.0f);
     m_uniforms.flakeLight = glm::vec4(glm::mix(ground, sky, kFlakeSkyShare) * kFlakeAlbedo, m_uniforms.flakeLight.w);
+    m_uniforms.lamps = glm::vec4(kSunForward, kLampAround, 0.0f, 0.0f);
 }
 
 void RainRenderer::drawShafts(gpu::CommandBuffer& commands, const Shafts& shafts, const gpu::Texture& maps,
@@ -497,11 +505,15 @@ gpu::TextureRef RainRenderer::drawDrops(gpu::CommandBuffer& commands, const Drop
     gpu::TextureRef image = drops.image;
     if ((!m_dropsNear && !m_flakesNear) || !drops.depth || !image) return image;
     const std::uint32_t w = image.desc.width, h = image.desc.height;
-    if (drops.keepImage) {
-        if (!m_image || m_image.desc().width != w || m_image.desc().height != h) {
+    // A copy of the image: the one the drops are drawn into when the image must stay as it is, and the one they read
+    // what is behind them from when they are drawn into the image itself (a drop is never darker than that).
+    gpu::TextureRef behind{};
+    if (drops.keepImage || m_dropsNear) {
+        if (!m_image || m_image.desc().width != w || m_image.desc().height != h ||
+            m_image.desc().format != image.desc.format) {
             m_image = {};
             Result<gpu::Texture> t =
-                m_device->createTexture({.format = m_hdrFormat,
+                m_device->createTexture({.format = image.desc.format,
                                          .usage = TextureUsage::ColorTarget | TextureUsage::Sampled,
                                          .width = w,
                                          .height = h,
@@ -517,7 +529,12 @@ gpu::TextureRef RainRenderer::drawDrops(gpu::CommandBuffer& commands, const Drop
             gpu::CopyPass copy = commands.beginCopyPass();
             copy.copy({.texture = image}, {.texture = m_image});
         }
-        image = m_image;
+        if (drops.keepImage) {
+            behind = image;
+            image = m_image;
+        } else {
+            behind = m_image;
+        }
     } else {
         m_image = {};
     }
@@ -526,6 +543,7 @@ gpu::TextureRef RainRenderer::drawDrops(gpu::CommandBuffer& commands, const Drop
     lightUniforms(fu, kDropSky);
     m_uniforms.light.w = drops.proj[1][1] * float(h) * 0.5f;
     m_uniforms.viewProjStable = drops.viewProjStable;
+    m_uniforms.water = drops.water;
     m_uniforms.target = glm::vec4(float(w), float(h), 1.0f / float(w), 1.0f / float(h));
     gpu::RenderPass pass = commands.beginRenderPass(gpu::ColorTarget{.texture = image, .load = gpu::LoadOp::Load});
     if (!pass) return image;
@@ -533,14 +551,17 @@ gpu::TextureRef RainRenderer::drawDrops(gpu::CommandBuffer& commands, const Drop
     pass.pushUniforms(kFragment, 0, fu);
     pass.pushUniforms(kVertex, 1, m_uniforms);
     pass.pushUniforms(kFragment, 1, m_uniforms);
+    pass.pushUniforms(kVertex, 2, drops.lights ? *drops.lights : kNoLights);
+    const std::array<gpu::TextureSamplerBinding, 2> seen{gpu::TextureSamplerBinding{*drops.depth, pointSampler},
+                                                         gpu::TextureSamplerBinding{behind, pointSampler}};
     pass.bindPipeline(m_streakPipeline);
     pass.bindSampler(kVertex, 0, {maps, linearSampler});
-    pass.bindSampler(kFragment, 0, {*drops.depth, pointSampler});
+    pass.bindSamplers(kFragment, 0, seen);
     pass.draw(6, q.streaks);
     if (q.splashes > 0) {
         pass.bindPipeline(m_splashPipeline);
         pass.bindSampler(kVertex, 0, {maps, linearSampler});
-        pass.bindSampler(kFragment, 0, {*drops.depth, pointSampler});
+        pass.bindSamplers(kFragment, 0, seen);
         pass.draw(6, q.splashes);
     }
     pass.end();
@@ -558,6 +579,7 @@ void RainRenderer::drawFlakes(gpu::CommandBuffer& commands, const Drops& drops, 
     lightUniforms(fu, kDropSky);
     m_uniforms.light.w = drops.proj[1][1] * float(h) * 0.5f;
     m_uniforms.viewProjStable = drops.viewProjStable;
+    m_uniforms.water = drops.water;
     m_uniforms.target = glm::vec4(float(w), float(h), 1.0f / float(w), 1.0f / float(h));
     gpu::RenderPass pass =
         commands.beginRenderPass(gpu::ColorTarget{.texture = drops.image, .load = gpu::LoadOp::Load});
@@ -566,6 +588,7 @@ void RainRenderer::drawFlakes(gpu::CommandBuffer& commands, const Drops& drops, 
     pass.pushUniforms(kFragment, 0, fu);
     pass.pushUniforms(kVertex, 1, m_uniforms);
     pass.pushUniforms(kFragment, 1, m_uniforms);
+    pass.pushUniforms(kVertex, 2, drops.lights ? *drops.lights : kNoLights);
     pass.bindPipeline(m_flakePipeline);
     pass.bindSampler(kVertex, 0, {maps, linearSampler});
     pass.bindSampler(kFragment, 0, {*drops.depth, pointSampler});

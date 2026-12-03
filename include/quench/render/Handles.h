@@ -27,5 +27,6 @@ using PassId = Handle<struct PassTag>;
 using ModelInstanceId = Handle<struct ModelInstanceTag>; // render::SceneAssets
 using ParticleSystemId = Handle<struct ParticleSystemTag>;
 using TrailId = Handle<struct TrailTag>;
+using WakeId = Handle<struct WakeTag>;
 
 } // namespace quench::render

@@ -2,16 +2,20 @@
 
 Stage 16 of the [Roadmap](roadmap.md) (requested by the user on 2026-12-03, after pictures of water in a large
 open-world game: a clear turquoise shallow with the seabed showing through, a coast from the air with the colours of
-its shoals, an open sea with whitecaps). Part 1 of it is built: a sea whose waves follow the wind, drawn to the
-horizon, coloured by its depth and by what is under it, with the sun's glitter and the foam of breaking crests, and
-the same surface on the CPU for what floats on it. `quench_water` is headless (the sea state, its waves, where the
-surface is at a time); `quench_render` evaluates the waves on the GPU every frame and draws the surface. Written
-for the engine, not moved from a game. The scene's point and spot lights light it too: a lamp under the water makes
-the water around it glow in its own colour. It ran on the Mac only (SDL GPU's Metal driver, the native Metal backend
-and Vulkan through MoltenVK, offscreen), in the iOS Simulator's tests and in headless Chrome on the Mac, the headless
-part also as WebAssembly under Node.js ([Platforms](#platforms)); nobody has looked at it in motion on a screen, and
-it has not run on a phone or on Windows. What it does not do yet is under [Limitations](#limitations). All
-documentation: [index](README.md).
+its shoals, an open sea with whitecaps). Parts 1 to 3 of it and most of part 4 are built: a sea whose waves follow
+the wind, drawn to the horizon, coloured by its depth and by what is under it, with the sun's glitter and the foam
+of breaking crests, and the same surface on the CPU for what floats on it (part 1); shores where the waves fade
+and surf washes up, the scene mirrored in the water, the rain's rings and the wind's gusts on it (part 2); wakes
+behind moving bodies and buoyancy for the bodies a game floats (part 3); caustics on the bed, the view from under
+the surface and a water with an end, a pond or a lake (part 4). Rivers, more than one water in a scene and the water
+in the ray tracing structures are not built ([Limitations](#limitations)). `quench_water` is headless (the sea
+state, its waves, where the surface is at a time); `quench_render` evaluates the waves on the GPU every frame and
+draws the surface; `quench_physics` has the buoyancy. Written for the engine, not moved from a game. The scene's
+point and spot lights light it too: a lamp under the water makes the water around it glow in its own colour. It
+ran on the Mac only (SDL GPU's Metal driver, the native Metal backend and Vulkan through MoltenVK, offscreen), in
+the iOS Simulator's tests and in headless Chrome on the Mac, the headless parts also as WebAssembly under Node.js
+([Platforms](#platforms)); nobody has looked at it in motion on a screen, and it has not run on a phone or on
+Windows. What it does not do yet is under [Limitations](#limitations). All documentation: [index](README.md).
 
 ## Use
 
@@ -41,7 +45,20 @@ water::Surface surface;
 surface.evaluate(waves, gameTime);                              // once per frame or fixed step
 const float y = sea.level + surface.height({boat.x, boat.z});
 const glm::vec3 n = surface.normal({boat.x, boat.z});
+
+// A shore: the ground under the water is its bed. The waves fade over its shallows and surf washes up it.
+scene.addInstance({.mesh = island, .material = sand, .transform = place, .waterBed = true});
+
+// A wake behind a hull: every frame, where the hull is, where it heads and how fast it goes through the water.
+const render::WakeId wake = scene.addWake({.halfLength = 2.4f, .halfWidth = 0.8f, .draft = 0.25f});
+scene.setWake(wake, hullPosition, hullForwardXz, speed);
+
+// A pond instead of a sea: the water only inside a rectangle.
+sea.centre = {40.0f, -10.0f};
+sea.halfExtent = {25.0f, 12.0f};
 ```
+
+What floats by the physics is under [Buoyancy](#buoyancy).
 
 `quench_water` is linked with `quench_render`, so a game that renders needs no new target. Nothing else is needed:
 no asset, no texture.
@@ -146,9 +163,14 @@ vertex takes the displacement filtered to its spacing.
   distance, so the part of the line inside the light's range is sampled at five places at equal angles as seen from
   the light (equi-angular sampling: Kulla and Fajardo, "Importance sampling techniques for path tracing in
   participating media", 2012), where the samples weigh the same and the picture has no noise; the water takes its
-  share on the way from the lamp (for a lamp over the water: on the part of the way under the level) and on the way
-  to the surface. `WaterLook::scattering` is taken as what a metre of water sends back, spread over the back
-  hemisphere. Foam over water that glows is lit from below. No shadows, no area lights
+  share on the way from the lamp and on the way to the surface. The share of the lamp's way that is in the water is
+  taken with the surface's height where the line enters the water: all of it for a lamp under that height, else the
+  part under it. (Until the evening of 2026-12-03 it was taken with the water's rest level: in a storm, where a boat
+  and the lamp under its keel ride metres over that level on a crest, the glow was cut into steps along the waves'
+  level lines, one per sample.) `WaterLook::scattering` is taken as what a metre of water sends back, spread over the back
+  hemisphere. Foam over water that glows is lit from below; a lamp's light on the foam from outside is wrapped as
+  the sun's is, the wrapped part fading out toward the surface's plane (no step where a lamp passes under that
+  plane). No shadows, no area lights
   ([Limitations](#limitations));
 - the foam: where the surface is folded (the Jacobian of the horizontal motion) a mark is kept in the third texture
   and recovers over time (`WaterLook::foamDecay`), drawn as a lace of bubbles that travels with the water, with
@@ -158,13 +180,189 @@ vertex takes the displacement filtered to its spacing.
 
 Nothing here is taken from a texture file: the foam's lace and the bubbles are procedural.
 
+## Shores
+
+A scene says which of its instances are ground under the water: `InstanceDesc::waterBed` (or `Scene::setWaterBed`)
+for a seabed, an island, a beach, rocks. From them the renderer keeps the **bed map**: the water's depth over the
+highest such surface at a place, seen from straight above, in two squares around the camera (256 m and 2048 m a
+side, 256, 512 or 1024 texels by the quality level), each snapped to an eighth of its side and drawn again only when
+it moves or a bed instance changes (the timed range `water_bed`; `RenderStats::waterBedInstances`,
+`waterBedLayers`, `waterBedDraws`). It holds beds from 512 m under the level to 256 m over it; beyond the larger
+square, and in a scene without a marked instance, the sea is deep everywhere and nothing below is drawn or costs
+anything. What stands over the water (a pier, a boat) is not marked.
+
+Over a bed:
+
+- **The waves fade.** They are whole where the water is deeper than 1.25 times the sea's significant height plus
+  0.25 m and gone at the waterline, a smooth step between (`quenchWaterShoal` in `shaders/quench/WaterField.h`): the
+  vertices' displacement, the pixels' slopes, the folds' foam and the roughness of the short waves. The height is
+  the spectrum's (`Waves::spectrumHeight()`), so the fade is the same at every quality level, and
+  `water::Waves::shoal(depth)` gives a game the same share for what it floats near a shore. How waves slow, steepen
+  and turn toward a beach is not modelled: they only lose their height.
+- **Surf.** A crest cannot stand in water much shallower than it is high: where the open sea's wave at a place
+  stands higher than about 0.4 of the depth it carries foam, more the farther it is over that (a line of foam where
+  crests just break, a sheet with water showing through over a reef flat), patchy along the crest. In the shallower
+  part of the surf zone (as deep as the significant height plus 0.25 m) washes run up the shore one after the other
+  along the depth's contours, a little out of step from place to place, in the rhythm of the sea's peak period (3
+  to 9 s), their foam thickest behind each front. A strip of foam lies at the waterline. All of it is a function of
+  the depth, the place and the time: nothing is simulated, and no wave rolls over.
+- **The waterline is soft**: the water fades in over the first 8 cm of depth.
+
+## The scene's reflection
+
+At `Medium` and `High` (`RenderSettings::waterReflections`, on by default) the water mirrors what stands over it, not
+only the sky: from each pixel a march along the reflected direction through the depth of what was drawn before the
+water (12 steps at `Medium`, 24 at `High`, growing with the distance, up to twice the pixel's distance plus 30 m,
+then five halvings to the place where the ray goes behind something), and the copy of the image there in place of
+the sky's reflection. It shows only what the image shows: nothing off the screen, nothing hidden behind something
+else, no water in the water (it is drawn after the copy), fading out toward the screen's edges. Where the march
+finds nothing, the sky cube's reflection stays. `RenderStats::waterReflectionSteps` is 0 when it is off, and in a
+frame in which no opaque instance in view reaches over the water's level (nothing to mirror; not while the camera is
+at or under the surface, where the march also draws the mirror under the water). A pixel whose reflectance is under
+3% (a steep look down) does not march.
+
+The steps are far apart, so something thin (a pier's deck seen edge-on, a mast) is met by some pixels' marches and
+missed by their neighbours'. With TAA each pixel's march starts at a different place in its first step from frame
+to frame (a cycle of 16 frames) and the accumulation resolves that into a soft image; with FXAA or without
+anti-aliasing the starts are fixed and such an image is stippled.
+
+## Caustics
+
+At `Medium` and `High` (`RenderSettings::waterCaustics`, on by default; `RenderStats::waterCaustics`) the waves
+gather the sun's light on what lies under the water into bright lines with darker water between. No light is
+traced: a ray that enters the water where the surface's slope is s lands on the bed g s to the side of where it
+would under flat water (g: its way down times 1 - 1 / 1.333), so the light of a patch of the surface falls on a
+patch of the bed det(1 + g H) as large (H: how the slope changes from place to place, from the cascades' derivative
+textures), and its brightness is one over that, between 0 and 5. It is taken straight up the sun's ray from the bed,
+from the waves about a twentieth of the depth long and longer (shorter ones' light has crossed and run together
+above the bed), and applied by the sun's share of the light at the surface over the bed: under a shadow on the
+water, and under a low sun, there are none. On the mean the bed keeps its light (171.7 of 255 with them against
+174.1 without in the render test, the spread 21.9 against 8.6). The shadow that counts is the one on the surface,
+not the bed's own, and what stands in the water casts no caustic shadow of its own.
+
+## Rain and gusts
+
+With a `weather::Weather` in the scene:
+
+- **Rain**: where it rains on the water (the weather's precipitation at the place, nothing over it in the rain
+  occlusion map: no rings under a pier's roof) the drops' rings tilt the surface near the camera, as they do in the
+  puddles of a wet surface but larger; farther away, where they are finer than the pixels, they add roughness.
+  Each drop also leaves a splash where it fell (`quenchRipplesAt` in `quench/Rain.hlsli`): white water for 0.14 s,
+  the crown's rim widening from about 1 to 3 cm and breaking up, then the jet in its middle, lit as the foam is
+  (the sun, the sky, the lamps), so that rain shows on the water as a scatter of white specks near the camera,
+  also at night in a lamp's light. A rim thinner than a pixel is drawn a pixel wide and fainter by as much; with
+  the rings it fades out by the distance. It is a mark on the surface, not the upright crown the rain draws on
+  solid ground.
+- **Gusts**: the weather's gusts and lulls a couple of metres over the water roughen and smooth the short waves a
+  pixel does not resolve (per vertex: gusts are tens of metres wide), so darker patches cross the water with the
+  wind. The waves themselves stay the sea state's: a game copies the weather's mean wind into it in steps.
+
+Snow does not lie on the water or change it.
+
+## Wakes
+
+A game names the bodies that move through the water: `Scene::addWake(WakeDesc)` (the part in the water as an ellipse
+along the heading: `halfLength`, `halfWidth`, `draft`, and `foam`, a scale for what it churns up) and every frame
+`Scene::setWake(wake, position, forward, speed)`. The renderer simulates their waves and foam in the **wake map** (the
+timed range `water_wakes`): a square of 128 m around a point 32 m ahead of the camera (256, 512 or 1024 texels a
+side), two 16-bit float targets that take turns, stepped at 60 Hz (three steps a frame at most) by the wave equation
+with waves of 1.6 m/s, which fade by 14% a second and are absorbed at the rim. A hull pushes the water aside at its
+bow and lets it back at its stern, by its draught times its speed: a body at rest (slower than 0.05 m/s) writes
+nothing. Foam is churned up behind the middle of the hull from 0.6 m/s on (all of it from 3 m/s), and wherever the
+wake's own waves stand higher than 7 cm; it spreads a little and fades by 16% a second. The surface reads the map: the
+waves lift the vertices where the grid is fine enough to show them and tilt the normal, and the foam is drawn as the
+crests' is. The 16 bodies nearest the camera write into it; the map is made when the first one moves inside its reach
+and released 30 s after the last one did (`RenderStats::waterWakes`, `waterWakeSteps`, `waterWakeMap`;
+`RenderSettings::waterWakes` off: none).
+
+The map's waves all travel at one speed, so a wake is a wedge like a ship's at a boat's speeds but not Kelvin's
+pattern, and they do not lift what floats (the physics does not read the map). A wake outside the map's square (32 m
+behind the camera, 64 m to its sides, 96 m ahead) is not drawn, and what a body left behind is lost when the map moves
+on from it, or half a minute after nothing moves in it. Spray is a game's particles (the demo: a system that spawns by
+distance moved at the bow, above 2.2 m/s).
+
+## Buoyancy
+
+`quench::Buoyancy` (`quench/physics/Buoyancy.h`, in `quench_physics`, as `WindDrag` is for the wind) pushes the
+bodies a game adds up by the part of their shape that is under the water and slows them with the water's drag
+(Jolt's `Body::ApplyBuoyancyImpulse`). The module does not know the water: the game answers where the surface is.
+
+```cpp
+#include <quench/physics/Buoyancy.h>
+
+Buoyancy buoyancy;
+buoyancy.add(hull, {.linearDrag = 0.25f, .angularDrag = 0.3f, .footprint = 1.8f});
+
+// Before every PhysicsWorld::step, on the thread that steps:
+surface.evaluate(waves, time);
+buoyancy.apply(world, [&](glm::vec3 p) {
+    const glm::vec2 xz(p.x, p.z);
+    const float left = waves.shoal(sea.level - groundHeight(xz)); // the waves a shore leaves, where there is one
+    return Buoyancy::Water{.height = sea.level + surface.height(xz) * left, .normal = surface.normal(xz)};
+}, step);
+world.step(step);
+```
+
+- `BodyDesc::buoyancy`: the water's density over the body's mean density (2 floats half under); 0, the default,
+  takes it from the shape's volume and the body's mass, so a body floats as deep as its mass says.
+- `footprint`: with it the surface under the body is a plane through five samples (the centre and four points that
+  far from it), so waves shorter than a hull do not toss it; without it, one sample and its normal.
+- `linearDrag`, `angularDrag`: Jolt's factors. The drag is quadratic and leaves a slow bobbing for long: some linear
+  and angular damping of the body's own calms it.
+- `Buoyancy::Water::velocity`: a current, which the drag pulls a body along with.
+- `submerged(body)`: the share of the body's volume under water at the last `apply`.
+- A sleeping body wakes when the water has risen or fallen around it (its lift changed by more than 1% of its
+  weight).
+
+Boxes, spheres, convex hulls and compounds of them are cut at the surface exactly; other convex shapes by the share
+of their bounding box. The surface under a body is one plane, the whole shape displaces water (a hull is not filled
+by a wave that goes over it), and the buoyancy pushes straight up. A boat's engine, keel and rudder are a game's
+forces (the demo's: a thrust along the hull, a force against sideways motion, a yaw rate from the rudder and the
+speed).
+
+## Under the water
+
+When the camera's lens can reach the water (within the significant wave height, four near planes and 0.3 m of the
+level, inside the water's bounds) the frame draws the view from under it (`RenderStats::waterUnder`):
+
+- **The surface from below.** The surface's grid is drawn without culling. Light from the sky enters the water bent
+  toward the normal, so from below the whole sky stands in a disc of 48.6 degrees around the zenith (Snell's
+  window): there the pixel shows the sky cube along the refracted line, the sun's glow through the waves and what
+  stands over the water, from the copy of the image. Outside the window the surface is a mirror (total internal
+  reflection): it shows the water's own light from below or, where the reflection march finds it (`Medium` and
+  `High` with the reflections on), the bed.
+- **The water between.** A fullscreen pass before the surface's rings takes every pixel whose point on the near
+  plane is under the surface (the surface there from the displacement textures): what the pixel showed is dimmed per
+  colour by the water on the way to it, and the light the water scatters toward the eye on that way is added, in
+  closed form for sunlight and skylight that fall off with the depth: bright toward the surface, dark toward the
+  deep, brighter toward where the sun stands. What lies in the water was lit as in air: the pass also takes the
+  water over it out of the sun's light and puts the caustics on it.
+- **The waterline on the lens**: pixels above the line are drawn as in air, those below as in water, with a dark
+  rim three pixels wide between them.
+- The rain's streaks, splashes and shafts and the snow's flakes are not drawn while the camera is under the level.
+
+The underside is told from the top side by the triangle's facing (`SV_IsFrontFace`); it is the back face on every
+backend that has run it (below). Not built: shafts of light under water, bubbles, a change of the sound, any
+change of the sun's shadows (they are the scene's shadow maps, without the surface's waves), particles and
+transparent surfaces dimmed by the water (they are drawn after it, as in air), and the sky cube in Snell's window
+is not bent by the waves beyond the surface's normal.
+
+## Bounded water
+
+`WaterDesc::centre` and `halfExtent` give the water an end: it is drawn only inside that rectangle of world xz
+(`bounded()`, `contains(xz)`; a half extent of 0, the default, is a sea without end), and a camera outside it is not
+under water however low it is. The rectangle's edge is a straight cut: it should lie in the ground, in the basin's
+banks. The waves are still the sea state's: a pond takes a short `fetch` and its `depth`, and the banks are its bed
+(`waterBed`), so the waves fade toward them. There is one water in a scene: a lake and a sea together, a river with
+a slope and a current are not built.
+
 ## Quality levels and fallbacks
 
-| `RenderSettings::water` | Modes per side of a cascade | Cells per side of a ring | The nearest cells |
-|---|---|---|---|
-| `Low` | 64 | 64 | 0.5 m |
-| `Medium` (the default) | 128 | 128 | 0.25 m |
-| `High` | 256 | 256 | 0.125 m |
+| `RenderSettings::water` | Modes per side of a cascade | Cells per side of a ring | The nearest cells | The bed map and the wake map, texels per side | The scene's reflection | Caustics |
+|---|---|---|---|---|---|---|
+| `Low` | 64 | 64 | 0.5 m | 256 | none | none |
+| `Medium` (the default) | 128 | 128 | 0.25 m | 512 | 12 steps | yes |
+| `High` | 256 | 256 | 0.125 m | 1024 | 24 steps | yes |
 
 The levels change how short the shortest waves in the textures are; the roughness of the rest keeps the light the
 same on average. The foam follows the folds the textures show, so a lower level has somewhat less of it.
@@ -176,44 +374,82 @@ By device (`gpu::Caps`, `RendererEffects::water` and `waterCompute`, each fallba
   failed: no water;
 - in the path tracer's frame: no water.
 
+`RenderSettings::waterReflections`, `waterCaustics` and `waterWakes` (all on by default) turn those parts off; the
+bed map is there when an instance is marked, the view from under the water when the camera is there. A pipeline of
+one of them that fails to build takes that part away, with a log line, and leaves the rest.
+
 `RenderStats` has what was drawn: `water`, `waterCompute`, `waterModes`, `waterRings`, `waterTriangles`,
-`waterHeight` (the significant wave height, m) and `waterLights` (the frame's point and spot lights, which light the
-water where they reach).
+`waterHeight` (the significant wave height, m), `waterLights` (the frame's point and spot lights, which light the
+water where they reach), `waterBedInstances`, `waterBedLayers`, `waterBedDraws`, `waterReflectionSteps`,
+`waterCaustics`, `waterWakes`, `waterWakeSteps`, `waterWakeMap` and `waterUnder`.
 
 ## Cost
 
-2026-12-03, the M4 Pro, offscreen on the native Metal backend at 1920 x 1080 (`examples/demo/scenarios/water_cost.txt`:
-the demo's Water section with its clouds off, 3 s per setting after 1 s to settle, two runs; GPU busy time p50 in ms,
-`water_waves`: the spectrum, the transform and the cascades' textures with their mips; `water`: the copies of the
-image and the depth and the surface's draw, a part of `hdr`).
+2026-12-03 17:02, the M4 Pro, offscreen on the native Metal backend at 1920 x 1080
+(`examples/demo/scenarios/water_cost.txt`: the demo's Water section with its clouds off, 3 s per setting after 1 s to
+settle, two runs; GPU busy time p50 in ms, `water_waves`: the spectrum, the transform and the cascades' textures with
+their mips; `water`: the copies of the image and the depth and the surface's draw, a part of `hdr`). The lagoon's rows
+are with its shore: the bed map and the surf at every level, the scene's reflection and caustics at `Medium` and
+`High`. The table of the morning, before parts 2 to 4 (`water` 0.87, 1.18 and 2.19 ms over the lagoon), is in
+[Performance](performance.md#water).
 
 | Setting | Triangles | `water_waves` | `water` | The whole frame (`game`) with it, without it |
 |---|---|---|---|---|
-| The lagoon in a breeze, `Low` | 65,736 | 0.92 to 1.03 | 0.87 | 3.5 to 3.6, 2.33 |
-| `Medium` | 258,504 | 1.22 to 1.38 | 1.18 | 4.0 to 4.1 |
-| `High` | 1,024,968 | 3.65 to 3.68 | 2.19 | 7.4 |
-| `Low`, the waves on the CPU | 65,736 | 0.49 | 0.87 | 3.2 |
-| `Medium`, the waves on the CPU (64 modes) | 258,504 | 0.49 | 1.05 | 3.3 |
-| The open sea in a fresh wind, `Low` | 65,736 | 0.45 | 0.78 | 2.5, 1.55 |
-| `Medium` | 258,504 | 0.64 to 0.81 | 0.98 | 2.8 to 2.9 |
-| `High` | 1,024,968 | 3.04 to 3.07 | 1.95 | 6.2 |
+| The lagoon in a breeze, `Low` | 65,736 | 0.82 | 1.43 | 4.36 to 4.37, 2.36 to 2.38 |
+| `Medium` | 258,504 | 1.20 to 1.29 | 2.86 | 6.78 to 6.85 |
+| `High` | 1,024,968 | 1.87 | 5.20 to 5.21 | 10.08 to 10.09 |
+| `Low`, the waves on the CPU | 65,736 | 0.30 to 0.34 | 1.43 to 1.44 | 3.86 to 3.92 |
+| `Medium`, the waves on the CPU (64 modes) | 258,504 | 0.50 to 0.52 | 2.64 to 2.69 | 5.72 to 5.83 |
+| The open sea in a fresh wind, `Low` | 65,736 | 0.43 to 0.44 | 0.99 to 1.05 | 2.95 to 3.10, 1.58 to 1.72 |
+| `Medium` | 258,504 | 0.56 to 0.64 | 2.12 to 2.28 | 4.72 to 5.06 |
+| `High` | 1,024,968 | 1.30 to 1.32 | 4.35 to 4.71 | 8.03 to 8.53 |
 
-`Medium` adds about 1.3 to 1.8 ms of GPU time to a 1080p frame there, `High` about 4.6 to 5.0 ms (a million
-triangles, and four cascades of 256 x 256 modes transformed in 16 compute passes). The frame's CPU time p50
-rises from 1.18 ms without the water to 1.63 to 1.73 ms at `Low`, 1.72 to 1.73 at `Medium` and 2.03 at `High`, and to
-1.89 to 1.93 ms with the waves on the CPU; the demo's own `water::Surface::evaluate` for its boat and buoys is in
-every one of these. Offscreen frames are not presented and the GPU's clock is not held up by a display, so these
-are costs of the work, not frame rates. Not run in a window, on a phone, on SDL GPU's backends (no GPU timing
-there) or anywhere but this Mac. The ranges of both runs: [Performance](performance.md#water).
+With its shore `Medium` adds 4.4 to 4.5 ms of GPU time to a 1080p frame over the lagoon and 3.1 to 3.3 ms on the open
+sea, `High` 7.7 and 6.5 to 6.8 ms, `Low` 2.0 and 1.4 ms: about twice what the surface alone took in the morning
+(1.3 to 1.8 ms at `Medium`). The frame's CPU time p50 over the lagoon is 0.88 to 1.25 ms without the water, 1.92 to
+1.95 at `Low`, 2.20 to 2.22 at `Medium` and 2.58 to 2.63 at `High` (1.72 to 1.73 at `Medium` in the morning; not split
+between the renderer's new work, the bed's instances and the wakes' list, and the section's own). Offscreen frames
+are not presented and the GPU's clock is not held up by a display, so these are costs of the work, not frame rates.
+Not run in a window, on a phone, on SDL GPU's backends (no GPU timing there) or anywhere but this Mac.
 
-The local lights on the water (15:35, the same scenario and runs: the pier at night in a breeze, the section's 13
-lamps off and on, 12 of them in the frame, their reaches of 10 to 45 m over most of the water in view): `water`
-takes 1.09 to 1.11 ms without the lamps and 2.69 ms with them at `Medium`, 2.10 to 2.12 and 3.86 to 3.87 ms at
-`High`, so 1.6 to 1.8 ms for 12 lamps there; `hdr`, which also has their light on the pier and the boat, goes from
-2.3 to 4.5 ms and from 3.1 to 5.4 ms. The time from one frame to the next in these unpaced runs goes from 3.0 to
-5.2 ms at `Medium` and from 4.0 to 6.4 to 6.5 ms at `High`. A frame without local lights costs what it did (`water`
-within 0.03 ms of the morning's table: the loop is skipped). The cost grows with the lights in a pixel's tile (5
-samples each); nothing bounds it but the frame's 64 lights.
+**The parts**, over the lagoon at `Medium` (the same runs; `water` in ms, the first run and the second, which was
+slower throughout):
+
+| | `water` | Less than with all of them |
+|---|---|---|
+| All of them | 2.86, 3.18 | |
+| Without the bed map and its surf (`set shores 0`) | 2.52, 2.66 | 0.3 to 0.5 |
+| Without the scene's reflection | 1.96, 2.29 | 0.9 |
+| Without caustics | 2.65, 2.91 | 0.2 to 0.3 |
+| Without the three | 1.33, 1.56 | 1.5 to 1.6 |
+
+- **The reflection's march costs where it finds nothing too**: on the open sea in the demo 0.83 ms at `Medium` (`water`
+  2.14 ms with it, 1.31 without, one run). The renderer leaves the march out of a frame in which no opaque instance
+  in view reaches over the water's level, but the demo's island and seabed are one mesh that is in view from
+  everywhere. A game on the open sea turns `waterReflections` off. A pixel that looks steeply down (a reflectance
+  under 3%) does not march.
+- **A water with an end** is drawn by a fragment shader that discards what lies outside it, which costs a tile-based
+  GPU its hidden surface removal: 0.2 to 0.6 ms more than the sea's own shader in the same views (1.61 against 1.43
+  ms at `Low`, 3.45 against 2.85 at `Medium` over the lagoon, 2.49 against 2.11 on the open sea, measured with the
+  discard in the sea's shader before the two were split).
+- **The bed map**: `water_bed` reads 0.65 to 2.5 ms in a frame in which a square moves (the camera following the
+  boat), nothing in the others. The demo's ground is one large mesh, drawn into both squares.
+- **The wake map**: with the boat circling in the lagoon under a fixed camera, the frame's GPU time with the map and
+  without it, in turns, was 6.84, 6.55, 6.40 and 6.97 ms at `Medium` and 9.69 and 10.32 at `High`: no difference
+  outside the spread of these runs (about 0.5 ms). The `water_wakes` range itself reads 2.3 to 2.4 ms at `Medium`
+  and 4.0 at `High`, while `shadows` reads 0.6 ms less in the same frames: the ranges' intervals overlap on this
+  GPU, and that number is not the map's cost.
+- **From under the water** beside the pier: `water` 1.94 to 2.25 ms at `Medium` and 3.49 to 3.79 at `High`, the frame
+  4.84 to 5.68 and 7.62 to 8.43 ms.
+- **Buoyancy** on the CPU: not measured (one hull in the demo; a surface plane of five `water::Surface` queries and
+  Jolt's impulse per body and step).
+
+The local lights on the water (the same runs: the pier at night in a breeze, the section's 13 lamps off and on, 12 of
+them in the frame, their reaches of 10 to 45 m over most of the water in view): `water` takes 2.22 to 2.63 ms without
+the lamps and 3.76 to 4.14 ms with them at `Medium`, 4.02 to 4.42 and 5.66 to 6.95 ms at `High`, so 1.5 ms for 12 lamps
+at `Medium` and 1.6 to 2.5 at `High` (1.6 to 1.8 in the morning's runs, when `water` was 1.09 to 1.11 and 2.69 ms
+there). A frame without local lights skips the loop. The cost grows with the lights in a pixel's tile (5 samples
+each); nothing bounds it but the frame's 64 lights.
 
 On the CPU (`water.water_costs`, Release, one thread of the M4 Pro, three runs): making the `Waves` of a sea state
 takes 11 to 17 ms for 4 cascades of 256 modes and 2.7 to 4.0 ms for 2 of 64; `Surface::evaluate` of 2 cascades of
@@ -226,94 +462,151 @@ The demo's **Water** section (`examples/demo/sections/WaterSection.cpp`, section
 a lagoon, a reef and rocks around it, a pier, a boat and three buoys that ride the waves (`water::Surface`, two
 cascades of 64 modes, four points under each), and a lighthouse, all procedural. Sea presets Calm (3 m/s), Breeze
 (6.5), Fresh wind (11), Gale (17) and Storm (28, with a swell of 4.5 m: waves about 8 m high), each with a swell;
-looks Clear, Coastal and Silty; views Over the lagoon, On
-the beach, From the air, At the pier, Open sea and Into the sun; sliders for the wind, the swell, the choppiness,
-the alignment, the murk, the foam and the sun; Hold the waves; the quality level and the waves on the GPU or the
-CPU. Weather over the sea (since the afternoon of 2026-12-03): Fair (the default), Clear, Cloudy, Overcast, Rain,
-Thunderstorm and Snow, presets of the section's `weather::Weather` (cover, cloud type, precipitation, temperature,
-gusts, lightning) with the engine's rain or snow drawn at the water's quality level and the lightning's light in the
-storm. The sky's reflection, the dimmed sun and the grey light under a cover come from the frame as for any scene;
-the rain and the snow fall through the air and on the island (wet sand, a snow cover), but the water itself does
-not know them: no rings, no flakes lying on it (part 2). **Night** puts the moon where the sun's sliders point
-(the scene's sun with a moon's dim, bluish light and a pale disc, over the daylight palette of a sun far under the
-horizon). **Lamps** lights 13 lamps, each a point or spot light with a glowing bulb: low lanterns on three of the
-pier's posts, three lamps on the bed beside the pier and four out in the lagoon, and on the boat a lantern on the
-cabin's roof, a spot that shines ahead over the bow and a lamp that hangs 1.4 m under the keel; those under the
-water make it glow. **Follow the boat** keeps the camera's target on the boat as it rides the waves, and a script
-can take the boat out to sea (`boat_x`, `boat_z`, `boat_yaw`): it is placed where it is told every frame, it does
-not sail by itself and leaves no wake. `set view|sea|look|sky|quality|compute|clouds|freeze|clock|sun_elevation|`
-`sun_azimuth|night|lamps|follow|boat_x|boat_z|boat_yaw|wind|wind_from|swell|swell_period|swell_from|choppiness|`
-`alignment|murk|foam`; values `water`, `water_compute`, `water_modes`, `water_rings`, `water_triangles`,
-`wave_height`, `significant_height`, `peak_period`, `wind`, `boat_height`, `boat_tilt`, `boat_x`, `boat_z`,
-`buoy_height`, `clock`, `still_frames`, `view`, `sky`, `rain`, `snow`, `coverage`, `next_flash` (seconds to the next
-flash within 8 km, -1: none), `night`, `lamps`, `lights` and `water_lights` (the frame's lights, and those of them
-that light the water).
+looks Clear, Coastal and Silty; views Over the lagoon, On the beach, From the air, At the pier, Open sea, Into the
+sun and Under the water (two metres under the lagoon beside the pier: its posts, the hull from below, the sun's
+lines on the sand); sliders for the wind, the swell, the choppiness, the alignment, the murk, the foam and the sun;
+Hold the waves; the quality level and the waves on the GPU or the CPU. The section's camera can go under the
+surface in any view (its pitch reaches 80 degrees below the horizon).
 
-Its part of the batches (`examples/demo/scenarios/water.txt`, ctest `demo_water_<backend>`): 44 checks (the level, the
-modes of each level, the rings and triangles, the wave heights, the boat and a buoy near the level, the waves on the
-CPU, off, the rain, the snow and the storm's lightning of the weather presets, the lamps that light the water at
-night, the Storm sea's height and the boat placed in it) and two captures, `demo_water.png` (the
-lagoon in a breeze) and `demo_water_sea.png` (the open sea in a fresh wind). The waves are a function of the section's
-clock, which the script sets; before each capture it holds the waves, sets the clock once more, cuts to the view and
-waits 48 frames, because a `wait` in seconds ends a frame sooner or later depending on the time the run has behind it.
-The captures are identical on SDL GPU's Metal driver and the native Metal backend and within one level on Vulkan
-through MoltenVK (2026-12-03), and the same within 0.03 levels on average after 100 s of another section or an earlier
-visit of this one.
+**The shore** (part 2): the island, the seabed and the rocks are the water's bed, so the waves fade over the shallows,
+surf washes up the beach and breaks over the reef, the pier, the rocks and the boat are mirrored in the lagoon and
+the sun's lines lie on the sand. **Shores**, **Reflections of the scene**, **Caustics** and **Wakes** turn each off.
+The boat and the buoys take the same calmer water near the shore (`water::Waves::shoal`).
+
+**Cast off** (part 3) makes the boat a body of the physics: a box of 2 x 0.9 x 5.8 m and 4160 kg in a
+`PhysicsWorld` of the section's own, floated by `quench::Buoyancy` on the section's `water::Surface` (a footprint of
+1.8 m, a third to a half of the box under water as the waves pass), stepped at 120 Hz on the section's clock and
+drawn between its last two steps. **Throttle** is a thrust of up to 9 kN along the hull (about 4.5 m/s after five
+seconds at full), **Rudder** a yaw rate from the speed (a turning circle of 9 m at full), a keel force holds it
+against sideways motion, three springs keep its bottom off the bed and a box stands in for the pier. Its wake is a
+`Scene::addWake` body moved with the hull, and above 2.2 m/s a particle system throws spray from the bow. Moored
+(the default), the boat is placed on the waves by four heights as before, and a script can put it anywhere
+(`boat_x`, `boat_z`, `boat_yaw`). **Follow the boat** keeps the camera's target on it.
+
+Weather over the sea: Fair (the default), Clear, Cloudy, Overcast, Rain, Thunderstorm and Snow, presets of the
+section's `weather::Weather` (cover, cloud type, precipitation, temperature, gusts, lightning) with the engine's rain
+or snow drawn at the water's quality level and the lightning's light in the storm. The sky's reflection, the dimmed
+sun and the grey light under a cover come from the frame as for any scene; the rain falls through the air, on the
+island (wet sand) and on the water (its rings near the camera), the gusts cross the water as darker patches, and
+snow lies on the island only. **Night** puts the moon where the sun's sliders point (the scene's sun with a moon's
+dim, bluish light and a pale disc, over the daylight palette of a sun far under the horizon). **Lamps** lights 13
+lamps, each a point or spot light with a glowing bulb: low lanterns on three of the pier's posts, three lamps on the
+bed beside the pier and four out in the lagoon, and on the boat a lantern on the cabin's roof, a spot that shines
+ahead over the bow and a lamp that hangs 1.4 m under the keel; those under the water make it glow.
+
+`set view|sea|look|sky|quality|compute|shores|reflections|caustics|wakes|clouds|freeze|clock|sun_elevation|`
+`sun_azimuth|night|lamps|follow|sail|throttle|rudder|boat_x|boat_z|boat_yaw|wind|wind_from|swell|swell_period|`
+`swell_from|choppiness|alignment|murk|foam` (views `lagoon`, `beach`, `air`, `pier`, `sea`, `low`, `under`); values
+`water`, `water_compute`, `water_modes`, `water_rings`, `water_triangles`, `wave_height`, `significant_height`,
+`peak_period`, `wind`, `boat_height`, `boat_tilt`, `boat_x`, `boat_z`, `boat_yaw`, `boat_speed`, `boat_submerged`,
+`sail`, `spray` (its particles alive), `buoy_height`, `clock`, `still_frames`, `view`, `sky`, `rain`, `snow`,
+`coverage`, `next_flash` (seconds to the next flash within 8 km, -1: none), `night`, `lamps`, `lights`,
+`water_lights` (the frame's lights, and those of them that light the water), `shores`, `water_bed_instances`,
+`water_bed_layers`, `water_bed_draws`, `water_reflection_steps`, `water_caustics`, `water_wakes`,
+`water_wake_steps`, `water_wake_map` and `water_under`.
+
+Its part of the batches (`examples/demo/scenarios/water.txt`, ctest `demo_water_<backend>`): 86 checks and two
+captures, `demo_water.png` (the lagoon in a breeze, with its surf, the mirrored rocks and the caustics) and
+`demo_water_sea.png` (the open sea in a fresh wind). The checks: the level, the modes of each level, the rings and
+triangles, the wave heights, the boat and a buoy near the level, the waves on the CPU, off; the rain, the snow and
+the storm's lightning of the weather presets; the lamps that light the water at night, the Storm sea's height and
+the boat placed in it; the shore (13 bed instances in both layers of the bed map, 12 reflection steps at `Medium`,
+24 at `High`, none at `Low`, each part off and on); the boat cast off (0.2 to 0.75 of its box under water, within
+0.5 m of the level, faster than 3 m/s within 8 s of full throttle, one body in the wake map, the map stepped, more
+than 40 particles of spray, turned by more than 10 degrees after 2 s of rudder, no map with the wakes off, back at
+its mooring); the view from under the water and back. The waves are a function of the section's clock, which the
+script sets; before each capture it holds the waves, sets the clock once more, cuts to the view and waits 48 frames,
+because a `wait` in seconds ends a frame sooner or later depending on the time the run has behind it. The captures
+are identical on SDL GPU's Metal driver and the native Metal backend and within one level on Vulkan through MoltenVK
+(2026-12-03). The lagoon's golden image was renewed with part 2 (4.00 levels from part 1's on average, 10.1% of its
+pixels more than 16 apart: the surf, the caustics, the rocks' images); the open sea's is part 1's (0.0001 levels
+apart).
 
 Tests:
 
-- `water.*` (`tests/water/WaterTests.cpp`, 9 cases, headless, also under Node.js): the sampled waves' significant
+- `water.*` (`tests/water/WaterTests.cpp`, 10 cases, headless, also under Node.js): the sampled waves' significant
   height against the spectrum's integral (2.686 m for 2.680 m), a calm sea and a swell alone (1.501 m for 1.500 m),
   the same waves for the same seed and after one period, the two long cascades alone as the long waves, waves
   travelling downwind (a correlation of 0.97 a moment later downwind against 0.19 upwind), sharper crests with the
   choppiness, the queries on the moved surface (the normal within 0.8 degrees of the height's slope), the
-  unresolved slopes per mip level, and the costs below.
-- `render.renderer_water_*`, `render.effects_water_falls_back` (`tests/render/WaterRenderTests.cpp`): the waves
-  evaluated on the GPU and on the CPU give the same picture (0.000 levels apart on average, no pixel of 9216 more
-  than 12 apart); a pale bed under 0.5 m of calm water is turquoise and under 8 m blue (186 186 186 bare,
-  157 181 183 and 6 113 161); a box above the water is not bent into it (none of its 786 pixels changed, no red in
-  2208 water pixels); a lamp 2 m under a calm coastal sea with nothing else in the picture makes the water glow
-  green (25 122 100 of 255 at 1.2 m beside it, 10 61 49 at 2.2 m, 6 35 28 at 3.2 m; 0 0 0 with the lamp off), and
-  the same lamp 2 m over the water lights the water under it less (16 46 37); the fallbacks by device. The same
-  numbers on SDL GPU's Metal driver and the native Metal
-  backend (both with the Metal validation layer) and on Vulkan through MoltenVK with the Khronos validation layer
-  (`render_metal_native.*`, `render_vulkan.*`; 2026-12-03).
+  unresolved slopes per mip level, the shoaling (a sea of 2.68 m is whole over 3.60 m of water and 0.189 of it is
+  left over 1 m) with a water's bounds, and the costs below.
+- `render.renderer_water_*`, `render.effects_water_falls_back` (`tests/render/WaterRenderTests.cpp`, 11 cases): the
+  waves evaluated on the GPU and on the CPU give the same picture (0.000 levels apart on average, no pixel of 9216
+  more than 12 apart); a pale bed under 0.5 m of calm water is turquoise and under 8 m blue (186 186 186 bare, 157 181
+  183 and 6 113 161); a box above the water is not bent into it (none of its 786 pixels changed, no red in 2208 water
+  pixels); a lamp 2 m under a calm coastal sea with nothing else in the picture makes the water glow green (25 122 100
+  of 255 at 1.2 m beside it, 10 61 49 at 2.2 m, 6 35 28 at 3.2 m; 0 0 0 with the lamp off), and the same lamp 2 m over
+  the water lights the water under it less (16 46 37); a bed 10 cm under a sea of 0.69 m stands dry in 3073 of 9216
+  pixels unmarked and in none as the water's bed, and its bed map is drawn once; a lit red box of 862 pixels over
+  still water has 438 pixels of image in the water at `Medium`, none with the reflections off or at `Low`; caustics
+  spread a bed's light (171.7 +- 21.9 against 174.1 +- 8.6 without); a body at 4 m/s leaves foam behind it (138 143
+  151 where still water is 34 45 73) and none ahead, the map stepped 181 times in 91 frames of 1/30 s, no map for a
+  body 600 m away, at rest or with the wakes off; from 2 m under still water the sky stands in Snell's window (68 164
+  215 at the zenith, 5 29 82 outside the window) and a red box 6 m away has lost its red (195 45 50 in air, 22 37 57);
+  a pond of 8 m by 8 m is water in all of its 1980 pixels and in none of the 5852 outside it; the fallbacks by device.
+  The same numbers on SDL GPU's Metal driver and the native Metal backend (both with the Metal validation layer) and
+  on Vulkan through MoltenVK with the Khronos validation layer (`render_metal_native.*`, `render_vulkan.*`;
+  2026-12-03).
+- `physics.physics_buoyancy_*` (`tests/physics/BuoyancyTests.cpp`, 8 cases, headless): a raft of half the water's
+  density comes to rest half under (its centre within 0.1 mm of the surface after 8 s); a heavy one sinks at g / 2
+  without drag and slower with it, a light one comes up; a surface raised by 1 m lifts a raft by 0.989 m and wakes
+  it; with a footprint a box turns into the plane of water tilted by 10 degrees (0.16 degrees left), without one
+  it stays level; only added bodies feel the water; the buoyancy from the mass (0.683 of a raft of 700 kg/m^3 under
+  sea water, 0.700 under fresh water); a current of 1 m/s carries a raft to 0.506 m/s in 4 s (0.500 by the
+  formula); a sleeping raft sleeps on when the water rises by 2 mm and wakes at 2 cm.
 - A check mode item for a person, `water.motion` ("The sea in motion"): the waves, the colours, the foam and the
   floating things in motion, which captures do not show.
 
 ## Platforms
 
+All of 2026-12-03, with parts 2 to 4 in:
+
 - **macOS**: run offscreen on the M4 Pro on SDL GPU's Metal driver, the native Metal backend and Vulkan through
-  MoltenVK, a translation layer over Metal (the demo's part with its captures and the render tests on all three).
-  Nobody has looked at it in a window.
-- **Under Node.js** (`wasm-node`): the headless `quench_water` tests.
-- **The iOS Simulator** (2026-12-03): the `quench_water` tests and the five water render cases (the lamp's glow
-  among them), on SDL GPU's Metal driver and on the native Metal backend there. Not on an iPhone.
-- **The web** (2026-12-03, `tools/check.sh step web`): in headless Chrome on the Mac (WebGPU over Metal) the demo's
-  batch runs the water part (the lamps at night included) with the waves by compute and from the CPU; its two
-  captures are within the thresholds
-  of the Mac's Metal golden images (0.026 and 0.064 levels on average, no pixel more than 11 apart). No other
-  browser, system or phone; nobody has looked at the page.
+  MoltenVK, a translation layer over Metal (not a real Vulkan driver): the demo's part with its 86 checks and two
+  captures and the 11 water render cases on all three, in Release; the render cases, the headless water cases and
+  the buoyancy cases also in Debug, with AddressSanitizer and with ThreadSanitizer, and the demo's water part in the
+  Debug build on both Metal backends (86 passed, no assertion). The surface's underside is its triangles' back face
+  on all three (the Snell's window case would fail otherwise). Nobody has looked at it in a window.
+- **Under Node.js** (`wasm-node`): the headless `quench_water` cases and the buoyancy cases of `quench_physics`.
+- **The iOS Simulator**: the `quench_water` cases, the buoyancy cases and the 11 water render cases, on SDL GPU's
+  Metal driver and on the native Metal backend there. Not on an iPhone.
+- **The web** (`tools/check.sh step web`): in headless Chrome on the Mac (WebGPU over Metal) the demo's batch runs
+  the water part (the shore, the boat cast off with its wake, the view from under the water, the lamps at night)
+  with the waves by compute and from the CPU, the new entries translated to WGSL; its two captures are within the
+  thresholds of the Mac's Metal golden images (0.027 and 0.064 levels on average, no pixel more than 10 apart). No
+  other browser, system or phone; nobody has looked at the page.
 - **An iPhone, Windows**: not built or run with the water (its DXIL output has not been built). A phone's cost is
-  unknown; the demo starts phones at `Water::Low` with the clouds off, a guess.
+  unknown, and parts 2 to 4 about double the water's GPU time on the Mac; the demo starts phones at `Water::Low`
+  with the clouds off, a guess.
 
 ## Limitations
 
-Part 1 is the open sea's surface and its light. Not built yet (parts 2 to 4 of the [Roadmap](roadmap.md)):
+Not built (the rest of part 4 of the [Roadmap](roadmap.md), and what the parts left out):
 
-- **The waves do not know the shore.** They run at full height through a beach and through rocks; nothing breaks
-  on a shore, and there is no shore foam. One depth for the whole sea.
-- **The water reflects the sky only**, not the scene: an island, a boat or a pier has no mirror image.
-- **No wakes, no splashes**, and nothing that floats disturbs the water. Buoyancy is a game's own code on
-  `water::Surface` (the demo places its boat by four heights); `quench_physics` has nothing for it yet.
-- **No view from under water**: a camera below the surface sees it from the wrong side.
-- **A sea only**: endless in x and z at one level; no lakes with a shore of their own, no rivers, no flow.
-- **No caustics** on the bed.
+- **No rivers, no flow.** The water lies at one level; nothing runs downhill, along a path or with a current, and
+  there is no flow map. `Buoyancy::Water::velocity` takes a current a game makes up, which the picture does not show.
+- **One water in a scene**: a sea, or a pond or lake in its rectangle, not both, and not two lakes at two levels. A
+  bounded water's edge is a straight cut, and its waves are a sea state's.
 - **Not in ray tracing**: the water is in no acceleration structure, so traced reflections, shadows and indirect
   light do not see it, and where the sun's shadows are traced the water itself is unshadowed. None in the path
   tracer's frame.
-- **The weather does not touch it**: no rain rings, no gusts on the surface. A game copies the weather's wind into
-  the sea state itself.
+- **The waves only fade at a shore.** They do not slow, steepen, turn toward a beach or roll over: the surf is foam
+  drawn by the depth, the place and the time. One `SeaState::depth` for the spectrum of the whole sea.
+- **The scene's reflection is the screen's**: nothing off the screen or hidden in the image is mirrored, the march
+  costs its time where it finds nothing, and without TAA thin things are mirrored as a stipple.
+- **Caustics are an estimate from the surface's curvature**, not traced light: no caustic shadows of what stands in
+  the water, none from local lights, none on what stands over the water (a hull's side, a pier's underside).
+- **Wakes**: one wave speed (no Kelvin pattern), 128 m around the camera, lost when the camera leaves; they do not
+  move what floats, and there is no splash when a body falls into the water or leaves it. Spray is a game's
+  particles.
+- **Buoyancy**: the surface under a body is a plane and the whole shape displaces water: no swamping, no planing, no
+  added mass, no slamming; the wake map and the surf do not reach the physics. No velocity query on
+  `water::Surface` (a game that needs the water's orbital motion takes two heights a moment apart).
+- **Under water**: no shafts of light, no bubbles, no change of the sound; particles and transparent surfaces are
+  drawn after the water and are not dimmed by it; the scene's shadows are not bent or rippled; the waterline on the
+  lens is a rim of three pixels, not a meniscus with drops.
+- **Rain and snow**: the rings are near the camera only; snow does not lie on the water, and no ice.
 - **Local lights without shadows, and point and spot lights only**: a hull does not shadow a lamp's glow or glint;
   area lights and directional lights other than the sun do not light the water. A lamp's light on the bed is the
   opaque pass's, drawn before the water and without it, and is then dimmed like the sun's (through all the water
@@ -323,7 +616,10 @@ Part 1 is the open sea's surface and its light. Not built yet (parts 2 to 4 of t
 Known weaknesses of what is built:
 
 - **Nobody has seen it in motion on a screen.** Stills and offscreen recordings were looked at; shimmer, the
-  foam's life and the repetition of the patches in motion are a person's to judge.
+  foam's life, the surf's rhythm, the wake behind the boat, the crawl of the mirrored image and the repetition of
+  the patches in motion are a person's to judge.
+- **It costs about twice what part 1 did** where the shore's parts are on ([Cost](#cost)); nothing of it has run on
+  a phone.
 - **Into a low sun the look is not tuned**: the glitter saturates into a white field, and foam lit by a low sun
   turns brown against it.
 - **A change of the sea state is a hitch**: the waves are made anew on the calling thread (see [Cost](#cost)), and
@@ -334,3 +630,5 @@ Known weaknesses of what is built:
 - **Every frame generates the mips** of the three array textures, whether the camera needs them or not.
 - **The surface has no motion vectors of its own**: TAA and temporal upscaling reproject it as if it stood still.
 - **The first patch repeats**: from high up, its period (hundreds of metres to kilometres) can show in the swell.
+- **The bed map is drawn again whenever one of its squares moves** (every 32 m and 256 m of the camera's way), all
+  of the bed's instances in reach, in that frame.

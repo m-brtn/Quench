@@ -84,6 +84,19 @@ QUENCH_WATER_FN QuenchWaveSignals quenchWaveSignals(QuenchWaveMode m, float turn
     return o;
 }
 
+// The shore (docs/water.md, "Shores"). Waves are no higher than about 0.8 of the water's depth (they break), so a
+// sea of a significant height keeps its waves whole from a depth of about 1.25 of it and loses them from there to
+// the waterline. The depth (m) from which the waves are whole:
+QUENCH_WATER_FN float quenchWaterWholeDepth(float significantHeight) { return 1.25f * significantHeight + 0.25f; }
+
+// The share of the waves' height and motion left over a bed `depth` m under the water's level (negative: land), with
+// 1 / quenchWaterWholeDepth in `perWholeDepth`: 1 from the whole depth on, 0 at the waterline and on land. How waves
+// steepen and turn toward a shore is not modelled.
+QUENCH_WATER_FN float quenchWaterShoal(float depth, float perWholeDepth) {
+    const float s = saturate(depth * perWholeDepth);
+    return s * s * (3.0f - 2.0f * s);
+}
+
 QUENCH_SHARED_END
 
 #endif

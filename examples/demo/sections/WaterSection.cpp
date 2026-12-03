@@ -7,17 +7,27 @@
 // takes the sun's place, and lamps on the pier, on the boat and under the water light it (those under it glow in the
 // water).
 //
-// Part 1 of the water (docs/roadmap.md, stage 16): the waves do not know the bottom, so a rough sea runs through the
-// beach at its full height; no shore foam, no wakes, no view from under the surface.
+//
+// The island and its rocks are the water's bed (InstanceDesc::waterBed): the waves fade over their shallows, foam
+// washes up the beach, and what floats takes the same calmer water (water::Waves::shoal). Under way the boat is a body
+// in a physics world of its own: quench_physics' Buoyancy holds it on the waves, an engine and a rudder move it, it
+// leaves a wake (Scene::addWake) and throws spray at the bow (a particle system); moored it rides the waves where it
+// lies, as the buoys do.
 
 #include "Demo.h"
 
+#include <quench/physics/Buoyancy.h>
+#include <quench/physics/PhysicsWorld.h>
 #include <quench/render/Daylight.h>
 #include <quench/water/Water.h>
 #include <quench/weather/Weather.h>
 
+#include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Collision/Shape/BoxShape.h>
+
 #include <glm/ext/matrix_transform.hpp>
 #include <glm/glm.hpp>
+#include <glm/gtc/quaternion.hpp>
 #include <imgui.h>
 
 #include <algorithm>
@@ -25,6 +35,7 @@
 #include <cmath>
 #include <cstddef>
 #include <format>
+#include <memory>
 #include <vector>
 
 namespace demo {
@@ -34,11 +45,11 @@ using namespace quench;
 using namespace quench::render;
 namespace wx = quench::weather;
 
-enum class View : int { Lagoon, Beach, Air, Pier, OpenSea, Low, Count };
+enum class View : int { Lagoon, Beach, Air, Pier, OpenSea, Low, Under, Count };
 constexpr std::array<const char*, std::size_t(View::Count)> kViewNames{
-    "Over the lagoon", "On the beach", "From the air", "At the pier", "Open sea", "Into the sun"};
-constexpr std::array<std::string_view, std::size_t(View::Count)> kViewIds{"lagoon", "beach", "air",
-                                                                          "pier",   "sea",   "low"};
+    "Over the lagoon", "On the beach", "From the air", "At the pier", "Open sea", "Into the sun", "Under the water"};
+constexpr std::array<std::string_view, std::size_t(View::Count)> kViewIds{"lagoon", "beach", "air",  "pier",
+                                                                          "sea",    "low",   "under"};
 
 struct SeaPreset {
     const char* name;
@@ -490,8 +501,9 @@ public:
     std::string_view about() const override {
         return "A sea whose waves follow the wind: the colour of the water is its depth and what lies under it, the "
                "sky and the sun reflect in it, foam marks where crests break. The boat and the buoys ride the same "
-               "waves, asked on the CPU. At night the lamps under the water glow in it. Part 1: the waves do not know "
-               "the shore yet.";
+               "waves, asked on the CPU; the waves fade over the shallows and wash up the beach. Under way the boat "
+               "is a floating body with an engine and a rudder, and leaves a wake. At night the lamps under the water "
+               "glow in it.";
     }
 
     Result<void> init(Context& c) override {
@@ -499,6 +511,7 @@ public:
             settings.water = Water::Low;
             m_clouds = false;
         }
+        m_jobs = &c.app.jobs();
         m_scene.emplace(c.app.device());
         Scene& s = *m_scene;
         const Result<MeshId> ground = addMesh(s, groundMesh());
@@ -521,7 +534,8 @@ public:
         if (!colors) return Error{colors.error()};
         MaterialDesc groundMaterial{.roughness = 0.92f, .name = "island"};
         groundMaterial.textures[0] = *colors;
-        s.addInstance({.mesh = *ground, .material = s.addMaterial(groundMaterial)});
+        // The island and its rocks are the water's bed: the waves fade over their shallows, foam washes up them.
+        m_bed.push_back(s.addInstance({.mesh = *ground, .material = s.addMaterial(groundMaterial), .waterBed = true}));
 
         const MaterialId painted = s.addMaterial({.roughness = 0.55f, .name = "painted"});
         const MaterialId wood = s.addMaterial({.roughness = 0.85f, .name = "wood"});
@@ -553,19 +567,55 @@ public:
                                                 {{-78.0f, -92.0f}, {2.3f, 1.6f, 2.0f}, 0.35f}}};
         for (std::size_t i = 0; i < placedRocks.size(); ++i) {
             const Rock& rock = placedRocks[i];
-            s.addInstance({.mesh = *rocks[i % 3],
-                           .material = stone,
-                           .transform = placed(
-                               {rock.at.x, groundAt(rock.at).height + rock.size.y * (0.5f - rock.sink), rock.at.y},
-                               rock.size, float(i) * 1.3f)});
+            m_bed.push_back(s.addInstance(
+                {.mesh = *rocks[i % 3],
+                 .material = stone,
+                 .transform =
+                     placed({rock.at.x, groundAt(rock.at).height + rock.size.y * (0.5f - rock.sink), rock.at.y},
+                            rock.size, float(i) * 1.3f),
+                 .waterBed = true}));
         }
 
         m_boat = {.instance = s.addInstance({.mesh = *boat, .material = hull}),
-                  .position = {kPierFoot.x + 3.1f, kPierFoot.z - kPierLength + 7.0f},
-                  .yaw = glm::radians(4.0f),
+                  .position = kMooring,
+                  .yaw = kMooredYaw,
                   .halfLength = kBoatLength * 0.36f,
                   .halfWidth = kBoatBeam * 0.6f,
                   .ride = 0.02f};
+        // What the boat does to the water when it moves: its wake, and the spray its bow throws up.
+        m_wake = s.addWake({.halfLength = 2.4f, .halfWidth = 0.8f, .draft = 0.25f});
+        const Result<ParticleSystemId> spray =
+            s.addParticles({.maxParticles = 4096,
+                            .seed = 11,
+                            .rate = 0.0f,
+                            .ratePerMeter = 150.0f,
+                            .shape = particles::Shape::Box,
+                            .extent = {0.5f, 0.04f, 0.6f},
+                            .lifetime = {0.5f, 1.1f},
+                            .speed = {1.4f, 4.2f},
+                            .direction = {0.0f, 1.0f, 0.0f},
+                            .spread = 0.5f,
+                            .outward = 0.6f,
+                            .inherit = 0.6f,
+                            .size = {0.07f, 0.2f},
+                            .rotation = {0.0f, 6.28f},
+                            .gravity = {0.0f, -9.81f, 0.0f},
+                            .drag = 0.9f,
+                            .wind = 0.3f,
+                            .color = glm::vec3(0.86f, 0.9f, 0.92f),
+                            .opacity = 0.5f,
+                            .sizeOverLife = {{0.0f, 0.6f}, {1.0f, 2.6f}},
+                            .colorOverLife = {{0.0f, glm::vec4(1.0f, 1.0f, 1.0f, 0.0f)},
+                                              {0.08f, glm::vec4(1.0f)},
+                                              {0.5f, glm::vec4(1.0f, 1.0f, 1.0f, 0.6f)},
+                                              {1.0f, glm::vec4(1.0f, 1.0f, 1.0f, 0.0f)}},
+                            .blend = particles::Blend::Alpha,
+                            .sprite = particles::Sprite::Puff,
+                            .softness = 0.25f,
+                            .lit = true});
+        if (!spray) return Error{spray.error()};
+        m_spray = *spray;
+        s.setParticlesEmitting(m_spray, false);
         for (const glm::vec2 p : {glm::vec2(-34.0f, -205.0f), glm::vec2(58.0f, -262.0f), glm::vec2(-95.0f, -318.0f)})
             m_buoys.push_back({.instance = s.addInstance({.mesh = *buoy, .material = painted}),
                                .position = p,
@@ -698,6 +748,11 @@ public:
         int quality = int(settings.water);
         if (ImGui::Combo("Quality", &quality, "Off\0Low\0Medium\0High\0")) settings.water = Water(quality);
         ImGui::Checkbox("Waves on the GPU", &settings.waterCompute);
+        bool shores = m_shores;
+        if (ImGui::Checkbox("Shores", &shores)) setShores(shores); // the island as the water's bed
+        ImGui::Checkbox("Reflections of the scene", &settings.waterReflections);
+        ImGui::Checkbox("Caustics", &settings.waterCaustics);
+        ImGui::Checkbox("Wakes", &settings.waterWakes);
         bool look = false;
         if (ImGui::BeginCombo("Water", kLooks[std::size_t(m_look)].name)) {
             for (std::size_t i = 0; i < kLooks.size(); ++i)
@@ -717,6 +772,12 @@ public:
         bool lamps = m_lampsOn;
         if (ImGui::Checkbox("Lamps", &lamps)) setLamps(lamps);
         ImGui::Checkbox("Follow the boat", &m_follow);
+        bool sail = m_sail;
+        if (ImGui::Checkbox("Cast off", &sail)) setSail(sail); // the boat as a body in the water
+        if (m_sail) {
+            ImGui::SliderFloat("Throttle", &m_throttle, -0.4f, 1.0f, "%.2f");
+            ImGui::SliderFloat("Rudder", &m_rudder, -1.0f, 1.0f, "%.2f");
+        }
         if (ImGui::BeginCombo("Weather", kSkies[std::size_t(m_sky)].name)) {
             for (std::size_t i = 0; i < kSkies.size(); ++i)
                 if (ImGui::Selectable(kSkies[i].name, m_sky == int(i))) setSky(int(i));
@@ -739,6 +800,9 @@ public:
                            m_stats.waterModes, m_stats.waterCompute ? "GPU" : "CPU", m_stats.waterRings,
                            m_stats.waterTriangles);
         ImGui::TextWrapped("The boat rides %.2f m over the level", double(m_boat.height));
+        if (m_sail)
+            ImGui::TextWrapped("Under way: %.1f m/s, %.0f%% of the hull under water", double(m_boatSpeed),
+                               double(m_buoyancy.submerged(m_hull)) * 100.0);
     }
 
     Scene& scene() override { return *m_scene; }
@@ -767,9 +831,24 @@ public:
         if (name == "night") return m_night ? 1.0 : 0.0;
         if (name == "lamps") return m_lampsOn ? 1.0 : 0.0;
         if (name == "water_lights") return double(m_stats.waterLights);
+        if (name == "water_bed_instances") return double(m_stats.waterBedInstances);
+        if (name == "water_bed_layers") return double(m_stats.waterBedLayers);
+        if (name == "water_bed_draws") return double(m_stats.waterBedDraws);
+        if (name == "water_reflection_steps") return double(m_stats.waterReflectionSteps);
+        if (name == "water_caustics") return m_stats.waterCaustics ? 1.0 : 0.0;
+        if (name == "shores") return m_shores ? 1.0 : 0.0;
         if (name == "lights") return double(m_stats.lights);
         if (name == "boat_x") return double(m_boat.position.x);
         if (name == "boat_z") return double(m_boat.position.y);
+        if (name == "boat_speed") return double(m_boatSpeed);
+        if (name == "boat_yaw") return double(glm::degrees(m_boat.yaw));
+        if (name == "boat_submerged") return m_sail ? double(m_buoyancy.submerged(m_hull)) : 0.0;
+        if (name == "sail") return m_sail ? 1.0 : 0.0;
+        if (name == "water_wakes") return double(m_stats.waterWakes);
+        if (name == "water_wake_steps") return double(m_stats.waterWakeSteps);
+        if (name == "water_wake_map") return m_stats.waterWakeMap ? 1.0 : 0.0;
+        if (name == "water_under") return m_stats.waterUnder ? 1.0 : 0.0;
+        if (name == "spray") return m_scene ? double(m_scene->particlesAlive(m_spray)) : 0.0;
         return std::nullopt;
     }
 
@@ -808,6 +887,12 @@ public:
                 return false;
         } else if (name == "compute" && flag) {
             settings.waterCompute = *flag;
+        } else if (name == "shores" && flag) {
+            setShores(*flag);
+        } else if (name == "reflections" && flag) {
+            settings.waterReflections = *flag;
+        } else if (name == "caustics" && flag) {
+            settings.waterCaustics = *flag;
         } else if (name == "clouds" && flag) {
             m_clouds = *flag;
         } else if (name == "freeze" && flag) {
@@ -828,10 +913,21 @@ public:
             m_follow = *flag;
         } else if (name == "boat_x" && number) {
             m_boat.position.x = *number;
+            moveHull();
         } else if (name == "boat_z" && number) {
             m_boat.position.y = *number;
+            moveHull();
         } else if (name == "boat_yaw" && number) {
             m_boat.yaw = glm::radians(*number);
+            moveHull();
+        } else if (name == "sail" && flag) {
+            setSail(*flag);
+        } else if (name == "throttle" && number) {
+            m_throttle = std::clamp(*number, -0.4f, 1.0f);
+        } else if (name == "rudder" && number) {
+            m_rudder = std::clamp(*number, -1.0f, 1.0f);
+        } else if (name == "wakes" && flag) {
+            settings.waterWakes = *flag;
         } else if (number && setSeaValue(name, *number)) {
             m_sea = -1;
             applySea();
@@ -851,6 +947,9 @@ public:
         (void)c;
         m_buoys.clear();
         m_lamps.clear();
+        m_bed.clear();
+        m_buoyancy.clear();
+        m_world.reset();
         m_scene.reset();
     }
 
@@ -881,6 +980,18 @@ private:
 
     static constexpr glm::vec3 kPierFoot{14.0f, 0.9f, -111.0f};
     static constexpr double kWeatherStart = 900.0;
+    // Where the boat lies moored: beside the pier's end.
+    static constexpr glm::vec2 kMooring{kPierFoot.x + 3.1f, kPierFoot.z - kPierLength + 7.0f};
+    static constexpr float kMooredYaw = 0.0698f; // 4 degrees
+    // The boat under way: its hull as a box in the physics world, a little shorter than the mesh, 0.9 m high with its
+    // middle 0.1 m over the boat's origin (the waterline). Its 10.4 m^3 and its mass float it 0.35 m deep in sea
+    // water. The engine's push at full throttle gives about 6 m/s; full rudder turns it in a circle of this radius.
+    static constexpr glm::vec3 kHullHalf{1.0f, 0.45f, 2.9f};
+    static constexpr float kHullCentre = 0.1f;
+    static constexpr float kHullMass = 4160.0f;
+    static constexpr float kThrust = 9000.0f;
+    static constexpr float kTurnRadius = 9.0f;
+    static constexpr float kTick = 1.0f / 120.0f;
 
     bool setSeaValue(std::string_view name, float number) {
         if (name == "wind")
@@ -1004,7 +1115,7 @@ private:
         const glm::vec3 right(std::cos(f.yaw), 0.0f, -std::sin(f.yaw));
         const auto level = [&](float along, float across) {
             const glm::vec3 p = forward * along + right * across;
-            return m_surface.height(f.position + glm::vec2(p.x, p.z));
+            return waterAt(f.position + glm::vec2(p.x, p.z));
         };
         const float bow = level(f.halfLength, 0.0f), stern = level(-f.halfLength, 0.0f);
         const float port = level(0.0f, -f.halfWidth), starboard = level(0.0f, f.halfWidth);
@@ -1033,24 +1144,190 @@ private:
         m_scene->setVisible(l.bulb, m_lampsOn);
     }
 
+    void setShores(bool on) {
+        m_shores = on;
+        if (!m_scene) return;
+        for (const InstanceId instance : m_bed) m_scene->setWaterBed(instance, on);
+    }
+
     void setLamps(bool on) {
         m_lampsOn = on;
         for (const Lamp& l : m_lamps) placeLamp(l);
     }
 
+    // The share of the waves left at a place, as the renderer has it over the water's bed, and the water's height
+    // there over its level.
+    float shoalAt(glm::vec2 p) const { return m_shores ? m_waves.shoal(m_desc.level - groundAt(p).height) : 1.0f; }
+    float waterAt(glm::vec2 p) const { return m_surface.height(p) * shoalAt(p); }
+
     void floatThings() {
         m_surface.evaluate(m_waves, sectionTime);
-        place(m_boat);
+        if (m_sail)
+            sail();
+        else
+            place(m_boat);
         for (Floater& buoy : m_buoys) place(buoy);
         if (m_lampsOn)
             for (const Lamp& l : m_lamps)
                 if (l.onBoat) placeLamp(l);
+
+        // The boat's wake and its spray follow its speed through the water: the body's when it is one, else what its
+        // place changed by over the section's clock (a script that moves it).
+        const glm::vec2 heading(-std::sin(m_boat.yaw), -std::cos(m_boat.yaw));
+        const double passed = sectionTime - m_trailTime;
+        const bool jumped =
+            passed < -1e-5 || passed > 0.5 || m_trailTime < 0.0 || glm::distance(m_boat.position, m_trailFrom) > 3.0f;
+        if (!m_sail && (passed > 1e-5 || jumped))
+            m_boatSpeed = jumped ? 0.0f : glm::dot(m_boat.position - m_trailFrom, heading) / float(passed);
+        m_trailTime = sectionTime;
+        m_trailFrom = m_boat.position;
+        m_scene->setWake(m_wake, glm::vec3(m_boat.position.x, m_desc.level, m_boat.position.y), heading, m_boatSpeed);
+        // The spray leaves the bow's waterline, more of it the faster the boat goes, none below a walk.
+        m_scene->setParticleTransform(m_spray, m_boat.transform * placed({0.0f, 0.08f, -2.2f}), jumped);
+        m_scene->setParticlesEmitting(m_spray, m_boatSpeed > 2.2f);
+    }
+
+    // ---- the boat under way
+
+    void setSail(bool on) {
+        if (on == m_sail || !m_scene) return;
+        m_sail = on;
+        if (on) {
+            if (!m_world) {
+                m_world = std::make_unique<PhysicsWorld>(m_jobs);
+                // The pier, one block down into the bed: the boat does not pass through it.
+                const JPH::BodyCreationSettings pier(
+                    new JPH::BoxShape(JPH::Vec3(kPierHalfWidth + 0.1f, 4.0f, kPierLength * 0.5f)),
+                    JPH::RVec3(kPierFoot.x, kPierFoot.y - 4.0f, kPierFoot.z - kPierLength * 0.5f),
+                    JPH::Quat::sIdentity(), JPH::EMotionType::Static, PhysicsLayers::kStatic);
+                m_world->bodies().CreateAndAddBody(pier, JPH::EActivation::DontActivate);
+            }
+            JPH::BodyCreationSettings hull(
+                new JPH::BoxShape(JPH::Vec3(kHullHalf.x, kHullHalf.y, kHullHalf.z)),
+                JPH::RVec3(m_boat.position.x, m_desc.level + m_boat.height + kHullCentre, m_boat.position.y),
+                JPH::Quat::sRotation(JPH::Vec3::sAxisY(), m_boat.yaw), JPH::EMotionType::Dynamic,
+                PhysicsLayers::kMoving);
+            hull.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+            hull.mMassPropertiesOverride.mMass = kHullMass;
+            // The water's own drag is quadratic and leaves a slow bobbing for long: some damping calms it.
+            hull.mLinearDamping = 0.12f;
+            hull.mAngularDamping = 0.9f;
+            hull.mAllowSleeping = false;
+            m_hull = m_world->bodies().CreateAndAddBody(hull, JPH::EActivation::Activate);
+            // The mass and the box's volume give the buoyancy; the surface under the hull is a plane through five
+            // samples, so waves shorter than the boat do not toss it.
+            m_buoyancy.add(m_hull, {.linearDrag = 0.25f, .angularDrag = 0.3f, .footprint = 1.8f});
+            m_owed = 0.0;
+            m_sailTime = sectionTime;
+            readHull(1.0f);
+        } else {
+            m_world->bodies().RemoveBody(m_hull);
+            m_world->bodies().DestroyBody(m_hull);
+            m_buoyancy.clear();
+            m_hull = JPH::BodyID();
+            m_throttle = m_rudder = 0.0f;
+            m_boatSpeed = 0.0f;
+            m_boat.position = kMooring;
+            m_boat.yaw = kMooredYaw;
+            m_trailTime = -1.0;
+        }
+    }
+
+    // A script put the boat somewhere else: the body goes there, at rest.
+    void moveHull() {
+        m_trailTime = -1.0;
+        if (!m_sail) return;
+        JPH::BodyInterface& bodies = m_world->bodies();
+        const float height = waterAt(m_boat.position) + 0.02f;
+        bodies.SetPositionAndRotation(
+            m_hull, JPH::RVec3(m_boat.position.x, m_desc.level + height + kHullCentre, m_boat.position.y),
+            JPH::Quat::sRotation(JPH::Vec3::sAxisY(), m_boat.yaw), JPH::EActivation::Activate);
+        bodies.SetLinearAndAngularVelocity(m_hull, JPH::Vec3::sZero(), JPH::Vec3::sZero());
+        m_owed = 0.0;
+        m_sailTime = sectionTime;
+        readHull(1.0f);
+    }
+
+    // The physics follows the section's clock in ticks of 1/120 s: the water pushes the hull (Buoyancy), the engine
+    // and the keel move it, the bed stops it.
+    void sail() {
+        const double passed = sectionTime - m_sailTime;
+        m_sailTime = sectionTime;
+        if (passed > 0.0 && passed <= 0.5) m_owed += std::min(passed, 0.1);
+        JPH::BodyInterface& bodies = m_world->bodies();
+        const auto water = [&](glm::vec3 p) {
+            const glm::vec2 xz(p.x, p.z);
+            return Buoyancy::Water{.height = m_desc.level + waterAt(xz), .normal = m_surface.normal(xz)};
+        };
+        while (m_owed >= double(kTick)) {
+            m_owed -= double(kTick);
+            m_from = {bodies.GetCenterOfMassPosition(m_hull), bodies.GetRotation(m_hull)};
+            m_buoyancy.apply(*m_world, water, kTick);
+            drive();
+            m_world->step(kTick);
+        }
+        readHull(float(m_owed / double(kTick)));
+    }
+
+    // One tick's forces on the hull.
+    void drive() {
+        JPH::BodyInterface& bodies = m_world->bodies();
+        const JPH::RVec3 at = bodies.GetCenterOfMassPosition(m_hull);
+        const JPH::Quat turned = bodies.GetRotation(m_hull);
+        const JPH::Vec3 bow = turned * JPH::Vec3(0.0f, 0.0f, -1.0f);
+        const JPH::Vec3 ahead = JPH::Vec3(bow.GetX(), 0.0f, bow.GetZ()).NormalizedOr(JPH::Vec3(0.0f, 0.0f, -1.0f));
+        const JPH::Vec3 starboard(-ahead.GetZ(), 0.0f, ahead.GetX());
+        const JPH::Vec3 v = bodies.GetLinearVelocity(m_hull);
+        const float along = v.Dot(ahead), across = v.Dot(starboard);
+        // In the water the engine pushes along the heading and the keel holds against a sideways slide.
+        const float grip = std::clamp(m_buoyancy.submerged(m_hull) * 4.0f, 0.0f, 1.0f);
+        bodies.AddForce(m_hull, (ahead * (m_throttle * kThrust) - starboard * (across * kHullMass * 3.0f)) * grip);
+        // The rudder turns the boat by the water that flows past it: the turn follows the speed.
+        JPH::Vec3 spin = bodies.GetAngularVelocity(m_hull);
+        const float turn = -m_rudder * along / kTurnRadius;
+        spin.SetY(spin.GetY() + (turn - spin.GetY()) * (1.0f - std::exp(-2.5f * kTick)) * grip);
+        bodies.SetAngularVelocity(m_hull, spin);
+        // The bed under the bow, the middle and the stern holds the hull up and brakes it: the boat runs aground on
+        // the beach instead of sailing through the island.
+        for (const float station : {-0.8f, 0.0f, 0.8f}) {
+            const JPH::RVec3 p = at + bow * (station * kHullHalf.z);
+            const float bed = groundAt({float(p.GetX()), float(p.GetZ())}).height;
+            const float into = bed - (float(p.GetY()) - kHullHalf.y);
+            if (into <= 0.0f) continue;
+            const float share = kHullMass / 3.0f;
+            bodies.AddForce(
+                m_hull,
+                JPH::Vec3(-4.0f * v.GetX(), 60.0f * std::min(into, 1.0f) - 8.0f * v.GetY(), -4.0f * v.GetZ()) * share,
+                p);
+        }
+    }
+
+    // The boat's place from its body, between the last two ticks.
+    void readHull(float between) {
+        JPH::BodyInterface& bodies = m_world->bodies();
+        const Pose now{bodies.GetCenterOfMassPosition(m_hull), bodies.GetRotation(m_hull)};
+        if (between >= 1.0f) m_from = now;
+        const JPH::RVec3 p = m_from.position + (now.position - m_from.position) * between;
+        const JPH::Quat q = m_from.rotation.SLERP(now.rotation, between);
+        const glm::mat4 body =
+            glm::translate(glm::mat4(1.0f), glm::vec3(float(p.GetX()), float(p.GetY()), float(p.GetZ()))) *
+            glm::mat4_cast(glm::quat(q.GetW(), q.GetX(), q.GetY(), q.GetZ()));
+        m_boat.transform = glm::translate(body, glm::vec3(0.0f, -kHullCentre, 0.0f));
+        const glm::vec3 origin(m_boat.transform[3]), up(m_boat.transform[1]), bow(-m_boat.transform[2]);
+        m_boat.position = {origin.x, origin.z};
+        m_boat.height = origin.y - m_desc.level;
+        m_boat.yaw = std::atan2(-bow.x, -bow.z);
+        m_boat.tilt = glm::degrees(std::acos(std::clamp(up.y, -1.0f, 1.0f)));
+        m_scene->setTransform(m_boat.instance, m_boat.transform);
+        const JPH::Vec3 v = bodies.GetLinearVelocity(m_hull);
+        m_boatSpeed = v.GetX() * -std::sin(m_boat.yaw) + v.GetZ() * -std::cos(m_boat.yaw);
     }
 
     void setView(View view) {
         m_view = view;
         camera.minDistance = 1.5f;
         camera.maxDistance = 3000.0f;
+        camera.minPitch = glm::radians(-80.0f); // under the water, looking up
         settings.shadowDistance = 220.0f;
         switch (view) {
         case View::Lagoon:
@@ -1097,6 +1374,15 @@ private:
             camera.yaw = glm::radians(-107.0f);
             camera.pitch = glm::radians(3.0f);
             break;
+        case View::Under:
+            // Two metres under the lagoon beside the pier: its posts, the boat's hull from below, the sun's lines on
+            // the sand and the sky in Snell's window overhead.
+            camera.target = glm::vec3(kPierFoot.x + 3.0f, -1.0f, kPierFoot.z - kPierLength + 11.0f);
+            camera.distance = 9.0f;
+            camera.yaw = glm::radians(150.0f);
+            camera.pitch = glm::radians(-6.0f);
+            settings.shadowDistance = 90.0f;
+            break;
         case View::Count: break;
         }
         cameraCut = true;
@@ -1132,6 +1418,28 @@ private:
     bool m_lampsOn = false;
     bool m_follow = false;
     std::vector<Lamp> m_lamps;
+    std::vector<InstanceId> m_bed; // the island and its rocks
+    bool m_shores = true;
+    // The boat's wake and spray, and the boat under way (a body, an engine, a rudder).
+    struct Pose {
+        JPH::RVec3 position = JPH::RVec3::sZero();
+        JPH::Quat rotation = JPH::Quat::sIdentity();
+    };
+    WakeId m_wake;
+    ParticleSystemId m_spray;
+    float m_boatSpeed = 0.0f;  // m/s through the water, along its heading
+    double m_trailTime = -1.0; // the section's clock when the wake last moved, and where the boat was then
+    glm::vec2 m_trailFrom{0.0f};
+    JobSystem* m_jobs = nullptr;
+    std::unique_ptr<PhysicsWorld> m_world;
+    Buoyancy m_buoyancy;
+    JPH::BodyID m_hull;
+    Pose m_from; // the body a tick ago
+    bool m_sail = false;
+    float m_throttle = 0.0f; // -0.4 (astern) .. 1
+    float m_rudder = 0.0f;   // -1 (to port) .. 1 (to starboard)
+    double m_sailTime = 0.0; // the section's clock the physics has reached, and what is left of it for a tick
+    double m_owed = 0.0;
     bool m_freeze = false;
     double m_clock = 0.0;
     // Frames since the waves were held and anything was last set: a script waits for a number of them, so that a

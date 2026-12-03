@@ -21,7 +21,7 @@ which carry their own copy of an engine today:
 Both games are to build on the engine, and future games start from it. Long-term features (hardware ray tracing,
 skeletal animation, navigation, asset streaming) are listed in `docs/roadmap.md`.
 
-**Current state (2026-12-03: stage 16 part 1, water, in the working tree, described in its own paragraph below; otherwise 2026-11-15, version 0.20.2, a patch of `quench_ui` (`docs/releases/v0.20.2.md`), after 0.20.1: 0.20.0 added `quench_ecs` (`docs/ecs.md`), 64 local lights a frame
+**Current state (2026-12-03: stage 16, water, parts 1 to 4 committed on the branch `water`, described in its own paragraph below; otherwise 2026-11-15, version 0.20.2, a patch of `quench_ui` (`docs/releases/v0.20.2.md`), after 0.20.1: 0.20.0 added `quench_ecs` (`docs/ecs.md`), 64 local lights a frame
 shaded by screen tiles and flat decals (`docs/render.md`, "Many lights", "Decals") and `quench_ui` (`docs/ui.md`),
 each with a demo section (16 to 19), and 0.20.1 fixed three defects of the demo; both were released without the
 full gate by the user's decision (`docs/releases/v0.20.0.md`, `v0.20.1.md`); what follows describes 0.19.1): stages 1 to 3 and 5 to 10 of `docs/roadmap.md` are in place, stage 4
@@ -313,8 +313,9 @@ OpenAI preset sends `max_completion_tokens` and `reasoning_effort: "none"` (new 
 check, the Release tests and `wasm-node` (no debug, sanitizers, iOS, xcode, new game, package or web: no platform
 code changed).
 
-Stage 16, water (since 2026-12-03, the user's request; part 1 of 4, the sea's surface and its light; in the working
-tree after 0.20.2, not committed or released): `quench_water` (headless: a sea state of wind, fetch, depth, swell and
+Stage 16, water (since 2026-12-03, the user's request; part 1 of 4, the sea's surface and its light, committed on the
+branch `water` (`892c17f`), parts 2 to 4 below it committed after it on the same branch in the evening; not pushed,
+merged or released): `quench_water` (headless: a sea state of wind, fetch, depth, swell and
 choppiness, a JONSWAP spectrum with the TMA depth correction and a directional spreading sampled in up to 4 cascades,
 deterministic and periodic, the surface by an inverse FFT on the CPU with height, normal, displacement and rest
 position queries on the moved surface, the modes' motion shared with the shaders in `shaders/quench/WaterField.h`) and
@@ -339,12 +340,45 @@ backends, the render case in the iOS Simulator (both Metal backends there) and `
 on the Mac (the demo's batch 940 passed, 0 failed, 47 captures within the thresholds), not in the Debug or sanitizer
 builds; 12 lamps over the water in view add 1.6 to 1.8 ms to the water's GPU time at 1080p on the native Metal
 backend (`docs/water.md`, "Cost"). Offscreen clips of it were shown
-to the user on 2026-12-03; nobody has looked at it in a window. Not built or run with it: an iPhone, Windows. Not
-built yet (parts 2 to 4): shores and shore foam, the scene's reflection in the water, wakes and buoyancy, rivers and
-lakes, caustics, the view from under water. Open after its gate (`devlog/2026-12-03.md`): `demo_cycle_vulkan`'s memory
+to the user on 2026-12-03; nobody has looked at it in a window. Not built or run with it: an iPhone, Windows. Parts 2
+to 4 (the same afternoon, the user's request to go on with everything of the water that was not built;
+`docs/water.md`): shores (`InstanceDesc::waterBed`, `Scene::setWaterBed`: a bed map of the depth over the marked
+instances in two squares around the camera, the waves fading toward the waterline as `water::Waves::shoal` has it,
+surf foam, a soft waterline), the scene's reflection by a march through the copied depth and caustics from the
+surface's curvature (`Medium` and `High`; `RenderSettings::waterReflections`, `waterCaustics`), the rain's rings and
+the gusts on the water with a scene's weather, wakes (`Scene::addWake`, `setWake`, `removeWake`: a simulated map of
+128 m around the camera that up to 16 bodies write into; `RenderSettings::waterWakes`), `quench::Buoyancy` in
+`quench_physics` (on Jolt's buoyancy impulse; a game hands it the water at a point), the view from under the surface
+(a fullscreen pass for the water between the eye and the scene, the underside with the sky in Snell's window and the
+mirror outside it) and a water with an end (`WaterDesc::centre`, `halfExtent`; its own fragment entry and pipeline);
+the demo's section marks its island as the bed, casts its boat off as a floating body with a throttle, a rudder, a
+wake and spray, and has a view under the water (its batch part 86 checks; `demo_water.png` renewed on purpose). Run
+on the Mac only, offscreen: the 11 water render cases, the 10 headless water cases and the 8 buoyancy cases in
+Release on the three backends (Vulkan through MoltenVK) and, by `ctest -L "water|physics|render"`, in the Debug, ASan
+and TSan builds (333 tests each, 46 skipped; not those presets as a whole); the demo's water part on the three
+backends and in the Debug build on both Metal backends; the whole Release CTest before the last changes (1056 tests,
+69 skipped) and the water, buoyancy and demo tests after them (203, of which `demo_cycle_vulkan` failed its memory
+bound); the headless parts under Node.js (351 tests, 12 skipped); the iOS Simulator's tests (697, 70 skipped; both
+Metal backends there); `step web` in headless Chrome on the Mac (the demo's batch 982 passed, 0 failed, 47 captures
+within the thresholds); `step new-game`. With them the water at `Medium` takes 2.9 ms of GPU time over the demo's
+lagoon at 1080p on the native Metal backend (1.2 in part 1) and 2.1 to 2.3 on its open sea. Offscreen clips of parts
+2 to 4 were recorded on 2026-12-03 (the user has seen the earlier clips of part 1, not these); nobody has looked at
+them in a window, and nothing of the water has run on an iPhone or on Windows. Not built: rivers along a path with a flow map, more than one water in a scene, the
+water in the ray tracing structures. Open after its gate (`devlog/2026-12-03.md`): `demo_cycle_vulkan`'s memory
 bound fails on Vulkan through MoltenVK with 20 sections in the cycle (unstable since 0.18.0), and the Debug, ASan and
 TSan demo smoke runs abort in the ECS section on a Flecs assertion that is there since 0.20.0 (those gates did not run
-for 0.20.0 to 0.20.2).
+for 0.20.0 to 0.20.2). The evening of 2026-12-03, after the user's look at the night clips (`docs/water.md`,
+`docs/weather.md`): a lamp's glow in the water no longer steps in brightness over high waves (its share of the way
+in the water follows the lamp's depth, not the surface's height at the pixel); the rain's streaks and splashes take
+from what is behind them at most as much light as they send themselves (no dark lines over a glow at night; one copy
+of the image a frame while drops are near); the frame's point and spot lights light the drops, their splashes and
+the snow's flakes (no shadows; a lamp under a sea through the water), so rain shows in a lamp's light at night; and
+on a scene's water each drop leaves a splash beside its rings (drawn by the water, lit as the foam, near the
+camera). Four render cases for them; `ctest -L "render|water|demo|physics|weather"` in Release on the Mac's three
+backends (Vulkan through MoltenVK): 517 tests, none failed; the demo's three rain captures stay within the
+thresholds of their golden images (at most 0.033 levels apart on average, largest 8), which were kept. Not run
+with them: Debug and the sanitizer builds, the iOS Simulator, a browser; stills were shown to the user, nobody has
+seen them in motion.
 
 Windows (since 2026-11-09, the user's request; developed in the branch `windows-build`): the engine, the sample and
 the demo build with MSVC (`/W4 /WX`) on GitHub's `windows-2025` runner (`.github/workflows/windows.yml`, the
@@ -850,7 +884,8 @@ include/quench/        public headers per module: core/, physics/, assets/, audi
                        weather/, particles/, water/, net/, assistant/, gpu/, app/, render/
 src/                   sources and internal headers per module (src/core/Platform.h: QUENCH_PLATFORM_*;
                        src/core/Jobs.cpp: the job system; src/physics/JoltJobSystem: Jolt's jobs on it;
-                       src/physics/WindDrag: the wind's drag on chosen bodies;
+                       src/physics/WindDrag: the wind's drag on chosen bodies; src/physics/Buoyancy: what floats
+                       in a water a game describes;
                        src/assets/: the asset manager, KTX2, Basis Universal (Basis.cpp; BasisTranscoder.cpp and
                        BasisZstd.c build the transcoder), cooked models, tangents, streaming; src/audio/: the mixer,
                        decoders, streams, the HRTF (Hrtf; HrtfTable.inc: the reduced SADIE set), the weather's
@@ -884,8 +919,8 @@ src/                   sources and internal headers per module (src/core/Platfor
                        shafts of rain and snow (rain.hlsl, RainUniforms.h); Particles: the particles' step, the
                        trails' strips and their draws (particles.hlsl, ParticleUniforms.h); SceneParticles: the
                        scene's systems and trails; Water: the sea's waves on the GPU (the spectrum and the FFT by
-                       compute) or from the CPU, their textures, the surface's rings and its draw (water.hlsl,
-                       WaterUniforms.h))
+                       compute) or from the CPU, their textures, the surface's rings and its draw, the bed map,
+                       the wake map and the view from under the water (water.hlsl, WaterUniforms.h))
 shaders/quench/        the engine shader library (#include "quench/..."): BRDF (also anisotropic), shadows, sky, fog,
                        tone curves, surface shaders, the probe grid, area lights (AreaLights.hlsli: LTC), the
                        clouds' shadow and the sky cube (Clouds.hlsli, Cube.hlsli), the rain and snow on surfaces

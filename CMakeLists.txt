@@ -87,7 +87,8 @@ endif()
 
 # ------------------------------------------------------------------ physics
 # Headless: Jolt Physics wrapper.
-add_library(quench_physics STATIC src/physics/JoltJobSystem.cpp src/physics/PhysicsWorld.cpp src/physics/WindDrag.cpp)
+add_library(quench_physics STATIC src/physics/Buoyancy.cpp src/physics/JoltJobSystem.cpp src/physics/PhysicsWorld.cpp
+                                  src/physics/WindDrag.cpp)
 quench_configure_target(quench_physics)
 target_link_libraries(quench_physics PUBLIC quench_core quench_glm Jolt)
 if(EMSCRIPTEN)
@@ -426,7 +427,8 @@ if(NOT QUENCH_HEADLESS)
     # stages, the cascades' textures), the copies of what is behind it and its surface.
     quench_add_shaders(quench_render NAME render_water SOURCE src/render/shaders/water.hlsl
         ENTRIES water_spectrum_cs:compute water_fft_cs:compute water_resolve_fs:fragment water_copy_fs:fragment
-                water_vs:vertex water_fs:fragment)
+                water_bed_fs:fragment water_wake_fs:fragment water_under_fs:fragment
+                water_vs:vertex water_fs:fragment water_bounded_fs:fragment)
     # Ray tracing (gpu::Caps::rayTracing): the rayquery entries need DXC (cmake/QuenchDxc.cmake); without it the sets
     # have the other entries only and the renderer uses the shadow maps and the sky's light.
     quench_add_shaders(quench_render NAME render_raytrace SOURCE src/render/shaders/raytrace.hlsl

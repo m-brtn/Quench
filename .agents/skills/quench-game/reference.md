@@ -507,9 +507,58 @@ m_renderer->render(*m_scene, {.view = view, .fovY = fov, .time = m_time}, frame.
   second, say), and make the game's own `water::Waves` again from the same state.
 - `Surface::height` and `normal` take a world xz position relative to the water's own origin and return heights
   relative to `level`. Two cascades of 64 modes are the waves that move a boat; the ripples the renderer adds are
-  not in them. Buoyancy is the game's code for now (`quench_physics` has nothing for water yet).
-- Not there yet: waves that slow and break at a shore (they run through a beach at full height), reflections of the
-  scene in the water, wakes and splashes, lakes and rivers, the view from under water, the water in ray tracing.
+  not in them.
+
+Shores, wakes, what floats and a pond:
+
+```cpp
+#include <quench/physics/Buoyancy.h>
+
+// init: the ground under the water is its bed (not what stands over it: a pier, a boat)
+m_scene->addInstance({.mesh = island, .material = sand, .transform = place, .waterBed = true});
+m_wake = m_scene->addWake({.halfLength = 2.4f, .halfWidth = 0.8f, .draft = 0.25f}); // the hull's part in the water
+m_buoyancy.add(m_hull, {.linearDrag = 0.25f, .angularDrag = 0.3f, .footprint = 1.8f}); // a Jolt body of the game's
+
+// tick (fixed step), before m_world->step(step): the same surface the frame draws
+m_surface.evaluate(m_waves, m_time);
+m_buoyancy.apply(*m_world, [&](glm::vec3 p) {
+    const glm::vec2 xz(p.x, p.z);
+    const float left = m_waves.shoal(m_sea.level - groundHeight(xz)); // 1 over deep water
+    return quench::Buoyancy::Water{.height = m_sea.level + m_surface.height(xz) * left,
+                                   .normal = m_surface.normal(xz)};
+}, float(step));
+m_world->step(float(step));
+
+// update: the wake follows the hull (its speed through the water, along its heading)
+m_scene->setWake(m_wake, hullPosition, hullForwardXz, speed);
+
+// a pond instead of a sea: only inside a rectangle of world xz
+m_sea.centre = {40.0f, -10.0f};
+m_sea.halfExtent = {25.0f, 12.0f};
+m_sea.sea.fetch = 60.0f; // short waves
+```
+
+- **Shores.** `InstanceDesc::waterBed` (or `scene.setWaterBed(id, true)`) on the seabed, an island, a beach, rocks.
+  Without a marked instance the sea is deep everywhere: the waves run through a beach at full height and there is
+  no surf. The waves only lose their height toward the waterline; they do not roll over.
+- **Reflections and caustics** are on at `Medium` and `High` (`RenderSettings::waterReflections`, `waterCaustics`).
+  The reflection shows what is on the screen only and costs about a millisecond of a 1080p frame on an M4 Pro, also
+  where it finds nothing: turn it off for an open sea. Thin things mirror cleanly with TAA only.
+- **Wakes** (`RenderSettings::waterWakes`): up to 16 bodies near the camera, in a map of 128 m around it; a body
+  slower than 0.05 m/s leaves the water alone, foam starts at 0.6 m/s. `WakeDesc::foam` scales the foam. Spray is
+  the game's particles (a system that spawns by distance moved at the bow).
+- **Buoyancy** floats the bodies a game adds, by the shape's volume and the body's mass (`BodyDesc::buoyancy = 0`),
+  or by a factor the game names (2 floats half under). Give a hull a `footprint` of about half its length and some
+  damping of its own (the water's drag is quadratic and leaves a slow bobbing). Thrust, keel and rudder are the
+  game's forces. `submerged(body)` says how much of it is under water.
+- **A pond or a lake**: `WaterDesc::centre` and `halfExtent`; the edge is a straight cut that should lie in the
+  banks, which are its bed. `desc.contains(xz)` before floating something. One water per scene.
+- **Under water** needs nothing: when the camera goes under the surface the frame shows the water's fog, the
+  caustics on the bed and the sky in a disc overhead. A game that limits its camera decides whether it may dive.
+- `stats().waterBedInstances`, `waterBedLayers`, `waterReflectionSteps`, `waterCaustics`, `waterWakes`,
+  `waterWakeMap` and `waterUnder` say what ran.
+- Not there: rivers, a current in the picture, two waters in a scene (a sea and a lake), waves that break, a splash
+  when a body falls in, the water in ray tracing.
   `docs/water.md`, "Limitations"; the demo's Water section (`examples/demo/sections/WaterSection.cpp`).
 
 ## Physics

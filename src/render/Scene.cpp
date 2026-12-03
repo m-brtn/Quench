@@ -434,6 +434,11 @@ void Scene::setCastsShadows(InstanceId instance, bool castsShadows) {
         entry->desc.castsShadows = castsShadows;
 }
 
+void Scene::setWaterBed(InstanceId instance, bool waterBed) {
+    if (InstanceEntry* entry = lookup(m_impl->instances, instance, "setWaterBed: stale or null instance"))
+        entry->desc.waterBed = waterBed;
+}
+
 void Scene::setInstanceMaterial(InstanceId instance, MaterialId material) {
     InstanceEntry* entry = lookup(m_impl->instances, instance, "setInstanceMaterial: stale or null instance");
     MaterialEntry* next = lookup(m_impl->materials, material, "setInstanceMaterial: stale or null material");
@@ -615,6 +620,23 @@ void Scene::setWater(const water::WaterDesc& water) { m_impl->water = water; }
 void Scene::clearWater() { m_impl->water.reset(); }
 const water::WaterDesc* Scene::water() const { return m_impl->water ? &*m_impl->water : nullptr; }
 
+WakeId Scene::addWake(const WakeDesc& desc) { return m_impl->wakes.add({desc}); }
+
+void Scene::setWake(WakeId wake, const glm::vec3& position, const glm::vec2& forward, float speed) {
+    detail::WakeEntry* entry = lookup(m_impl->wakes, wake, "setWake: stale or null wake");
+    if (!entry) return;
+    entry->position = glm::vec2(position.x, position.z);
+    const float length = glm::length(forward);
+    if (length > 1e-6f) entry->forward = forward / length;
+    entry->speed = speed;
+    entry->placed = true;
+}
+
+void Scene::removeWake(WakeId wake) {
+    if (lookup(m_impl->wakes, wake, "removeWake: stale or null wake")) m_impl->wakes.remove(wake);
+}
+
+bool Scene::contains(WakeId wake) const { return m_impl->wakes.get(wake) != nullptr; }
 bool Scene::contains(MeshId mesh) const { return m_impl->meshes.get(mesh) != nullptr; }
 bool Scene::contains(TextureId texture) const { return m_impl->textures.get(texture) != nullptr; }
 bool Scene::contains(MaterialId material) const { return m_impl->materials.get(material) != nullptr; }

@@ -7,6 +7,14 @@
 
 // Mip levels in WaterDrawUniforms::slopes (a cascade of 512 modes has 10).
 #define QUENCH_WATER_SLOPE_LEVELS 10
+// The bed map (shores): squares around the camera that hold the water's depth over the scene's bed instances, seen
+// from straight above between QUENCH_WATER_BED_ABOVE m over the water's level and QUENCH_WATER_BED_RANGE m below
+// that. A texel no bed covers reads as the deepest.
+#define QUENCH_WATER_BED_LAYERS 2
+#define QUENCH_WATER_BED_ABOVE 256.0f
+#define QUENCH_WATER_BED_RANGE 512.0f
+// Bodies whose wakes are stamped into the wake map in one frame.
+#define QUENCH_WATER_WAKES 16
 
 QUENCH_SHARED_BEGIN
 
@@ -45,6 +53,38 @@ struct QUENCH_ALIGN16 WaterDrawUniforms {
     // Per mip level, per cascade: the mean square slope of the waves that level of the cascade's textures cannot
     // show (water::Waves::unresolvedSlopes).
     float4 slopes[QUENCH_WATER_SLOPE_LEVELS];
+    // The bed map's layers, the finest first: xy: the centre (world xz, m), z: 1 / the side (1/m; 0: no layer).
+    float4 bed[QUENCH_WATER_BED_LAYERS];
+    // The shore: x: 1 / the depth (m) from which the waves are whole (they fade to nothing at the waterline), y: the
+    // depth of the surf zone (m), z: the time between two washes up the shore (s), w: 1 when the bed map is read
+    float4 shore;
+    // x: steps of the march for the scene's reflection (0: the sky's only), y: the caustics' strength (0: none),
+    // z: 1 when the rain's rings are drawn, w: 1 when the wind's gusts roughen the water
+    float4 effects;
+    // The wake map: xy: its centre (world xz, m), z: 1 / its side (1/m; 0: none), w: its texel (m)
+    float4 wake;
+    // x: 1 when the camera may be under the surface (both sides of it are shaded), y: 1 when the surface's underside
+    // is its triangles' front face, zw: unused
+    float4 under;
+    // A water with an end: xy: its rectangle's centre (world xz), zw: its half extents (m; 0: a sea without end)
+    float4 bounds;
+};
+
+// Uniform slot 1 of the fragment shader that steps the wake map (water_wake_fs).
+struct QUENCH_ALIGN16 WaterWakeUniforms {
+    // xy: how far the map's centre moved since the last step (uv of the map, whole texels), z: the step (s; 0: the
+    // map only moves), w: 1 when the map before is read (0: it starts empty)
+    float4 step;
+    // x: (the waves' speed / the texel)^2 (1/s^2), y: what is left of the water's motion after the step, z: what is
+    // left of the foam, w: stamps
+    float4 wave;
+    // xy: the map's centre (world xz, m), z: its side (m), w: 1 / its size (texels)
+    float4 place;
+    // Per stamp: xy: the middle of the body's part in the water (world xz, m), zw: its heading (unit)
+    float4 from[QUENCH_WATER_WAKES];
+    // Per stamp: x: half its length, y: half its width (m), z: its draught times its speed (m^2/s: the water it
+    // pushes aside at the bow and lets back at the stern), w: the foam it churns up (cover per second)
+    float4 shape[QUENCH_WATER_WAKES];
 };
 
 QUENCH_SHARED_END

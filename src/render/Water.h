@@ -5,6 +5,10 @@
 // an inverse FFT between two buffers; else water::Surface on the CPU, uploaded), and the surface drawn from them
 // in the HDR pass after the opaque surfaces and the sky: rings of a grid around the camera that take their place
 // and their light from those textures, over copies of the image and the depth made just before.
+//
+// The bed map (docs/water.md, "Shores"): the water's depth over the instances a game marks as its bed
+// (InstanceDesc::waterBed), in two squares around the camera, drawn from straight above only when a square moves
+// or the bed changes. The waves fade over its shallows and the surf's foam lies along its waterline.
 
 #include <quench/SceneUniforms.h>
 #include <quench/gpu/CommandBuffer.h>
@@ -14,7 +18,9 @@
 
 #include <glm/glm.hpp>
 
+#include <array>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 namespace quench::render::detail {
@@ -26,8 +32,10 @@ public:
     // The pipelines (false when one of the draws' fails, logged: no water); computes() is false when the waves'
     // compute pipelines fail or the device has no compute shaders (the waves on the CPU). `pipelines` counts the
     // ones made.
+    // `bedDepthFormat`: the depth format the shadow casters' pipelines draw into (the bed is drawn with them);
+    // Invalid: no bed map.
     bool init(gpu::Device& device, gpu::TextureFormat hdrFormat, gpu::TextureFormat depthFormat,
-              std::uint32_t& pipelines);
+              gpu::TextureFormat bedDepthFormat, std::uint32_t& pipelines);
     bool ready() const { return static_cast<bool>(m_drawPipeline); }
     bool computes() const { return static_cast<bool>(m_fftPipeline); }
 
@@ -56,11 +64,64 @@ public:
         const shader::LightUniforms* lights = nullptr;
         const gpu::Sampler* linearClamp = nullptr;
         const gpu::Sampler* pointClamp = nullptr;
+        int reflectionSteps = 0; // of the scene's reflection (0: the sky's only)
+        float caustics = 0.0f;   // 0: none
+        bool rain = false;       // the rain's rings (the frame has the rain's maps)
+        bool gusts = false;      // the wind's gusts (the frame has a weather's wind)
+        // The camera is in the water or within a wave's reach over it: the surface is shaded from below too, and
+        // the pixels whose place on the lens is under it take the water between (the frame has depth to copy).
+        bool under = false;
     };
     // In the HDR pass (color and depth, depth written), after simulate and copyBehind of this frame. The frame's
     // uniforms are in slot 0 of both stages; it leaves its own in slot 1, the lights in the fragment's slot 2 and its
-    // textures in the fragment samplers 0 to 6.
+    // textures in the vertex samplers 0 to 2 and the fragment samplers 0 to 8.
     void draw(gpu::RenderPass& pass, const water::WaterDesc& desc, const Draw& draw, RenderStats& stats);
+    // Whether a camera at that height may have water on its lens: under the level, or within the reach of the
+    // highest waves over it (after simulate of this frame).
+    bool cameraNearSurface(const water::WaterDesc& desc, glm::vec3 camera, float nearPlane) const;
+
+    // ---- the bed map
+    static constexpr int kBedLayers = 2;
+    static constexpr int kMaxWakes = 16; // the bodies that write into the wake map in a frame
+    struct BedSquare {
+        glm::vec2 centre{0.0f}; // world xz
+        float side = 0.0f;      // m
+    };
+    // Where a layer's square is for a camera (the finest first): around it, moved in steps of an eighth of its side.
+    static BedSquare bedSquare(int layer, glm::vec3 camera);
+    // The frame's bed, before its passes. `stamp` says which instances are the bed and where they are (0: none; the
+    // map is dropped and the waves reach every shore whole). Returns the layers that have to be drawn again: for
+    // each, the bed's depth into bedDepth() by bedViewProj(layer), then resolveBed(layer).
+    std::array<bool, kBedLayers> prepareBed(const water::WaterDesc& desc, glm::vec3 camera, Water quality,
+                                            std::uint64_t stamp);
+    glm::mat4 bedViewProj(int layer) const;
+    const gpu::Texture& bedDepth() const { return m_bedDepth; }
+    // Outside passes: the layer from bedDepth(). False when the pass could not start (the layer stays out of date).
+    bool resolveBed(gpu::CommandBuffer& commands, int layer, const gpu::Sampler& pointClamp);
+    int bedLayers() const; // the layers the surface reads this frame
+
+    // ---- the wake map
+    struct WakeStamp {
+        glm::vec2 position{0.0f}; // world xz
+        glm::vec2 forward{1.0f, 0.0f};
+        float speed = 0.0f; // m/s through the water, along forward
+        float halfLength = 1.0f, halfWidth = 0.5f;
+        float draft = 0.0f; // m
+        float foam = 0.0f;  // cover per second
+    };
+    struct WakeFrame {
+        Water quality = Water::Medium;
+        glm::vec3 camera{0.0f};
+        glm::vec2 ahead{0.0f}; // the way the camera looks (world xz, unit or zero)
+        double time = 0.0;     // View::time
+    };
+    // Outside passes: the wake map moved to the camera and stepped to the frame's time with the frame's bodies (at
+    // most QUENCH_WATER_WAKES). Without bodies the map runs on until its waves have died down, then the surface
+    // leaves it out. False when its textures could not be made (logged once): no wakes.
+    bool simulateWakes(gpu::CommandBuffer& commands, const WakeFrame& frame, std::span<const WakeStamp> stamps,
+                       const gpu::Sampler& pointClamp, RenderStats& stats);
+    void releaseWakes();
+    bool wakeMap() const { return m_wakeLive; }
 
     // Frees the textures and buffers (the scene has no water, or the water is off).
     void release();
@@ -75,7 +136,11 @@ private:
 
     gpu::Device* m_device = nullptr;
     gpu::TextureFormat m_hdrFormat = gpu::TextureFormat::Invalid;
-    gpu::GraphicsPipeline m_drawPipeline, m_resolvePipeline, m_copyPipeline;
+    gpu::TextureFormat m_bedDepthFormat = gpu::TextureFormat::Invalid;
+    gpu::GraphicsPipeline m_drawPipeline, m_resolvePipeline, m_copyPipeline, m_bedPipeline, m_wakePipeline;
+    gpu::GraphicsPipeline m_boundedPipeline; // m_drawPipeline for a water with an end
+    gpu::GraphicsPipeline m_underPipeline;   // none: no view from under the water
+    gpu::Sampler m_bedSampler;               // clamp, bilinear
     gpu::ComputePipeline m_spectrumPipeline, m_fftPipeline;
     gpu::Sampler m_wavesSampler;  // repeat, trilinear, anisotropic: the pixels'
     gpu::Sampler m_vertexSampler; // repeat, trilinear: the vertices'
@@ -100,6 +165,29 @@ private:
     int m_modes = 0;
 
     gpu::Texture m_behind, m_behindDepth;
+
+    // The bed map: the layers the surface reads, the depth target they are drawn through, and what each layer holds.
+    struct BedLayer {
+        BedSquare square;
+        float level = 0.0f;
+        std::uint64_t stamp = 0;
+        bool valid = false;
+    };
+    gpu::Texture m_bed, m_bedDepth;
+    std::array<BedLayer, kBedLayers> m_bedLayers{};
+    std::array<BedLayer, kBedLayers> m_bedWanted{};
+
+    // The wake map: its two textures (the step reads one and writes the other), where it lies and the time it holds.
+    gpu::Texture m_wake[2];
+    int m_wakeIndex = 0;
+    glm::vec2 m_wakeCentre{0.0f};
+    float m_wakeTexel = 0.25f;
+    double m_wakeTime = 0.0;
+    double m_wakeOwed = 0.0;  // time not simulated yet (less than a step)
+    double m_wakeQuiet = 0.0; // time since a body last wrote into it
+    bool m_wakeHistory = false;
+    bool m_wakeLive = false;
+    bool m_wakeFailed = false;
 
     // The grid of a ring: every cell (the innermost ring), the cells around the hole the finer ring fills, and the
     // skirt's eight cells.

@@ -1180,6 +1180,150 @@ QUENCH_TEST(renderer_rain_wets_the_open_ground) {
     CHECK(renderer->stats().rain == Rain::Off, "rain without a weather: %d", int(renderer->stats().rain));
 }
 
+// A drop is clear water: in the dark it draws no dark line over a light behind it (a streak takes from what is
+// behind it at most as much light as it sends itself), while by day it still shows against a wall.
+QUENCH_TEST(renderer_rain_takes_little_from_a_light) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    settings.rain = Rain::High;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    const MeshId ground = addMesh(scene, planeMesh(glm::vec2(100.0f)));
+    const MeshId wallMesh = addMesh(scene, boxMesh(glm::vec3(30.0f, 30.0f, 0.2f)));
+    const MaterialId grey = scene.addMaterial({.baseColor = glm::vec4(0.5f, 0.5f, 0.5f, 1.0f), .roughness = 0.9f});
+    // A wall that glows, 8 m in front of the camera, filling the view; the rain leaves its surface as it is.
+    const MaterialId glowing = scene.addMaterial({.baseColor = glm::vec4(0.0f, 0.0f, 0.0f, 1.0f),
+                                                  .emissive = glm::vec3(0.1f, 0.6f, 0.45f),
+                                                  .roughness = 0.9f,
+                                                  .wetness = 0.0f});
+    scene.addInstance({.mesh = ground, .material = grey});
+    scene.addInstance(
+        {.mesh = wallMesh, .material = glowing, .transform = glm::translate(glm::mat4(1.0f), {0.0f, 0.0f, -8.0f})});
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    weather::Weather w(weather::Settings{.coverage = 0.0f, .cirrus = 0.0f, .wind = {.speed = 0.0f}});
+    w.addCell({.position = {0.0f, 0.0f}, .radius = 8000.0f, .precipitation = 1.0f, .drifts = false});
+    w.setTime(4000.0);
+    scene.setWeather(w);
+    View view = lookAt(glm::vec3(0.0f, 2.0f, 0.0f), glm::vec3(0.0f, 2.0f, -8.0f));
+    view.time = 2.0;
+
+    // How many pixels the drops change, how many of those they darken by more than a tenth, and the most they take.
+    struct Drops {
+        int changed = 0, darker = 0;
+        float most = 0.0f;
+    };
+    const auto drops = [&](glm::vec3 ambient) {
+        Environment e = sunOnly();
+        e.skyAmbient = e.groundAmbient = ambient;
+        scene.setEnvironment(e);
+        settings.rain = Rain::High;
+        renderer->setSettings(settings);
+        std::vector<Rgba8> with;
+        for (int frame = 0; frame < 4; ++frame) with = renderOnce(device, *renderer, scene, view, *target);
+        const std::uint32_t streaks = renderer->stats().rainStreaks;
+        settings.rain = Rain::Off;
+        renderer->setSettings(settings);
+        const std::vector<Rgba8> without = renderOnce(device, *renderer, scene, view, *target);
+        Drops d;
+        for (std::size_t i = 0; i < with.size(); ++i) {
+            const float a = sceneValue(with[i]).g, b = sceneValue(without[i]).g;
+            if (std::abs(sum(with[i]) - sum(without[i])) > 6) ++d.changed;
+            if (b > 0.2f && a < 0.9f * b) ++d.darker;
+            if (b > 0.2f) d.most = std::max(d.most, (b - a) / b);
+        }
+        CHECK(streaks > 0, "streaks drawn");
+        return d;
+    };
+    const Drops night = drops(glm::vec3(0.0f));
+    const Drops day = drops(glm::vec3(1.0f));
+    std::printf("  at night %d pixels change, %d darker by a tenth, the most taken %.3f; by day %d change, %d darker, "
+                "%.3f\n",
+                night.changed, night.darker, double(night.most), day.changed, day.darker, double(day.most));
+    CHECK(night.darker == 0 && night.most < 0.05f, "no dark lines over the light: %d pixels, the most %.3f",
+          night.darker, double(night.most));
+    CHECK(day.changed > 10, "by day the streaks show against the wall: %d pixels", day.changed);
+}
+
+// At night rain and snow show where a lamp's light falls through them, in the lamp's colour, and not without it:
+// the frame's point and spot lights light the drops and the flakes.
+QUENCH_TEST(renderer_rain_and_snow_show_in_a_lamps_light) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    // A black night over a black ground; a red lamp 3 m up, 5 m in front of the camera, which looks level at it.
+    const MeshId ground = addMesh(scene, planeMesh(glm::vec2(100.0f)));
+    scene.addInstance(
+        {.mesh = ground,
+         .material = scene.addMaterial({.baseColor = glm::vec4(0.0f, 0.0f, 0.0f, 1.0f), .roughness = 1.0f})});
+    scene.setEnvironment(sunOnly());
+    const LightDesc lamp{.type = LightType::Point,
+                         .color = glm::vec3(1.0f, 0.1f, 0.05f),
+                         .intensity = 30.0f,
+                         .position = {0.0f, 3.0f, -5.0f},
+                         .range = 14.0f};
+    const LightId light = scene.addLight(lamp);
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    View view = lookAt(glm::vec3(0.0f, 2.5f, 0.0f), glm::vec3(0.0f, 2.5f, -5.0f));
+    view.time = 2.0;
+
+    // The air's pixels (the upper half of the picture, over the horizon) that are lit, and their red and green.
+    struct Lit {
+        int pixels = 0;
+        double red = 0.0, green = 0.0;
+    };
+    const auto air = [&](bool lampOn) {
+        LightDesc d = lamp;
+        if (!lampOn) d.intensity = 0.0f;
+        scene.setLight(light, d);
+        std::vector<Rgba8> image;
+        for (int frame = 0; frame < 4; ++frame) image = renderOnce(device, *renderer, scene, view, *target);
+        Lit lit;
+        const int size = int(kSize);
+        for (int y = 0; y < size / 2 - 4; ++y) {
+            for (int x = 0; x < size; ++x) {
+                const glm::vec3 v = sceneValue(at(image, {x, y}));
+                if (v.r < 0.004f) continue;
+                ++lit.pixels;
+                lit.red += double(v.r);
+                lit.green += double(v.g);
+            }
+        }
+        return lit;
+    };
+    const auto falls = [&](float temperature, Rain rain, Snow snow, const char* what) {
+        weather::Weather w(
+            weather::Settings{.coverage = 0.0f, .cirrus = 0.0f, .wind = {.speed = 0.0f}, .temperature = temperature});
+        w.addCell({.position = {0.0f, 0.0f}, .radius = 8000.0f, .precipitation = 1.0f, .drifts = false});
+        w.setTime(4000.0);
+        scene.setWeather(w);
+        settings.rain = Rain::Off;
+        settings.snow = Snow::Off;
+        renderer->setSettings(settings);
+        const Lit dry = air(true);
+        settings.rain = rain;
+        settings.snow = snow;
+        renderer->setSettings(settings);
+        const Lit dark = air(false);
+        const Lit lit = air(true);
+        const RenderStats s = renderer->stats();
+        std::printf("  %s: %d lit pixels of the air with the lamp (red %.2f, green %.2f), %d without it, %d with "
+                    "the lamp and nothing falling\n",
+                    what, lit.pixels, lit.red, lit.green, dark.pixels, dry.pixels);
+        CHECK(s.rainStreaks + s.snowFlakes > 0, "%s drawn", what);
+        CHECK(dry.pixels == 0 && dark.pixels == 0, "%s: the air is dark without the lamp or the fall: %d, %d", what,
+              dry.pixels, dark.pixels);
+        CHECK(lit.pixels > 40, "%s shows in the lamp's light: %d pixels", what, lit.pixels);
+        CHECK(lit.red > 4.0 * lit.green, "%s in the lamp's colour: red %.2f, green %.2f", what, lit.red, lit.green);
+    };
+    falls(10.0f, Rain::High, Snow::Off, "rain");
+    falls(-5.0f, Rain::Off, Snow::High, "snow");
+}
+
 // Rain shafts and the rainbow need the clouds (their weather map): drawn under a raining cell seen from afar.
 QUENCH_TEST(renderer_rain_shafts_from_afar) {
     QUENCH_GPU_DEVICE(device);

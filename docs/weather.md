@@ -374,12 +374,26 @@ off with a line; the path tracer's frame has no rain (a line). Every backend has
    toward the boxes' edges and within 1.5 m of the camera. Lit by the sky's and the ground's light it refracts
    (under a closing cover the bases' light, 1.6 times the cover's mean for the sky above the horizon a drop sees)
    and the sun's it scatters forward (Henyey-Greenstein, g 0.7): about as bright as what lies around it,
-   so rain shows as faint lines against a dark wall and toward the sun and hardly against the sky. Splashes: crowns
+   so rain shows as faint lines against a dark wall and toward the sun and hardly against the sky. A drop is clear
+   water, which bends the light from behind and around it toward the camera: where what is behind it is much
+   brighter than the light around (a lamp's glow in the water at night, a lit window, the sun's glitter), most of
+   what it gathers is that light, so a streak or a splash takes from what is behind it at most as much light as it
+   sends itself (the fragment shaders read the image behind them from a copy of it, one copy of the output-size
+   image a frame while drops are near; since the evening of 2026-12-03: before, streaks lit by a dark night's sky
+   alone drew dark lines over a lamp's glow in the water). By day, where the sky behind a drop is less than twice
+   as bright as the drop, nothing changes. The frame's point and spot lights light the drops too (the vertex
+   entries get the frame's `LightUniforms`): a lamp's irradiance at the drop in the same forward lobe as the sun's,
+   and 0.012 of it to every side, in the lamp's colour, with its range's window and a spot's cone, without shadows
+   (a lamp behind a wall lights the rain in front of it); a lamp under a sea's level lights the drops over it
+   through the water, which takes its share on the part of the straight way under the level. So at night rain
+   shows where a lamp's light falls through it, brightest in a ring of streaks around the lamp as seen from the
+   camera, and hardly anywhere else. Splashes: crowns
    6 cm high (give or take 30 %) for 0.12 s each at random places within the radius on the highest surface the
    occlusion map has, a rim of droplets rising and spreading and four droplets thrown up and out of it; twice the
    light the drops refract and 0.1 of the sun's irradiance (they glint where the puddles' mirror of the sky around
-   them does not). One instanced draw of six vertices per streak or splash (every instance runs; culled ones are
-   degenerate).
+   them does not), and the lamps' light likewise. They land on solid surfaces only: on a scene's water the drops'
+   splashes are drawn by the water itself ([Water](water.md#rain-and-gusts)). One instanced draw of six vertices per
+   streak or splash (every instance runs; culled ones are degenerate).
 
 Where the build differs from the agreed plan: the drops are procedural instances instead of compute particles with
 an indirect draw (the same look without state, on every backend and in the iOS Simulator); the shafts are a pass of
@@ -470,7 +484,8 @@ own sounds from the same numbers (`WeatherAudio::targetGains` gives the engine's
   velocity at the camera (its fall give or take 30 %), flutters on a loop of its own (8 to 30 cm, 1.2 to 2.6
   radians per second) and is a soft disc 2 cm across (give or take 40 %; at least 1.5 pixels, fainter below that)
   drawn out along its motion over 12 ms; lit as a white diffuse scatterer (0.85 of the sky's and the ground's
-  light) and by 0.15 of the sun's irradiance through the cloud shadow; drawn where the snowfall there is above its
+  light) and by 0.15 of the sun's irradiance through the cloud shadow and of the point and spot lights' (as the
+  drops: no shadows), so snow shows in a lamp's light at night; drawn where the snowfall there is above its
   own threshold and the occlusion map lets the snow reach it. `Low` 6144 flakes in a box 9 m across, `Medium`
   16384 in 12 m, `High` 32768 in 14 m. `RenderStats::snow`, `snowAtCamera`, `snowShareAtCamera` (both 0 while the
   snow is not drawn) and `snowFlakes`; the timed range `snow`.
@@ -866,7 +881,10 @@ without missed intervals with the thermal reaction on.
   nothing above 100 m over the camera counts as a roof; the wetness grid covers 1 km around its focus (beyond it an
   estimate without the rain's history); wetness knows no roofs (`Weather::wetness` is open ground; the renderer
   applies the occlusion map, a game asks its own physics); the cover is the camera's only (`RenderStats::rainCover`),
-  a few frames late. The streaks do not refract the scene behind them. The ripples are rings of a procedural rain,
+  a few frames late. The streaks do not refract the scene behind them (they only take little from what is much brighter
+  than they are). The lamps' light on the drops and the flakes has no shadows, area lights do not light them, and
+  a lamp under a sea lights them through a flat sea at its rest level (its light is not bent at the surface, and on
+  high waves the share of the way in the water is off by the waves' height). The ripples are rings of a procedural rain,
   not a simulation; no drips from roofs, no runoff, no wet footprints. Ray hits do not apply the rain (traced reflections and the probe grid see dry surfaces), the streaks
   are not in any reflection, and the path tracer's frame has no rain.
 - The snow: the cover is the weather's open ground, as the wetness is, a whitening of the surface, not geometry (no
