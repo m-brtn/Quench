@@ -270,7 +270,13 @@ level since the last recording began), `mic_seconds`, `mic_limit` (1 when the li
 `mic_recorded_limit`, `mic_samples`, `mic_rms`, `mic_peak`, `mic_freq` (the strongest frequency, Hz) and
 `mic_dropped` (input frames lost);
 `asset_state:PATH` (`fs::assetState`: 0 missing, 1 present, 2 deferred, 3 fetching, 4 failed) and
-`asset_size:PATH` (the bytes `fs::readAsset` reads; -1 when it cannot); `memory_mb` (`App::memoryFootprint` in MiB; -1 where unknown) and `gpu_resources` (`gpu::Device::liveResources`:
+`asset_size:PATH` (the bytes `fs::readAsset` reads; -1 when it cannot); `memory_mb` (`App::memoryFootprint` in
+MiB; -1 where unknown), `memory_cpu_mb` (the footprint without the GPU's share, which is the task's graphics ledger
+on Apple platforms: the memory of the process itself, of a driver and of a validation layer; -1 where either is
+unknown), `memory_unpooled_mb` (`memory_mb` where the GPU driver gives GPU memory back as its resources go; -1 where
+the driver keeps it in blocks of its own, so that a check on its change passes there without saying anything: SDL
+GPU's Vulkan driver, whose 64 MiB blocks come and go as they fragment and move the footprint by hundreds of MB
+without a leak) and `gpu_resources` (`gpu::Device::liveResources`:
 textures, buffers, samplers, pipelines, transfer buffers and fences alive; fences and transfer buffers come and go
 with the frames and uploads in flight), for leak checks with `mark`; `shader_reloads`, `shader_reload_failures` and
 `shader_reload_pipelines` (`gpu::Device::shaderReloadStatus`: [Shader hot reload](#shader-hot-reload));

@@ -15,16 +15,48 @@
 
 using quench::app::detail::AppState;
 
+#if QUENCH_PLATFORM_APPLE
+extern "C" void quench_app_with_autorelease_pool(void (*run)(void*), void* context); // AutoreleasePoolApple.m
+#endif
+
+namespace {
+
+// Runs a frame or an event of the app. On Apple platforms what Objective-C code autoreleased in it is released at
+// its end (AutoreleasePoolApple.m): nothing else would release it on macOS.
+template <typename Run>
+SDL_AppResult callback(Run run) {
+#if QUENCH_PLATFORM_APPLE
+    struct Call {
+        Run* run;
+        SDL_AppResult result;
+    } call{&run, SDL_APP_CONTINUE};
+    quench_app_with_autorelease_pool(
+        [](void* context) {
+            auto* c = static_cast<Call*>(context);
+            c->result = (*c->run)();
+        },
+        &call);
+    return call.result;
+#else
+    return run();
+#endif
+}
+
+} // namespace
+
 SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv) {
     auto* state = new AppState();
     *appstate = state;
     return quench::app::detail::init(*state, argc, argv);
 }
 
-SDL_AppResult SDL_AppIterate(void* appstate) { return quench::app::detail::iterate(*static_cast<AppState*>(appstate)); }
+SDL_AppResult SDL_AppIterate(void* appstate) {
+    return callback([appstate] { return quench::app::detail::iterate(*static_cast<AppState*>(appstate)); });
+}
 
 SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
-    return quench::app::detail::event(*static_cast<AppState*>(appstate), *event);
+    return callback(
+        [appstate, event] { return quench::app::detail::event(*static_cast<AppState*>(appstate), *event); });
 }
 
 void SDL_AppQuit(void* appstate, SDL_AppResult result) {

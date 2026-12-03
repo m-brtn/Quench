@@ -262,6 +262,18 @@ the default in the ray tracing section of an interim build (2026-11-07 17:47, la
   (`tools/package_demo.sh --ios`) has this crash with `--gpu-backend metal`; on SDL GPU (its default) it works.
   Since the fix `quench_configure_target` sets `-fobjc-arc` and `XCODE_ATTRIBUTE_CLANG_ENABLE_OBJC_ARC` on every
   engine target, and every engine Objective-C(++) file stops with `#error` when it is compiled without ARC.
+- **An autorelease pool around every frame** (found on the Mac, fixed 2026-12-03). SDL's loop of main callbacks has
+  no autorelease pool on macOS (on iOS the callbacks run inside the run loop's), and the backend has pools in the
+  calls that make objects, not in the binds and draws between them. With Metal's validation layer
+  (`MTL_DEBUG_LAYER=1`, as the tests set it) those calls autorelease too, an array or a buffer in most of them: the
+  runtime's `OBJC_DEBUG_MISSING_POOLS=YES` named 23843 objects autoreleased with no pool in 134 frames of the demo's
+  materials section, 97 heap blocks and 5.2 KB a frame that nothing released (0.6 MB a second at 120 frames; none
+  without the layer in that section, none on SDL GPU's Metal driver, which has a pool in every call). Since the fix
+  the app runs every frame and every event inside a pool (`src/app/Main.cpp`, `AutoreleasePoolApple.m`): 354 such
+  objects in the same run, none of them from a frame on the main thread (154 while the app starts and 186 while it
+  quits, which run outside the pool and once; 14 on other threads, the device itself each time), and the heap in
+  use stays at 12.0 MB from frame 134 to frame 1575 (it grew by 2.5 MB every 480 frames). The backend's test
+  executables have no such loop and no pool around their cases.
 - **The window cases' one failure on the iPhone 18 Pro Max** (2026-11-06, a portrait drawable in a landscape
   window) came from the user handling the phone during the run (the user's report, 2026-11-06); they passed on SDL
   GPU 5 s later and on the native backend 2 minutes later. Nothing open.

@@ -248,6 +248,19 @@ std::optional<ProcessCpuTime> processCpuTime() {
 #endif
 }
 
+std::optional<std::uint64_t> gpuMemoryFootprint() {
+#if QUENCH_PLATFORM_APPLE
+    task_vm_info_data_t info{};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count) != KERN_SUCCESS)
+        return std::nullopt;
+    if (count < TASK_VM_INFO_REV3_COUNT || info.ledger_tag_graphics_footprint < 0) return std::nullopt;
+    return std::uint64_t(info.ledger_tag_graphics_footprint);
+#else
+    return std::nullopt;
+#endif
+}
+
 void applyFrameRateLimit(AppState& s) {
     const double hz = s.thermalGovernor.frameRateLimit(s.maxFrameRate);
     if (hz == s.frameRateLimit) return;

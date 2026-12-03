@@ -625,9 +625,23 @@ std::optional<double> scenarioValue(AppState& s, std::string_view name) {
     if (name == "display_headroom_potential") return double(s.displayPotentialHeadroom);
     if (name == "capture_peak") return s.capturePeak;
     if (name == "imgui_id_conflicts") return double(imguiIdConflicts());
-    if (name == "memory_mb") {
+    if (name == "memory_mb" || name == "memory_cpu_mb" || name == "memory_unpooled_mb") {
         const std::optional<std::uint64_t> bytes = s.app.memoryFootprint();
-        return bytes ? double(*bytes) / double(1u << 20) : -1.0;
+        if (!bytes) return -1.0;
+        const double mib = double(1u << 20);
+        if (name == "memory_cpu_mb") {
+            // Without the GPU's share: the memory of the process itself, of a driver and of a validation layer.
+            const std::optional<std::uint64_t> gpu = gpuMemoryFootprint();
+            return gpu ? double(*bytes - std::min(*bytes, *gpu)) / mib : -1.0;
+        }
+        if (name == "memory_unpooled_mb") {
+            // SDL GPU's Vulkan driver takes GPU memory from the system in blocks of its own (64 MiB; 16 MiB for
+            // resources under 2 MiB) and gives a block back when nothing is left in it. As the blocks fragment, the
+            // footprint moves by whole blocks without a leak: no value there, as where the footprint is unknown.
+            const gpu::Caps& caps = s.device->caps();
+            if (caps.backend == gpu::Backend::SdlGpu && caps.driver == "vulkan") return -1.0;
+        }
+        return double(*bytes) / mib;
     }
     if (name == "gpu_resources") return double(s.device->liveResources());
     if (name.starts_with("shader_")) {

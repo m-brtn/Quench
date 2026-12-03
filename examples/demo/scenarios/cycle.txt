@@ -9,6 +9,16 @@
 # filter histories (about 25 MB by their formats at this size) come and go and the driver hands freed GPU memory back
 # late; over 20 rounds of resets it moved within about 60 MB from round to round with the tunnel's lamps and drive
 # moving and with them still, without a trend, the GPU resources the same in every round.
+#
+# That bound is on memory_unpooled_mb (docs/app.md), which has no value on SDL GPU's Vulkan driver (Vulkan through
+# MoltenVK): there the line passes without saying anything. That driver takes GPU memory from the system in blocks of
+# 64 MiB and gives a block back when it is empty; with the same resources alive, the footprint there moved by -158 to
+# +291 MB from one round to the next (2026-12-03, 20 sections; docs/demo.md, "Checks"), and the bound of 64 MB failed
+# without a leak. Two wider bounds hold on every backend and are the check on that one: the footprint's CPU side
+# (memory_cpu_mb) below 128 MB, where the validation layer's bookkeeping grows by less each round (+2 to +60 MB at
+# this check in 15 runs of the batch, +54 and +72 MB when this file ran alone; under 2 MB on the Metal backends),
+# and the whole footprint below 512 MB, 8 of the blocks (-73 to +262 MB in those runs). With a section that leaked
+# 8 MB at every reset (168 MB in the round) the check failed on the three backends, with 4 MB on the two Metal ones.
 
 wait 0.1
 section materials
@@ -82,6 +92,8 @@ wait 0.2
 expect sections_ready == 20
 mark gpu_resources
 mark memory_mb
+mark memory_unpooled_mb
+mark memory_cpu_mb
 mark scene_instances
 mark log_errors
 section materials
@@ -131,6 +143,8 @@ expect d_gpu_resources > -4
 expect d_scene_instances == 0
 expect d_log_errors == 0
 mark memory_mb
+mark memory_unpooled_mb
+mark memory_cpu_mb
 section materials
 reset_section
 wait 0.03
@@ -203,7 +217,9 @@ expect sections_ready == 20
 expect d_gpu_resources < 4
 expect d_gpu_resources > -4
 expect d_scene_instances == 0
-expect d_memory_mb < 64
+expect d_memory_unpooled_mb < 64
+expect d_memory_cpu_mb < 128
+expect d_memory_mb < 512
 # No two items of one window with the same ID in any frame of the run (the app's check, docs/app.md).
 expect imgui_id_conflicts == 0
 quit

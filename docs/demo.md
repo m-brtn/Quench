@@ -510,7 +510,7 @@ elements stay where they are what is checked. The menu and the layouts have capt
 | `hud` (every batch, after lights; since 2026-11-14) | with the demo's windows hidden: a click on Next line and on Hurt (the shield falls and comes back); a finger's drag of the cutter from slot 0 to the empty slot 6, onto the filled slot 1 (they change places), and let go over no slot (it goes back); a tip over a filled slot, none over an empty one; `ui_over` with the pointer on a widget and off; the gamepad's focus picks the medkit up in slot 2 and puts it down in slot 3; a finger on the stick moves no item; no ImGui id conflicts; the capture after a reset (`demo_hud.png`) |
 | `decals` (every batch, after hud; since 2026-11-14) | 23 marks laid out; a click on the floor stamps one (24, one instance more) and the capture is taken (`demo_decals.png`); 10 with a life of 0.5 s are there after 1 s and gone within 2 more; 300 more: 256, the capacity; clear: none, 23 instances fewer than at the start |
 | `water` (every batch, after decals; since 2026-12-03) | a breeze: the medium level with 128 modes, 10 rings and more than 100000 triangles, a significant wave height between 0.8 and 1.6 m, the boat and a buoy within 0.6 and 0.8 m of the level, the boat tilted by less than 20 degrees; the waves on the CPU; 64 modes at the low level, 256 at the high one, nothing drawn when off; the capture over the lagoon after three seconds of waves (`demo_water.png`); a fresh wind of 11 m/s on the open sea, more than 2 m of significant height (`demo_water_sea.png`); then the weather presets: the rain and the snow drawn at the medium level, a flash of lightning ahead in the storm, none of them under the fair sky; the night with its lamps lit (at least 10 lights on the water, none with the lamps off), the Storm preset (28 m/s, more than 6 m of significant height) and the boat taken out to sea and followed; since parts 2 to 4 the shore (13 bed instances in two layers of the bed map; 12 reflection steps at the medium level, 24 at the high one, none at the low one; shores, reflections and caustics off and on), the boat cast off (a fifth to three quarters of its box under water, faster than 3 m/s within 8 s of full throttle, its wake in the map, more than 40 particles of spray, a turn of more than 10 degrees after 2 s of rudder, back at its mooring) and the view from under the water and back: 86 checks. Before each capture the script holds the waves, sets their clock, cuts to the view and waits 48 frames ([Water](water.md#demo-and-tests)) |
-| `cycle` (every batch, the last part on SDL GPU) | every section three times (created or reset, switched, reset), with the live GPU resources, the scene's instances and the error count marked after the first round and the memory after the second: no growth (the GPU resources within 3, fences and transfer buffers come and go; memory below 64 MB in the third round; no instance more; no new error); at its end no ImGui ID shared by two items in any frame of the run (`imgui_id_conflicts`, [App](app.md#scenarios); since 2026-11-08, when the Weather section's Cirrus preset and slider shared one). The memory is marked a round later since stage 11: after the first round alone it swung between -24 and +47 MB on the native backend, where the ray tracing section's filter histories come and go. The bound is 64 MB since the tunnel moves (2026-11-06): over 20 rounds the footprint moved within about 60 MB from round to round, with the tunnel's motion and without it, with no trend and the same GPU resources | none |
+| `cycle` (every batch, the last part on SDL GPU) | every section three times (created or reset, switched, reset), with the live GPU resources, the scene's instances and the error count marked after the first round and the memory after the second: no growth (the GPU resources within 3, fences and transfer buffers come and go; memory in the third round: below 64 MB where the GPU driver does not keep GPU memory in blocks of its own (`memory_unpooled_mb`: the two Metal backends), its CPU side below 128 MB and the whole below 512 MB on every backend; no instance more; no new error); at its end no ImGui ID shared by two items in any frame of the run (`imgui_id_conflicts`, [App](app.md#scenarios); since 2026-11-08, when the Weather section's Cirrus preset and slider shared one). The memory is marked a round later since stage 11: after the first round alone it swung between -24 and +47 MB on the native backend, where the ray tracing section's filter histories come and go. The bound is 64 MB since the tunnel moves (2026-11-06): over 20 rounds the footprint moved within about 60 MB from round to round, with the tunnel's motion and without it, with no trend and the same GPU resources | none |
 
 The cycle runs on Vulkan through MoltenVK since 2026-11-06, when the growth there was found in SDL GPU's Vulkan
 driver (a released fence could keep its command buffer and the textures it used in flight; the GPU layer works
@@ -518,6 +518,43 @@ around it, [Platforms](platforms.md)). Over 12 rounds of resets with the validat
 918 to 1088 MB, by less each round (from +50 to +4 MB), with the same GPU resources; SDL GPU's Metal driver stayed
 within 671 to 695 MB, the native backend within 957 to 1015 MB. Its first round resets every section, so the
 settings the parts before it changed do not count as growth.
+
+The memory check has three bounds since 2026-12-03. Until then it was one, 64 MB on the footprint, and on Vulkan
+through MoltenVK it failed without a leak (unstable since 0.18.0; with 20 sections the footprint's change at the
+check was over 64 MB in 7 of 15 runs of the batch). Measured that day in the Release build, offscreen, with the
+validation layers the tests set:
+
+- SDL GPU's Vulkan driver takes GPU memory from the system in blocks of 64 MiB (16 MiB for resources under 2 MiB).
+  When a resource finds no room, the driver marks the fragmented blocks to be emptied, takes a new one, moves one
+  resource per submitted command buffer and gives a block back when nothing is left in it. With the same GPU
+  resources alive in every round, the GPU's share of the footprint (the task's graphics ledger) lay between 847 and
+  1071 MB over 15 rounds without a trend, and the footprint moved by -158 to +291 MB from one round to the next
+  (about 80 pairs of rounds). Two seconds without a switch gave back 9 to 216 MB, and the GPU's share after them
+  still lay between 802 and 973 MB: neither a wait for the driver nor a few more rounds give a bound on the whole
+  footprint there that a leak of tens of MB would break. So the 64 MB are checked on `memory_unpooled_mb`
+  ([App](app.md#scenarios)), which has no value on that driver, and the line passes there without saying anything.
+- The footprint without the GPU's share (`memory_cpu_mb`) is where a leak of the engine's or a section's own memory
+  shows on that driver. Without a leak it grows there by less each round, the Khronos validation layer's
+  bookkeeping (the heap in use from 271 to 424 MB over 15 rounds with the layer; from 123 to 141 MB without it,
+  +4.2 MB in the first of those rounds and +0.4 MB in the last). At the cycle's check it was +2 to +60 MB in 15 runs
+  of the batch and +54 and +72 MB in two runs of the cycle alone; on the two Metal backends -0.5 to +1.5 MB in 8
+  runs of the batch. Its bound is 128 MB on every backend.
+- The whole footprint at the check moved by -73 to +262 MB on that driver in the 15 runs. Its bound is 512 MB on
+  every backend, 8 of the driver's blocks: it is there for GPU memory that is lost while the count of live GPU
+  resources stays the same.
+- On the Metal backends the footprint at the check moved by +3.9 to +13.8 MB (SDL GPU's Metal driver, 4 runs of the
+  batch) and by +0.5, +1.4, +1.7 and +35.3 MB (the native backend, 4 runs; the ray tracing section's filter histories
+  come and go there, as before): the 64 MB stay.
+
+With a deliberate leak in the demo (a block of heap memory kept at every `reset_section`, 21 of them in the third
+round; removed again) the batch failed in one run each: at 8 MB a reset (168 MB) on the three backends (Vulkan
+through MoltenVK: the CPU side +174 MB against 128; SDL GPU's Metal driver: the footprint +180 MB against 64 and its
+CPU side +163 MB; the native backend: +131 and +163 MB), at 4 MB a reset (84 MB) on the two Metal backends (+77 and
++85 MB against 64) and not on Vulkan through MoltenVK (the CPU side +92 MB against 128). So the check sees a leak of
+about 64 MB a round on the Metal backends, as before, and on Vulkan through MoltenVK one of about 130 MB a round of
+the process's own memory or 512 MB of GPU memory; a GPU resource that is not released shows in `gpu_resources` on
+every backend. The same measurements found a leak of the native backend under Metal's validation layer, 5.2 KB a
+frame ([Platforms](platforms.md), "An autorelease pool around every frame").
 
 Every section has a clock of its own (`Section::sectionTime`), which runs only while the section is shown: its
 animations and the surface shaders' time follow it, so a capture does not depend on how long the batch ran before
