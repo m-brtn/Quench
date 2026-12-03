@@ -42,6 +42,14 @@ expect track1_turning == 0
 wait 1.5
 expect position > 1.3
 expect position < 1.6
+# The record turns as a record does, clockwise seen from above at 33 1/3 turns a minute, and the needle stands at
+# its edge at a track's start; the other decks stand still, their arms beside their records.
+expect track0_spin > 33
+expect track0_spin < 34
+expect track0_needle > 0.9
+expect track0_needle < 0.95
+expect track1_spin == 0
+expect track1_needle > 1.05
 # Music in the mix and on the music bus: the track's second second.
 audio_measure 0.5
 expect audio_rms > 0.02
@@ -85,6 +93,9 @@ wait 0.1
 expect track2_asked == 0
 set position 149
 until track2_asked == 1 1
+# 149 s of 210: the needle has followed the groove most of the way to the label.
+until track1_needle < 0.6 2
+expect track1_needle > 0.56
 until track2_state == 1 30
 expect tracks_ready == 3
 expect playing == 1

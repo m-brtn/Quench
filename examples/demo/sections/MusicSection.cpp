@@ -6,8 +6,9 @@
 // fs::assetState reports: outside a browser every track is in the app from the start, and nothing is fetched.
 //
 // The scene: a record deck per track. Dark while its file is on the server, its ring pulsing while the file is on
-// its way, lit when it is there, turning with the arm on the record while it plays; the bars behind them are the
-// music bus's level over the last seconds.
+// its way, lit when it is there, turning with the arm on the record while it plays: clockwise seen from above, as a
+// record does, the needle at the record's edge when a track starts and near its label when it ends. The bars behind
+// them are the music bus's level over the last seconds.
 //
 // A streamed file tells the mixer no length and the mixer no position: the section counts the seconds a track has
 // played itself and begins the crossfade where the table's length says the track ends.
@@ -59,9 +60,13 @@ constexpr float kStopFade = 0.5f;  // Stop, and leaving the section
 constexpr int kPriorityPlay = 10;  // fs::requestAsset: a track somebody waits for, before the one asked for ahead
 constexpr float kPlatter = 1.0f;   // the record's radius
 constexpr float kTurn = 2.0f * std::numbers::pi_v<float> * 33.333f / 60.0f; // rad/s
-constexpr float kArmRest = 0.10f, kArmPlay = -0.48f;                        // the arm's angle (radians)
-constexpr float kStillTurn = 0.6f;                                          // `set still 1`: the turning record
-constexpr float kRecordTop = 0.4f;                                          // m above the floor
+constexpr float kArmRest = 0.10f;   // the arm's angle beside the record (radians)
+constexpr float kArmStill = -0.48f; // `set still 1`: the arm of the turning record, most of the way in
+constexpr float kArmLength = 1.08f; // from the arm's pivot to its needle
+// Where a side begins and ends, from the record's center: inside its edge, outside its label (0.36).
+constexpr float kGrooveOuter = 0.93f, kGrooveInner = 0.46f;
+constexpr float kStillTurn = 0.6f; // `set still 1`: the turning record
+constexpr float kRecordTop = 0.4f; // m above the floor
 constexpr int kBars = 32;
 constexpr double kBarStep = 0.05;  // s of the level per bar
 constexpr float kBarPitch = 0.18f; // m from bar to bar
@@ -332,7 +337,8 @@ public:
         if (name == "still") return m_still ? 1.0 : 0.0;
         if (name == "still_frames") return double(m_stillFrames);
         // track0_state (fs::AssetState: 0 missing, 1 present, 2 deferred, 3 fetching, 4 failed), track0_asked,
-        // track0_turning, track0_bytes, ...
+        // track0_turning, track0_bytes, track0_spin (turns a minute, clockwise seen from above), track0_needle (the
+        // needle's distance from the record's center, in record radii: over 1 beside the record), ...
         if (name.size() > 7 && name.starts_with("track") && name[5] >= '0' && name[5] < '0' + kTrackCount &&
             name[6] == '_') {
             const int i = name[5] - '0';
@@ -342,6 +348,8 @@ public:
             if (what == "asked") return deck.asked ? 1.0 : 0.0;
             if (what == "turning") return deck.turning ? 1.0 : 0.0;
             if (what == "bytes") return double(deck.bytes);
+            if (what == "spin") return double(deck.spin);
+            if (what == "needle") return double(needleAt(deck.armAngle) / kPlatter);
         }
         return std::nullopt;
     }
@@ -407,6 +415,8 @@ private:
         double askedAt = -1.0, fetchSeconds = -1.0; // on the section's clock
         float angle = 0.0f;                         // the record's turn
         float armAngle = kArmRest;
+        float played = 0.0f; // the share of its track it has played: where its needle is between edge and label
+        float spin = 0.0f;   // turns a minute as last posed, clockwise seen from above
         MaterialId label, ring;
         InstanceId mark, arm, head;
         LightId lamp;
@@ -414,6 +424,16 @@ private:
     };
 
     static constexpr glm::vec3 kPivot{1.0f, 0.5f, -1.0f}; // the arm's, from the deck's center
+
+    // The arm's angle with its needle `radius` from the record's center, and the radius at an angle.
+    static float armAt(float radius) {
+        const float pivot = std::hypot(kPivot.x, kPivot.z);
+        const float reach = (radius * radius - pivot * pivot - kArmLength * kArmLength) / (2.0f * kArmLength * pivot);
+        return std::asin(std::clamp(reach, -1.0f, 1.0f)) - std::atan2(kPivot.z, kPivot.x);
+    }
+    static float needleAt(float armAngle) {
+        return std::hypot(kPivot.x + kArmLength * std::sin(armAngle), kPivot.z + kArmLength * std::cos(armAngle));
+    }
 
     bool present(int track) const { return m_decks[std::size_t(track)].state == fs::AssetState::Present; }
     bool atStart(int track) const { return g_atStart && (*g_atStart)[std::size_t(track)]; }
@@ -686,20 +706,34 @@ private:
                                        .castsShadows = false});
             }
 
-            const float armTarget = deck.turning ? kArmPlay : kArmRest;
+            // The needle follows the groove from the record's edge to its label over the track; a deck that fades
+            // out keeps its needle where the track was left.
+            if (i == m_playing) deck.played = float(std::clamp(m_position / kTracks[std::size_t(i)].length, 0.0, 1.0));
+            const float armTarget =
+                deck.turning ? glm::mix(armAt(kGrooveOuter), armAt(kGrooveInner), deck.played) : kArmRest;
+            const float before = deck.angle;
             if (m_still) {
                 deck.angle = deck.turning ? kStillTurn : 0.0f;
-                deck.armAngle = armTarget;
+                deck.armAngle = deck.turning ? kArmStill : kArmRest;
             } else {
-                if (deck.turning) deck.angle = std::fmod(deck.angle + kTurn * dt, 2.0f * std::numbers::pi_v<float>);
+                // Clockwise seen from above: the record runs away from the arm's pivot under the needle.
+                if (deck.turning) deck.angle = std::fmod(deck.angle - kTurn * dt, 2.0f * std::numbers::pi_v<float>);
                 deck.armAngle += (armTarget - deck.armAngle) * (1.0f - std::exp(-6.0f * dt));
             }
             const glm::vec3 out(std::cos(deck.angle), 0.0f, -std::sin(deck.angle));
+            if (m_still || !deck.turning) {
+                deck.spin = 0.0f;
+            } else if (dt > 0.0f) {
+                // From the mark's own motion: about the up axis a turn from +x toward -z is counter-clockwise.
+                const glm::vec3 was(std::cos(before), 0.0f, -std::sin(before));
+                const float turned = std::asin(std::clamp(was.z * out.x - was.x * out.z, -1.0f, 1.0f));
+                deck.spin = -turned / dt * 60.0f / (2.0f * std::numbers::pi_v<float>);
+            }
             s.setTransform(deck.mark, placed(at + glm::vec3(0.0f, kRecordTop + 0.004f, 0.0f) + 0.66f * out,
                                              glm::vec3(0.5f, 0.006f, 0.05f), deck.angle));
             const glm::vec3 along(std::sin(deck.armAngle), 0.0f, std::cos(deck.armAngle));
             s.setTransform(deck.arm, placed(at + kPivot + 0.5f * along, glm::vec3(0.05f, 0.04f, 1.15f), deck.armAngle));
-            s.setTransform(deck.head, placed(at + kPivot + 1.08f * along - glm::vec3(0.0f, 0.045f, 0.0f),
+            s.setTransform(deck.head, placed(at + kPivot + kArmLength * along - glm::vec3(0.0f, 0.045f, 0.0f),
                                              glm::vec3(0.12f, 0.07f, 0.2f), deck.armAngle));
         }
 
