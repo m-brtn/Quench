@@ -540,7 +540,11 @@ m_sea.sea.fetch = 60.0f; // short waves
 
 - **Shores.** `InstanceDesc::waterBed` (or `scene.setWaterBed(id, true)`) on the seabed, an island, a beach, rocks.
   Without a marked instance the sea is deep everywhere: the waves run through a beach at full height and there is
-  no surf. The waves only lose their height toward the waterline; they do not roll over.
+  no surf. The waves only lose their height toward the waterline; they do not roll over. At the waterline the water
+  runs up the marked ground in washes and leaves it wet (darker, a film that mirrors the sky behind a wash that
+  drains) up to `stats().waterWash` m over the level (0.06 to 0.45 m by the sea's height), so its edge is not the
+  ground's contour: give a beach a slope of a few centimetres a metre or more. What is finer is the ground's own
+  surface shader (damp sand, ripple marks: the demo's `examples/demo/shaders/sand.hlsl`).
 - **Reflections and caustics** are on at `Medium` and `High` (`RenderSettings::waterReflections`, `waterCaustics`).
   The reflection shows what is on the screen only and costs about a millisecond of a 1080p frame on an M4 Pro, also
   where it finds nothing: turn it off for an open sea. Thin things mirror cleanly with TAA only.
@@ -555,8 +559,8 @@ m_sea.sea.fetch = 60.0f; // short waves
   banks, which are its bed. `desc.contains(xz)` before floating something. One water per scene.
 - **Under water** needs nothing: when the camera goes under the surface the frame shows the water's fog, the
   caustics on the bed and the sky in a disc overhead. A game that limits its camera decides whether it may dive.
-- `stats().waterBedInstances`, `waterBedLayers`, `waterReflectionSteps`, `waterCaustics`, `waterWakes`,
-  `waterWakeMap` and `waterUnder` say what ran.
+- `stats().waterBedInstances`, `waterBedLayers`, `waterWash` (how high the water runs up a shore in its washes, m),
+  `waterReflectionSteps`, `waterCaustics`, `waterWakes`, `waterWakeMap` and `waterUnder` say what ran.
 - Not there: rivers, a current in the picture, two waters in a scene (a sea and a lake), waves that break, a splash
   when a body falls in, the water in ray tracing.
   `docs/water.md`, "Limitations"; the demo's Water section (`examples/demo/sections/WaterSection.cpp`).

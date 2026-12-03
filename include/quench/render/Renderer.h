@@ -519,11 +519,13 @@ struct RenderStats {
     float waterHeight = 0.0f;
     std::uint32_t waterLights = 0;
     // The water's bed map: the instances marked as the water's bed (InstanceDesc::waterBed), the layers the surface
-    // read this frame, and the layers drawn again in it (the camera moved on, or the bed changed). The steps of the
-    // scene's reflection in the water (0: the sky's only) and whether caustics were drawn.
+    // read this frame, and the layers drawn again in it (the camera moved on, or the bed changed). How high over
+    // its level the water runs up a shore in its washes (m; 0 without a bed map). The steps of the scene's
+    // reflection in the water (0: the sky's only) and whether caustics were drawn.
     std::uint32_t waterBedInstances = 0;
     std::uint32_t waterBedLayers = 0;
     std::uint32_t waterBedDraws = 0;
+    float waterWash = 0.0f;
     std::uint32_t waterReflectionSteps = 0;
     bool waterCaustics = false;
     // The bodies that wrote into the wake map this frame, the steps the map was simulated by, and whether the surface

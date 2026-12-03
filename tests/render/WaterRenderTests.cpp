@@ -554,6 +554,103 @@ QUENCH_TEST(renderer_water_fades_its_waves_at_a_shore) {
           double(waves.shoal(0.1f)), double(waves.shoal(40.0f)));
 }
 
+// A dark beach that rises out of the sea at 6 cm a metre, seen from above: the sea's waves end at the waterline and
+// run up the beach in washes (docs/water.md, "Shores"). The foam at the water's edge is the lightest thing in the
+// picture: the edge stands over the level, is not the same height all along the shore, moves with time, and stays
+// under the reach of the washes; the ground the washes have left is darker than dry; above the reach nothing changes.
+QUENCH_TEST(renderer_water_washes_up_a_shore) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::Low));
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    // A low sun from the side: its mirror image in the water does not reach a camera that looks down.
+    scene.addLight({.type = LightType::Directional,
+                    .color = glm::vec3(3.0f),
+                    .direction = glm::normalize(glm::vec3(0.7f, -0.5f, 0.2f))});
+    Result<MeshId> plane = scene.addMesh(planeMesh(glm::vec2(80.0f)).desc());
+    REQUIRE(plane, "%s", plane.error().c_str());
+    const MaterialId dark = scene.addMaterial({.baseColor = glm::vec4(0.25f, 0.25f, 0.25f, 1.0f), .roughness = 1.0f});
+    // The beach: y = kSlope * z, land toward +z.
+    const float kSlope = 0.06f;
+    scene.addInstance({.mesh = *plane,
+                       .material = dark,
+                       .transform = glm::rotate(glm::mat4(1.0f), -std::atan(kSlope), glm::vec3(1.0f, 0.0f, 0.0f)),
+                       .waterBed = true});
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 7.0f;
+    scene.setWater(desc);
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    // From 26 m above the waterline: 25 m across, the sea at the top of the picture (-z), the land at the bottom.
+    const float kHeight = 26.0f, kFov = 0.9f;
+    View view{.view = glm::lookAt(glm::vec3(0.0f, kHeight, 0.0f), glm::vec3(0.0f), glm::vec3(0, 0, -1)),
+              .fovY = kFov,
+              .nearPlane = 0.1f,
+              .time = 20.0};
+    const int size = int(kSize);
+    // The ground's height at a row of the picture (m over the level).
+    const float metresAPixel = 2.0f * kHeight * std::tan(kFov * 0.5f) / float(size);
+    const auto groundAtRow = [&](int row) { return kSlope * (float(row) + 0.5f - 0.5f * float(size)) * metresAPixel; };
+
+    const std::vector<Rgba8> first = renderOnce(device, *renderer, scene, view, *target);
+    const RenderStats stats = renderer->stats();
+    const float reach = stats.waterWash;
+    CHECK(stats.waterBedLayers >= 1, "the bed map: %u layers", stats.waterBedLayers);
+    CHECK(reach >= 0.06f && reach <= 0.45f, "the washes' reach: %.3f m", double(reach));
+    view.time = 20.0 + 0.4 * 4.0;
+    const std::vector<Rgba8> later = renderOnce(device, *renderer, scene, view, *target);
+    renderer->setSettings(plainSettings(Water::Off));
+    const std::vector<Rgba8> dry = renderOnce(device, *renderer, scene, view, *target);
+    const int ground = at(dry, size / 2, size - 4).g;
+
+    const float pixel = kSlope * metresAPixel;
+    // The water's edge in a column: the row nearest the land with foam on it, where a wash carries foam at its
+    // edge at the moment (-1 where it does not: one that drains takes little with it, and the foam nearest the
+    // land is then the surf's, out in the water).
+    const auto edgeRow = [&](const std::vector<Rgba8>& picture, int x) {
+        for (int y = size - 1; y >= 0; --y)
+            if (at(picture, x, y).g > ground + 40) return groundAtRow(y) > -2.0f * pixel ? y : -1;
+        return -1;
+    };
+    float lowest = 1e9f, highest = -1e9f, mean = 0.0f, moved = 0.0f;
+    int columns = 0;
+    for (int x = 2; x < size - 2; ++x) {
+        const int a = edgeRow(first, x), b = edgeRow(later, x);
+        if (a < 0 || b < 0) continue;
+        const float h = groundAtRow(a);
+        lowest = std::min(lowest, std::min(h, groundAtRow(b)));
+        highest = std::max(highest, std::max(h, groundAtRow(b)));
+        mean += h;
+        moved += std::abs(float(a - b));
+        ++columns;
+    }
+    REQUIRE(columns > size / 3, "foam at the water's edge in %d columns", columns);
+    mean /= float(columns);
+    moved /= float(columns);
+    // Wet ground: darker than dry, on the land side of the water's edge. Untouched: the rows above the reach.
+    int wet = 0, changedAbove = 0;
+    for (int y = 0; y < size; ++y)
+        for (int x = 2; x < size - 2; ++x) {
+            const float h = groundAtRow(y);
+            const Rgba8 now = at(first, x, y), was = at(dry, x, y);
+            if (y > edgeRow(first, x) && h > 0.0f && now.g < was.g - 6) ++wet;
+            if (h > reach + 0.03f && (now.r != was.r || now.g != was.g || now.b != was.b)) ++changedAbove;
+        }
+    std::printf("  reach %.3f m; the water's edge in %d columns %.3f to %.3f m over the level, mean %.3f; %.2f rows "
+                "moved in 1.6 s; %d wet pixels, %d changed above the reach\n",
+                double(reach), columns, double(lowest), double(highest), double(mean), double(moved), wet,
+                changedAbove);
+    CHECK(highest < reach + 2.0f * pixel, "the water's edge stays under the reach: up to %.3f m of %.3f",
+          double(highest), double(reach));
+    CHECK(mean > 0.1f * reach, "the washes stand over the level: %.3f m of %.3f", double(mean), double(reach));
+    CHECK(highest - lowest > 2.5f * pixel, "the edge is not the beach's contour: %.3f to %.3f m", double(lowest),
+          double(highest));
+    CHECK(moved > 0.5f, "the edge moves: %.2f rows in 1.6 s", double(moved));
+    CHECK(wet > 30, "the ground the washes left is darker than dry: %d pixels", wet);
+    CHECK(changedAbove == 0, "nothing changes above the reach: %d pixels", changedAbove);
+}
+
 // A lit red box over still water under a black sky: at Medium its mirror image lies in the water under it; with the
 // reflections off, and at Low, the water mirrors the sky only.
 QUENCH_TEST(renderer_water_mirrors_what_stands_over_it) {

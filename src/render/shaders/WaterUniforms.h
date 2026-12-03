@@ -48,7 +48,8 @@ struct QUENCH_ALIGN16 WaterDrawUniforms {
     float4 scattering; // rgb: what a metre of water scatters back (1/m)
     float4 foam;       // rgb: the foam's colour, w: its amount (WaterLook::foam)
     // x: the mean square slope of the waves shorter than any texture shows, y: the significant wave height (m),
-    // z: the share of the sea the breaking waves whiten on average (0..1), w: unused
+    // z: the share of the sea the breaking waves whiten on average (0..1), w: how high over the level the water runs
+    // up a shore, the wash's reach (m; 0 without a bed map)
     float4 waves;
     // Per mip level, per cascade: the mean square slope of the waves that level of the cascade's textures cannot
     // show (water::Waves::unresolvedSlopes).

@@ -152,13 +152,16 @@ float fbm(glm::vec2 p, int octaves) {
 struct Knot {
     float r, h;
 };
-constexpr std::array<Knot, 16> kProfile{{{0.0f, 15.0f},
+constexpr std::array<Knot, 19> kProfile{{{0.0f, 15.0f},
                                          {45.0f, 12.5f},
                                          {85.0f, 4.8f},
                                          {104.0f, 2.2f},
-                                         {114.0f, 1.0f},
+                                         {112.0f, 1.0f},
+                                         {118.0f, 0.3f},
                                          {122.0f, 0.0f},
-                                         {134.0f, -1.2f},
+                                         {127.0f, -0.3f},
+                                         {134.0f, -1.0f},
+                                         {146.0f, -1.6f},
                                          {165.0f, -2.0f},
                                          {230.0f, -2.8f},
                                          {300.0f, -3.2f},
@@ -185,6 +188,9 @@ float profile(float r) {
            (-2.0f * t3 + 3.0f * t2) * kProfile[i + 1].h + (t3 - t2) * d * slope(i + 1);
 }
 
+// How much longer the island is along x than along z.
+constexpr float kIslandStretch = 1.25f;
+
 struct Ground {
     float height = 0.0f; // m above the water at rest
     float rock = 0.0f;   // 0..1: an outcrop of the seabed
@@ -193,11 +199,15 @@ struct Ground {
 
 Ground groundAt(glm::vec2 p) {
     Ground g;
-    // An island longer along x, its coast in lobes.
-    const glm::vec2 q(p.x / 1.25f, p.y);
+    // An island longer along x, its coast in lobes and, along the beach, in cusps and small coves.
+    const glm::vec2 q(p.x / kIslandStretch, p.y);
     const float r = glm::length(q);
     const float lobes = (fbm(p / 190.0f + glm::vec2(3.1f, 8.7f), 2) - 0.5f) * 2.0f;
-    g.coast = std::max(r + 30.0f * lobes * glm::smoothstep(20.0f, 110.0f, r), 0.0f);
+    const float cusps = 11.0f * (fbm(p / 31.0f + glm::vec2(7.3f, 1.9f), 2) - 0.5f) +
+                        3.0f * (valueNoise(p / 11.0f + glm::vec2(2.0f, 9.0f)) - 0.5f);
+    g.coast = std::max(r + 30.0f * lobes * glm::smoothstep(20.0f, 110.0f, r) +
+                           cusps * glm::smoothstep(70.0f, 105.0f, r) * (1.0f - glm::smoothstep(150.0f, 210.0f, r)),
+                       0.0f);
     float h = profile(g.coast);
     if (h > 0.4f) {
         // Dunes and hummocks, more of them higher up.
@@ -215,19 +225,20 @@ Ground groundAt(glm::vec2 p) {
     return g;
 }
 
-// The ground's colour (linear): sand, darker where the water wets it, grass higher up; under water sand, seagrass
-// and rock.
-glm::vec3 groundColor(glm::vec2 p, const Ground& g) {
+// The ground's colour (linear) and, in alpha, how much grass grows there: sand and, under the water, sand, seagrass
+// and rock. The sand surface (shaders/sand.hlsl) draws the grass with a ragged edge from the alpha and adds what is
+// finer than a texel; without it (`baked`) the grass is blended in here.
+glm::vec4 groundColor(glm::vec2 p, const Ground& g, bool baked) {
     const float mottle = valueNoise(p / 6.0f);
     const float fine = valueNoise(p / 1.7f);
-    const glm::vec3 sand = glm::vec3(0.62f, 0.53f, 0.37f) * (0.9f + 0.14f * mottle + 0.06f * fine);
+    const glm::vec3 sand = glm::vec3(0.5f, 0.405f, 0.26f) * (0.9f + 0.14f * mottle + 0.06f * fine);
     if (g.height > 0.0f) {
-        const glm::vec3 wet = sand * glm::vec3(0.55f, 0.53f, 0.5f);
-        glm::vec3 color = glm::mix(wet, sand, glm::smoothstep(0.1f, 0.55f, g.height));
+        const float line = 2.4f + 1.5f * (fbm(p / 15.0f, 2) - 0.5f);
+        const float grown = glm::smoothstep(line - 0.7f, line + 0.7f, g.height);
+        if (!baked) return {sand, grown};
         const glm::vec3 grass = glm::mix(glm::vec3(0.07f, 0.13f, 0.035f), glm::vec3(0.17f, 0.22f, 0.07f),
                                          fbm(p / 9.0f + glm::vec2(5.0f, 2.0f), 2));
-        const float line = 2.4f + 1.5f * (fbm(p / 15.0f, 2) - 0.5f);
-        return glm::mix(color, grass, glm::smoothstep(line - 0.25f, line + 0.5f, g.height));
+        return {glm::mix(sand, grass, glm::smoothstep(0.3f, 0.7f, grown)), 0.0f};
     }
     const glm::vec3 bed = glm::vec3(0.58f, 0.52f, 0.38f) * (0.9f + 0.16f * mottle);
     const glm::vec3 rock = glm::mix(glm::vec3(0.07f, 0.065f, 0.055f), glm::vec3(0.16f, 0.14f, 0.11f), fine);
@@ -235,8 +246,8 @@ glm::vec3 groundColor(glm::vec2 p, const Ground& g) {
     const float meadow = glm::smoothstep(0.52f, 0.6f, fbm(p / 52.0f + glm::vec2(41.0f, 13.0f), 3)) *
                          glm::smoothstep(1.2f, 2.0f, -g.height) * (0.75f + 0.25f * fine);
     const glm::vec3 grass = glm::mix(glm::vec3(0.02f, 0.05f, 0.02f), glm::vec3(0.05f, 0.1f, 0.04f), mottle);
-    glm::vec3 color = glm::mix(bed, grass, meadow * 0.92f);
-    return glm::mix(color, rock, g.rock);
+    const glm::vec3 color = glm::mix(bed, grass, meadow * 0.92f);
+    return {glm::mix(color, rock, g.rock), 0.0f};
 }
 
 // The ground's grid: cells of kFineCell out to kFine of them from the middle, then kCoarse growing ones out to
@@ -301,18 +312,18 @@ std::byte srgbByte(float linear) {
     return std::byte(std::uint8_t(std::lround(s * 255.0f)));
 }
 
-std::vector<std::byte> groundTexture() {
+std::vector<std::byte> groundTexture(bool baked) {
     std::vector<std::byte> pixels(std::size_t(kTextureSize) * std::size_t(kTextureSize) * 4);
     for (int y = 0; y < kTextureSize; ++y)
         for (int x = 0; x < kTextureSize; ++x) {
             const glm::vec2 p((float(x) + 0.5f) / float(kTextureSize) * kTextureSpan - 0.5f * kTextureSpan,
                               (float(y) + 0.5f) / float(kTextureSize) * kTextureSpan - 0.5f * kTextureSpan);
-            const glm::vec3 color = groundColor(p, groundAt(p));
+            const glm::vec4 color = groundColor(p, groundAt(p), baked);
             std::byte* out = &pixels[(std::size_t(y) * std::size_t(kTextureSize) + std::size_t(x)) * 4];
             out[0] = srgbByte(color.r);
             out[1] = srgbByte(color.g);
             out[2] = srgbByte(color.b);
-            out[3] = std::byte(255);
+            out[3] = std::byte(std::uint8_t(std::lround(std::clamp(color.a, 0.0f, 1.0f) * 255.0f)));
         }
     return pixels;
 }
@@ -526,14 +537,16 @@ public:
              {&ground, &pier, &boat, &buoy, &lighthouse, &bulb, &rocks[0], &rocks[1], &rocks[2]})
             if (!*m) return Error{m->error()};
 
-        const std::vector<std::byte> pixels = groundTexture();
+        const std::vector<std::byte> pixels = groundTexture(!c.sand);
         const Result<TextureId> colors = s.addTexture({.width = std::uint32_t(kTextureSize),
                                                        .height = std::uint32_t(kTextureSize),
                                                        .pixels = pixels,
                                                        .name = "island"});
         if (!colors) return Error{colors.error()};
-        MaterialDesc groundMaterial{.roughness = 0.92f, .name = "island"};
+        // The island's sand surface (shaders/sand.hlsl): grain, ripple marks, the damp band and the grass's edge.
+        MaterialDesc groundMaterial{.surface = c.sand, .roughness = 0.92f, .name = "island"};
         groundMaterial.textures[0] = *colors;
+        groundMaterial.params[0] = glm::vec4(0.0f, 0.0f, kIslandStretch, 0.0f);
         // The island and its rocks are the water's bed: the waves fade over their shallows, foam washes up them.
         m_bed.push_back(s.addInstance({.mesh = *ground, .material = s.addMaterial(groundMaterial), .waterBed = true}));
 
@@ -833,6 +846,7 @@ public:
         if (name == "water_lights") return double(m_stats.waterLights);
         if (name == "water_bed_instances") return double(m_stats.waterBedInstances);
         if (name == "water_bed_layers") return double(m_stats.waterBedLayers);
+        if (name == "water_wash") return double(m_stats.waterWash);
         if (name == "water_bed_draws") return double(m_stats.waterBedDraws);
         if (name == "water_reflection_steps") return double(m_stats.waterReflectionSteps);
         if (name == "water_caustics") return m_stats.waterCaustics ? 1.0 : 0.0;

@@ -115,19 +115,22 @@ set boat_z -164
 set sea breeze
 set view lagoon
 
-# The shores: the island and the seabed are the water's bed, so the bed map is there, the scene is mirrored in the
-# water and the sun's light is gathered on the sand; each of them can be turned off, and the mirror marches twice as
-# far at High.
+# The shores: the island and the seabed are the water's bed, so the bed map is there, the water runs up the beach in
+# washes (some decimetres over its level in this sea), the scene is mirrored in the water and the sun's light is
+# gathered on the sand; each of them can be turned off, and the mirror marches twice as far at High.
 wait 0.1
 expect shores == 1
 expect water_bed_instances > 0
 expect water_bed_layers == 2
+expect water_wash > 0.1
+expect water_wash < 0.46
 expect water_reflection_steps == 12
 expect water_caustics == 1
 set shores 0
 wait 0.1
 expect water_bed_instances == 0
 expect water_bed_layers == 0
+expect water_wash == 0
 set shores 1
 set reflections 0
 set caustics 0

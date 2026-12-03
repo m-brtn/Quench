@@ -378,7 +378,19 @@ camera). Four render cases for them; `ctest -L "render|water|demo|physics|weathe
 backends (Vulkan through MoltenVK): 517 tests, none failed; the demo's three rain captures stay within the
 thresholds of their golden images (at most 0.033 levels apart on average, largest 8), which were kept. Not run
 with them: Debug and the sanitizer builds, the iOS Simulator, a browser; stills were shown to the user, nobody has
-seen them in motion.
+seen them in motion. Later that evening (the user found the shoreline too sharp and geometric; `docs/water.md`,
+"Shores"): the wash (the water runs up a shore as a thin sheet and drains back: the surface's mesh stands the
+washes' reach over the level near a shore, `RenderStats::waterWash`, and each pixel takes the water that is there at
+the moment; a line of foam at its edge, wet ground and a film that mirrors the sky behind it), thinner surf foam, the
+demo's island with a beach profile, cusps along its waterline and a sand surface of its own
+(`examples/demo/shaders/sand.hlsl`), and, after the user found the foam to look like cracked ice, the foam drawn as
+round bubbles that open in a cover (soft flakes and torn strands instead of a net of cell walls) for the whitecaps,
+the surf, the wakes and what a wash leaves. Also `AudioSystem::stopMusic` ends every track of the music (it left the
+track under a crossfade, or under a track that had not started, playing; `docs/audio.md`). A render case for the
+wash, an audio case for the stop, the demo's water part (89 checks) and `ctest -L "render|water|demo|weather"` in
+Release on the Mac's three backends (Vulkan through MoltenVK): 506 tests, failed only the known `demo_cycle_vulkan`
+after `demo_water.png` and `demo_water_sea.png` were renewed on purpose. Stills were shown to the user; nobody has
+seen it in motion.
 
 Windows (since 2026-11-09, the user's request; developed in the branch `windows-build`): the engine, the sample and
 the demo build with MSVC (`/W4 /WX`) on GitHub's `windows-2025` runner (`.github/workflows/windows.yml`, the
@@ -938,7 +950,7 @@ examples/assistant_check/ quench-assistant-check: the assistant's manual check a
 examples/demo/         the engine demo: a menu of sections (rendering features, HDR output, physics, input, assets,
                        audio, animation, ray tracing, the tunnel, navigation, weather, particles, the ECS, many lights,
                        the game UI, decals, water), one file each in sections/ behind
-                       Demo.h's Section interface (shaders/: the checker and plant surfaces); the app around them (DemoGame.h: the layouts in Ui.cpp, the camera in
+                       Demo.h's Section interface (shaders/: the checker, plant and sand surfaces); the app around them (DemoGame.h: the layouts in Ui.cpp, the camera in
                        Camera.cpp, the tour, check and benchmark modes in Modes.cpp and Checks.cpp, the settings); per
                        section a scenario with a golden capture, scenarios for the menu, the modes, the settings and the
                        switch cycle; smoke and benchmark scenarios (raytracing_benchmark.txt: ray tracing, denoising and

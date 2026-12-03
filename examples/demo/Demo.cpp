@@ -11,6 +11,7 @@
 #include <demo_checker_shaders.h>
 #include <demo_hits_shaders.h>
 #include <demo_plants_shaders.h>
+#include <demo_sand_shaders.h>
 
 #include <glm/trigonometric.hpp>
 #include <imgui.h>
@@ -121,7 +122,19 @@ Result<void> DemoGame::init(App& app) {
         plants = *surface;
     else
         log::warning("demo", "plants surface: {}; plants use the standard surface and do not sway", surface.error());
-    m_context.emplace(Context{app, *m_renderer, checker, plants});
+    render::SurfaceId sand{};
+    surface = m_renderer->addSurface({
+        .vertexShader = shaders::demo_sand.find("surface_vs"),
+        .fragmentShader = shaders::demo_sand.find("surface_fs"),
+        .basicFragmentShader = shaders::demo_sand.find("surface_basic_fs"),
+        .localShadowFragmentShader = shaders::demo_sand.find("surface_local_shadows_fs"),
+        .name = "sand",
+    });
+    if (surface)
+        sand = *surface;
+    else
+        log::warning("demo", "sand surface: {}; the Water section's island uses the standard surface", surface.error());
+    m_context.emplace(Context{app, *m_renderer, checker, plants, sand});
     m_emptyScene.emplace(app.device());
 
     for (const SectionFactory make :

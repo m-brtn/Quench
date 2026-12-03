@@ -253,8 +253,9 @@ Parts 2 to 4 (the same day), each with nothing to pay where a scene does not use
   the eye and the scene and the surface is shaded from below (the sky in Snell's window, the mirror outside it);
   the rain and the snow are not drawn under the level ([Water](water.md#under-the-water)).
 
-`RenderStats::waterBedInstances`, `waterBedLayers`, `waterBedDraws`, `waterReflectionSteps`, `waterCaustics`,
-`waterWakes`, `waterWakeSteps`, `waterWakeMap` and `waterUnder` say what ran. The water is not in the ray tracing
+`RenderStats::waterBedInstances`, `waterBedLayers`, `waterBedDraws`, `waterWash` (how high the water runs up a shore,
+m), `waterReflectionSteps`, `waterCaustics`, `waterWakes`, `waterWakeSteps`, `waterWakeMap` and `waterUnder` say what
+ran. The water is not in the ray tracing
 structures or the path tracer's frames, writes no motion vectors of its own, and a scene has one.
 
 ### Tone mapping and HDR output
@@ -1093,8 +1094,8 @@ this frame's spawns, the trails drawn and their strips' vertices (`particleSyste
 their modes per side, the surface's rings and triangles, the significant wave height and the point and spot lights
 that light it (`water`, `waterCompute`, `waterModes`, `waterRings`, `waterTriangles`, `waterHeight`,
 `waterLights`), its bed map, the steps of the scene's reflection, caustics, the wake map and the view from under it
-(`waterBedInstances`, `waterBedLayers`, `waterBedDraws`, `waterReflectionSteps`, `waterCaustics`, `waterWakes`,
-`waterWakeSteps`, `waterWakeMap`, `waterUnder`).
+(`waterBedInstances`, `waterBedLayers`, `waterBedDraws`, `waterWash`, `waterReflectionSteps`, `waterCaustics`,
+`waterWakes`, `waterWakeSteps`, `waterWakeMap`, `waterUnder`).
 The demo shows them and its scenarios check them (`draws`, `shadow_draws`, `transmittance_draws`, `lights`,
 `area_lights`, `local_shadow_changes`, `local_map_lights`, `local_maps`, `local_map_draws`, `moved`,
 `render_w`, `skinned_instances`, `skinned_vertices`, `ray_instances`, `ray_builds`, `ray_refits`,

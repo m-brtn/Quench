@@ -99,6 +99,8 @@ public:
     // Outside passes: the layer from bedDepth(). False when the pass could not start (the layer stays out of date).
     bool resolveBed(gpu::CommandBuffer& commands, int layer, const gpu::Sampler& pointClamp);
     int bedLayers() const; // the layers the surface reads this frame
+    // How high over its level the water runs up a shore (m): the reach of the washes; 0 without a bed map.
+    float washReach() const;
 
     // ---- the wake map
     struct WakeStamp {

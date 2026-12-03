@@ -714,6 +714,10 @@ bool WaterRenderer::resolveBed(gpu::CommandBuffer& commands, int layer, const gp
     return true;
 }
 
+float WaterRenderer::washReach() const {
+    return bedLayers() > 0 ? std::clamp(0.3f * m_waves.spectrumHeight() + 0.06f, 0.06f, 0.45f) : 0.0f;
+}
+
 int WaterRenderer::bedLayers() const {
     int count = 0;
     if (m_bed)
@@ -754,6 +758,9 @@ void WaterRenderer::draw(gpu::RenderPass& pass, const water::WaterDesc& desc, co
     const float height = m_waves.spectrumHeight();
     wd.shore = glm::vec4(1.0f / shader::quenchWaterWholeDepth(height), 1.0f * height + 0.25f,
                          std::clamp(m_waves.peakPeriod(), 3.0f, 9.0f), bed ? 1.0f : 0.0f);
+    // The wash up a shore: how high over the level the water runs up it (a calm sea laps a few centimetres; the
+    // height is bounded so that the lifted mesh stays near the level).
+    wd.waves.w = washReach();
     wd.effects = glm::vec4(float(std::max(draw.reflectionSteps, 0)), std::max(draw.caustics, 0.0f),
                            draw.rain ? 1.0f : 0.0f, draw.gusts ? 1.0f : 0.0f);
     const bool wakes = m_wakeLive && m_wake[m_wakeIndex];

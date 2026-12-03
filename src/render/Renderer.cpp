@@ -2994,6 +2994,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                     stats.water = waterMode;
                     stats.waterCompute = effects.waterCompute;
                     stats.waterBedLayers = std::uint32_t(water.bedLayers());
+                    stats.waterWash = water.washReach();
                     stats.waterReflectionSteps = std::uint32_t(waterReflectionSteps);
                     stats.waterCaustics = waterCaustics;
                     stats.waterWakeMap = water.wakeMap();
