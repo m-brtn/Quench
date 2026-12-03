@@ -763,7 +763,7 @@ itself).
   `gpu::Caps`, with the fallbacks elsewhere. The quench-game skill says so.
 - [ ] Looked at by the user on the PC on both native backends, with frame rates; the result in the release notes.
 
-## Stage 16: water (parts 1 to 3 and most of part 4 built 2026-12-03 except the checks by eye and its runs off the Mac; rivers, several waters and the water in ray tracing not built)
+## Stage 16: water (parts 1 to 3 and most of part 4 built 2026-12-03 and released with 0.21.0, except the checks by eye and its runs off the Mac; rivers, several waters and the water in ray tracing not built)
 
 Requested by the user on 2026-12-03, after reference pictures of water in a large open-world game (a clear turquoise
 shallow with the seabed and its plants showing through, boats with wakes and foam, a coast from the air with the
@@ -832,7 +832,7 @@ graphics" (2015); Mihelich and Tcheblokov, "Wakes, Explosions and Lighting: Inte
 (GDC 2019); Bruneton, Neyret and Holzschuch, "Real-time Realistic Ocean Lighting using Seamless Transitions from
 Geometry to BRDF" (2010). No code is taken from them.
 
-Part 1: the sea's surface and its light (2026-12-03; in the working tree, not released).
+Part 1: the sea's surface and its light (built 2026-12-03; released with 0.21.0, as parts 2 to 4 below).
 
 - [x] `quench_water`: the sea state, the spectrum in cascades, the CPU evaluation and its queries (height, normal,
   displacement, rest position; no velocity yet); 9 test cases, also under Node.js.
@@ -897,8 +897,9 @@ on the Mac, the headless parts under Node.js; [Water](water.md#platforms)), and 
 
 ## What is next
 
-Asked by the user on 2026-12-03: water, stage 16 above. Parts 1 to 3 and most of part 4 are built and run
-offscreen on the Mac's three backends ([Water](water.md)); next the user's look at it in a window, then what is
+Asked by the user on 2026-12-03: water, stage 16 above. Parts 1 to 3 and most of part 4 are built, run
+offscreen on the Mac's three backends ([Water](water.md)) and released with 0.21.0
+([its notes](releases/v0.21.0.md)); next the user's look at it in a window, then what is
 left of part 4: rivers along a path with a flow map, more than one water in a scene, and the water in the ray
 tracing structures; then its runs and costs on an iPhone.
 

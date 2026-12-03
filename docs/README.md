@@ -2,7 +2,7 @@
 
 Stages 1 to 3 and 5 to 14 of the [Roadmap](roadmap.md) are implemented (stages 11 and 12 except their runs on the iPhone
 18 Pro Max and the checks by eye, stage 13 except its costs on a phone and its runs on the iPhone 18 Pro Max, stage 14
-except its runs on a phone and the checks by eye; browser audio still open), stage 4 (games on the engine) for one game (version 0.20.2): the core and physics modules (with the
+except its runs on a phone and the checks by eye; browser audio still open), stage 4 (games on the engine) for one game (version 0.21.0): the core and physics modules (with the
 wind's drag on chosen bodies), the job system, profiling with Tracy (opt-in), the asset system and the asset cooker
 (BC7, ASTC in iOS builds, Basis Universal as an option, transcoded at load time; asset hot reload on the Mac and on a
 device), the GPU layer over SDL GPU and a native Metal backend with GPU timestamps per pass, acceleration structures and
@@ -28,8 +28,8 @@ shapes and along paths, curl noise and the weather's wind, twinkling glows, spar
 bright heads and fading tails that shed sparkles; not yet run on a phone or looked at in motion), stage 16, water
 (a sea whose waves follow the wind, evaluated on the GPU or the CPU, drawn to the horizon and coloured by its
 depth, with glitter and the foam of breaking crests, and the same surface on the CPU for what floats; shores with
-surf, the scene's reflection, caustics, rain rings and gusts, wakes, buoyancy, the view from under the water and a
-water with an end; run offscreen on the Mac, in the iOS Simulator's tests and in headless Chrome on the Mac, seen by
+surf and washes that run up the sand, the scene's reflection, caustics, rain rings and gusts, wakes, buoyancy, the view
+from under the water and a water with an end; released with 0.21.0; run offscreen on the Mac, in the iOS Simulator's tests and in headless Chrome on the Mac, seen by
 nobody in motion on a screen; no rivers, one water per scene, not in ray tracing, [Water](water.md)), HTTPS requests
 (`quench_net`, released with 0.18.0: NSURLSession on Apple platforms, fetch in a browser, a fake for tests;
 checked on the Mac and in headless Chrome only, [Network](net.md)), the assistant on it (`quench_assistant`, also
@@ -76,6 +76,6 @@ in `images/`.
 | [Dependencies](dependencies.md) | Pinned libraries, planned libraries with licences and verified capabilities |
 | [Migration](migration.md) | Inventory of the engine code in TrailForge and Ashfall, how far the copies diverged, the procedure for moving code, progress per game |
 | [Roadmap](roadmap.md) | Stages from the skeleton to ray tracing and the finished demo, the weather stage (its four parts built), particles and trails, water (built except rivers, several waters and ray tracing), what is next, the requested features and their priorities |
-| [Releases](releases/) | Release notes per version, the latest [0.20.2](releases/v0.20.2.md) |
+| [Releases](releases/) | Release notes per version, the latest [0.21.0](releases/v0.21.0.md) |
 
 Coding agents: see [AGENTS.md](../AGENTS.md). The daily development log is in [devlog/](../devlog/).

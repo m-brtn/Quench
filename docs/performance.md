@@ -534,6 +534,11 @@ The demo's `water::Surface::evaluate` for its boat and buoys (0.30 to 0.38 ms on
 in every setting, the one without the water included. Offscreen: frames are not presented, so these are costs of
 the work and not frame rates. Not run on the screen, on a phone or on another machine. [Water](water.md#cost).
 
+As released with 0.21.0 (2026-12-03 20:13, after parts 2 to 4, the wash and the foam as flakes; the same scenario,
+two runs): the water adds 3.2, 5.9 to 6.0 and 9.5 ms to the frame over the lagoon at `Low`, `Medium` and `High` and
+2.0, 3.9 and 7.3 ms on the open sea; `water` 2.08, 3.60 to 3.61 and 6.06 to 6.07 ms over the lagoon and 1.16, 2.37
+and 4.76 on the open sea. The table and what is not understood in it: [Water](water.md#cost).
+
 The local lights on the water, 2026-12-03 15:35, the same scenario (its last four settings: the pier at night in a
 breeze, the section's 13 lamps off and on, 12 of them in the frame), two runs, GPU busy time p50 and the frame's
 interval p50 in ms. The ten settings of the table above read as they did in these runs (`water` 0.89, 1.19 to 1.20

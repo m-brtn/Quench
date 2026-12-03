@@ -413,6 +413,9 @@ run up a shore, m), `waterReflectionSteps`, `waterCaustics`, `waterWakes`, `wate
 
 ## Cost
 
+The numbers as released are in the second table, "As released with 0.21.0"; the first is the state before the
+wash, the foam as flakes and the demo's sand surface.
+
 2026-12-03 17:02, the M4 Pro, offscreen on the native Metal backend at 1920 x 1080
 (`examples/demo/scenarios/water_cost.txt`: the demo's Water section with its clouds off, 3 s per setting after 1 s to
 settle, two runs; GPU busy time p50 in ms, `water_waves`: the spectrum, the transform and the cascades' textures with
@@ -451,17 +454,40 @@ slower throughout):
 | Without caustics | 2.65, 2.91 | 0.2 to 0.3 |
 | Without the three | 1.33, 1.56 | 1.5 to 1.6 |
 
-**After the wash and the new foam** (2026-12-03 19:50, the same scenario, two runs that agree within 0.02 ms on
-`water`). The machine measured unchanged work 1.2 to 1.7 times slower than at 17:02 (`water_waves` 2.09 to 2.22 ms at
-`Medium` over the lagoon against 1.20 to 1.29, the frame over the open sea without a water 2.35 ms against 1.58 to
-1.72, `water` without the shore's three parts 1.58 against 1.33 to 1.56), so the tables above stand as the level and
-these runs only give shares: `water` at `Medium` over the lagoon 3.60 to 3.62 ms, without the bed map, its surf and
-the wash 2.77 (0.85 less, where the shore's part was 0.3 to 0.5 ms before the wash), without the scene's reflection
-2.71, without caustics 3.40, without the three 1.58; `Low` 2.08, `High` 6.07; the open sea 1.16, 2.37 and 4.77. The
-wash with its foam, the wet ground and the film therefore costs roughly 0.3 to 0.5 ms of GPU time at `Medium` at
-1080p where a shore is in view, nothing on the open sea. To be measured again on a quiet machine. (The demo's sand
-surface, which is the section's and not the engine's, shows in `hdr` without a water: 2.02 ms over the lagoon
-against 1.12 in the morning, of which the machine's state explains about half.)
+**As released with 0.21.0** (2026-12-03 20:13 to 20:17, after the release gate; the same scenario, two runs, both
+given where they differ), with the wash, the foam as flakes and the demo's sand surface:
+
+| Setting | `water_waves` | `water` | The whole frame (`game`) with it | Added to the frame |
+|---|---|---|---|---|
+| The lagoon in a breeze, `Low` | 1.52, 1.71 | 2.08 | 6.64, 6.65 | 3.2 |
+| `Medium` | 2.09, 2.14 | 3.61, 3.60 | 9.40, 9.37 | 5.9 to 6.0 |
+| `High` | 2.71, 2.72 | 6.06, 6.07 | 12.89, 12.92 | 9.5 |
+| `Low`, the waves on the CPU | 0.57, 0.55 | 2.08 | 5.72, 5.67 | 2.2 to 2.3 |
+| `Medium`, the waves on the CPU (64 modes) | 0.80, 0.82 | 3.38 | 7.71, 7.70 | 4.3 |
+| The open sea in a fresh wind, `Low` | 1.31, 1.19 | 1.16 | 4.36, 4.34 | 2.0 |
+| `Medium` | 1.42, 1.33 | 2.37 | 6.26, 6.22 | 3.9 |
+| `High` | 1.89, 1.98 | 4.76 | 9.61, 9.62 | 7.3 |
+
+The frame without a water takes 3.44 ms over the lagoon and 2.35 ms on the open sea (2.36 to 2.38 and 1.58 to 1.72
+at 17:02): the island's sand surface, which is the section's and not the engine's, takes 0.9 ms more of `hdr` over
+the lagoon (2.02 against 1.12) and 0.6 more where only the seabed is in view. So as released `Medium` adds 5.9 to
+6.0 ms of GPU time to a 1080p frame over the lagoon and 3.9 ms on the open sea, `High` 9.5 and 7.3, `Low` 3.2 and
+2.0: 1.5 ms more than at 17:02 at `Medium` over the lagoon, 0.6 to 0.8 more on the open sea. Of that, `water`
+itself reads 0.75 ms more over the lagoon (the wash, its foam, the wet ground and the film: its shore's part is
+0.85 ms where it was 0.3 to 0.5) and 0.1 to 0.25 more on the open sea (the foam). The rest shows in ranges whose
+own work did not change: `water_waves` (2.09 to 2.14 ms against 1.20 to 1.29) and `shadows` (1.32 ms with the water
+at `Medium`, 0.66 without it). Not looked into: in a run that is not paced by a display a range's time includes
+its wait behind work the GPU still has, so the split between the ranges is less sure than the frame's total. The
+ranges that nothing touched read as in the morning (`taa` 0.40, `bloom` 0.20, `tonemap` 0.11), so the machine was
+as fast as then; the runs of 19:50 gave these same numbers, and the note made then that the machine was slower was
+wrong.
+
+The parts over the lagoon at `Medium` (`water`, both runs): all of them 3.62; without the bed map, its surf and the
+wash 2.78, 2.77 (0.85 less); without the scene's reflection 2.71, 2.72 (0.9 less); without caustics 3.42, 3.47
+(0.15 to 0.2 less); without the three 1.59, 1.69. At night with 12 lamps over the water in view `water` is 4.46 to
+4.66 ms at `Medium` against 2.85 to 3.17 without them. The second run read 5 to 15 % more than the first in the
+scenario's later settings (the wake, the view from under the water, the night); the settings above agree within
+0.05 ms except `water_waves`.
 
 - **The reflection's march costs where it finds nothing too**: on the open sea in the demo 0.83 ms at `Medium` (`water`
   2.14 ms with it, 1.31 without, one run). The renderer leaves the march out of a frame in which no opaque instance
@@ -610,7 +636,11 @@ Tests:
 
 ## Platforms
 
-All of 2026-12-03, with parts 2 to 4 in:
+The gate of version 0.21.0 (2026-12-03 19:57 to 20:13, [its notes](releases/v0.21.0.md)) ran all of the water as
+released, the wash and the foam included: the 13 water render cases on the Mac's three backends, in Release, Debug
+and the sanitizer builds and in the iOS Simulator (both Metal backends there), the headless cases there and under
+Node.js, the demo's water part with its 89 checks and two captures on the three backends, and the same part in
+headless Chrome on the Mac. What follows is the state after parts 2 to 4, in the afternoon:
 
 - **macOS**: run offscreen on the M4 Pro on SDL GPU's Metal driver, the native Metal backend and Vulkan through
   MoltenVK, a translation layer over Metal (not a real Vulkan driver): the demo's part with its 86 checks and two
