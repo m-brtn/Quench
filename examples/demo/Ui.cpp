@@ -368,7 +368,7 @@ void DemoGame::wideLayout(App& app) {
 
     // The section's window at the top right, or under the menu where the screen is too narrow for both; down to the
     // caption or the mode window where it is under them (last frame's), else to the bottom.
-    const float width = 18.0f * em;
+    const float width = std::min(current().panelWidth() * em, right - left - 2.0f * margin);
     const float x = right - margin - width;
     const bool stacked = x < menuEnd.x + margin;
     const float y = stacked ? menuEnd.y + margin : top + margin;

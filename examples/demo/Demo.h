@@ -109,6 +109,8 @@ public:
     virtual bool freeCamera() const { return true; }
     // The pointer is on the section's own interface (drawn in overlay): the camera does not take that press or drag.
     virtual bool pointerOnInterface() const { return false; }
+    // The width of the section's panel in the wide layout, in em (a chat pane wants more than sliders do).
+    virtual float panelWidth() const { return 18.0f; }
     // The section moves a focus of its own with the D-pad: the demo does not hand the gamepad to its windows on it
     // (Tab still does).
     virtual bool ownsDpad() const { return false; }
