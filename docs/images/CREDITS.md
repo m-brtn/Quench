@@ -2,13 +2,18 @@
 
 | File | Source | Rights |
 | --- | --- | --- |
-| `cloudsong.jpg` | [Cloudsong](https://github.com/m-brtn/cloudsong): the traveller, meadow and hilltop pavilion at sunset; screenshot supplied by the project owner on 2026-11-09 | Reproduced with the project owner's permission for this showcase; [game artwork credits](https://github.com/m-brtn/cloudsong/blob/main/CREDITS.md) |
+| `water_sunset.jpg` | The engine demo's Water section: a fresh sea with the sun low over it and the island on the horizon; captured by the demo itself on 2026-12-03 | The engine's own procedural scene and shaders, MIT like the engine |
+| `water_beach.jpg` | The engine demo's Water section: the surf at the island's beach under fair-weather clouds, with the pier; captured by the demo itself on 2026-12-03 | The engine's own procedural scene and shaders, MIT like the engine |
 
-The owner supplied this in-game sunset view as a README candidate. The original is 2388 x 1286, resized to
-1600 x 862 with Lanczos filtering and saved as an optimized JPEG at quality 90. Framing and colours are preserved;
-there is no cropping, colour retouching or compositing. The exact capture settings were not recorded.
-The file is identical to the image in the game's README. Its generated character and architecture are game
-artwork; the linked credits retain their terms.
+Both are frames the demo rendered without a window on a Mac with an Apple M4 Pro (the native Metal backend,
+1920 x 1080, the water at `High`), from the working tree that became version 0.21.0. They were resized to
+1600 x 900 with Lanczos filtering and saved as JPEG; there is no cropping, colour retouching or compositing.
 
-The game's [screenshot provenance](https://github.com/m-brtn/cloudsong/blob/main/docs/images/CREDITS.md)
-also describes the separate automated daylight view. This screenshot makes no phone performance or display claim.
+What each one shows, as scenario commands of the demo (`docs/demo.md`), after `section water`, `set quality high`
+and with the demo's windows off; the boat was moved out of the picture (`set boat_x 4000`, `set boat_z 4000`):
+
+- `water_sunset.jpg`: `set sea fresh`, `set sky fair`, `set sun_azimuth 200`, `set sun_elevation 4.5`,
+  `camera 172 5 36 -300 3 -1500`, the clock at 126 s.
+- `water_beach.jpg`: `set sea breeze`, `set sky fair`, `camera -30 4 21 -6 0.8 -140`, the clock at 62 s.
+
+These screenshots make no performance, phone or display claim.

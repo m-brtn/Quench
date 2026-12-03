@@ -6,13 +6,27 @@
 
 <p align="center">
   A game engine designed for making games entirely with AI coding agents.<br>
-  Version 0.20.2 · macOS and iOS · MIT
+  Version 0.21.0 · macOS and iOS · MIT
 </p>
 
 <p align="center">
   <a href="https://m-brtn.github.io/Quench/"><b>Try the demo in your browser</b></a> ·
   <a href="https://m-brtn.github.io/Quench/games/outpost/"><b>Play Outpost, a micro game made on it</b></a><br>
   Experimental: needs WebGPU; run in Chrome and Safari on a Mac so far.
+</p>
+
+<p align="center">
+  <img src="docs/images/water_sunset.jpg" alt="The engine demo's sea at sunset: waves glittering under a low sun, clouds and an island on the horizon" width="100%">
+</p>
+
+<p align="center">
+  <img src="docs/images/water_beach.jpg" alt="The engine demo's beach: turquoise surf with foam running up the sand, a pier and fair-weather clouds" width="100%">
+</p>
+
+<p align="center">
+  Frames of the engine's demo, rendered on a Mac.
+  <a href="https://github.com/m-brtn/Quench/releases/download/v0.21.0/quench-water-0.21.0.mp4"><b>Watch the water in motion</b></a>
+  (a video of captured frames, 1080p).
 </p>
 
 ## Make your game with AI agents
@@ -33,12 +47,6 @@ look and listen.
 [**Cloudsong**](https://github.com/m-brtn/cloudsong) is a calm exploration game among floating islands. Follow
 flower-lined paths, discover old ruins and glide above the clouds, with animated characters and flowing cloth.
 
-<p align="center">
-  <a href="https://github.com/m-brtn/cloudsong">
-    <img src="docs/images/cloudsong.jpg" alt="Cloudsong: a red-caped traveller in a flower meadow, winding paths and a hilltop pavilion above sunlit clouds at sunset" width="100%">
-  </a>
-</p>
-
 ## What it can do
 
 - **Graphics:** physically based materials, cascaded sun shadows, sky and atmosphere, fog, bloom, ACES and AgX tone
@@ -56,6 +64,11 @@ flower-lined paths, discover old ruins and glide above the clouds, with animated
   and white snow showers in the distance; wind with gusts that sweep through the rain and snow, grass and trees
   that sway in it and a wind sound; thunderstorms with lightning that lights up the clouds and thunder that rolls in
   later the farther it struck.
+- **Water:** a sea with waves from the wind you set, from a calm lagoon to a storm, and a swell from afar; light
+  through the crests, foam, the sky's and the scene's reflection, depth you can see into, caustics on the sand;
+  shores with surf and washes that run up the sand and leave it wet; rain rings and gusts on it; wakes behind
+  boats; things that float; the view from under the surface; lamps that glint on it and make it glow from below at
+  night.
 - **Particles and trails:** sparks, smoke, dust, fireflies and twinkling fields of light that drift in the wind and
   glow, and glowing ribbons behind moving things that fade toward the tail and shed sparkles.
 - **Physics:** Jolt Physics, multithreaded on the engine's job system; wind that pushes the bodies you choose.
