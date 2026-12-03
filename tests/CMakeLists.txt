@@ -616,7 +616,7 @@ if(NOT QUENCH_HEADLESS)
                 snow:demo_snow:demo_snow_building:demo_snow_thaw:demo_snow_sky
                 wind:demo_wind_calm:demo_wind:demo_wind_gust:demo_wind_flash physics_wind
                 particles:demo_particles:demo_particles_fire load ecs:demo_ecs lights:demo_lights hud:demo_hud
-                decals:demo_decals water:demo_water:demo_water_sea)
+                decals:demo_decals water:demo_water:demo_water_sea music:demo_music)
             set(demo_args --window 960x540 --gpu-debug --hdr-headroom 4)
             if(QUENCH_TEST_CAPTURES)
                 quench_add_batch(demo metal APP quench_demo SCRIPT ${demo_scenarios}/batch.txt BACKEND metal

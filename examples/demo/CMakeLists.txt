@@ -159,6 +159,7 @@ quench_add_game(quench_demo
         sections/InputSection.cpp
         sections/LightsSection.cpp
         sections/MaterialsSection.cpp
+        sections/MusicSection.cpp
         sections/NavigationSection.cpp
         sections/ParticlesSection.cpp
         sections/PhysicsSection.cpp

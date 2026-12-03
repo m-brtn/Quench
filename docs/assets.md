@@ -326,7 +326,7 @@ quench_add_game(my_game ... ASSETS assets COOKED_ASSETS my_game_cooked
   and copied to `<OUTPUT_NAME>.assets/<path>` beside the page; the package carries their list, a path and a size
   each, at `/quench/deferred_assets.txt`. A pattern that matches nothing is a build warning. Everywhere else the
   option changes nothing: the files are in the bundle as all others. A site publishes the folder with the page
-  (`tools/publish_web.sh` copies `hello.assets/`). Finder's `.DS_Store` files are kept out of the staged assets.
+  (`tools/publish_web.sh` copies `quench-demo.assets/` and `hello.assets/`). Finder's `.DS_Store` files are kept out of the staged assets.
 - **The program.** `fs::assetState(path)` says where a file is: `Present` (`readAsset`, `openAsset`, `assetExists`
   see it), `Deferred` (beside the page, not asked for), `Fetching` (asked for, queued or downloading), `Failed` or
   `Missing`. `fs::requestAsset(path, priority)` asks for it; nothing waits. In a browser at most two files are
@@ -340,6 +340,11 @@ quench_add_game(my_game ... ASSETS assets COOKED_ASSETS my_game_cooked
 - **What a game does.** It asks for its deferred files early, in the order it wants them, and uses a file only
   once it is `Present` (an `AssetManager` load of one that is not there yet fails like any missing file). Outpost
   defers its music this way: the menu is silent until its track has arrived.
+- **In the demo.** The "Music on demand" section ([Engine demo](demo.md#sections), since 2026-12-03) defers three
+  music tracks (`DEFERRED_ASSETS music/*.mp3`, 13.7 MB) and shows each one's state: on the server until Play asks
+  for it, fetching, then streamed (`AudioSystem::playMusic`); the next track is asked for a minute before the
+  playing one's crossfade, and a track whose download failed is left out. In the demo's app on a desktop or a
+  phone the three files are in the bundle and ready from the start, so the fetch shows only on the demo's page.
 - **Memory.** A fetched file stays in the browser's memory for the session (Emscripten's in-memory file system, as
   the packed files do); it is not cached by the engine between visits (the browser's HTTP cache may keep it).
 - **Checked** in `tools/check.sh step web`: hello's two files in `hello.assets/deferred/` are not in `hello.data`;

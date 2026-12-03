@@ -3,9 +3,15 @@
 # entries the demo names (`@menu:<section>`).
 section materials
 
-wait 0.1
+# Shorter than the 0.1 s it was while the demo had 20 sections, by the frames of the tap that reaches the 21st below:
+# this part takes as many frames as it did, so the parts after it in a batch start where they did (the captures
+# of batch.txt from here to load.txt are taken at the frame numbers they had). A part's `time` and a `wait` are
+# differences of the run's time: a part that starts a few frames later can round to a frame more or less, and
+# raytracing_maps.txt then captured a frame earlier (raytracing_screen.txt after it left its golden image's
+# thresholds).
+wait 0.0875
 expect section == 0
-expect sections == 20
+expect sections == 21
 tap ]
 until section == 1 1
 tap PageDown
@@ -34,7 +40,7 @@ gamepad button rightshoulder tap
 until section == 8 1
 gamepad button rightshoulder tap
 until section == 9 1
-# The eleventh to twentieth sections have no key; the shoulders reach them.
+# The eleventh to twenty-first sections have no key; the shoulders reach them.
 gamepad button rightshoulder tap
 until section == 10 1
 gamepad button rightshoulder tap
@@ -56,9 +62,11 @@ until section == 18 1
 gamepad button rightshoulder tap
 until section == 19 1
 gamepad button rightshoulder tap
+until section == 20 1
+gamepad button rightshoulder tap
 until section == 0 1
 gamepad button leftshoulder tap
-until section == 19 1
+until section == 20 1
 gamepad detach
 until gamepad == 0 2
 

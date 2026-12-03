@@ -120,6 +120,20 @@ one fades out over `crossfade` seconds (equal power); `stopMusic(fade)` ends the
 that still fades out under it (no slower than `fade`), and, while the newest has not started yet, the track it was to
 cross in from. Music goes to the bus named `music` by default.
 
+A track a web build leaves beside its page ([Deferred assets](assets.md#deferred-assets)) is a file like any other
+once it has been fetched, and a missing one until then: a game asks for it (`fs::requestAsset`), waits until
+`fs::assetState` says `Present` and only then calls `playMusic`. A sound tells no position and the mixer has no seek,
+so a game that wants the next track to cross in before the playing one ends counts the playing track's seconds itself
+and knows its length. The demo's "Music on demand" section does both ([Engine demo](demo.md#sections)).
+
+Until 2026-12-03 `stopMusic` stopped the newest track only (found with that section): a track that still faded
+out under it faded for the rest of its crossfade, however short the stop's fade was, and while the newest track's
+stream had not opened yet (the frame `playMusic` was called in; longer with a device, where it opens on a job) the
+stop ended that track before it started and left the one it was to cross in from playing, with no music handle left
+to stop it by: measured in the demo, Next and Stop in one frame left one stream sounding (RMS 0.060 two seconds
+later). The section still keeps the handles `playMusic` returned and stops each with `stop(handle, fade)`; a game
+no longer has to.
+
 ## Generators
 
 `Generator` is a source the game computes on the audio thread: `generate(out, frames)` writes interleaved frames at
@@ -511,6 +525,10 @@ thread as the mix needs them, so once the sounds are loaded the result does not 
 deterministic run (`--script`, `--capture`) the same script writes the same WAV file on every run (the demo's audio
 WAV was byte-identical between Metal and Vulkan and between Debug and Release). Sound loads still finish in real
 time, so a script waits for its sounds (the demo's `sounds_ready`) and starts its measurements from a fixed time.
+An offscreen run that names a device (`--audio-device null`) is not such a run: the device plays in real time while
+the scenario's clock advances a fixed step per frame, however fast the frames render, so a fade timed by the
+scenario seems longer by the run's speed (a 0.5 s stop of the demo's music took 1.4 to 1.75 s of scenario time on
+the M4 Pro, and 0.5 to 0.625 s with the mix on the frame clock; 2026-12-03). Time fades in a run without a device.
 
 Scenarios with an `audio_measure` command keep the last 4 s of the mix (`setMonitor`; the copy cost hello's frame
 thread about 6 µs at the median, so other scripts, the benchmarks among them, do not);

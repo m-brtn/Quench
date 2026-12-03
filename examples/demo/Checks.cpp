@@ -278,6 +278,12 @@ constexpr std::array kItems{
               "Known and not part of this check: the waves pass through the beach at full height, and the water "
               "reflects the sky only, not the island.",
               "set sea breeze\nset view lagoon\nset freeze 0"},
+    CheckItem{"music.on_demand", "music", "Music on demand",
+              "Listen: Play starts a track, music without clicks or dropouts, and its deck turns; Next crosses over "
+              "to the next track in about three seconds without a jump in loudness or a gap; the bars follow the "
+              "loudness. In the web demo every track says 'on the server' first, and its ring pulses between Play "
+              "and the first sound: say how long that took. In an app the tracks are ready at once.",
+              ""},
     CheckItem{"demo.frame_rate", "materials", "Frame rate",
               "The Performance header shows the display's rate (120 fps on a ProMotion iPhone) in every section.", ""},
     CheckItem{"demo.layout", "materials", "Layout",

@@ -50,5 +50,6 @@ include lights.txt
 include hud.txt
 include decals.txt
 include water.txt
+include music.txt
 include cycle.txt
 quit

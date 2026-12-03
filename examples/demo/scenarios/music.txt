@@ -1,0 +1,168 @@
+# Music on demand (ctest: demo_music_<backend>, a part of the batches; tools/check.sh step web runs it on a page too):
+# the section asks for a track's file when the track is to play and streams it once the file is there. Outside a
+# browser the three files are in the app from the start (fs::AssetState 1, present); on a page they are on the server
+# beside it (2, deferred) and each is fetched at the step below that asks for it. So every wait for a file is an
+# `until` and no step counts on where a file is: music_web.txt checks a page's states one by one. Offscreen runs mix
+# offline on the frame clock, so audio_measure analyses the mix of exactly these frames.
+section music
+reset_section
+reset_camera
+
+set dither 0
+wait 0.1
+# Three tracks; nothing plays and nothing was asked for: entering the section fetches nothing.
+expect tracks == 3
+expect playing == -1
+expect wanted == -1
+expect audio_streams == 0
+expect track0_asked == 0
+expect track1_asked == 0
+expect track2_asked == 0
+expect tracks_failed == 0
+expect track0_state >= 1
+expect track0_state <= 2
+expect track1_state >= 1
+expect track1_state <= 2
+expect track2_state >= 1
+expect track2_state <= 2
+expect track0_bytes == 4371751
+expect track1_bytes == 4639012
+expect track2_bytes == 4703333
+
+# Play asks for the track and starts it when its file is there; its deck turns once the stream sounds.
+set play 0
+expect track0_asked == 1
+until playing == 0 30
+expect track0_state == 1
+expect wanted == -1
+expect started == 1
+until audio_streams == 1 2
+until track0_turning == 1 2
+expect track1_turning == 0
+wait 1.5
+expect position > 1.3
+expect position < 1.6
+# Music in the mix and on the music bus: the track's second second.
+audio_measure 0.5
+expect audio_rms > 0.02
+expect audio_rms < 0.2
+expect music_level > 0.05
+# The volume is the playing track's.
+set music_volume 0
+wait 0.2
+audio_measure 0.1
+expect audio_rms < 0.0005
+set music_volume 0.6
+wait 0.1
+
+# Next: the next track is asked for; once its file is there it crosses in over the crossfade time, two streams for
+# that long, the deck of the track that fades out still turning.
+set crossfade_time 1
+set next 1
+expect track1_asked == 1
+until playing == 1 30
+expect track1_state == 1
+expect started == 2
+expect crossfades == 1
+expect crossfading == 1
+until audio_streams == 2 1
+expect track0_turning == 1
+until crossfade > 0.4 1
+expect crossfading == 1
+until crossfading == 0 1
+expect crossfade == 1
+until audio_streams == 1 1
+expect track0_turning == 0
+until track1_turning == 1 1
+expect position > 0.8
+
+# A track's end. The stream tells no position and the mixer has no seek, so `position` moves the section's clock
+# only (the music plays on from where it is). The crossfade begins its length before the end (210 s - 1 s), and the
+# next track is asked for a minute before that.
+expect track2_asked == 0
+set position 148.7
+wait 0.1
+expect track2_asked == 0
+set position 149
+until track2_asked == 1 1
+until track2_state == 1 30
+expect tracks_ready == 3
+expect playing == 1
+set position 208.7
+wait 0.1
+expect playing == 1
+until playing == 2 1
+expect crossfading == 1
+expect started == 3
+expect crossfades == 2
+until crossfading == 0 2
+until audio_streams == 1 1
+# The last track's next is the first again.
+set next 1
+until playing == 0 1
+until crossfading == 0 2
+until audio_streams == 1 1
+until track0_turning == 1 1
+expect started == 4
+
+# The capture: every file here, the first track playing, in the pose `still` (the record at a fixed turn, the bars a
+# fixed row instead of the bus's level, titles without the files' states), 48 frames after the pose's camera cut.
+set still 1
+windows off
+until still_frames >= 48 2
+expect track0_turning == 1
+expect track1_turning == 0
+expect track2_turning == 0
+capture demo_music.png
+windows on
+set still 0
+
+# Stop: the music fades out over half a second, nothing plays or is waited for.
+set stop 1
+expect playing == -1
+expect wanted == -1
+until audio_streams == 0 1
+wait 0.1
+audio_measure 0.1
+expect audio_rms < 0.0005
+
+# Stop ends every track that still sounds within its half second: also the one that fades out under the playing
+# one when the crossfade has seconds to go, and the one that plays while the next track's stream has not opened yet
+# (Next and Stop in the same frame; AudioSystem::stopMusic alone would leave that one playing).
+set crossfade_time 8
+set play 0
+until track0_turning == 1 30
+set next 1
+until playing == 1 30
+until audio_streams == 2 1
+wait 0.5
+expect crossfading == 1
+set stop 1
+expect crossfading == 0
+until audio_streams == 0 1
+set play 0
+until track0_turning == 1 30
+wait 0.5
+set next 1
+set stop 1
+expect playing == -1
+until audio_streams == 0 1
+wait 0.1
+audio_measure 0.1
+expect audio_rms < 0.0005
+# Next before the first track's stream has opened (the same frame): that track never starts, so nothing crosses.
+set play 0
+set next 1
+expect playing == 1
+expect crossfading == 0
+until track1_turning == 1 30
+expect audio_streams == 1
+expect track0_turning == 0
+set stop 1
+until audio_streams == 0 1
+expect started == 10
+expect tracks_ready == 3
+expect tracks_failed == 0
+expect audio_underruns == 0
+expect audio_clipped == 0
+quit
