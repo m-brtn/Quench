@@ -219,7 +219,10 @@ Link what the game uses beside `quench_add_game()`:
   (declared after the scene and whatever else its components point at), `world.flecs()` is the Flecs world: its
   own C++ API for entities, components, queries, systems and observers. Systems made with
   `.kind<ecs::FixedStep>()` run in `world.fixedStep(dt)` (call it in `Game::fixedStep`), all others in
-  `world.update(dt)` (in `Game::update`), each in the order they were made. Engine handles (a scene instance, a
+  `world.update(dt)` (in `Game::update`), each in the order they were made. Inside a system, make and change
+  entities through its stage (`it.stage().entity()...`, or the iterator's entities), never through `world.flecs()`:
+  the world is read-only while systems run (a Debug build aborts there, a Release build does not notice and breaks
+  the tables under the running systems). Engine handles (a scene instance, a
   body) live in components; an observer on the component's removal gives them back. A `flecs::query` member is
   reset before the world goes (it ends itself in it: a crash at exit otherwise). No Flecs worker threads, no
   reflection or JSON. `docs/ecs.md`.
