@@ -1,0 +1,109 @@
+# Music on demand on a page (tools/check.sh step web; docs/demo.md, "Checks"): a fresh load of the demo's page, whose
+# three tracks are in quench-demo.assets/ beside it and not in its package. tools/web_check.mjs serves it with
+# `--not-found examples/demo/quench-demo.assets/music/post_human_silence.mp3`, so the third track's download fails.
+# A track goes from the server (fs::AssetState 2, deferred) through its download (3, fetching) to the page's files
+# (1, present) and then plays; the track whose download is answered with 404 ends failed (4) and is left out.
+# Web only: elsewhere every file is in the app from the start. The captures have no golden images: they are saved
+# for a person to look at (decks dark on the server, the first one playing, the third one failed).
+section music
+reset_section
+reset_camera
+
+set dither 0
+wait 0.1
+# A fresh page: no track came with the first download, none is asked for, none can be read.
+expect asset_state:music/intro.mp3 == 2
+expect asset_state:music/orbital_echoes.mp3 == 2
+expect asset_state:music/post_human_silence.mp3 == 2
+expect asset_size:music/intro.mp3 == -1
+expect track0_state == 2
+expect track1_state == 2
+expect track2_state == 2
+expect tracks_first == 0
+expect tracks_ready == 0
+expect tracks_fetched == 0
+expect fetched_bytes == 0
+expect playing == -1
+expect audio_streams == 0
+windows off
+wait 0.2
+capture music_web_server.png
+windows on
+
+# Play: the track is asked for and on its way; nothing sounds until it has arrived.
+set play 0
+expect track0_asked == 1
+expect track0_state == 3
+expect asset_state:music/intro.mp3 == 3
+expect wanted == 0
+expect playing == -1
+expect audio_streams == 0
+until track0_state == 1 30
+until playing == 0 1
+expect wanted == -1
+expect asset_size:music/intro.mp3 == 4371751 # read through quench::fs
+expect track0_bytes == 4371751
+expect tracks_fetched == 1
+expect fetched_bytes == 4371751
+# Nothing else was fetched.
+expect track1_state == 2
+expect track2_state == 2
+until audio_streams == 1 2
+until track0_turning == 1 2
+wait 1.5
+expect position > 1.3
+audio_measure 0.5
+expect audio_rms > 0.02
+expect music_level > 0.05
+windows off
+capture music_web_playing.png
+windows on
+
+# Next: the playing track plays on while the next one is on its way, then the two cross.
+set crossfade_time 1
+set next 1
+expect track1_state == 3
+expect wanted == 1
+expect playing == 0
+expect audio_streams == 1
+until track1_state == 1 30
+until playing == 1 1
+expect crossfading == 1
+until audio_streams == 2 1
+until crossfading == 0 2
+until audio_streams == 1 1
+expect tracks_fetched == 2
+expect fetched_bytes == 9010763
+
+# The third track is asked for a minute before the playing one's crossfade (`position` moves the section's clock,
+# not the stream). Its download is answered with 404 twice: failed, left out, and the first track comes next.
+expect track2_state == 2
+set position 149
+until track2_asked == 1 1
+until track2_state == 4 30
+expect asset_state:music/post_human_silence.mp3 == 4
+expect tracks_failed == 1
+expect tracks_ready == 2
+expect playing == 1
+set position 208.9
+until playing == 0 2
+expect crossfading == 1
+expect started == 3
+until crossfading == 0 2
+# Play on the failed track does nothing.
+set play 2
+wait 0.1
+expect playing == 0
+expect wanted == -1
+set still 1
+windows off
+until still_frames >= 48 2
+capture music_web_failed.png
+windows on
+set still 0
+
+set stop 1
+until audio_streams == 0 2
+expect fetched_bytes == 9010763
+expect audio_underruns == 0
+quit

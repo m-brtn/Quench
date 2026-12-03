@@ -592,6 +592,27 @@ old track played on after Next and Stop in one frame: `stopMusic` stopped the ne
 put right the same day, [Audio](audio.md#streams-and-music)). Nobody has listened to
 it.
 
+The music part on a page (`scenarios/music_web.txt`, since 2026-12-03; `tools/check.sh step web` runs it after the
+batch, [App](app.md#web-runs)). The step first checks the build: each of the three tracks is beside the page in
+`quench-demo.assets/music/`, listed in the package's list of deferred files and not among the package's files. Then a
+fresh load of the page in headless Chrome on the Mac, with the third track's file answered with 404
+(`web_check.mjs --not-found`): the three tracks on the server and unreadable, nothing fetched by entering the section;
+Play: the first track fetching (`fs::AssetState` 3) with nothing sounding, then present, its 4371751 bytes read through
+`quench::fs`, one stream, the mix's RMS above 0.02 and the music bus above 0.05, the other two still on the server;
+Next: the first track plays on alone while the second is fetched, then two streams while they cross and one after; the
+third track asked for a minute before the crossfade, failed after two tries and left out, so the first track comes
+next; Play on the failed track does nothing; 9010763 bytes fetched in all (62 checks, three captures without golden
+images: the decks dark on the server, the first one playing, the third one failed). On 2026-12-03 (three runs, the last
+on the section as it is): 62 passed, the two tracks fetched from the check's server on the same machine in 5 to 9 ms, 2
+requests answered with 404; before it the batch on the page, whose `music` part fetches each track at the step that
+asks for it, 1035 passed with 48 captures within the thresholds of the Mac's Metal golden images (`demo_music.png`:
+largest difference 1 level). The page's package (`quench-demo.data`) is 11,078,657 bytes with the section (11,076,470
+before it: the tracks' credits and the list of deferred files came in) and the three tracks beside it 13,714,096 bytes.
+The site as `tools/publish_web.sh` assembles it (the demo's page as `index.html`, `quench-demo.assets/` beside it;
+`--no-build`, nothing published) passed its check as well: `smoke.txt` on the path a person's page takes, whose last
+step plays the first track, 31 passed, the track fetched from beside `index.html`. Headless Chrome on the Mac only; the
+download of a track over a real connection was not timed, and nobody has listened to it.
+
 Every section has a clock of its own (`Section::sectionTime`), which runs only while the section is shown: its
 animations and the surface shaders' time follow it, so a capture does not depend on how long the batch ran before
 the part. The renderer's own state still does in part: the native ray tracing capture from a run of its own and

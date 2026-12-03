@@ -20,7 +20,8 @@
 #                               into a temporary directory), package, web (not a part of full: host-tools and
 #                               release for the tools, the web preset, then the sample's and the demo's scripted
 #                               checks in headless Chrome through tools/web_check.mjs, the demo's captures against
-#                               the Metal golden images, hello's deferred assets fetched (and one that fails), its
+#                               the Metal golden images, hello's deferred assets fetched (and one that fails), the
+#                               demo's music fetched on demand, played and crossed (and one track that fails), hello's
 #                               HTTP requests through quench::net (GET, POST, chunks, 404, cancel), a recording
 #                               through the microphone's getUserMedia path with Chrome's fake device, the
 #                               user files kept in IndexedDB across loads of the demo; needs Homebrew's emscripten, Node.js and Google Chrome)
@@ -132,6 +133,27 @@ run_step() {
             fail "web: the demo (log: $demo_log)"
         }
         grep -E "scenario: [^ ]*batch.txt: |web_check: ([0-9]+ captures compared|passed|[0-9]+ failed)" "$demo_log"
+        # Music on demand: the demo's three tracks in quench-demo.assets/ beside the page, named in the package's
+        # list of deferred files and not among the package's own. On a fresh page a track goes from the server
+        # through its download to playing; the one answered with 404 ends failed after its second try.
+        local music_log=build/web/check_music.log track
+        for track in intro orbital_echoes post_human_silence; do
+            [[ -f build/web/examples/demo/quench-demo.assets/music/$track.mp3 ]] ||
+                fail "web: the demo's track $track.mp3 is not beside its page"
+            grep -qa " music/$track.mp3\$" build/web/examples/demo/quench-demo.data ||
+                fail "web: the demo's package does not list $track.mp3 as a deferred file"
+            ! grep -q "/assets/music/$track.mp3" build/web/examples/demo/quench-demo.js ||
+                fail "web: the demo's track $track.mp3 is in its package"
+        done
+        node tools/web_check.mjs --page examples/demo/quench-demo.html --out build/web/check/music --timeout 300 \
+            --not-found examples/demo/quench-demo.assets/music/post_human_silence.mp3 -- \
+            --window 960x540 --script /repo/examples/demo/scenarios/music_web.txt >"$music_log" 2>&1 || {
+            grep -E "FAIL|ERROR: gpu|assets: |web_check:" "$music_log" | tail -40
+            fail "web: the demo's music on demand (log: $music_log)"
+        }
+        grep -q "web_check: 2 requests answered with 404" "$music_log" ||
+            fail "web: the failed track was not tried twice (log: $music_log)"
+        grep -E "assets: |music_web.txt: |web_check: ([0-9]+ requests|passed|[0-9]+ failed)" "$music_log"
         # The user files in IndexedDB: three loads of the demo in one browser profile. A run with --user-dir writes
         # its settings and leaves no database; a run in the default user directory starts without them (none left
         # behind) and writes them; the next load reads them back (settings_load.txt's expectations).

@@ -716,7 +716,8 @@ node tools/web_check.mjs --page examples/demo/quench-demo.html --out build/web/c
     --golden tests/golden/metal/apple-m4-pro --compare build/release/tests/quench_image_compare \
     -- --window 960x540 --hdr-headroom 4 --script /repo/examples/demo/scenarios/batch.txt
 tools/check.sh step web   # host-tools, the web build, hello's check scenario, hello's deferred assets (one
-                          # fetched and read, one answered with 404: failed after two tries), the demo's batch, the
+                          # fetched and read, one answered with 404: failed after two tries), the demo's batch, its
+                          # music on demand (a track fetched, played and crossed, one answered with 404), the
                           # user files across three loads of the demo and a few seconds of each page with
                           # --onscreen (about 2 minutes after the first build); not in `full`
 ```

@@ -7,7 +7,8 @@
 #   tools/publish_web.sh --push      # also commit the site to the gh-pages branch and push it (a normal push)
 #
 # The site: index.html (the demo's page; its arguments come from the query string, index.html?--section&sky),
-# hello.html (the sample), their .js, .wasm and .data files, the folders of their deferred assets (hello.assets/),
+# hello.html (the sample), their .js, .wasm and .data files, the folders of their deferred assets
+# (quench-demo.assets/: the demo's music; hello.assets/),
 # LICENSE, THIRD_PARTY_LICENSES, Emscripten's licence and the licences of its system libraries in
 # licenses/emscripten/, version.txt (the version and the commit) and .nojekyll (the files are served as they are). The check starts the site's index.html in headless Chrome (no window)
 # with the demo's smoke scenario, on the path a person's page takes (--onscreen): exit code 0 and no WebGPU error.
@@ -15,7 +16,8 @@
 # --push needs a clean working tree (the site is then that commit's build) and refuses otherwise. It checks the
 # gh-pages branch out into a temporary worktree (an orphan branch the first time), replaces its content with the
 # site (all but games/, where games publish their own pages: games/outpost/), commits and pushes: no history is
-# rewritten, so every publication adds its files (about 22 MB before git's compression) to that branch. Pages is turned on once per repository: Settings, Pages, "Deploy from a branch",
+# rewritten, so every publication adds its files (about 22 MB before git's compression) to that branch; the demo's
+# music (13.7 MB) only the first time and when a track changes, since git keeps a file it already has once. Pages is turned on once per repository: Settings, Pages, "Deploy from a branch",
 # gh-pages, / (root); or
 #   gh api -X POST repos/<owner>/<repo>/pages -f 'source[branch]=gh-pages' -f 'source[path]=/'
 set -euo pipefail
@@ -64,7 +66,7 @@ mkdir -p "$SITE/licenses/emscripten"
 cp "$DEMO/quench-demo.html" "$SITE/index.html"
 cp "$DEMO"/quench-demo.{js,wasm,data} "$HELLO"/hello.{html,js,wasm} "$SITE/"
 [[ ! -f "$HELLO/hello.data" ]] || cp "$HELLO/hello.data" "$SITE/"
-# Deferred assets (quench_add_game's DEFERRED_ASSETS) beside their page: hello.assets/.
+# Deferred assets (quench_add_game's DEFERRED_ASSETS) beside their page: quench-demo.assets/ (its music), hello.assets/.
 for d in "$DEMO/quench-demo.assets" "$HELLO/hello.assets"; do
     [[ ! -d "$d" ]] || cp -R "$d" "$SITE/"
 done

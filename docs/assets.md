@@ -351,6 +351,11 @@ quench_add_game(my_game ... ASSETS assets COOKED_ASSETS my_game_cooked
   in headless Chrome one arrives and is read through `quench::fs`, the other one is answered with 404
   (`web_check.mjs --not-found`), tried twice and ends `Failed` without a hang (`scenarios/deferred_web.txt`; the
   scenario command `asset_request` and the values `asset_state:PATH` and `asset_size:PATH`, [App](app.md#scenarios)).
+  The demo's three tracks likewise (since 2026-12-03): beside the page, listed as deferred and not in
+  `quench-demo.data` (11.08 MB with them left out, 13.7 MB beside it); in headless Chrome on the Mac a track goes
+  from deferred through fetching to present and is then streamed, the next one is fetched while the first plays and
+  crosses in, and the one answered with 404 ends `Failed` and is left out (`examples/demo/scenarios/music_web.txt`,
+  62 checks; [Engine demo](demo.md#checks)).
 
 ## Basis Universal
 
