@@ -389,6 +389,80 @@ step by compute, the CPU fallback and the draws are `quench_render`'s, chosen by
   `--gpu-backend`, and a plain launch stays on SDL GPU without ray tracing.
 - Linux: no builds yet.
 
+### A rented Windows machine with a GPU
+
+On 2026-12-04 the user said that there is no Windows PC to run on (the plan above and the roadmap's stage 15 were
+written for one). What takes its place for runs on real hardware is a machine rented by the hour: an AWS EC2
+instance with an NVIDIA GPU that has ray tracing hardware (`g4dn.xlarge`: a T4 with 16 GB; `g5.xlarge`: an A10G with
+24 GB), Windows Server 2022 and AWS's NVIDIA gaming driver, which is the one that gives such a card Direct3D (with
+DirectX Raytracing) and Vulkan on Windows. Two scripts in `tools/windows/` do the work on it:
+
+- `setup_machine.ps1`, once per machine (pasted as the instance's user data between `<powershell>` and
+  `</powershell>`, or run in an administrator's PowerShell): the OpenSSH server with the instance's key pair for the
+  Administrator account (keys only), the Visual Studio Build Tools with the C++ workload (MSVC, CMake, Ninja), Git,
+  Python, the Direct3D 12 debug layer, the gaming driver from AWS's bucket with its licence value and certificate,
+  and a scheduled task that shuts the machine down after 30 minutes without a build, a test, a remote session or a
+  busy processor. The task is registered before the installers and each installer has a time limit (the Build
+  Tools 90 minutes, the driver 20, the others 30), so a setup that hangs ends in a failed step or a shutdown, not
+  in a machine left running. It logs to `C:\quench\setup.log`, writes `C:\quench\setup.done` and reboots.
+- `check.ps1`, per check: the source at a branch, tag or commit, the `windows-release` preset, the headless tests,
+  the GPU, app and demo tests, the demo's smoke scenario with a capture and the backend's validation
+  (`-Driver vulkan` for SDL GPU's Vulkan driver in the demo's runs) and, with `-BenchmarkSeconds N`, the demo's
+  benchmark of every section offscreen at 1080p. It follows the steps of `.github/workflows/windows.yml`. Each
+  step's output (`<step>.log`, and `<step>.log.stderr`, where the engine's log goes) and a `summary.txt` go to
+  `C:\quench\out\<time>\` and into a zip beside it; the run fails when the demo's log names the software adapter.
+  The configure and the build are stopped after two hours each, the demo's runs after 15 minutes (the benchmark
+  after 15 and one more for every second asked for a section).
+
+**Neither script has run** (written 2026-12-04 on the Mac, which has no PowerShell: brackets and strings were
+checked by a small script, nothing by a PowerShell parser; the scripts were then read through line by line once,
+which changed how they wait for programs and what a hang costs, not that they are untried). The first hour on a
+machine is their test.
+
+The steps in AWS's console (the account, its payment and every paid action are the user's):
+
+1. Service Quotas, EC2, in the region to use: "Running On-Demand G and VT instances" (and "All G and VT Spot Instance
+   Requests" for spot) to 4 vCPUs for an `xlarge`, 8 for a `2xlarge`; a new account starts at 0 (seen on
+   2026-12-04: AWS's default there is 0), and the answer can take a day or more.
+2. Billing: a budget with an alert, and IAM: a role for EC2 with the policy `AmazonS3ReadOnlyAccess` (the driver's
+   bucket answers only to AWS credentials).
+
+   Done on 2026-12-04 in the user's account, region Stockholm (`eu-north-1`): the request for 4 on-demand vCPUs
+   (pending that day), the budget `quench-monthly-20-usd` (20 USD a month, emails at 85% and 100%), the role
+   `quench-ec2-s3-read` and the key pair `quench-windows` (an RSA key made on the Mac with `ssh-keygen`; only its
+   public half was imported, so there is no `.pem`: the private key file on the Mac takes its place in the
+   commands below). Nothing launched.
+3. EC2, launch an instance: the image "Microsoft Windows Server 2022 Base"; the type `g5.xlarge` or `g4dn.xlarge`;
+   an RSA key pair (`.pem`); a security group that lets TCP 22 in from the user's own address only (3389 too for a
+   desktop); 120 GB of gp3 storage; under the advanced details the role as the instance profile, the shutdown
+   behaviour "Stop" and the script as the user data.
+4. About half an hour later (not measured): `ssh -i <key>.pem Administrator@<address>`, then
+   `Get-Content C:\quench\setup.log -Tail 20`; the machine reboots once at the end.
+5. `scp -i <key>.pem tools/windows/check.ps1 Administrator@<address>:C:/quench/check.ps1`, then over SSH
+   `powershell -ExecutionPolicy Bypass -File C:\quench\check.ps1 -Ref main -BenchmarkSeconds 5`, and the results
+   back with `scp -i <key>.pem Administrator@<address>:C:/quench/out/<time>.zip .`.
+6. Stop the instance between sessions (its disk is still billed) or terminate it and delete the volume.
+
+Prices an hour with Windows, from AWS's price lists on 2026-12-04 (Stockholm; about 4 to 5% less in N. Virginia):
+`g4dn.xlarge` 0.742 USD on demand and 0.25 spot, `g5.xlarge` 1.251 and 0.31, `g4dn.2xlarge` (8 vCPUs) 1.166 and
+0.45. Spot prices change, and a spot machine can be taken back at two minutes' notice; one whose request is
+"one-time" is terminated, with its disk, when Windows shuts down, also by the idle task (a "persistent" request with
+the interruption behaviour "stop" keeps it). What the disk and the address cost was not looked up. A machine left
+on for a month costs about 540 USD at the on-demand price of the smallest: the idle task and the budget's alert are
+there for that.
+
+Not known until it has run: whether a program started over SSH (a session without a desktop) gets the GPU's
+Direct3D 12 device, or only one started in a Remote Desktop session; whether the driver's package installs with the
+switches the script gives it; whether today's Build Tools (Visual Studio 2026's stable channel; the runner built
+with MSVC 14.51) compile the engine without new warnings (`-NoWerror` builds past them); what the tests that
+compare captures do on a GPU nobody has golden images for. And what it cannot show: a GeForce card with its own
+driver (these are data-centre cards with AWS's build of the driver), a picture on a monitor, HDR output, sound.
+
+For ray tracing code without any hardware: Microsoft's software adapter supports DirectX Raytracing 1.1 since the
+NuGet package `Microsoft.Direct3D.WARP` 1.0.8 (its changelog; feature level 12_2 since 1.0.13), so the future
+Direct3D 12 backend's ray queries could run on GitHub's runner with that package's `d3d10warp.dll` beside the
+program. Not tried.
+
 ## Android
 
 - SDL ships a Gradle project template (`android-project/` in the SDL sources).

@@ -449,7 +449,12 @@ particles, navigation and mix checks and the packaged demo's smoke run pass on S
 runner's only adapter, Microsoft's software rasterizer (WARP), with the Direct3D 12 debug layer. Nothing has run on
 real Windows hardware, on Vulkan on Windows or with ray tracing there yet. Next: the user's run on their PC (an
 NVIDIA RTX GPU), then a native Vulkan backend with ray queries and a native Direct3D 12 backend with DXR (stage 15
-of `docs/roadmap.md`; `docs/platforms.md`, "Windows and Linux").
+of `docs/roadmap.md`; `docs/platforms.md`, "Windows and Linux"). On 2026-12-04 the user said that they have
+no Windows PC of their own: a machine rented by the hour takes its place (an AWS instance with an NVIDIA GPU;
+`tools/windows/setup_machine.ps1` sets it up, `tools/windows/check.ps1` builds and checks the engine there;
+`docs/platforms.md`, "A rented Windows machine with a GPU"). Neither script has run yet, and no machine has been
+rented: the user's AWS account has a budget alert and a role for the machine since 2026-12-04, and its request for
+a GPU quota (4 vCPUs in Stockholm) was pending that day.
 
 The web (since 2026-11-10, the user's request; experimental; published at <https://m-brtn.github.io/Quench/> by
 `tools/publish_web.sh`, at every release; the site's `games/outpost/` is the page of Outpost, an experimental
@@ -487,7 +492,8 @@ their licences: `docs/dependencies.md`.
 macOS and iOS come first: the available hardware is a Mac with an Apple M4 Pro and an iPhone 18 Pro Max. Windows,
 Linux, Android and the web (WebAssembly) are later targets. Their foundations are laid now (see "Portability rules"),
 but they are not worked on until the user asks. The user asked for Windows on 2026-11-09 (Direct3D 12 and Vulkan,
-hardware ray tracing required; the user has a Windows PC with an NVIDIA RTX GPU) and for a web build on 2026-11-10
+hardware ray tracing required; the user has a Windows PC with an NVIDIA RTX GPU: not so, the user on 2026-12-04, see
+"Windows" above) and for a web build on 2026-11-10
 (experimental).
 
 Claim only platforms that were actually run, and say how (for example "iOS Simulator only" or "Vulkan through MoltenVK
@@ -1035,6 +1041,10 @@ tools/tracy_capture.py records a profile build with tracy-capture (offscreen, no
 tools/check.sh         the gates: quick (a small change), full, release, single steps
 tools/web_check.mjs    runs a web build's page in headless Chrome: its scripted checks, log and captures (step web)
 tools/check_games.sh   builds every game against this checkout, starts it, checks exit code 0 and a capture
+tools/windows/         setup_machine.ps1: sets up a rented Windows machine with an NVIDIA GPU (an AWS instance: OpenSSH,
+                       the Visual Studio Build Tools, Git, Python, AWS's NVIDIA gaming driver, an idle shutdown);
+                       check.ps1: builds the windows-release preset there and runs the tests, the demo's smoke run
+                       and its benchmark on the GPU (neither has run yet)
 tools/package_demo.sh  builds the demo into dist/ (macOS .app in a zip; --ios: a development-signed .ipa)
 tools/publish_web.sh   assembles the web demo and sample in dist/web, checks it in headless Chrome; --push: gh-pages
 tools/format.sh        clang-format over the C and C++ sources (--check)
