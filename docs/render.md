@@ -260,6 +260,8 @@ structures or the path tracer's frames, writes no motion vectors of its own, and
 
 ### Tone mapping and HDR output
 
+`Environment::whiteBalance` sets the camera's red and blue gains relative to green in scene-linear RGB. Its default is (1, 1). SDR and HDR output apply these gains to the scene and bloom before the tone curve.
+
 Exposure and vignette scale the scene before the tone curve, as a lens does: applied after it, the vignette lowers the
 white point toward the edges, and a clipped sun near the top of the frame came out darker than the less darkened sky
 below it. ACES is Narkowicz's fit with a pre-exposure of 0.6; AgX is Sobotka's with the "punchy" look.

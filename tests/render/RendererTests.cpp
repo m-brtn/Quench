@@ -753,9 +753,13 @@ QUENCH_TEST(renderer_tone_curves_match_the_cpu_curves) {
         for (const float value : {0.05f, 0.3f, 1.0f, 3.0f, 12.0f, 60.0f}) {
             settings.toneCurve = curve;
             settings.clearColor = glm::vec3(value, value * 0.6f, value * 0.3f);
+            Environment env;
+            if (value == 1.0f) env.whiteBalance = {1.18f, 0.79f};
+            scene.setEnvironment(env);
+            const glm::vec3 balanced = settings.clearColor * glm::vec3(env.whiteBalance.x, 1.0f, env.whiteBalance.y);
             renderer->setSettings(settings);
             const Rgba8 sdr = at(renderOnce(device, *renderer, scene, view, *sdrTarget), {kSize / 2, kSize / 2});
-            const glm::vec3 want = glm::pow(toneMapSdr(curve, settings.clearColor), glm::vec3(1.0f / 2.2f)) * 255.0f;
+            const glm::vec3 want = glm::pow(toneMapSdr(curve, balanced), glm::vec3(1.0f / 2.2f)) * 255.0f;
             const int worst =
                 std::max({std::abs(sdr.r - int(std::lround(want.r))), std::abs(sdr.g - int(std::lround(want.g))),
                           std::abs(sdr.b - int(std::lround(want.b)))});
@@ -768,7 +772,7 @@ QUENCH_TEST(renderer_tone_curves_match_the_cpu_curves) {
             REQUIRE(commands.submit(), "submit");
             const std::vector<glm::vec3> hdr = readRgb16f(device, *hdrTarget);
             REQUIRE(hdr.size() == std::size_t(kSize) * kSize, "%zu pixels", hdr.size());
-            const glm::vec3 cpu = toneMapHdr(curve, settings.clearColor, kHeadroom);
+            const glm::vec3 cpu = toneMapHdr(curve, balanced, kHeadroom);
             const glm::vec3 d = glm::abs(hdr[centre] - cpu);
             CHECK(std::max({d.r, d.g, d.b}) <= 0.004f + 0.002f * std::max({cpu.r, cpu.g, cpu.b}),
                   "curve %d, scene %f: HDR %f %f %f, the CPU curve %f %f %f", int(curve), double(value),
@@ -1156,13 +1160,28 @@ QUENCH_TEST(renderer_rain_wets_the_open_ground) {
     scene.setMaterial(grey, {.baseColor = glm::vec4(0.5f, 0.5f, 0.5f, 1.0f), .roughness = 0.9f, .puddles = 1.0f});
     scene.addLight(
         {.type = LightType::Directional, .color = glm::vec3(5.0f), .direction = glm::vec3(0.3f, -1.0f, 0.2f)});
-    view = lookAt(glm::vec3(8.0f, 3.0f, 3.0f), glm::vec3(8.0f, 0, -2.0f));
+    // At 64 lines the old camera five metres away put every capillary wave below a pixel, so this assertion
+    // counted the unrelated, much larger airborne streaks. Resolve the puddle normals in this close view.
+    auto rippleTarget = device.createTexture({.format = gpu::TextureFormat::Rgba8Unorm,
+                                              .usage = gpu::TextureUsage::ColorTarget,
+                                              .width = 256,
+                                              .height = 256,
+                                              .name = "puddle ripple test"});
+    REQUIRE(rippleTarget, "%s", rippleTarget.error().c_str());
+    view = lookAt(glm::vec3(1.3f, 1.1f, -1.4f), glm::vec3(1.3f, 0, -3.4f));
     view.time = 10.0;
-    const std::vector<Rgba8> rings0 = renderOnce(device, *renderer, scene, view, *target);
+    const std::vector<Rgba8> rings0 = renderOnce(device, *renderer, scene, view, *rippleTarget);
     view.time = 10.3;
-    const std::vector<Rgba8> rings1 = renderOnce(device, *renderer, scene, view, *target);
+    const std::vector<Rgba8> rings1 = renderOnce(device, *renderer, scene, view, *rippleTarget);
+    scene.setMaterial(grey, {.baseColor = glm::vec4(0.5f, 0.5f, 0.5f, 1.0f), .roughness = 0.9f});
+    const auto noPuddles1 = renderOnce(device, *renderer, scene, view, *rippleTarget);
+    view.time = 10.0;
+    const auto noPuddles0 = renderOnce(device, *renderer, scene, view, *rippleTarget);
     int moved = 0;
-    for (std::size_t i = 0; i < rings0.size(); ++i) moved += std::abs(sum(rings0[i]) - sum(rings1[i])) > 6 ? 1 : 0;
+    for (std::size_t i = 0; i < rings0.size(); ++i) {
+        const int animation = sum(rings0[i]) - sum(rings1[i]);
+        moved += std::abs(animation - (sum(noPuddles0[i]) - sum(noPuddles1[i]))) > 6;
+    }
     std::printf("  %d pixels change with the rings in 0.3 s\n", moved);
     CHECK(moved > 20, "the rings move: %d pixels", moved);
 
@@ -1178,6 +1197,111 @@ QUENCH_TEST(renderer_rain_wets_the_open_ground) {
     scene.clearWeather();
     renderOnce(device, *renderer, scene, view, *target);
     CHECK(renderer->stats().rain == Rain::Off, "rain without a weather: %d", int(renderer->stats().rain));
+}
+
+// A slatted roof entirely above the view can only remove bright streaks from the black sky below. Interpolating
+// the rain map's depths across the slats and open gaps instead creates bright splash crowns in that empty sky.
+QUENCH_TEST(renderer_rain_splashes_land_on_surfaces) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    settings.rain = Rain::High;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    Environment env = sunOnly();
+    env.skyAmbient = env.groundAmbient = glm::vec3(0.6f);
+    scene.setEnvironment(env);
+    const MeshId slat = addMesh(scene, boxMesh({8.0f, 0.05f, 0.18f}));
+    const MaterialId mat = scene.addMaterial({});
+    const MeshId floor = addMesh(scene, planeMesh(glm::vec2(8.0f, 5.5f)));
+    scene.addInstance({.mesh = floor, .material = mat, .transform = glm::translate(glm::mat4(1), {0, -7, -5})});
+    std::array<InstanceId, 12> roof;
+    for (std::size_t i = 0; i < roof.size(); ++i)
+        roof[i] = scene.addInstance(
+            {.mesh = slat, .material = mat, .transform = glm::translate(glm::mat4(1), {0.0f, 8.0f, -1.0f - 0.8f * i})});
+    weather::Weather weather(weather::Settings{.coverage = 0.0f, .cirrus = 0.0f, .wind = {.speed = 0.0f}});
+    weather.addCell({.radius = 8000.0f, .precipitation = 1.0f, .drifts = false});
+    weather.setTime(4000.0);
+    scene.setWeather(weather);
+    constexpr std::uint32_t size = 192;
+    auto target = device.createTexture({.format = gpu::TextureFormat::Rgba8Unorm,
+                                        .usage = gpu::TextureUsage::ColorTarget,
+                                        .width = size,
+                                        .height = size,
+                                        .name = "rain contact test"});
+    REQUIRE(target, "%s", target.error().c_str());
+    View view = lookAt({0, 1, 0}, {0, 1, -10});
+    int brightened = 0, sheltered = 0;
+    for (int frame = 0; frame < 8; ++frame) {
+        view.time = 4.0 + frame * 0.15;
+        for (InstanceId id : roof) scene.setCastsShadows(id, false);
+        const auto open = renderOnce(device, *renderer, scene, view, *target);
+        for (InstanceId id : roof) scene.setCastsShadows(id, true);
+        const auto covered = renderOnce(device, *renderer, scene, view, *target);
+        REQUIRE(open.size() == size * size && open.size() == covered.size(), "read both frames");
+        for (std::size_t i = 0; i < open.size(); ++i) {
+            const int change = sum(covered[i]) - sum(open[i]);
+            brightened += change > 6;
+            sheltered += change < -6;
+        }
+    }
+    std::printf("  %d pixels sheltered, %d brighter below the roof\n", sheltered, brightened);
+    CHECK(sheltered > 0, "the overhead slats blocked rain at %d pixels", sheltered);
+    CHECK(brightened == 0, "%d newly bright pixels in empty space below the slats", brightened);
+}
+
+// Two pieces of paving under the same sky. An impact transmits and displaces the pale surface under it, while the
+// film and ejecta return sky light from the dark tile. Toggle only the rain-map contact at the same instant.
+QUENCH_TEST(renderer_rain_impacts_follow_the_surface_light) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    settings.rain = Rain::High;
+    settings.rainShafts = false;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    Environment env = sunOnly();
+    env.skyAmbient = env.groundAmbient = glm::vec3(0.55f);
+    scene.setEnvironment(env);
+    const MeshId tile = addMesh(scene, planeMesh({6, 8}));
+    std::array<InstanceId, 2> floor;
+    for (std::size_t i = 0; i < floor.size(); ++i) {
+        // Emission fixes the two reference radiances through both renders, independently of the wetness shader.
+        const auto mat = scene.addMaterial(
+            {.baseColor = glm::vec4(0, 0, 0, 1), .emissive = glm::vec3(i == 0 ? 0.5f : 0.025f), .wetness = 0.0f});
+        floor[i] = scene.addInstance(
+            {.mesh = tile, .material = mat, .transform = glm::translate(glm::mat4(1), {i == 0 ? -6 : 6, 0, 0})});
+    }
+    weather::Weather weather(weather::Settings{.coverage = 0.0f, .cirrus = 0.0f, .wind = {.speed = 0.0f}});
+    weather.addCell({.radius = 8000.0f, .precipitation = 1.0f, .drifts = false});
+    weather.setTime(4000.0);
+    scene.setWeather(weather);
+    constexpr std::uint32_t size = 192;
+    auto target = device.createTexture({.format = gpu::TextureFormat::Rgba8Unorm,
+                                        .usage = gpu::TextureUsage::ColorTarget,
+                                        .width = size,
+                                        .height = size,
+                                        .name = "rain on pale and dark paving"});
+    REQUIRE(target, "%s", target.error().c_str());
+    View view = lookAt({0, 1.0f, 1.8f}, {0, 0, 0});
+    int darkerOnPale = 0, brighterOnDark = 0;
+    for (int frame = 0; frame < 10; ++frame) {
+        view.time = 2.1 + 0.075 * frame;
+        for (InstanceId id : floor) scene.setCastsShadows(id, false);
+        const auto air = renderOnce(device, *renderer, scene, view, *target);
+        for (InstanceId id : floor) scene.setCastsShadows(id, true);
+        const auto hits = renderOnce(device, *renderer, scene, view, *target);
+        REQUIRE(air.size() == size * size && hits.size() == air.size(), "read both frames");
+        for (std::size_t i = 0; i < air.size(); ++i) {
+            const int change = sum(hits[i]) - sum(air[i]);
+            const auto x = i % size;
+            darkerOnPale += x < size / 2 - 2 && change < -6;
+            brighterOnDark += x > size / 2 + 2 && change > 6;
+        }
+    }
+    std::printf("  impacts darken %d pixels on pale paving and brighten %d on dark paving\n", darkerOnPale,
+                brighterOnDark);
+    CHECK(darkerOnPale > 5 && brighterOnDark > 5, "impacts pick up the ground and sky on both finishes");
 }
 
 // A drop is clear water: in the dark it draws no dark line over a light behind it (a streak takes from what is

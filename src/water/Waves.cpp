@@ -79,7 +79,7 @@ public:
         const double speed = std::max(double(sea.windSpeed), 0.0);
         if (speed > 0.05) {
             // Fetch-limited growth (JONSWAP), up to the fully developed sea of the wind's speed (Pierson-Moskowitz).
-            const double fetch = std::max(double(sea.fetch), 100.0);
+            const double fetch = std::max(double(sea.fetch), 1.0);
             m_speed = speed;
             m_alpha = std::max(0.076 * std::pow(sq(speed) / (fetch * kGravity), 0.22), 0.0081);
             m_peak = std::max(22.0 * std::cbrt(sq(kGravity) / (speed * fetch)), 0.855 * kGravity / speed);

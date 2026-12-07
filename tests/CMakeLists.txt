@@ -590,6 +590,13 @@ if(NOT QUENCH_HEADLESS)
             endif()
         endif()
 
+        if(TARGET quench_squall)
+            add_test(NAME squall_storm COMMAND quench_squall --frame-size 640x360
+                --user-dir ${capture_dir}/squall --script ${Quench_SOURCE_DIR}/examples/squall/scenarios/storm.txt)
+            set_tests_properties(squall_storm PROPERTIES LABELS squall FAIL_REGULAR_EXPRESSION "FAIL line"
+                                 COST ${app_run_cost})
+        endif()
+
         if(TARGET quench_demo)
             # The engine demo (docs/demo.md, "Checks"): batch.txt (ending in cycle.txt) on SDL GPU's Metal driver and on
             # Vulkan through MoltenVK, batch_native.txt (ray tracing itself instead of its fallbacks, and cycle.txt) on

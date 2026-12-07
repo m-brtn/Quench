@@ -322,7 +322,8 @@ float4 tonemap_fs(FullscreenOut vin) : SV_Target0 {
     // The vignette darkens the scene before the curve, as a lens does: after it, the white point would fall toward the
     // edges and a clipped sun near the top would show darker than the less darkened sky below it.
     const float2 q = uv - 0.5;
-    c *= post.params.z * saturate(1.0 - post.params2.x * dot(q, q) * 1.6);
+    const float3 balance = float3(post.texel.z, 1.0, post.texel.w);
+    c *= balance * post.params.z * saturate(1.0 - post.params2.x * dot(q, q) * 1.6);
     if (post.params3.x > 0.0) {
         // HDR: linear values, paper white at post.params3.y. FXAA finds edges on display values clipped at paper white.
         const float3 hdr =

@@ -365,12 +365,11 @@ off with a line; the path tracer's frame has no rain (a line). Every backend has
    against the scene's depth in the shader. Procedural: a fixed set of drops in a box around the camera, each falling
    with the rain's velocity from a place of its own and wrapped around the box, so nothing is simulated or stored; a
    drop is drawn where the precipitation there is above its own threshold and the occlusion map lets the rain reach
-   it. A streak is the path its drop moved along in a sixtieth of a second (12.5 cm at 7.5 m/s): from where it is
-   back to where the fall and the wind's offset put it then (the gusts and eddies turn the streak with the drop's
-   motion, so it moves along its streak from frame to frame), a soft capsule as wide as the drop (1 mm in light rain,
-   2.5 mm in heavy, give or take 30 %) and a lens's blur of it (6 mm aperture focused at 6 m: near drops are wide,
-   faint smears), at least 1.5 pixels (thinner ones fainter), at most 0.9 opaque where sharp; half of the streaks in
-   a box 0.4 times the size of the others' around the camera (the rain grows denser toward the camera there), faded
+   it. A streak follows the drop's velocity and the local gust over a sixtieth of a second (12.5 cm at 7.5 m/s).
+   Its width combines the drop's diameter (1–2.5 mm depending on the rain) and a lens blur (6 mm aperture focused
+   at 6 m), with a minimum of 1.5 pixels. Its opacity accounts for the fraction of the exposure spent crossing a
+   pixel, so fast motion spreads the drop's light along its trail. Half of the streaks fall in a box 0.4 times the
+   size of the others' around the camera (the rain grows denser toward the camera there), faded
    toward the boxes' edges and within 1.5 m of the camera. Lit by the sky's and the ground's light it refracts
    (under a closing cover the bases' light, 1.6 times the cover's mean for the sky above the horizon a drop sees)
    and the sun's it scatters forward (Henyey-Greenstein, g 0.7): about as bright as what lies around it,
@@ -387,13 +386,14 @@ off with a line; the path tracer's frame has no rain (a line). Every backend has
    (a lamp behind a wall lights the rain in front of it); a lamp under a sea's level lights the drops over it
    through the water, which takes its share on the part of the straight way under the level. So at night rain
    shows where a lamp's light falls through it, brightest in a ring of streaks around the lamp as seen from the
-   camera, and hardly anywhere else. Splashes: crowns
-   6 cm high (give or take 30 %) for 0.12 s each at random places within the radius on the highest surface the
-   occlusion map has, a rim of droplets rising and spreading and four droplets thrown up and out of it; twice the
-   light the drops refract and 0.1 of the sun's irradiance (they glint where the puddles' mirror of the sky around
-   them does not), and the lamps' light likewise. They land on solid surfaces only: on a scene's water the drops'
-   splashes are drawn by the water itself ([Water](water.md#rain-and-gusts)). One instanced draw of six vertices per
-   streak or splash (every instance runs; culled ones are degenerate).
+   camera, and hardly anywhere else. Each hard-surface impact spreads a thin, irregular film across a patch up to
+   6.6 cm wide for 45–64 ms. Some
+   briefly throw up a narrow jet or a millimetre-scale droplet that falls under gravity. The film displaces the
+   underlying scene colour in screen space and picks up the sky and local lights. At a silhouette the impact uses
+   a real surface sample from
+   the rain map. Across continuous ground it interpolates within that texel. The water shader draws the splashes
+   on the scene's water ([Water](water.md#rain-and-gusts)). Streaks and impacts each issue one instanced draw.
+   The impact pass culls absent or expired parts before reading the rain map.
 
 Where the build differs from the agreed plan: the drops are procedural instances instead of compute particles with
 an indirect draw (the same look without state, on every backend and in the iOS Simulator); the shafts are a pass of

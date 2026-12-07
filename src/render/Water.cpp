@@ -78,7 +78,7 @@ struct Detail {
 Detail detailOf(Water quality) {
     switch (quality) {
     case Water::Low: return {64, 64, 0.5f, 256, 256};
-    case Water::High: return {256, 256, 0.125f, 1024, 1024};
+    case Water::High: return {QUENCH_WATER_FFT_LINE, 256, 0.125f, 1024, 1024};
     default: return {128, 128, 0.25f, 512, 512};
     }
 }
@@ -384,7 +384,8 @@ bool WaterRenderer::evaluateOnGpu(gpu::CommandBuffer& commands, float turn) {
     const auto groups = std::uint32_t(n / QUENCH_WATER_GROUP);
     shader::WaterSimUniforms u{};
     u.grid = glm::vec4(float(n), float(bits), float(kCascades), 0.0f);
-    const auto run = [&](const gpu::ComputePipeline& pipeline, const gpu::Buffer& source, const gpu::Buffer& target) {
+    const auto run = [&](const gpu::ComputePipeline& pipeline, const gpu::Buffer& source, const gpu::Buffer& target,
+                         std::uint32_t groupsX, std::uint32_t groupsY) {
         const gpu::StorageBufferWrite writes[] = {{.buffer = target}};
         gpu::ComputePass pass = commands.beginComputePass(writes);
         if (!pass) return false;
@@ -392,21 +393,16 @@ bool WaterRenderer::evaluateOnGpu(gpu::CommandBuffer& commands, float turn) {
         const gpu::BufferRef read = source;
         pass.bindStorageBuffers(0, {&read, 1});
         pass.pushUniforms(0, u);
-        pass.dispatch(groups, groups, std::uint32_t(kCascades));
+        pass.dispatch(groupsX, groupsY, std::uint32_t(kCascades));
         pass.end();
         return true;
     };
     u.stage = glm::vec4(turn, 0.0f, 0.0f, 0.0f);
-    if (!run(m_spectrumPipeline, m_spectrum, m_work[0])) return false;
-    // Rows, then columns: an even number of stages, so the fields end where they started, in the first buffer.
-    int from = 0;
-    for (int column = 0; column < 2; ++column)
-        for (int stage = 0; stage < bits; ++stage) {
-            u.stage = glm::vec4(float(stage), float(column), 0.0f, 0.0f);
-            if (!run(m_fftPipeline, m_work[from], m_work[from ^ 1])) return false;
-            from ^= 1;
-        }
-    return true;
+    if (!run(m_spectrumPipeline, m_spectrum, m_work[0], groups, groups)) return false;
+    u.stage = glm::vec4(0.0f);
+    if (!run(m_fftPipeline, m_work[0], m_work[1], n, 1)) return false;
+    u.stage.y = 1.0f;
+    return run(m_fftPipeline, m_work[1], m_work[0], n, 1);
 }
 
 bool WaterRenderer::evaluateOnCpu(gpu::CommandBuffer& commands, double time) {

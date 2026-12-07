@@ -7,6 +7,8 @@
 
 // Mip levels in WaterDrawUniforms::slopes (a cascade of 512 modes has 10).
 #define QUENCH_WATER_SLOPE_LEVELS 10
+// Largest row held in workgroup memory by the GPU inverse transform.
+#define QUENCH_WATER_FFT_LINE 256
 // The bed map (shores): squares around the camera that hold the water's depth over the scene's bed instances, seen
 // from straight above between QUENCH_WATER_BED_ABOVE m over the water's level and QUENCH_WATER_BED_RANGE m below
 // that. A texel no bed covers reads as the deepest.
@@ -21,8 +23,7 @@ QUENCH_SHARED_BEGIN
 // Uniform slot 0 of the waves' compute passes.
 struct QUENCH_ALIGN16 WaterSimUniforms {
     float4 grid; // x: modes per side of a cascade, y: its log2, z: cascades, w: unused
-    // water_spectrum_cs: x: the waves' clock, 0..1 over QUENCH_WATER_PERIOD. water_fft_cs: x: the stage (0: the
-    // first, which also puts the modes in bit-reversed order), y: 1 along a column, 0 along a row.
+    // water_spectrum_cs: x is the wave clock. water_fft_cs: y is 0 for rows, 1 for columns.
     float4 stage;
 };
 

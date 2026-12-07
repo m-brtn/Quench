@@ -11,6 +11,8 @@ portability rules in [AGENTS.md](../AGENTS.md) keep them reachable.
 
 ## Status
 
+For the development runs on the Mac and the scope of the 0.22.0 source release, see the [0.22.0 release notes](releases/v0.22.0.md).
+
 The engine (version 0.21.1, a patch of the water's wash and wake whose gate is in [its notes](releases/v0.21.1.md), after 0.21.0, whose gate is in [its notes](releases/v0.21.0.md); 0.20.0's four additions were released on the Mac only and without the full gate, [its notes](releases/v0.20.0.md)) builds and passes its tests on macOS (arm64; also under the address, undefined-behaviour
 and thread sanitizers); [the release notes](releases/v0.13.1.md) give the counts of passed and skipped cases (those
 of 0.13.1: 0.13.2, a patch of the renderer, ran the render and demo tests only, [its notes](releases/v0.13.2.md);

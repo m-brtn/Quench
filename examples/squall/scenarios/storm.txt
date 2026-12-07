@@ -1,0 +1,50 @@
+wait 0.20
+expect shot == 1
+expect rain > 0.65
+expect wetness > 0.8
+expect streaks > 0
+expect water_triangles > 0
+expect wave_height > 0.15
+expect wave_height < 0.35
+expect reflection_steps > 0
+expect water_lights >= 4
+capture court.png
+tap 2
+wait 0.15
+expect shot == 2
+capture terrace.png
+tap Space
+wait 0.15
+expect shot == 3
+mark wind
+mark festoon_sway
+wait 0.75
+expect d_wind != 0
+expect d_festoon_sway != 0
+capture palms.png
+mark eye_x
+down D
+wait 0.20
+up D
+expect d_eye_x > 0.05
+tap 4
+wait 0.20
+expect shot == 4
+capture coping.png
+tap 5
+wait 0.25
+expect shot == 5
+capture garden.png
+tap 6
+wait 0.25
+expect shot == 6
+capture frond.png
+tap 7
+wait 0.25
+expect shot == 7
+capture pool-lamps.png
+tap 8
+wait 0.25
+expect shot == 8
+capture sign.png
+quit

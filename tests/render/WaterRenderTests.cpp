@@ -489,6 +489,68 @@ QUENCH_TEST(renderer_water_shows_the_rains_splashes) {
     CHECK(frames >= 4 && splashed > 40, "the drops' splashes show: %d pixels in %d of 12 pictures", splashed, frames);
 }
 
+// Rain on a bounded pool bends the view of the bed. Exchanging red for blue and blue for red requires the
+// liquid surface to refract the underlying pattern. A white crown painted over the picture cannot do both.
+QUENCH_TEST(renderer_water_rain_refracts_a_pool_bed) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings(Water::Medium);
+    settings.waterCaustics = false;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    Environment env;
+    env.skyZenith = env.skyGround = env.skyHorizon = env.sunGlow = env.sunDisc = glm::vec3(0);
+    env.skyAmbient = env.groundAmbient = glm::vec3(0);
+    env.atmosphere = 0;
+    scene.setEnvironment(env);
+    const auto stripe = scene.addMesh(planeMesh({.027f, 1.4f}).desc());
+    REQUIRE(stripe, "%s", stripe.error().c_str());
+    const auto red = scene.addMaterial({.emissive = {1.4f, 0, 0}, .wetness = 0});
+    const auto blue = scene.addMaterial({.emissive = {0, 0, 1.4f}, .wetness = 0});
+    for (int i = -25; i <= 25; ++i) {
+        scene.addInstance({.mesh = *stripe,
+                           .material = i % 2 ? red : blue,
+                           .transform = glm::translate(glm::mat4(1), glm::vec3(i * .054f, -.64f, 0))});
+    }
+    water::WaterDesc pool;
+    pool.halfExtent = {1.4f, 1.4f};
+    pool.sea.windSpeed = 0;
+    pool.look.absorption = pool.look.scattering = glm::vec3(0);
+    scene.setWater(pool);
+    weather::Weather storm(weather::Settings{.coverage = 0, .cirrus = 0, .wind = {.speed = 0}});
+    storm.addCell({.radius = 1000, .precipitation = 1, .drifts = false});
+    storm.setTime(3200);
+    scene.setWeather(storm);
+    auto target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    View view{.view = glm::lookAt(glm::vec3(0, 1.25f, 0), glm::vec3(0), glm::vec3(0, 0, -1)),
+              .fovY = .69f,
+              .nearPlane = .05f,
+              .time = 0.49};
+    const auto dry = renderOnce(device, *renderer, scene, view, *target);
+    settings.rain = Rain::High;
+    renderer->setSettings(settings);
+    int bent = 0, changed = 0;
+    std::vector<Rgba8> previous;
+    for (int frame = 0; frame < 7; ++frame) {
+        view.time = .49 + .11 * frame;
+        const auto wet = renderOnce(device, *renderer, scene, view, *target);
+        if (frame >= 2) {
+            for (std::size_t i = 0; i < wet.size(); ++i) {
+                const int d = int(wet[i].r) - int(dry[i].r);
+                const int b = int(wet[i].b) - int(dry[i].b);
+                bent += std::abs(d) > 28 && std::abs(b) > 28 && d * b < 0;
+                changed += std::abs(int(wet[i].r) - previous[i].r) > 28 && std::abs(int(wet[i].b) - previous[i].b) > 28;
+            }
+        }
+        previous = wet;
+    }
+    std::printf("  bounded rain refraction: %d samples exchanged bed colours, %d changed across five intervals\n", bent,
+                changed);
+    CHECK(bent > 160, "rain displaces the bed's stripes at %d pixels across five frames", bent);
+    CHECK(changed > 160, "the wave trains move at %d pixels across five frames", changed);
+}
+
 // A flat bed 10 cm under the level of a sea whose troughs go deeper than that: marked as the water's bed, the waves
 // fade over it and the water covers all of it; unmarked, the bed stands dry in every trough. The bed map is drawn
 // once, not every frame.

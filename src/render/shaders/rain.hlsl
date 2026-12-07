@@ -11,8 +11,8 @@
 // the rain occlusion map lets the rain reach it. Its streak is the path it moved along during an exposure (a sixtieth
 // of a second), a soft capsule as wide as the drop and the lens's blur of it, at least a pixel and a half (its
 // opacity thinned by its width below that), mostly transparent, lit by the sky and the ground it refracts and the sun
-// it sends forward; more drops in a small box near the camera than farther out. The splashes land on the highest surface the occlusion map has at a random place near the camera,
-// for a short lifetime each. The flakes are the same with the snow's velocity, a flutter of their own and the
+// it sends forward. The splashes spread briefly along the highest surface in the rain map; a jet or satellite
+// breaks off some of the impacts. The flakes are the same with the snow's velocity, a flutter of their own and the
 // snowfall's share: small soft discs, drawn out a little along their motion, lit as white diffuse scatterers.
 //
 // Bindings: uniform slot 0 FrameUniforms (quench/Frame.hlsli), slot 1 RainUniforms (RainUniforms.h), vertex and
@@ -57,7 +57,7 @@ float rainRandom(uint v) {
 
 struct RainDropOut {
     float4 position : SV_Position;
-    float3 coord : TEXCOORD0; // streaks: x across (-1..1), y along (0 head, 1 tail); splashes: xy in the quad, z age
+    float4 coord : TEXCOORD0; // streaks: across, along, length in radii, variation; impacts: local xy, age, kind + seed
     float4 color : TEXCOORD1; // the light it sends toward the camera, its opacity
 };
 
@@ -80,7 +80,7 @@ float3 rainDropLight(Texture2D<float4> maps, SamplerState s, float3 P) {
 RainDropOut rainCulled() {
     RainDropOut o;
     o.position = float4(-2.0, -2.0, -2.0, 1.0); // outside the clip volume: all six corners, no area
-    o.coord = float3(0.0, 0.0, 0.0);
+    o.coord = 0.0;
     o.color = float4(0.0, 0.0, 0.0, 0.0);
     return o;
 }
@@ -156,25 +156,24 @@ RainDropOut rain_streak_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     const float3 moved = start + velocity * rain.fall.w - box.xyz;
     const float3 carried = box.xyz + (frac(moved / side) - 0.5) * side;
     // Gusts and eddies carry it off its mean path.
-    const float3 head = carried + quenchWindAt(carried).offset;
+    const QuenchWind wind = quenchWindAt(carried);
+    const float3 head = carried + wind.offset;
     const float dist = length(head - quenchFrame.cameraPos.xyz);
-    const float fade = saturate(1.0 - dist * dist / (box.w * box.w)) * smoothstep(0.3, rain.lens.w, dist);
+    float fade = saturate(1.0 - dist * dist / (box.w * box.w));
     if (fade <= 0.0) return rainCulled();
     const float4 weather = quenchWetnessAt(mapsTex, mapsSampler, head.xz);
     const float intensity = weather.b * weather.a * quenchFallReach(head.y);
     if (rainRandom(id + 4u) >= intensity) return rainCulled();
     if (quenchRainExposure(mapsTex, mapsSampler, head) < 0.5) return rainCulled();
 
-    // Where it was an exposure ago, by the same fall and the wind's offset there and then: the streak lies along the
-    // drop's motion, which the gusts and eddies turn, so that it moves along its streak from frame to frame.
-    WindUniforms before = quenchFrameWind();
-    before.time.x -= rain.streaks.y;
-    before.air.xy -= before.air.zw * (before.speed.x * rain.streaks.y);
-    const float3 back = carried - velocity * rain.streaks.y;
-    const float3 tail = back + quenchWeatherWind(before, back).offset;
+    // A drop travels with its fall and the local gust over the shutter interval. Differencing offsets at two
+    // heights also subtracts the long-term deflections of distinct air parcels, metres apart in a surface gust.
+    const float3 tail = head - (velocity + wind.gust) * rain.streaks.y;
     const float4 c0 = mul(rain.viewProjStable, float4(head, 1.0));
     const float4 c1 = mul(rain.viewProjStable, float4(tail, 1.0));
-    if (c0.w < 0.1 || c1.w < 0.1) return rainCulled();
+    // The lens's near fade uses optical depth at both endpoints, as the projected width and length do.
+    fade *= smoothstep(0.3, rain.lens.w, min(c0.w, c1.w));
+    if (fade <= 0.0) return rainCulled();
     const float2 halfSize = 0.5 * rain.target.xy;
     float2 axis = (c1.xy / c1.w - c0.xy / c0.w) * halfSize;
     const float pixels = sqrt(dot(axis, axis));
@@ -199,8 +198,10 @@ RainDropOut rain_streak_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
 
     RainDropOut o;
     o.position = float4(ndc, depth, 1.0);
-    o.coord = float3(corner.x, along / radius, pixels / radius);
-    const float opacity = rain.lens.z * (sharp / drawn) * fade;
+    o.coord = float4(corner.x, along / radius, pixels / radius, rainRandom(id + 6u));
+    // During an exposure the drop only covers a given pixel while its blurred disc sweeps past it.
+    const float shutterShare = drawn / (drawn + pixels);
+    const float opacity = rain.lens.z * (sharp / drawn) * shutterShare * fade;
     const float3 light = rainDropLight(mapsTex, mapsSampler, head) + rainLampLight(head, rain.lamps.x, rain.lamps.y);
     o.color = float4(light * opacity, opacity);
     return o;
@@ -208,25 +209,49 @@ RainDropOut rain_streak_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
 #endif
 
 #if defined(QUENCH_ENTRY_rain_splash_vs)
-// The share of the sun's irradiance a splash's droplets send toward the camera (a white diffuse surface facing the sun
-// sends 1 / pi of it).
-static const float kSplashSun = 0.1;
-
 RainDropOut rain_splash_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
-    // A splash lives for a lifetime at a place of its own, then starts again elsewhere.
     const float phase = rain.fall.w / rain.splashes.z + rainRandom(iid * 4u);
-    const float epoch = floor(phase);
-    const float age = phase - epoch;
-    const uint seed = iid * 9781u + uint(int(epoch)) * 6271u;
-    const float2 xz =
-        quenchFrame.cameraPos.xz + (float2(rainRandom(seed), rainRandom(seed + 1u)) * 2.0 - 1.0) * rain.splashes.y;
+    const float age = frac(phase);
+    const uint seed = iid * 9781u + uint(int(floor(phase))) * 6271u;
+    const float mass = rainRandom(seed + 3u), variant = rainRandom(seed + 4u);
+    // The first disc is a short-lived sheet thrown sideways along the surface. A minority of drops rebound in a
+    // narrow jet or eject a satellite. Cull expired and absent parts before looking up surface or lighting.
+    const uint part = vid < 6 ? 0u : (variant < 0.32 ? 1u : 2u);
+    if ((part == 0u && age > 0.37 + 0.16 * mass) || (part > 0u && (age < 0.13 || variant > 0.55))) return rainCulled();
+    const float side = rain.splashes.y * 2.0;
+    const float2 place = float2(rainRandom(seed), rainRandom(seed + 1u));
+    const float2 xz = quenchFrame.cameraPos.xz + (frac(place - quenchFrame.cameraPos.xz / side) - 0.5) * side;
     // Where the rain through that place meets the highest surface.
     const float3 m = quenchRainMapPos(float3(xz.x, quenchFrame.cameraPos.y, xz.y));
     if (any(m.xy < 0.0) || any(m.xy > 1.0)) return rainCulled();
-    const float top = quenchRainOccluder(mapsTex, mapsSampler, m.xy);
+    // Unproject a real hit at its own texel centre. Filtering depths across a palm, canopy or roof edge would
+    // place the impact on an imaginary surface halfway between that object and the ground.
+    const int mapSize = QUENCH_WETNESS_ROW - QUENCH_RAIN_MAP_ROW;
+    const int2 cell = min(int2(m.xy * float(mapSize)), mapSize - 1);
+    const int2 atlasCell = cell + int2(0, QUENCH_RAIN_MAP_ROW);
+    const float top = mapsTex.Load(int3(atlasCell, 0)).r;
     if (top > 0.999) return rainCulled();
-    const float4 h = mul(rain.invRainViewProj, float4(m.x * 2.0 - 1.0, 1.0 - m.y * 2.0, top, 1.0));
-    const float3 ground = h.xyz / h.w;
+    const float2 uv = (float2(cell) + 0.5) / float(mapSize);
+    const float4 h = mul(rain.invRainViewProj, float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), top, 1.0));
+    float3 ground = h.xyz / h.w;
+    // On continuous ground, spread impacts throughout the texel instead of stamping crowns on a 25 cm grid.
+    // At a silhouette even a single corner off the surface invalidates that footprint.
+    const float2 sub = m.xy * float(mapSize) - (float2(cell) + 0.5);
+    const int2 neighbour = clamp(cell + int2(sign(sub)), 0, mapSize - 1);
+    const int2 step = neighbour - cell;
+    const float zX = mapsTex.Load(int3(atlasCell + int2(step.x, 0), 0)).r;
+    const float zY = mapsTex.Load(int3(atlasCell + int2(0, step.y), 0)).r;
+    const float zXY = mapsTex.Load(int3(atlasCell + step, 0)).r;
+    const float2 clipStep = float2(2.0, -2.0) * float2(step) / float(mapSize);
+    const float3 Px = mul(rain.invRainViewProj, float4(clipStep.x, 0.0, zX - top, 0.0)).xyz;
+    const float3 Py = mul(rain.invRainViewProj, float4(0.0, clipStep.y, zY - top, 0.0)).xyz;
+    const float hXY = mul(rain.invRainViewProj, float4(clipStep, zXY - top, 0.0)).y;
+    const bool continuous = max(max(abs(Px.y), abs(Py.y)), abs(hXY)) <= rain.splashes.w;
+    if (continuous) {
+        const float z = lerp(lerp(top, zX, abs(sub.x)), lerp(zY, zXY, abs(sub.x)), abs(sub.y));
+        const float4 hit = mul(rain.invRainViewProj, float4(m.x * 2.0 - 1.0, 1.0 - m.y * 2.0, z, 1.0));
+        ground = hit.xyz / hit.w;
+    }
     const float4 weather = quenchWetnessAt(mapsTex, mapsSampler, ground.xz);
     if (rainRandom(seed + 2u) >= weather.b * weather.a * quenchFallReach(ground.y)) return rainCulled();
     const float3 toCamera = quenchFrame.cameraPos.xyz - ground;
@@ -234,25 +259,52 @@ RainDropOut rain_splash_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     const float fade = saturate(1.0 - dist / rain.splashes.y) * saturate(dist - 0.5);
     if (fade <= 0.0) return rainCulled();
 
-    // An upright quad facing the camera, a little toward it so that the ground does not cut it.
     const float3 V = toCamera / dist;
     const float3 right = normalize(cross(float3(0.0, 1.0, 0.0), V) + float3(1e-4, 0.0, 0.0));
-    const float size = rain.splashes.w * lerp(0.7, 1.3, rainRandom(seed + 3u)) * (0.6 + 0.4 * age);
-    const float2 corner = kRainCorners[vid];
-    const float3 world = ground + V * 0.05 + right * (corner.x * size) + float3(0.0, corner.y * size, 0.0);
+    const float2 corner = kRainCorners[vid % 6u];
+    const float angle = 6.2831853 * rainRandom(seed + 5u);
+    const float2 axis = float2(cos(angle), sin(angle)), across = float2(-axis.y, axis.x);
+    float2 coord = float2(corner.x, 2.0 * corner.y - 1.0);
+    float3 world = ground;
+    float coverage = fade;
+    if (part == 0u) {
+        const float life = age / (0.37 + 0.16 * mass);
+        const float width = lerp(0.010, 0.033, mass) * sqrt(max(life, 0.005));
+        const float2 d = width * (axis * coord.x + across * (0.62 + 0.28 * variant) * coord.y);
+        world.xz += d;
+        // Keep the film on the sampled patch's tangent plane, including the slanted rain-map projection.
+        const float3 N = cross(Px, Py);
+        if (continuous && abs(N.y) > 0.1 * length(N)) world.y += clamp(-dot(N.xz, d) / N.y, -width, width);
+        coverage *= (1.0 - life) * 0.64;
+    } else if (part == 1u) {
+        const float life = saturate((age - 0.13) / (0.77 - 0.20 * mass));
+        const float rise = 4.0 * life * (1.0 - life);
+        const float height = lerp(0.009, 0.035, mass) * rise;
+        const float width = lerp(0.0025, 0.0065, mass) * (1.0 - 0.45 * life);
+        world += right * (width * corner.x) + float3(0, height * corner.y, 0);
+        world.xz += axis * (height * corner.y * (variant - 0.15));
+        coord.y = corner.y;
+        coverage *= rise;
+    } else {
+        const float t = max(0.0, age - 0.13) * rain.splashes.z;
+        const float height = t * (lerp(0.34, 0.68, mass) - 4.905 * t);
+        if (height <= 0.0) return rainCulled();
+        const float radius = lerp(0.0008, 0.0022, mass);
+        world.xz += t * axis * (0.18 + 0.40 * variant);
+        world.y += height;
+        // Fractional coverage keeps a millimetre droplet faint as its image falls below a pixel.
+        const float minRadius = 0.65 * max(0.1, mul(rain.viewProjStable, float4(world, 1.0)).w) / rain.light.w;
+        const float drawn = max(radius, minRadius);
+        world += drawn * (right * coord.x + cross(V, right) * coord.y);
+        coverage *= (radius * radius) / (drawn * drawn);
+    }
+    // Move toward the eye only along the sample ray to cover the map's half-float depth quantisation.
+    world += V * 0.05;
     RainDropOut o;
     o.position = mul(rain.viewProjStable, float4(world, 1.0));
-    o.coord = float3(corner.x, corner.y, age);
-    // Water against the wet ground: brighter than the light it refracts alone (the sky's sheen on the crown), and
-    // glinting in the sun from every side, which the puddles' mirror of the sky around it does not.
-    const float opacity = 0.9 * (1.0 - age * age) * fade;
-    float3 light = rainDropLight(mapsTex, mapsSampler, ground) * 2.0;
-    [branch] if (rain.sun.w > 0.0) {
-        light += rain.sun.rgb * quenchCloudShadow(mapsTex, mapsSampler, ground + float3(0.0, size, 0.0)) * kSplashSun;
-    }
-    // The lamps' light as the sky's and the sun's: twice what a falling drop sends on, and the glint to every side.
-    light += rainLampLight(ground + float3(0.0, 0.5 * size, 0.0), 2.0 * rain.lamps.x, 2.0 * rain.lamps.y + kSplashSun);
-    o.color = float4(light * opacity, opacity);
+    o.coord = float4(coord, age, float(part) + 0.99 * rainRandom(seed + 6u));
+    const float3 light = rainDropLight(mapsTex, mapsSampler, ground) + rainLampLight(ground, rain.lamps.x, rain.lamps.y);
+    o.color = float4(light, coverage);
     return o;
 }
 #endif
@@ -309,7 +361,7 @@ RainDropOut rain_flake_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     position.xy += (across * (corner.x * radius) + axis * along) / halfSize * position.w;
     RainDropOut o;
     o.position = position;
-    o.coord = float3(corner.x, along / radius, streak / radius);
+    o.coord = float4(corner.x, along / radius, streak / radius, 0.0);
     // Opaque, thinned below its least size by its area and spread along its motion.
     const float small = min(pixels / kFlakeMinPixels, 1.0);
     const float spread = sqrt(2.0 * radius / (2.0 * radius + streak));
@@ -350,33 +402,54 @@ float4 rainOver(float4 position, float4 color) {
 #endif
 
 #if defined(QUENCH_ENTRY_rain_streak_fs)
-// The drop's blurred disc drawn out along its motion: even along the streak, soft across it and at its ends.
+// The defocused disc, integrated along its short exposure. Changing orientation as it falls gives a weak
+// glint within the trail, with the strongest refraction near one end instead of a uniformly painted segment.
 float4 rain_streak_fs(RainDropOut vin) : SV_Target0 {
     if (rainHidden(vin.position)) discard;
     const float y = vin.coord.y;
     const float dy = y < 0.0 ? y : max(y - vin.coord.z, 0.0);
+    const float t = saturate(y / max(vin.coord.z, 1e-3));
+    const float glint = 1.0 - abs(t - (0.18 + 0.64 * vin.coord.w));
     const float d = saturate(1.0 - (vin.coord.x * vin.coord.x + dy * dy));
-    return rainOver(vin.position, vin.color * (d * d));
+    return rainOver(vin.position, vin.color * (d * d * (0.40 + 0.60 * glint * glint)));
 }
 #endif
 
 #if defined(QUENCH_ENTRY_rain_splash_fs)
-// A crown: a rim rising and spreading with age, broken into droplets, and droplets thrown up and out of it that fall
-// back as it fades. The quad is as high as it is half wide: coord is (x -1..1, y 0..1) in units of that.
 float4 rain_splash_fs(RainDropOut vin) : SV_Target0 {
     if (rainHidden(vin.position)) discard;
-    const float age = vin.coord.z;
-    const float2 p = float2(vin.coord.x, vin.coord.y * 1.6);
-    const float r = length(p);
-    const float rim = saturate(1.0 - abs(r - lerp(0.3, 0.85, age)) * 5.0);
-    const float lobes = 0.6 + 0.4 * cos(atan2(p.y, p.x) * 11.0);
-    float a = rim * lobes * saturate(vin.coord.y * 8.0);
-    [unroll] for (int k = 0; k < 4; ++k) {
-        const float outward = (float(k) - 1.5) * 0.4;
-        const float2 c = float2(outward * (0.6 + age), 0.06 + 2.4 * age * (1.0 - age) * (1.0 - abs(outward) * 0.6));
-        a += saturate(1.0 - length(vin.coord.xy - c) * 14.0) * 1.5;
+    const float2 p = vin.coord.xy;
+    const int kind = int(vin.coord.w);
+    const float seed = frac(vin.coord.w);
+    float cover, reflection;
+    float2 refractOffset;
+    if (kind == 0) {
+        // The low sheet rolls out unevenly. It distorts the underlying finish and briefly shades its centre.
+        const float2 warped = p + 0.13 * float2(p.y * p.y, p.x * p.y) * (2.0 * seed - 1.0);
+        const float r2 = dot(warped, warped);
+        cover = saturate((1.0 - r2) * 1.8);
+        reflection = 0.025 + 0.11 * saturate(r2);
+        refractOffset = warped * 1.4;
+    } else if (kind == 1) {
+        const float width = lerp(1.0, 0.23 + seed * 0.22, p.y);
+        const float x = p.x / width;
+        cover = saturate(1.0 - x * x) * saturate((1.0 - p.y) * 3.0);
+        reflection = 0.055 + 0.25 * saturate(x * x);
+        refractOffset = float2(x, p.y) * 1.6;
+    } else {
+        const float r2 = dot(p, p);
+        cover = saturate(1.0 - r2);
+        reflection = 0.24 + 0.24 * saturate(r2);
+        refractOffset = p;
     }
-    return rainOver(vin.position, vin.color * saturate(a));
+    const float3 behind = behindTex.SampleLevel(behindSampler, vin.position.xy * rain.target.zw, 0.0).rgb;
+    const float3 through = behindTex.SampleLevel(behindSampler, (vin.position.xy + refractOffset) * rain.target.zw, 0.0).rgb;
+    const float opacity = vin.color.a * cover;
+    // Most light is transmitted from the surface under the impact. Fresnel adds the local sky or lamp to the
+    // film and the sides of the jet. Keep a bright emitter shining through a transparent impact in the dark.
+    const float3 transmitted = lerp(behind, through, 0.45) * lerp(0.93, 0.78, cover);
+    const float3 seen = max(lerp(transmitted, vin.color.rgb, reflection), behind - vin.color.rgb);
+    return float4(seen * opacity, opacity);
 }
 #endif
 

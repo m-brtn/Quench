@@ -285,6 +285,7 @@ labels_for() {
     src/render/* | include/quench/render/* | tests/render/* | shaders/*) echo "render demo" ;;
     examples/demo/* | tools/assets/* | tests/golden/*/demo_* | tests/DemoUserFiles.cmake) echo "demo" ;;
     examples/hello/* | tests/golden/*/hello*) echo "hello" ;;
+    examples/squall/*) echo "squall" ;;
     tests/RunBatch.cmake | tests/CheckPart.cmake | tools/imagecompare/*) echo "hello demo" ;;
     CMakeLists.txt | CMakePresets.json | cmake/* | tests/CMakeLists.txt | tests/DiscoverTests.cmake | tools/shaderc/*)
         echo "shared"

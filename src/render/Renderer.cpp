@@ -3238,7 +3238,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         const float targetMode = hdrOut ? 2.0f : isSrgb(outFormat) ? 1.0f : 0.0f;
         const HdrKnee knee = hdrKnee(settings.toneCurve);
         const shader::PostUniforms tu{
-            glm::vec4(1.0f / float(iw), 1.0f / float(ih), 0.0f, 0.0f),
+            glm::vec4(1.0f / float(iw), 1.0f / float(ih), glm::max(env.whiteBalance, glm::vec2(0.0f))),
             glm::vec4(taaResolve && !upscaling ? std::clamp(settings.sharpen, 0.0f, 1.0f) : 0.0f,
                       bloomOn ? settings.bloomStrength : 0.0f, env.exposure,
                       settings.toneCurve == ToneCurve::Agx ? 1.0f : 0.0f),

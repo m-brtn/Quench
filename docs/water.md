@@ -70,7 +70,7 @@ no asset, no texture.
 | Field | Meaning |
 |---|---|
 | `windSpeed`, `windDirection` | the wind 10 m above the water (m/s) and the way it blows; 0: no wind sea |
-| `fetch` | how far the wind has blown over open water (m, default 150 km): a short fetch gives short, steep waves |
+| `fetch` | distance the wind has travelled over open water in metres (default 150 km, minimum 1 m). Use the distance across the basin in the wind direction for a pool. |
 | `depth` | the water's depth for the waves (m): shallow water slows the long waves and takes them out. One number for the whole sea |
 | `alignment` | 0..1: 0 a wind sea's short crests in many directions, toward 1 long crests lined up with the wind |
 | `swellHeight`, `swellPeriod`, `swellDirection` | long, even waves from a storm elsewhere on top of the wind sea (significant height in m; 0: none) |
@@ -125,8 +125,8 @@ shorter waves the renderer draws are left out of it. There is no velocity query 
 With `RenderSettings::water` (on by default at `Water::Medium`; nothing happens in a scene without water):
 
 1. **The waves** (the timed range `water_waves`), outside the passes: where the device has compute shaders, one
-   compute pass turns the spectrum into the fields at the frame's time and `2 log2(modes)` passes transform them
-   (a radix-2 inverse FFT between two storage buffers, rows then columns); else `water::Surface` evaluates them on
+   compute pass turns the spectrum into the fields at the frame's time and two passes transform the rows and columns.
+   Each workgroup completes one radix-2 inverse FFT in shared memory. Without compute shaders `water::Surface` evaluates them on
    the CPU with 64 modes at most and uploads them. One render pass per cascade then writes three array textures
    with mips: the displacement, its derivatives, and the fold of the surface with the mark it leaves.
 2. **The surface** (the range `water`, inside `hdr`): after the opaque surfaces and the sky, the HDR pass is cut (as for the
@@ -309,12 +309,19 @@ With a `weather::Weather` in the scene:
 - **Rain**: where it rains on the water (the weather's precipitation at the place, nothing over it in the rain
   occlusion map: no rings under a pier's roof) the drops' rings tilt the surface near the camera, as they do in the
   puddles of a wet surface but larger; farther away, where they are finer than the pixels, they add roughness.
-  Each drop also leaves a splash where it fell (`quenchRipplesAt` in `quench/Rain.hlsli`): white water for 0.14 s,
+  On open water each drop also leaves a splash where it fell (`quenchRipplesAt` in `quench/Rain.hlsli`): white water for 0.14 s,
   the crown's rim widening from about 1 to 3 cm and breaking up, then the jet in its middle, lit as the foam is
   (the sun, the sky, the lamps), so that rain shows on the water as a scatter of white specks near the camera,
   also at night in a lamp's light. A rim thinner than a pixel is drawn a pixel wide and fainter by as much; with
   the rings it fades out by the distance. It is a mark on the surface, not the upright crown the rain draws on
   solid ground.
+- **Rain on bounded water.** On a pool or pond, larger drops send out short trains of concentric waves from
+  independently timed impacts. Each wave front travels at 0.4 m/s. Crests near the leading edge are about 5–10 cm
+  apart, depending on drop size, with a wider spacing in their wake. They lose energy as they spread and die out in
+  roughly 0.7–1.3 s. These slopes travel with the moving water and bend both the reflected scene and the view of
+  the bed. Overlapping trains add their slopes. The shader filters each arc by its projected wavelength, so an arc
+  seen edge-on can fade while the sides remain visible. The fresh impact has an aerated crown and a short jet for
+  up to 0.16 s. Rain exposure uses the same weather and overhead cover as on open water.
 - **Gusts**: the weather's gusts and lulls a couple of metres over the water roughen and smooth the short waves a
   pixel does not resolve (per vertex: gusts are tens of metres wide), so darker patches cross the water with the
   wind. The waves themselves stay the sea state's: a game copies the weather's mean wind into it in steps.

@@ -61,11 +61,10 @@ constexpr float kLampAround = 0.012f;
 constexpr float kDropSky = 1.6f;
 // The drops' and the flakes' lights where a frame has none.
 const shader::LightUniforms kNoLights{};
-// The splashes: each lives this long, this big (half their width and their height, give or take 30 %). A raindrop's
-// crown on a hard surface is a centimetre or two across and its droplets fly a few centimetres for a tenth of a
-// second; drawn bigger and longer they read as white prints scattered on the ground.
+// An impact and its rebound last up to a tenth of a second. Spread hits across a rain-map texel only if its
+// four samples agree in height within the impact footprint (half-float depth can be off by several centimetres).
 constexpr float kSplashLife = 0.12f;
-constexpr float kSplashSize = 0.06f;
+constexpr float kSplashContinuity = 0.06f;
 // The flakes: this big (give or take 40 %), white diffuse scatterers that send this share of the sky's and the
 // ground's light (kFlakeSkyShare of it the sky's) and kFlakeSun of the sun's irradiance toward the camera. The
 // occlusion map under snow looks along a direction at most kSnowSlant (horizontal / vertical) from the vertical:
@@ -291,7 +290,7 @@ bool RainRenderer::prepare(const Frame& frame, shader::FrameUniforms& fu, Render
     m_uniforms.nearBox = glm::vec4(camera + glm::vec3(0.0f, nearBox * 0.3f, 0.0f), nearBox);
     m_uniforms.streaks = glm::vec4(float(q.streaks) * kNearShare, kStreakExposure, kDropLight, kDropHeavy);
     m_uniforms.lens = glm::vec4(kLensAperture, kLensFocus, kStreakOpacity, kStreakNear);
-    m_uniforms.splashes = glm::vec4(float(q.splashes), q.splashRadius, kSplashLife, kSplashSize);
+    m_uniforms.splashes = glm::vec4(float(q.splashes), q.splashRadius, kSplashLife, kSplashContinuity);
     m_uniforms.snowFall = glm::vec4(snowVelocity, m_snow != Snow::Off ? 1.0f : 0.0f);
     m_uniforms.flakes = glm::vec4(float(s.flakes), s.flakeBox, kFlakeSize, kFlakeSun * kFlakeAlbedo);
     m_uniforms.flakeLight.w = m_quality != Rain::Off ? 1.0f : 0.0f;
@@ -553,7 +552,7 @@ gpu::TextureRef RainRenderer::drawDrops(gpu::CommandBuffer& commands, const Drop
     pass.pushUniforms(kFragment, 1, m_uniforms);
     pass.pushUniforms(kVertex, 2, drops.lights ? *drops.lights : kNoLights);
     const std::array<gpu::TextureSamplerBinding, 2> seen{gpu::TextureSamplerBinding{*drops.depth, pointSampler},
-                                                         gpu::TextureSamplerBinding{behind, pointSampler}};
+                                                         gpu::TextureSamplerBinding{behind, linearSampler}};
     pass.bindPipeline(m_streakPipeline);
     pass.bindSampler(kVertex, 0, {maps, linearSampler});
     pass.bindSamplers(kFragment, 0, seen);
@@ -562,7 +561,7 @@ gpu::TextureRef RainRenderer::drawDrops(gpu::CommandBuffer& commands, const Drop
         pass.bindPipeline(m_splashPipeline);
         pass.bindSampler(kVertex, 0, {maps, linearSampler});
         pass.bindSamplers(kFragment, 0, seen);
-        pass.draw(6, q.splashes);
+        pass.draw(12, q.splashes);
     }
     pass.end();
     stats.rainStreaks = q.streaks;

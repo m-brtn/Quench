@@ -21,7 +21,7 @@ struct QUENCH_ALIGN16 RainUniforms {
                        // opacity, w: the distance within which the streaks fade out (m)
     float4 nearBox;    // a smaller box of streaks around the camera, denser (the rest fall in the box): xyz its centre
                        // (m), w: its half side (m)
-    float4 splashes;   // x: count, y: radius around the camera (m), z: lifetime (s), w: size (m)
+    float4 splashes;   // x: count, y: radius around the camera (m), z: lifetime (s), w: patch continuity tolerance (m)
     float4 light;      // rgb: the radiance a drop refracts toward the camera (the sky's and the ground's), w: the
                        // focal length (pixels: a metre at 1 m of depth)
     float4 sun;        // rgb: the sun's irradiance (0: none), w: the share a drop sends forward toward the camera

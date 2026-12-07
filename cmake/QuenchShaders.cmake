@@ -48,14 +48,14 @@ if(CMAKE_OSX_DEPLOYMENT_TARGET)
     set(_metal_target ${_metal_target_flag}=${CMAKE_OSX_DEPLOYMENT_TARGET})
 endif()
 if(APPLE)
-    execute_process(COMMAND xcrun -sdk ${_metal_sdk} -f metal
-        OUTPUT_VARIABLE _metal_path OUTPUT_STRIP_TRAILING_WHITESPACE
-        RESULT_VARIABLE _metal_res ERROR_QUIET)
-    if(_metal_res EQUAL 0 AND EXISTS "${_metal_path}")
+    # Xcode can ship a 'metal' launcher even when its optional compiler component is missing.
+    execute_process(COMMAND xcrun -sdk ${_metal_sdk} metal --version
+        RESULT_VARIABLE _metal_res OUTPUT_QUIET ERROR_QUIET)
+    if(_metal_res EQUAL 0)
         set(_metal_ok ON)
-        message(STATUS "Quench: Metal compiler: ${_metal_path} - MSL is precompiled into metallibs")
+        message(STATUS "Quench: Metal compiler available - MSL is precompiled into metallibs")
     else()
-        message(WARNING "Quench: xcrun metal not found - the MSL source is embedded (compiled at startup). "
+        message(WARNING "Quench: Metal compiler unavailable - the MSL source is embedded (compiled at startup). "
                         "To install the toolchain: xcodebuild -downloadComponent MetalToolchain")
     endif()
 endif()

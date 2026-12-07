@@ -21,7 +21,9 @@ which carry their own copy of an engine today:
 Both games are to build on the engine, and future games start from it. Long-term features (hardware ray tracing,
 skeletal animation, navigation, asset streaming) are listed in `docs/roadmap.md`.
 
-**Current state (2026-12-04, version 0.21.1, a patch of the water's look and of the demo (`docs/releases/v0.21.1.md`, its own paragraph below), after 0.21.0 of 2026-12-03 (`docs/releases/v0.21.0.md`): stage 16, water, and the demo's Music on demand and Assistant sections, described in their own paragraphs below; before it 2026-11-15, version 0.20.2, a patch of `quench_ui` (`docs/releases/v0.20.2.md`), after 0.20.1: 0.20.0 added `quench_ecs` (`docs/ecs.md`), 64 local lights a frame
+**Current release (2026-12-08): 0.22.0 adds Serein Baths, refractive rain impacts, bounded-water rendering improvements and camera white balance. See [the release notes](docs/releases/v0.22.0.md). The release gate was skipped at the maintainer’s request.**
+
+**Earlier state (2026-12-04, version 0.21.1, a patch of the water's look and of the demo (`docs/releases/v0.21.1.md`, its own paragraph below), after 0.21.0 of 2026-12-03 (`docs/releases/v0.21.0.md`): stage 16, water, and the demo's Music on demand and Assistant sections, described in their own paragraphs below; before it 2026-11-15, version 0.20.2, a patch of `quench_ui` (`docs/releases/v0.20.2.md`), after 0.20.1: 0.20.0 added `quench_ecs` (`docs/ecs.md`), 64 local lights a frame
 shaded by screen tiles and flat decals (`docs/render.md`, "Many lights", "Decals") and `quench_ui` (`docs/ui.md`),
 each with a demo section (16 to 19), and 0.20.1 fixed three defects of the demo; both were released without the
 full gate by the user's decision (`docs/releases/v0.20.0.md`, `v0.20.1.md`); what follows describes 0.19.1): stages 1 to 3 and 5 to 10 of `docs/roadmap.md` are in place, stage 4
@@ -486,6 +488,11 @@ that builds skeletons and clips), Tracy (profiling, only with `QUENCH_TRACY`; it
 `tracy-csvexport` with capstone, Zstandard and PPQSort); the cooker adds fastgltf, stb_image, astc-encoder and Basis
 Universal's encoder at build time. Pins, planned additions and
 their licences: `docs/dependencies.md`.
+
+`examples/squall` is Serein Baths, a standalone pool court in a coastal squall. It uses the retained renderer,
+weather audio, bounded water, wind-driven palms and scanned surface materials. Its controls and build target are in
+`examples/squall/README.md`, its asset credits in `examples/squall/materials/CREDITS.md`, and its scenario is
+`squall_storm`.
 
 ## Platforms
 
@@ -1003,6 +1010,7 @@ examples/hello/        the sample game: lit mesh, ImGui, input and benchmark sce
                        device)
 examples/assistant_check/ quench-assistant-check: the assistant's manual check against OpenRouter (macOS, no window;
                        the key from OPENROUTER_API_KEY)
+examples/squall/       Serein Baths: a pool court in driving rain, with eight free-camera viewpoints
 examples/demo/         the engine demo: a menu of sections (rendering features, HDR output, physics, input, assets,
                        audio, animation, ray tracing, the tunnel, navigation, weather, particles, the ECS, many lights,
                        the game UI, decals, water, music on demand, the assistant), one file each in sections/ behind

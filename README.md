@@ -6,7 +6,7 @@
 
 <p align="center">
   A game engine designed for making games entirely with AI coding agents.<br>
-  Version 0.21.1 · macOS and iOS · MIT
+  Version 0.22.0 · macOS and iOS · MIT
 </p>
 
 <p align="center">
@@ -110,6 +110,9 @@ To see what the engine can do, build and run the demo:
 cmake --preset release && cmake --build --preset release
 build/release/examples/demo/quench-demo
 ```
+
+[Serein Baths](examples/squall/README.md) is a standalone scene of a tropical pool court in driving rain.
+Walk along the wet terrace, look up into the palms or watch the raindrops disturb the pool.
 
 iPhone builds, the architecture and every module are in the [documentation](docs/README.md); what comes next is on the
 [roadmap](docs/roadmap.md#what-is-next).

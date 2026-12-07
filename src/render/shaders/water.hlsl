@@ -3,7 +3,7 @@
 //
 // The waves. A cascade's spectrum (quench/WaterField.h: QuenchWaveMode, two float4 per mode) is turned into the
 // spectra of its eight fields at the frame's time (water_spectrum_cs), transformed along rows and then along columns
-// by a radix-2 inverse FFT, one stage per pass between two buffers (water_fft_cs), and written into the cascade's
+// by a radix-2 inverse FFT in workgroup memory, one pass per axis (water_fft_cs), and written into the cascade's
 // layer of three textures (water_resolve_fs), whose mips are made afterwards. Buffers hold float4 elements only, so
 // their layout is the same in SPIR-V, MSL, DXIL and WGSL: two per mode or texel, every cascade one after the other.
 // Without compute shaders the last buffer is filled from water::Surface instead, and the rest is the same.
@@ -87,36 +87,47 @@ float4 waterTimes(float4 v, float2 w) {
     return float4(v.x * w.x - v.y * w.y, v.x * w.y + v.y * w.x, v.z * w.x - v.w * w.y, v.z * w.y + v.w * w.x);
 }
 
-// One stage of the transform (the unnormalized one with exp(+i 2 pi j k / n), as water::Surface's): element j of a
-// row (or a column) from the two of the stage before that it is made of.
+// One group owns a complete row or column. Butterfly pairs at a given stage are disjoint.
+groupshared float4 fieldA[QUENCH_WATER_FFT_LINE];
+groupshared float4 fieldB[QUENCH_WATER_FFT_LINE];
+
 [numthreads(QUENCH_WATER_GROUP, QUENCH_WATER_GROUP, 1)]
-void water_fft_cs(uint3 id : SV_DispatchThreadID) {
+void water_fft_cs(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
     const uint n = uint(sim.grid.x);
-    if (id.x >= n || id.y >= n) return;
-    const uint stage = uint(sim.stage.x);
+    const uint bits = uint(sim.grid.y);
+    const uint lanes = QUENCH_WATER_GROUP * QUENCH_WATER_GROUP;
     const bool column = sim.stage.y > 0.5;
-    const uint along = column ? id.y : id.x;
-    const uint across = column ? id.x : id.y;
-    const uint half = 1u << stage;
-    const uint k = along & (half - 1u);
-    uint ia = (along & ~((half << 1) - 1u)) + k;
-    uint ib = ia + half;
-    if (stage == 0u) {
-        const uint bits = uint(sim.grid.y);
-        ia = waterReverse(ia, bits);
-        ib = waterReverse(ib, bits);
+    const uint first = group.z * n * n + (column ? group.x : group.x * n);
+    const uint stride = column ? n : 1u;
+    for (uint j = lane; j < n; j += lanes) {
+        const uint address = (first + j * stride) * 2u;
+        const uint dest = waterReverse(j, bits);
+        fieldA[dest] = source[address];
+        fieldB[dest] = source[address + 1u];
     }
-    const uint first = id.z * n * n;
-    const uint ea = (first + (column ? ia * n + across : across * n + ia)) * 2u;
-    const uint eb = (first + (column ? ib * n + across : across * n + ib)) * 2u;
-    const float angle = 6.28318531 * float(k) / float(half << 1);
-    const float2 w = float2(cos(angle), sin(angle));
-    const float4 t0 = waterTimes(source[eb], w);
-    const float4 t1 = waterTimes(source[eb + 1u], w);
-    const float sign = (along & half) != 0u ? -1.0 : 1.0;
-    const uint e = (first + id.y * n + id.x) * 2u;
-    target[e] = source[ea] + t0 * sign;
-    target[e + 1u] = source[ea + 1u] + t1 * sign;
+    for (uint stage = 0u; stage < bits; ++stage) {
+        GroupMemoryBarrierWithGroupSync();
+        const uint halfLength = 1u << stage;
+        for (uint j = lane; j < n / 2u; j += lanes) {
+            const uint k = j & (halfLength - 1u);
+            const uint ia = (j - k) * 2u + k;
+            const uint ib = ia + halfLength;
+            const float angle = 6.28318531 * float(k) / float(halfLength * 2u);
+            const float2 w = float2(cos(angle), sin(angle));
+            const float4 a = fieldA[ia], b = fieldB[ia];
+            const float4 ta = waterTimes(fieldA[ib], w), tb = waterTimes(fieldB[ib], w);
+            fieldA[ia] = a + ta;
+            fieldA[ib] = a - ta;
+            fieldB[ia] = b + tb;
+            fieldB[ib] = b - tb;
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    for (uint j = lane; j < n; j += lanes) {
+        const uint address = (first + j * stride) * 2u;
+        target[address] = fieldA[j];
+        target[address + 1u] = fieldB[j];
+    }
 }
 #endif
 
@@ -855,6 +866,65 @@ float4 waterReflectScene(float3 P, float3 R, int steps, float dither) {
     return float4(0.0, 0.0, 0.0, 0.0);
 }
 
+#if defined(QUENCH_WATER_BOUNDED)
+// On contained water the occasional large impact is visible between periods of smooth wave reflection.
+// Follow its dispersing train in metres on the moving water. A pixel looking along a crest can resolve it
+// even when the same pixel looking across one cannot: filter along each wave's radial direction.
+float2 waterImpactSlopes(float2 xz, float t, float rain, float2 dx, float2 dy, out float splash) {
+    const float cell = 0.62;
+    const float2 p = xz / cell;
+    const float2 tile = floor(p);
+    float2 slopes = float2(0.0, 0.0);
+    splash = 0.0;
+    [unroll] for (int j = -1; j <= 1; ++j) {
+        [unroll] for (int k = -1; k <= 1; ++k) {
+            const float2 id = tile + float2(k, j);
+            const float2 clock = hash22(id + 4.31);
+            const float interval = 1.21 + 0.57 * clock.x;
+            const float event = t / interval + clock.y;
+            const float2 seed = id + float2(5.73, 17.21) * floor(event);
+            const float2 own = hash22(seed + 32.7);
+            const float size = lerp(0.72, 1.29, own.x);
+            const float age = frac(event) * interval;
+            const float life = 1.02 * size;
+            if (age >= life || own.y > rain) continue;
+
+            // A drop is seeded inside the cell. Its front cannot reach beyond the eight neighbouring cells.
+            const float2 centre = 0.10 + 0.80 * hash22(seed * 1.47 + 1.2);
+            const float2 d = (p - (id + centre)) * cell;
+            const float r = length(d);
+            const float2 radial = d / max(r, 1e-4);
+            const float footprint = max(abs(dot(dx, radial)), abs(dot(dy, radial)));
+            const float wavelength = 0.075 * size;
+            const float front = 0.012 * size + 0.40 * age;
+            const float behind = (front - r) / wavelength;
+            if (behind < -0.80 || behind > 4.5) continue;
+
+            // The leading wave arrives first, followed by two or three weaker, wider crests. Their outward
+            // slopes bend the same reflected and refracted rays as the FFT waves. Neither is painted white.
+            const float phase = behind / (1.0 + 0.061 * max(0.0, behind));
+            const float envelope = exp(-0.37 * (behind - 0.78) * (behind - 0.78));
+            const float projected = 1.0 - smoothstep(0.26, 0.85, footprint / wavelength);
+            const float decay = 1.0 - smoothstep(0.52, 1.0, age / life);
+            const float gain = smoothstep(0.0, 0.085, age) * decay * sqrt(0.080 / (r + 0.080));
+            slopes -= radial * (0.67 * size * gain * envelope * sin(6.2831853 * phase) * projected);
+
+            // Only the fresh impact aerates a spot of water. A tiny crown and then its collapsing jet occupy
+            // part of a pixel at most distances. Preserve their area when filtering that close glint.
+            if (age < 0.16) {
+                const float halfWidth = 0.004 * size;
+                const float filter = max(halfWidth, footprint * 0.75);
+                const float crown = saturate(1.0 - abs(r - (0.008 * size + age * 0.14)) / filter) * halfWidth / filter;
+                const float jet = saturate(1.0 - r / (0.012 * size + filter)) * halfWidth / filter;
+                splash = max(splash, 0.55 * max(crown * (1.0 - smoothstep(0.025, 0.105, age)),
+                                                jet * smoothstep(0.045, 0.09, age) * (1.0 - smoothstep(0.09, 0.16, age))));
+            }
+        }
+    }
+    return slopes;
+}
+#endif
+
 float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
 #if defined(QUENCH_WATER_BOUNDED)
     if (waterOutside(i.world.xz)) discard;
@@ -926,6 +996,16 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
         const float rain = wet.b * wet.a *
                            quenchRainExposure(waterWeatherMaps, waterWeatherSampler, i.world + float3(0.0, 0.3, 0.0));
         [branch] if (rain > 0.02) {
+#if defined(QUENCH_WATER_BOUNDED)
+            // The short side of the footprint is a lower bound. The actual ring normal determines the
+            // projected wavelength inside waterImpactSlopes. Unresolved impacts become surface roughness.
+            const float reach = 1.0 - smoothstep(0.026, 0.065, shortSide);
+            [branch] if (reach > 0.0) {
+                steep += waterImpactSlopes(i.rest.xy, quenchFrame.cameraPos.w, rain, rx, ry, splashes) * reach;
+                splashes *= reach;
+            }
+            variance += 0.0014 * rain * (1.0 - reach);
+#else
             const float reach = quenchRippleReach(length(toCamera));
             // On open water a drop's waves are larger than on the film of a puddle.
             [branch] if (reach > 0.0) {
@@ -935,6 +1015,7 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
                 splashes = fell * reach;
             }
             variance += 0.004 * saturate(rain) * (1.0 - reach);
+#endif
         }
     }
     // The wakes of the bodies in the water: the slope of their waves, the foam they left and the air they beat
@@ -1201,7 +1282,14 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
     // What stands over the water is mirrored in it: where the reflected ray meets something drawn before the water.
     // Not where the water reflects next to nothing (seen from steeply above).
     [branch] if (wd.effects.x > 0.5 && fresnel > 0.03) {
-        const float4 mirrored = waterReflectScene(i.world, R, int(wd.effects.x), waterMarchDither(i.position.xy));
+        // A short basin has an edge and several thin reflectors in almost every march. A smoothly varying
+        // start avoids a per-pixel salt-and-pepper mask through every reflected palm or chair leg.
+#if defined(QUENCH_WATER_BOUNDED)
+        const float dither = lerp(0.4, 0.6, valueNoise(i.rest.xy * 1.7));
+#else
+        const float dither = waterMarchDither(i.position.xy);
+#endif
+        const float4 mirrored = waterReflectScene(i.world, R, int(wd.effects.x), dither);
         sky = lerp(sky, mirrored.rgb, mirrored.a);
     }
     const float3 H = normalize(L + V);

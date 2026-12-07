@@ -75,6 +75,21 @@ QUENCH_TEST(water_height_follows_the_spectrum) {
           double(sampled));
 }
 
+// A gust crossing a narrow pool has less room to raise waves than the same gust over a pond.
+QUENCH_TEST(water_pool_fetch) {
+    SeaState sea = breeze();
+    sea.fetch = 12.0f;
+    sea.depth = 1.6f;
+    const Waves pool(sea);
+    sea.fetch = 100.0f;
+    const Waves pond(sea);
+    CHECK(pool.peakLength() > 0.04f && pool.peakLength() < 0.40f * pond.peakLength(),
+          "peak length at 12 m and 100 m fetch: %.3f and %.3f m", double(pool.peakLength()), double(pond.peakLength()));
+    CHECK(pool.significantHeight() > 0.005f && pool.significantHeight() < 0.55f * pond.significantHeight(),
+          "wave height at 12 m and 100 m fetch: %.3f and %.3f m", double(pool.significantHeight()),
+          double(pond.significantHeight()));
+}
+
 // No wind and no swell: a flat sea. A swell alone: waves of its height.
 QUENCH_TEST(water_calm_and_swell) {
     SeaState calm;

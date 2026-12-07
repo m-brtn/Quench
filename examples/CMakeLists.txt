@@ -1,5 +1,6 @@
 add_subdirectory(hello)
 add_subdirectory(demo)
+add_subdirectory(squall)
 if(APPLE AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     add_subdirectory(assistant_check)
     add_subdirectory(live_check)

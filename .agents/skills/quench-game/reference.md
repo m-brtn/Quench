@@ -91,6 +91,8 @@ public:
         const glm::vec3 towardSun = render::skyDirection(35.0f, 140.0f);
         const render::Daylight day = render::daylightFor(towardSun);
         scene.addLight({.type = render::LightType::Directional, .color = day.sunColor, .direction = -towardSun});
+        // Optional linear red/blue camera gains relative to green, applied before the SDR or HDR tone curve.
+        // day.environment.whiteBalance = {0.97f, 1.02f};
         scene.setEnvironment(day.environment);
         return {};
     }

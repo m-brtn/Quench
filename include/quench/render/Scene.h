@@ -232,6 +232,7 @@ struct Environment {
     float fogSunScatter = 0.6f;                   // 0..1: fog brightens toward the sun
     glm::vec3 fogColor{0.66f, 0.82f, 1.05f};      // fog radiance away from the sun
     float exposure = 1.0f;
+    glm::vec2 whiteBalance{1.0f}; // linear red and blue camera gains relative to green, before tone mapping
 };
 
 class Scene {
