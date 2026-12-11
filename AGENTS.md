@@ -21,7 +21,18 @@ which carry their own copy of an engine today:
 Both games are to build on the engine, and future games start from it. Long-term features (hardware ray tracing,
 skeletal animation, navigation, asset streaming) are listed in `docs/roadmap.md`.
 
-**Current release (2026-12-11): 0.23.5, the fifth patch of 0.23.0 of the same day, one fix: the rays that trace a
+**Current release (2026-12-11): 0.23.6, the sixth patch of 0.23.0 of the same day, the look of a basin's water in a
+storm, after the user's screen recording of another game's pool: a basin's chop can be built up
+(`WaterDesc::buildUp`), cat's paws cross a basin with `WaterDesc::gustiness`, the rain's rings on a bounded water
+are wider and fewer, a water with an end mirrors the scene only where it is smooth enough to be a mirror, and
+Serein Baths builds its chop up in a storm and lights its pool lamps from dusk to dawn only (`docs/water.md`,
+"Basins", "The scene's reflection"). See [the release notes](docs/releases/v0.23.6.md). Released without the gate
+at the maintainer's request: on its code before the version number changed `tools/check.sh quick water render
+squall demo physics` passed (381 tests on the Mac's two Metal backends) and `step wasm` (363 tests under Node.js,
+12 skipped); nothing of it ran on Vulkan through MoltenVK, in the Debug or sanitizer builds, in a browser or in
+the iOS Simulator; its cost was not measured. The user looked at it in the game's window: "seems fine".**
+
+**Before it (2026-12-11): 0.23.5, the fifth patch of 0.23.0 of the same day, one fix: the rays that trace a
 bounded water's floor start in open water (`rt_water_fs`; `docs/water.md`, "The floor by rays"). The ray of a pixel
 of a ladder's rail or of the near coping started at the foot of what the pixel shows, at the rail's steel or under
 the deck behind the wall, and the waves moved those bright values about as patches of light in the water around
@@ -658,7 +669,7 @@ turned limestone with two espresso cups on their saucers on some, a nearly empty
 world, `can_adrift`), and the edge of a translucent caster's tinted shadow is no longer a staircase of texels
 (`shadowTransmittance`); offscreen
 stills on the Mac's native Metal backend and the game's checks, not looked at in a window.
-After 0.23.5 (2026-12-11, not released; the user's screen recording of another game's pool in a storm, "ours does
+After 0.23.5 (2026-12-11, released as 0.23.6 the same day; the user's screen recording of another game's pool in a storm, "ours does
 not look like theirs yet"): a basin can hold more of the wind's energy than one run of the wind gives a sea
 (`WaterDesc::buildUp`: the chop of a fetch that many times longer; `docs/water.md`, "Basins", the build-up), the
 eddies of a court cross a basin's water as cat's paws, patches of ripples with smooth lanes between them (with
@@ -669,7 +680,7 @@ Baths builds its chop up in a storm (4 times in the squall: about 7 cm
 high in crests 0.6 m apart, against 3 cm and 0.25 m) and lights its pool lamps from dusk to dawn only. Offscreen
 stills and clips on the Mac's native Metal backend beside the user's recording, the water, render, physics, game and
 demo tests on the Mac's two Metal backends (381, none failed), the headless tests under Node.js (363, 12 skipped);
-its cost not measured, not looked at in a window. The squall's water is
+its cost not measured; the user looked at the game's window afterwards ("seems fine"). The squall's water is
 still paler than the reference's (its sky and haze are), which was not changed.
 
 ## Platforms
