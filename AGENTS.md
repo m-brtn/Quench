@@ -21,17 +21,23 @@ which carry their own copy of an engine today:
 Both games are to build on the engine, and future games start from it. Long-term features (hardware ray tracing,
 skeletal animation, navigation, asset streaming) are listed in `docs/roadmap.md`.
 
-**Current release (2026-12-11): 0.23.2, the second patch of 0.23.0 of the same day: the edge of a translucent
+**Current release (2026-12-11): 0.23.3, the third patch of 0.23.0 of the same day, one fix: the rays that trace a
+bounded water's floor shade their hits as seen through the water, without the sky's image in them
+(`rtShadeUnderWater`), and start before what stands in front of the level; Serein Baths' pool showed a pale band
+in the water along a wall at dusk. See [the release notes](docs/releases/v0.23.3.md). Released without the gate at
+the maintainer's request: on the fix's code before the version number changed `tools/check.sh quick render squall
+demo water` passed (366 tests on the Mac's two Metal backends); nothing of it ran on Vulkan through MoltenVK, in
+the Debug or sanitizer builds, under Node.js, in a browser or in the iOS Simulator.**
+
+**Before it (2026-12-11): 0.23.2, the second patch of 0.23.0 of the same day: the edge of a translucent
 caster's tinted shadow is no longer a staircase of the transmittance map's texels (`shadowTransmittance`), and
 Serein Baths has dirt at its court's joints, better cushions, stone side tables with real cups and a drink can that
 a squall blows off its table. See [the release notes](docs/releases/v0.23.2.md). Released without the gate at the
 maintainer's request: on its code before the version number changed `tools/check.sh quick render squall demo`
 passed (350 tests on the Mac's two Metal backends) and, after the cups, `quick squall` (3 tests); nothing of it ran
 on Vulkan through MoltenVK, in the Debug or sanitizer builds, under Node.js, in a browser or in the iOS Simulator.
-The pale band the user saw in the pool's water along a wall at dusk in the squall is not fixed in 0.23.2: it was
-found and fixed after it (the floor's rays shaded their hits with the sky's image in the glazed tiles;
-`rtShadeUnderWater`, `docs/water.md`, "The floor by rays"; offscreen frames and the render, water, game and demo
-tests on the Mac's two Metal backends; not committed yet).**
+The pale band the user saw in the pool's water along a wall at dusk in the squall is not fixed in 0.23.2 but in
+0.23.3.**
 
 **Before it (2026-12-11): 0.23.1, a patch of 0.23.0 of the same day, fixes two defects the user found in
 Serein Baths' window: rays pass the back of the single-sided instances of a surface that moves its vertices (a
