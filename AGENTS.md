@@ -658,6 +658,19 @@ turned limestone with two espresso cups on their saucers on some, a nearly empty
 world, `can_adrift`), and the edge of a translucent caster's tinted shadow is no longer a staircase of texels
 (`shadowTransmittance`); offscreen
 stills on the Mac's native Metal backend and the game's checks, not looked at in a window.
+After 0.23.5 (2026-12-11, not released; the user's screen recording of another game's pool in a storm, "ours does
+not look like theirs yet"): a basin can hold more of the wind's energy than one run of the wind gives a sea
+(`WaterDesc::buildUp`: the chop of a fetch that many times longer; `docs/water.md`, "Basins", the build-up), the
+eddies of a court cross a basin's water as cat's paws, patches of ripples with smooth lanes between them (with
+`WaterDesc::gustiness` and a scene's weather; "Cat's paws"), and the rain's rings on a bounded water spread to two
+to four decimetres, fewer of them; a water with an end mirrors the scene only where it is smooth enough to be a
+mirror (one ray a pixel broke the image into a grain all over a storm's chop; "The scene's reflection"). Serein
+Baths builds its chop up in a storm (4 times in the squall: about 7 cm
+high in crests 0.6 m apart, against 3 cm and 0.25 m) and lights its pool lamps from dusk to dawn only. Offscreen
+stills and clips on the Mac's native Metal backend beside the user's recording, the water, render, physics, game and
+demo tests on the Mac's two Metal backends (381, none failed), the headless tests under Node.js (363, 12 skipped);
+its cost not measured, not looked at in a window. The squall's water is
+still paler than the reference's (its sky and haze are), which was not changed.
 
 ## Platforms
 

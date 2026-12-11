@@ -73,8 +73,14 @@ water::WaterDesc poolWater(float wind, float gusts) {
     // The coping stands 0.24 m over the water. The gusty air that falls over it reaches the water within a few of
     // its heights, so only a narrow strip lies calm.
     pool.lee = 0.5f;
-    // The gusts' pressure rocks the whole pool: waves of a metre or two that stand between its walls.
+    // The gusts' pressure rocks the whole pool: waves of a metre or two that stand between its walls. And the
+    // court's eddies come down on the water as cat's paws: patches of ripples with smooth lanes between them.
     pool.gustiness = kCourtGustiness * gusts;
+    // In a storm the pool keeps its chop: waves of a few decimetres cross it and come back from its tiled walls
+    // before the film on the water has damped them, and the gusts that fall into the court drive them again, so they
+    // stand higher and longer than one run of the wind over 12 m gives them (in a squall about 7 cm and 0.6 m, not
+    // 3 cm and 0.25 m). A breeze's ripples die within a few metres of where the wind raised them: none of it then.
+    pool.buildUp = 1.0f + 3.0f * glm::smoothstep(6.0f, 18.0f, wind);
     // Its pumps' returns and the eddies over the coping keep ripples of a few decimetres on it in any weather, which
     // lay the net of sunlight on its floor; the wind's chop of a calm day is millimetres long and does not.
     pool.stir = 0.008f;
@@ -118,8 +124,9 @@ public:
         const glm::vec2 rainDriftPerMetre = glm::vec2(rainfall.x, rainfall.z) / -rainfall.y;
         auto stone = loadFinish(*m_scene, "limestone");
         if (!stone) return Error{stone.error()};
-        if (auto result = addArchitecture(*m_scene, *m_renderer, *timber, *stone, rainDriftPerMetre); !result)
-            return result;
+        auto lamps = addArchitecture(*m_scene, *m_renderer, *timber, *stone, rainDriftPerMetre);
+        if (!lamps) return Error{lamps.error()};
+        m_poolLamps = std::move(*lamps);
         if (auto result = addFurniture(*m_scene, *m_renderer, *timber, *stone); !result) return result;
         if (auto result = m_festoon.create(*m_scene); !result) return result;
         if (auto result = m_vegetation.create(*m_renderer, *m_scene); !result) return result;
@@ -503,6 +510,8 @@ private:
         m_scene->setEnvironment(light.environment);
         m_scene->setLight(m_sun, light.sun);
         m_sunColor = light.sun.color * light.sun.intensity;
+        // The pool's lamps are on from dusk to dawn (the sun under the horizon), as a resort's timer has them.
+        m_poolLamps.light(*m_scene, timePresets()[index].night || timePresets()[index].elevation < 0.0f);
     }
 
     // The flashes since the last frame, within earshot: their thunder follows when its sound arrives.
@@ -538,6 +547,7 @@ private:
     Festoon m_festoon;
     LeafLitter m_litter;
     PoolFloats m_floats;
+    PoolLamps m_poolLamps;
     weather::Weather m_weather{weatherPresets()[0].settings};
     std::optional<audio::WeatherAudio> m_weatherAudio;
     render::LightId m_sun{};

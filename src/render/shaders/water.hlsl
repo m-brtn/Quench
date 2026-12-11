@@ -311,6 +311,16 @@ float4 waterBasinGusts(float gust) {
     return 1.0 + wd.gusts * (clamp(1.0 + gust, 0.35, 1.9) - 1.0);
 }
 
+// What a cat's paw makes of the wind's ripples where it lies (`paw` from -1, the smooth lane of a lull, to 1, the
+// middle of a paw): they stand up to 1.6 times as high in a paw and lie down to a quarter in a lane (ripples grow
+// within tenths of a second and fade more slowly, so the lanes are smoother than the paws are rough).
+float waterPawGain(float paw) { return paw >= 0.0 ? 1.0 + 0.6 * paw : 1.0 + 0.75 * paw; }
+
+// How much of each cascade's waves a basin's gusts and cat's paws leave.
+float4 waterBasinFollow(float gust, float paw) {
+    return waterBasinGusts(gust) * (1.0 + wd.pawShares * (waterPawGain(paw) - 1.0));
+}
+
 struct WaterVaryings {
     float4 position : SV_Position;
     float3 world : TEXCOORD0;
@@ -319,8 +329,9 @@ struct WaterVaryings {
     // share of it (0: the mean wind, or no weather)
     float4 rest : TEXCOORD1;
     // x: the height of the open sea's waves here (m over the level), before a shore takes its share of them, y: how
-    // far the mesh is lifted here for the wash up a shore (m; waterWashLift)
-    float2 open : TEXCOORD2;
+    // far the mesh is lifted here for the wash up a shore (m; waterWashLift), z: a basin's cat's paw here (-1: the
+    // smooth lane of a lull .. 1: the middle of a paw; 0: none)
+    float3 open : TEXCOORD2;
 };
 
 // The water's depth over the bed at a world xz (m), from the bed map: negative on land, the deepest where no bed is
@@ -675,6 +686,27 @@ float waterGustAt(float2 xz) {
     return gust;
 }
 
+// The cat's paw of a basin at a place (WaterDrawUniforms::paws): the eddies of the air in a court come down on the
+// water as patches of ripples drawn out along the wind, which travel with the air over the water (paws.w of the
+// wind's speed) and change within a second or two, with smooth lanes between them. Two noises, the finer one fraying the patches' edges; the
+// middle of the range is stretched so that most of the water lies in a paw or in a lane.
+float waterPawAt(float2 xz) {
+    float paw = 0.0;
+    [branch] if (wd.effects.w > 0.5 && wd.paws.x > 0.0) {
+        const WindUniforms w = quenchFrameWind();
+        const float2 dir = w.air.zw;
+        const float2 a = (xz - w.air.xy * wd.paws.w) * wd.paws.x;
+        const float along = dot(a, dir) * wd.paws.z;
+        const float across = a.y * dir.x - a.x * dir.y;
+        const uint seed = uint(w.time.y);
+        // The time wraps at 4096 s: each noise's period in its own steps is that many of them.
+        const float wide = quenchWindNoise2(along, across, w.time.x * 0.5, seed + 31u, 2048).x - 1.0;
+        const float fine = quenchWindNoise2(along * 2.7, across * 2.3, w.time.x, seed + 33u, 4096).x - 1.0;
+        paw = clamp((wide + 0.35 * fine) * 3.2, -1.0, 1.0) * wd.paws.y;
+    }
+    return paw;
+}
+
 Texture2DArray<float4> displacementTex : QUENCH_TEXTURE(0);
 SamplerState displacementSampler : QUENCH_SAMPLER(0);
 Texture2DArray<float4> vertexBedTex : QUENCH_TEXTURE(1);
@@ -692,6 +724,7 @@ WaterVaryings water_vs(uint vid : SV_VertexID) {
     float open = 0.0;
     float lift = 0.0;
     float gust = 0.0;
+    float paw = 0.0;
     if (wd.morph.w > 1.5) {
         // The skirt: 3 x 3 cells whose middle one (not drawn) is the last ring; the outer vertices are far away.
         const float2 d = index - 1.5;
@@ -722,7 +755,8 @@ WaterVaryings water_vs(uint vid : SV_VertexID) {
         const int count = int(wd.place.y);
         const float n = wd.place.z;
         gust = waterGustAt(xz);
-        const float4 follow = waterBasinGusts(gust);
+        paw = waterPawAt(xz);
+        const float4 follow = waterBasinFollow(gust, paw);
         for (int c = 0; c < count; ++c) {
             // The level whose texels are as large as the cells: waves the grid cannot show are not in it.
             const float lod = log2(max(spacing * wd.patches[c] * n, 1.0));
@@ -749,7 +783,7 @@ WaterVaryings water_vs(uint vid : SV_VertexID) {
     WaterVaryings o;
     o.world = float3(xz.x + moved.x, wd.place.x + moved.y, xz.y + moved.z);
     o.rest = float4(xz, left, gust);
-    o.open = float2(open, lift);
+    o.open = float3(open, lift, paw);
     o.position = mul(quenchFrame.viewProj, float4(o.world, 1.0));
     return o;
 }
@@ -1123,7 +1157,9 @@ bool waterRefractBed(float3 P, float3 T, float reach, float floorDepth, out floa
 // many more and most of them too small to leave rings one can tell apart). Followed in metres on the moving water. A pixel looking along a crest can resolve it even
 // when the same pixel looking across one cannot: filter along each wave's radial direction.
 float2 waterImpactSlopes(float2 xz, float t, float rain, float2 dx, float2 dy, out float splash) {
-    const float cell = 0.13;
+    // One drop at a time in each 20 cm of the water; its rings spread for 0.4 to 0.8 s, to 11 to 19 cm from where
+    // it fell (a front that lives longer would leave its own cell's neighbours, which is as far as a place looks).
+    const float cell = 0.2;
     const float2 p = xz / cell;
     const float2 tile = floor(p);
     float2 slopes = float2(0.0, 0.0);
@@ -1138,7 +1174,7 @@ float2 waterImpactSlopes(float2 xz, float t, float rain, float2 dx, float2 dy, o
             const float2 own = hash22(seed + 32.7);
             const float size = lerp(0.72, 1.29, own.x);
             const float age = frac(event) * interval;
-            const float life = 0.4 * size;
+            const float life = 0.6 * size;
             if (age >= life || own.y > rain) continue;
 
             // A drop is seeded inside the cell. Its front cannot reach beyond the eight neighbouring cells.
@@ -1147,7 +1183,7 @@ float2 waterImpactSlopes(float2 xz, float t, float rain, float2 dx, float2 dy, o
             const float r = length(d);
             const float2 radial = d / max(r, 1e-4);
             const float footprint = max(abs(dot(dx, radial)), abs(dot(dy, radial)));
-            const float wavelength = 0.019 * size;
+            const float wavelength = 0.024 * size;
             const float front = 0.006 * size + 0.24 * age;
             const float behind = (front - r) / wavelength;
             if (behind < -0.80 || behind > 4.5) continue;
@@ -1204,7 +1240,7 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
     }
     // In a basin: what the wind's run to here leaves of each cascade, and what the nearest walls send back.
     const WaterBasinAt basin = waterBasinAt(i.rest.xy);
-    const float4 follow = waterBasinGusts(i.rest.w);
+    const float4 follow = waterBasinFollow(i.rest.w, i.open.z);
     float2 slope = float2(0.0, 0.0);
     float3 stretch = float3(0.0, 0.0, 0.0); // along x, along z, shear
     float mark = 0.0;
@@ -1235,6 +1271,10 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
         }
     }
 #endif
+    // A cat's paw's ripples that the pixel does not resolve roughen it as much more as they stand higher there.
+    const float pawGain = waterPawGain(i.open.z);
+    float4 pawRuffle = 1.0 + wd.pawShares * (pawGain - 1.0);
+    pawRuffle *= pawRuffle;
     for (int c = 0; c < count; ++c) {
         const float2 slopeBefore = slope;
         const float texels = wd.patches[c] * n; // per metre
@@ -1242,7 +1282,8 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
         // The waves a pixel does not resolve roughen it; a shore's shallows and a basin's lee smooth them, but never
         // to a mirror.
         const float here = shares[c] * min(basin.shares[c], 1.0);
-        hidden += lerp(0.3, 1.0, here) * 0.5 * (waterHidden(c, lod) + waterHidden(c, log2(max(longSide * texels, 1e-6))));
+        hidden += lerp(0.3, 1.0, here) * pawRuffle[c] * 0.5 *
+                  (waterHidden(c, lod) + waterHidden(c, log2(max(longSide * texels, 1e-6))));
         [branch] if (lod < wd.place.w) {
             const float2 gx = rx * wd.patches[c], gy = ry * wd.patches[c];
             const WaterTaps t = waterTaps(i.rest.xy, c);
@@ -1297,7 +1338,8 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
     // crosses the water), a lull smooths them; those no texture holds are shorter than the last cascade's and reach
     // a shore as far as its waves do.
     const float ruffle = clamp(1.0 + 1.8 * i.rest.w, 0.4, 2.6);
-    float variance = (hidden + wd.waves.x * lerp(0.3, 1.0, shares.w * min(basin.shares.w, 1.0))) * ruffle;
+    float variance =
+        (hidden + wd.waves.x * lerp(0.3, 1.0, shares.w * min(basin.shares.w, 1.0)) * pawGain * pawGain) * ruffle;
 
     // The normal: the height's slope over the moved water (through the inverse of rest -> moved, as
     // water::Surface::normal).
@@ -1750,7 +1792,19 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
     float mirrorMet = 1e9, mirrorShown = 0.0;
     // What stands over the water is mirrored in it: where the reflected ray meets something drawn before the water.
     // Not where the water reflects next to nothing (seen from steeply above).
-    [branch] if (wd.effects.x > 0.5 && fresnel > 0.03) {
+#if defined(QUENCH_WATER_BOUNDED)
+    // One ray a pixel shows the scene's image only where the water is a mirror. Where the waves a pixel does not
+    // resolve spread its reflection widely, or the waves it does resolve turn the ray by much from one pixel to the
+    // next (a storm's chop a few pixels long), each pixel's ray meets a palm or misses it by chance and the image
+    // breaks into a grain all over the water: there the water shows the sky's light, which is filtered by the
+    // roughness, as water that rough does. The slopes' spread is their variance; the turn from pixel to pixel adds
+    // to it.
+    const float2 turn = fwidth(steep);
+    const float mirrorLike = 1.0 - smoothstep(0.03, 0.10, variance + dot(turn, turn));
+#else
+    const float mirrorLike = 1.0;
+#endif
+    [branch] if (wd.effects.x > 0.5 && fresnel > 0.03 && mirrorLike > 0.0) {
         // A short basin has an edge and several thin reflectors in almost every march. A smoothly varying
         // start avoids a per-pixel salt-and-pepper mask through every reflected palm or chair leg.
 #if defined(QUENCH_WATER_BOUNDED)
@@ -1759,8 +1813,8 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
         const float dither = waterMarchDither(i.position.xy);
 #endif
         const float4 mirrored = waterReflectScene(i.world, R, int(wd.effects.x), dither, mirrorMet);
-        mirrorShown = mirrored.a;
-        sky = lerp(sky, mirrored.rgb, mirrored.a);
+        mirrorShown = mirrored.a * mirrorLike;
+        sky = lerp(sky, mirrored.rgb, mirrorShown);
     }
     // The lamps that show as their image (LightDesc::highlightRange): the glint of a sphere that glows as the lamp
     // does, as far as the image's range, over the roughness of the waves the pixel does not resolve (the

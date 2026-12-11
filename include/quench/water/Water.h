@@ -116,13 +116,21 @@ struct WaterDesc {
     // How unsteady the wind over a basin is: the root mean square of its gusts over its mean speed, about 0.1 over
     // open flat ground, 0.3 and more in a court among walls and trees. The gusts' pressure rocks the whole basin
     // (docs/water.md, "Basins": the slosh): waves of metres that run every way between the walls and are everywhere
-    // on the water, whatever the fetch. 0 (the default): none.
+    // on the water, whatever the fetch; and with a scene's weather its eddies cross the water as cat's paws, patches
+    // of ripples with smooth lanes between them. 0 (the default): none.
     float gustiness = 0.0f;
     // What keeps a basin's water moving whatever the wind (docs/water.md, "Basins": the stir): a pool's pumps and
     // returns, the eddies of the air over its walls, the people in it. The significant height (m) of waves about
     // 0.3 m long that run every way: a few millimetres of them gather the sun into the net of light on a pool's floor
     // (its caustics), which the wind's chop of a calm day, a few millimetres long, does not. 0 (the default): none.
     float stir = 0.0f;
+    // How much more of the wind's energy a basin's chop holds than the wind's one run over it gives a sea (the
+    // fetch's law; docs/water.md, "Basins": the build-up): walls that send the waves back keep what the wind gave
+    // them for it to drive again (about 1 / (1 - R^2) for walls that send back R of their height), and the gusts
+    // that come down on the water of a court in a storm drive it harder than a steady wind. The chop is drawn as the
+    // sea of a fetch that many times longer: higher by the root of it, its dominant waves longer by its power 2/3
+    // (about twice as long at 3). 1 (the default): the fetch's law, a pool's ripple in ordinary weather.
+    float buildUp = 1.0f;
     bool bounded() const { return halfExtent.x > 0.0f && halfExtent.y > 0.0f; }
     bool contains(glm::vec2 xz) const {
         return !bounded() || (std::abs(xz.x - centre.x) <= halfExtent.x && std::abs(xz.y - centre.y) <= halfExtent.y);
@@ -142,6 +150,8 @@ struct Basin {
     // The longest fetch over the basin that the waves were drawn for (m): the rectangle's length along the wind less
     // the lee, or the sea state's fetch, whichever is shorter.
     float longestFetch = 0.0f;
+    // WaterDesc::buildUp: the wind's waves at a place are those of a sea whose fetch is the run to it times this.
+    float buildUp = 1.0f;
     // Per step of the fetch (shader::quenchWaterFetchStep: from none to longestFetch), per cascade: what a fetch that
     // long leaves of the cascade's waves, as a share of their height (a young sea's short waves may stand higher
     // than an older one's).
@@ -156,6 +166,16 @@ struct Basin {
     // Per cascade: how much of a gust its waves follow (0..1): the share of its height that the wind over the basin
     // raised (those waves are young and grow and fade with the wind within seconds; the slosh and a swell do not).
     BandShares gusts{};
+    // The cat's paws (WaterDesc::gustiness; docs/water.md, "Basins"): the patches of ripples that a court's eddies
+    // lay on the water as they come down on it, and the smooth lanes between them. `pawSize` is how wide they are
+    // (m; 0: none), `pawStrength` how far they go from the mean (0..1), `paws` per cascade how much of one its waves
+    // follow: the wind's own waves (gusts), by how far they grow while a paw passes (the ripples wholly, the chop's
+    // dominant waves a little).
+    // `pawTravel` is how fast they travel over the water, as a share of the wind's speed.
+    float pawSize = 0.0f;
+    float pawStrength = 0.0f;
+    float pawTravel = 0.0f;
+    BandShares paws{};
     // The slosh (WaterDesc::gustiness): its significant height and its dominant waves' length (m; 0: none).
     float sloshHeight = 0.0f;
     float sloshLength = 0.0f;
@@ -191,7 +211,8 @@ public:
     // patch twice its longer side unless the settings name one, the shares of every fetch over it and its walls.
     explicit Waves(const WaterDesc& water, const WaveSettings& settings = {});
 
-    // The sea state the waves were drawn for: a basin's fetch is its longest (Basin::longestFetch).
+    // The sea state the waves were drawn for: a basin's fetch is its longest (Basin::longestFetch) times its
+    // build-up (Basin::buildUp).
     const SeaState& sea() const { return m_sea; }
     // The basin of a water with an end (inactive for a sea).
     const Basin& basin() const { return m_basin; }

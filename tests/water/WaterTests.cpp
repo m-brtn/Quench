@@ -648,6 +648,59 @@ QUENCH_TEST(water_basin_slosh) {
           "near a wall its waves are there: %.3f", double(echoes[0].weight[0]));
 }
 
+// The build-up of a basin (WaterDesc::buildUp): its chop is the sea of a fetch that many times longer, higher by
+// about the root of it and with longer dominant waves, at every place by the run to it; 1 leaves the basin as it
+// was. And the cat's paws (WaterDesc::gustiness): the ripples follow them, the chop's dominant waves hardly, the
+// slosh not at all.
+QUENCH_TEST(water_basin_build_up) {
+    WaterDesc desc = squallPool(0.9f);
+    desc.sea.windSpeed = 21.0f;
+    desc.lee = 0.5f;
+    const WaveSettings settings{.cascades = 4, .resolution = 64};
+    const Waves plain(desc, settings);
+    desc.buildUp = 4.0f;
+    const Waves built(desc, settings);
+    std::printf("chop: %.3f m high, its peak %.3f m and %.2f s; built up 4 times %.3f m, %.3f m and %.2f s\n",
+                double(plain.significantHeight()), double(plain.peakLength()), double(plain.peakPeriod()),
+                double(built.significantHeight()), double(built.peakLength()), double(built.peakPeriod()));
+    CHECK(plain.basin().buildUp == 1.0f && plain.sea().fetch == plain.basin().longestFetch, "no build-up by default");
+    CHECK(built.basin().longestFetch == plain.basin().longestFetch, "the basin's own fetch stays %.2f m",
+          double(built.basin().longestFetch));
+    CHECK(std::abs(built.sea().fetch - 4.0f * built.basin().longestFetch) < 1e-3f, "drawn for a fetch of %.2f m",
+          double(built.sea().fetch));
+    const float higher = built.significantHeight() / plain.significantHeight();
+    const float longer = built.peakLength() / plain.peakLength();
+    CHECK(higher > 1.6f && higher < 2.4f, "the chop is %.2f times as high", double(higher));
+    CHECK(longer > 2.0f && longer < 3.0f, "its dominant waves are %.2f times as long", double(longer));
+    // The lee is still calm and the chop still grows across the basin.
+    const glm::vec2 c = desc.centre, h = desc.halfExtent;
+    const auto height = [](const Surface& s, glm::vec2 p) { return s.height(p); };
+    const float lee = lineRms(built, {c.x - h.x + 0.3f, c.y - 3.0f}, {c.x - h.x + 0.3f, c.y + 3.0f}, height);
+    const float far = lineRms(built, {c.x + h.x - 3.0f, c.y - 3.0f}, {c.x + h.x - 3.0f, c.y + 3.0f}, height);
+    std::printf("root mean square height in the lee %.4f m, 3 m before the far wall %.4f m\n", double(lee),
+                double(far));
+    CHECK(lee < 0.25f * far, "the lee, %.4f m, is calmer than the far side, %.4f m", double(lee), double(far));
+
+    CHECK(built.basin().pawSize == 0.0f && built.basin().paws[2] == 0.0f, "no cat's paws without gustiness");
+    desc.gustiness = 0.3f;
+    const Waves gusty(desc, settings);
+    const Basin& basin = gusty.basin();
+    std::printf("cat's paws: %.2f m wide, strength %.2f; the cascades follow them by %.2f %.2f %.2f %.2f\n",
+                double(basin.pawSize), double(basin.pawStrength), double(basin.paws[0]), double(basin.paws[1]),
+                double(basin.paws[2]), double(basin.paws[3]));
+    CHECK(std::abs(basin.pawSize - 0.3f * 2.0f * desc.halfExtent.x) < 1e-3f, "the paws are %.2f m wide",
+          double(basin.pawSize));
+    CHECK(basin.pawStrength > 0.85f && basin.pawStrength <= 1.0f, "their strength is %.2f", double(basin.pawStrength));
+    CHECK(basin.paws[0] < 0.1f, "the slosh's cascade follows a paw by %.2f", double(basin.paws[0]));
+    CHECK(basin.paws[1] > 0.02f && basin.paws[1] < 0.5f, "the chop's dominant waves follow by %.2f",
+          double(basin.paws[1]));
+    CHECK(basin.paws[2] > 0.6f && basin.paws[3] > 0.9f, "the ripples follow by %.2f and %.2f", double(basin.paws[2]),
+          double(basin.paws[3]));
+    for (int k = 0; k < 4; ++k)
+        CHECK(basin.paws[std::size_t(k)] <= basin.gusts[std::size_t(k)] + 1e-6f,
+              "a cascade follows a paw no more than a gust");
+}
+
 // The stir of a basin (WaterDesc::stir): waves of about 30 cm that run every way and are everywhere, the lee
 // included, whatever the wind. On a calm day the wind's chop is millimetres long, and only the stir has the
 // decimetre waves whose curvature gathers the sun on a pool's floor (the caustics take waves longer than about a

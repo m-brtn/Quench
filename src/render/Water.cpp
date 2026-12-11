@@ -260,6 +260,7 @@ bool WaterRenderer::ensureWaves(const water::WaterDesc& desc, int modes) {
     basin.lee = desc.lee;
     basin.gustiness = desc.gustiness;
     basin.stir = desc.stir;
+    basin.buildUp = desc.buildUp;
     if (m_wavesMade && m_basinDesc == basin && m_waves.resolution() == modes) return true;
     QUENCH_PROFILE_ZONE("render.water.waves");
     m_waves = water::Waves(basin, {.cascades = kCascades, .resolution = modes});
@@ -823,6 +824,10 @@ void WaterRenderer::draw(gpu::RenderPass& pass, const water::WaterDesc& desc, co
         }
         wd.echo = glm::vec4(basin.echo[0], basin.echo[1], basin.echo[2], basin.echo[3]);
         wd.gusts = glm::vec4(basin.gusts[0], basin.gusts[1], basin.gusts[2], basin.gusts[3]);
+        if (draw.gusts && basin.pawSize > 0.0f) {
+            wd.paws = glm::vec4(1.0f / basin.pawSize, basin.pawStrength, 0.6f, basin.pawTravel);
+            wd.pawShares = glm::vec4(basin.paws[0], basin.paws[1], basin.paws[2], basin.paws[3]);
+        }
     }
 
     // Without a bed map its samplers read a texture of the right kind that the shader never looks at.

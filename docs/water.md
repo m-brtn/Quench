@@ -307,6 +307,16 @@ missed by their neighbours'. With TAA each pixel's march starts at a different p
 to frame (a cycle of 16 frames) and the accumulation resolves that into a soft image; with FXAA or without
 anti-aliasing the starts are fixed and such an image is stippled.
 
+A water with an end mirrors the scene only where it is a mirror (since 2026-12-11). One ray a pixel stands for the
+whole reflection of the pixel: where the waves a pixel does not resolve spread it widely, or the waves it does
+resolve turn the ray by much from one pixel to the next (a storm's chop a few pixels long), each pixel's ray meets
+a palm or misses it by chance, and the image broke into a grain all over Serein Baths' pool in its squall, new in
+every frame. The scene's image is taken by `1 - smoothstep(0.03, 0.10, v)`, where v is the variance of the
+unresolved slopes plus the squared change of the resolved slope from pixel to pixel, and the sky's light, which is
+filtered by the roughness, shows in its place; where that is 0 the march is not made. A calm or rippled pool
+mirrors its court as before (Serein Baths' clear day, rain and overcast); its squall's and thunderstorm's chop
+shows the sky. A sea is drawn as before.
+
 ## Caustics
 
 At `Medium` and `High` (`RenderSettings::waterCaustics`, on by default; `RenderStats::waterCaustics`) the waves
@@ -339,12 +349,13 @@ With a `weather::Weather` in the scene:
   the rings it fades out by the distance. It is a mark on the surface, not the upright crown the rain draws on
   solid ground.
 - **Rain on bounded water.** On a pool or pond, larger drops send out short trains of concentric waves from
-  independently timed impacts, at most one every 0.42 to 0.72 s in each 13 cm of the water (about a hundred a
-  second on a square metre in the heaviest rain). Each wave front travels at 0.24 m/s. Crests near the leading edge
-  are 1.4 to 2.5 cm apart, depending on drop size, with a wider spacing in their wake. They lose energy as they
-  spread and die out in 0.3 to 0.5 s, 7 to 12 cm from where the drop fell (since 2026-12-09: trains that lived a
-  second and reached half a metre read as rings a metre wide, the user's report; capillary waves of this length
-  travel at about a quarter of a metre a second and are damped within a few tenths of a second). These slopes travel
+  independently timed impacts, at most one every 0.42 to 0.72 s in each 20 cm of the water (about 45 a second on
+  a square metre in the heaviest rain). Each wave front travels at 0.24 m/s. Crests near the leading edge are 1.7
+  to 3.1 cm apart, depending on drop size, with a wider spacing in their wake. They lose energy as they spread and
+  die out in 0.4 to 0.8 s, 11 to 19 cm from where the drop fell: rings of two to four decimetres, fewer than
+  before (since 2026-12-11, after the user's reference of a pool in a storm; from 2026-12-09 until then one in
+  each 13 cm that died within 0.3 to 0.5 s and 7 to 12 cm, which read as a scatter of dots from a deck; before
+  that trains that lived a second and reached half a metre read as rings a metre wide, the user's report). These slopes travel
   with the moving water and bend both the reflected scene and the view of
   the bed. Overlapping trains add their slopes. The shader filters each arc by its projected wavelength, so an arc
   seen edge-on can fade while the sides remain visible. The fresh impact has an aerated crown and a short jet for
@@ -507,6 +518,20 @@ Its wind raises only the waves that its own water lets it raise:
   its dominant waves and the wind's chop lies in the next cascade. In the fetch's shares the slosh counts as a
   swell does: it is everywhere. This is an estimate of the order made to give the look of a real pool in a storm,
   not a measured law: the constants are in `src/water/Waves.cpp` (`kSloshResonance` and those with it).
+- **The build-up** (since 2026-12-11: the user's reference of a pool in a storm, whose chop stands in crests half
+  a metre and more long, against Serein Baths' squall, an even ripple of a quarter of a metre). The fetch's law is a
+  sea's, whose waves leave downwind and are gone. A basin's do not: its walls send them back (the echoes above draw
+  that once), the wind drives them again, and with walls that send back R of their height the water holds about
+  `1 / (1 - R^2)` times the energy one run of the wind gives it, as far as the film on the water lets the waves
+  live that long (decimetre waves carry tens of metres, a breeze's ripples a few); the gusts that fall into a court
+  in a storm push harder than a steady wind as well. `WaterDesc::buildUp` (1, the default: the fetch's law) draws
+  the chop as the sea of a fetch that many times longer, at every place by its own run times it
+  (`Basin::buildUp`; `Basin::longestFetch` and `quenchWaterFetch` stay the rectangle's): higher by about the root
+  of it, its dominant waves longer by about its power 2/3, the lee still calm. A game chooses it: this is an
+  allowance for what the model leaves out (waves that bounce more than once, the gusts' forcing), chosen for the
+  look, not a law. Serein Baths takes `1 + 3 smoothstep(6, 18, wind)`: 1 up to its rain's 7 m/s, 4 in its squall,
+  whose chop is then 7 cm high with a peak 0.62 m long and 0.63 s, against 3 cm and 0.25 m (the whole sea with the
+  slosh 10.2 cm against 8.2).
 - **The stir** (since 2026-12-10: the user asked why the pool's floor had no light of the waves, as the demo's sea
   has). A real pool's floor carries the moving net of sunlight on any sunny day; what draws it are waves of one to
   a few decimetres and a millimetre or two high, which its pumps' returns, the eddies of the air over its walls and
@@ -527,6 +552,25 @@ Its wind raises only the waves that its own water lets it raise:
   `1 + share (clamp(1 + gust, 0.35, 1.9) - 1)`. A gust crosses the pool as a rougher patch of higher crests, a lull
   as a smoother one; the slosh and a swell do not follow. In the picture only: `water::Surface`'s queries are the
   mean wind's.
+- **Cat's paws** (since 2026-12-11, from the same reference: rough patches beside smooth lanes that cross the pool
+  within a second). The weather's gusts are tens of metres wide and its eddies ten: over a pool they change the
+  whole water at once. The air that falls into a court breaks into eddies of metres, and each lays a patch of
+  ripples on the water as it comes down, with smooth lanes between them. With `WaterDesc::gustiness` and a scene's
+  weather a basin has them: patches about 0.3 of its shorter side wide (`Basin::pawSize`), drawn out along the wind
+  by 1 / 0.6, that travel at 0.3 of the wind's speed (`Basin::pawTravel`: the air right over a court's water, half
+  the pace of the weather's gusts above it, at which a patch crossed a 12 m pool in under a second in a squall)
+  and change within a second or two (two noises of the weather's kind, the finer one fraying their edges;
+  `waterPawAt` in the vertex shader),
+  as far from the mean as three times the gustiness, at most wholly (`Basin::pawStrength`). A wave follows a paw by
+  how far the wind grows it while the paw passes: its growth rate is about `0.04 (u* / c)^2 omega` (Plant 1982)
+  with a friction velocity of a 25th of the wind's speed, so the ripples of centimetres follow wholly and the
+  chop's dominant waves a little (`Basin::paws`, per cascade, times its share of the wind's waves; in Serein Baths'
+  squall the four cascades follow by 0.03, 0.37, 1 and 1, which `water_basin_build_up` prints). In a paw the waves that follow
+  stand up to 1.6 times as high, in a lane down to a quarter (ripples grow in tenths of a second and fade more
+  slowly), and the roughness of those a pixel does not resolve goes with the square of that: the lanes are smooth
+  and mirror the sky and the court, the paws are rough and show the water's own colour, as cat's paws are dark on
+  a pale water under an overcast sky. In the picture only, like the gusts. An estimate of the order, chosen for the
+  look; the constants are in `src/water/Waves.cpp` (`kPawOfSide` and those with it).
 - **The mesh.** A basin's nearest cells are an eighth of its chop's dominant wave (at most the quality level's
   cell, at least an eighth of it), so that the crests are in the geometry and not only in the normals: 3 cm for
   Serein Baths' pool. It costs 1.5 to 2 ms there (below).

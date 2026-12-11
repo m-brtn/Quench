@@ -283,6 +283,19 @@ constexpr double kSloshResonance = 0.5;
 constexpr double kSloshBuildUp = 3.0;
 constexpr double kSloshOfSide = 0.2;
 constexpr double kSloshWaves = 8.0;
+// The cat's paws of a basin (WaterDesc::gustiness): the eddies that come down on the water are about 0.3 of its
+// shorter side wide and drawn out along the wind by 1 / kPawAcross; they travel at 0.3 of the wind's speed (the air
+// right over the water of a court, half as fast as the weather's gusts above it: at their pace a patch crossed a
+// 12 m pool in under a second in a squall, which read as a flutter of the whole water), and go as far from the mean
+// as three times the gustiness says (at most wholly). A wave follows
+// a paw by how far the wind grows it while the paw passes: its growth rate is about 0.04 (u* / c)^2 omega (Plant
+// 1982) with a friction velocity u* of a 25th of the wind's speed. An estimate of the order, chosen for the look.
+constexpr double kPawOfSide = 0.3;
+constexpr double kPawAcross = 0.6;
+constexpr double kPawStrength = 3.0;
+constexpr double kPawTravel = 0.3;
+constexpr double kPawGrowth = 0.04;
+constexpr double kFrictionOfWind = 1.0 / 25.0;
 
 // How fast a wave's height fades on still water (1/s). A pool's or a pond's water carries a film (oils, sunscreen,
 // dust) that holds its surface still, and the shear under the film takes far more of the wave's energy than the
@@ -380,6 +393,9 @@ Waves::Waves(const WaterDesc& water, const WaveSettings& settings) {
     SeaState sea = water.sea;
     sea.fetch = std::max(std::min(sea.fetch, chord - basin.lee), float(kShortestFetch));
     basin.longestFetch = sea.fetch;
+    // The build-up: the chop of a basin that keeps its waves is the sea of a longer fetch.
+    basin.buildUp = std::clamp(water.buildUp, 1.0f, 16.0f);
+    sea.fetch *= basin.buildUp;
     // The slosh: what the gusts' pressure rocks the basin by (kSloshResonance and the constants with it).
     const float reflection = std::clamp(water.wallReflection, 0.0f, 1.0f);
     const double gustiness = std::clamp(double(water.gustiness), 0.0, 1.0);
@@ -390,6 +406,11 @@ Waves::Waves(const WaterDesc& water, const WaveSettings& settings) {
     if (slosh > 1e-4) {
         basin.sloshHeight = float(slosh);
         basin.sloshLength = float(kSloshOfSide * shorter);
+    }
+    if (gustiness > 0.0 && speed > 0.0) {
+        basin.pawSize = float(kPawOfSide * shorter);
+        basin.pawStrength = float(std::min(kPawStrength * gustiness, 1.0));
+        basin.pawTravel = float(kPawTravel);
     }
     // The stir: what keeps the water moving whatever the wind.
     if (water.stir > 0.0f) {
@@ -549,7 +570,7 @@ void Waves::make(const SeaState& sea, const WaveSettings& settings, double first
         const double t = double(step) / double(kFetchSteps - 1);
         const double run = double(basin.longestFetch) * t * t; // the inverse of quenchWaterFetchStep
         SeaState young = sea;
-        young.fetch = float(std::max(run, kShortestFetch));
+        young.fetch = float(std::max(run * double(basin.buildUp), kShortestFetch));
         const std::array<glm::dvec2, kMaxCascades> bands =
             bandVariances(Spectrum(young, sloshHeight, sloshLength, stirHeight, stirLength), bandFrom);
         const double grown = std::min(run / kShortestFetch, 1.0);
@@ -576,6 +597,14 @@ void Waves::make(const SeaState& sea, const WaveSettings& settings, double first
         if (total > 0.0) {
             const double k = bandPowerK[std::size_t(c)] / total;
             basin.echo[std::size_t(c)] = float(damping(k, depth) / std::max(dispersion(k, depth).group, 1e-6));
+            // How far the wind grows the cascade's waves while a cat's paw passes over a place.
+            if (basin.pawSize > 0.0f && sea.windSpeed > 0.0f) {
+                const double omega = dispersion(k, depth).omega;
+                const double speed = omega / k;
+                const double passes = double(basin.pawSize) / kPawAcross / (kPawTravel * double(sea.windSpeed));
+                const double grows = kPawGrowth * sq(kFrictionOfWind * double(sea.windSpeed) / speed) * omega;
+                basin.paws[std::size_t(c)] = basin.gusts[std::size_t(c)] * float(1.0 - std::exp(-grows * passes));
+            }
         } else {
             basin.echo[std::size_t(c)] = 1.0e3f;
         }

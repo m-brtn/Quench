@@ -6,6 +6,8 @@
 #include <glm/vec2.hpp>
 
 #include <array>
+#include <utility>
+#include <vector>
 
 namespace quench::render {
 class Renderer;
@@ -39,8 +41,17 @@ inline constexpr glm::vec2 kCabanaLow{14.9f, -0.85f}, kCabanaHigh{18.25f, 3.85f}
 // The bar: three risers of 0.13 m from z = kBarFront southward, a rear wall at its back.
 inline constexpr float kBarWest = -8.25f, kBarEast = 7.25f, kBarFront = -15.92f, kBarBack = -24.4f;
 
-quench::Result<void> addArchitecture(quench::render::Scene& scene, quench::render::Renderer& renderer,
-                                     const FinishTextures& timber, const FinishTextures& stone,
-                                     glm::vec2 rainDriftPerMetre);
+// The pool's four wall lamps: their lights and the lens's glow, which the court switches on at dusk.
+struct PoolLamps {
+    std::vector<std::pair<quench::render::LightId, quench::render::LightDesc>> lights; // as they are when lit
+    quench::render::MaterialId lens{};
+    quench::render::MaterialDesc lensLit{};
+
+    void light(quench::render::Scene& scene, bool on) const;
+};
+
+quench::Result<PoolLamps> addArchitecture(quench::render::Scene& scene, quench::render::Renderer& renderer,
+                                          const FinishTextures& timber, const FinishTextures& stone,
+                                          glm::vec2 rainDriftPerMetre);
 
 } // namespace squall

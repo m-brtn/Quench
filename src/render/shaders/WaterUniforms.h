@@ -90,6 +90,12 @@ struct QUENCH_ALIGN16 WaterDrawUniforms {
     float4 echo;
     // A basin: per cascade, how much of a gust its waves follow (water::Basin::gusts; 0: none, as a sea's)
     float4 gusts;
+    // Its cat's paws (water::Basin::pawSize, pawStrength): x: 1 / how wide they are (1/m; 0: none), y: how far they
+    // go from the mean (0..1), z: how much narrower they are across the wind than along it, w: how fast they travel (of
+    // the wind's speed)
+    float4 paws;
+    // Per cascade: how much of a cat's paw its waves follow (water::Basin::paws)
+    float4 pawShares;
 };
 
 // Uniform slot 1 of the fragment shader that steps the wake map (water_wake_fs).

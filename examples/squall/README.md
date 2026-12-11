@@ -92,7 +92,8 @@ of reaching it; in rain and calm weather they stay in the pool); the court's fur
 planters, palms and an invisible fence at its edge stop them there. A float that leaves the court goes back to where
 it was put in, and so does every float out of the pool when the weather changes. Each frame draws them between their
 last two physics steps. In clear weather they creep across in minutes.
-The pool wall fixtures light the submerged mosaic. The overhanging roof and slatted screens shelter the
+The pool wall fixtures light the submerged mosaic from dusk to dawn (they are off at dawn and by day, as a
+resort's timer has them). The overhanging roof and slatted screens shelter the
 pavilion. Stone on the steps and sign retains moisture from rain blown through the arcade earlier in the shower.
 
 The same weather field drives canopy motion, airborne leaves and rain. Each palm filters the gust at its crown
@@ -101,13 +102,18 @@ light from the sky deep in the crown. The trunk widens toward the soil and carri
 Gusts lift the parasol fabric between its ribs and turn the loose hem. The pool is a basin with two kinds of waves.
 The gusts' pressure rocks all of it: waves of a metre or two that run every way between the walls, about 7 cm high
 in the squall and 1 cm in the rain preset (the court's gustiness is taken as 0.32 of the weather's gusts). Over them
-lies the wind's own chop, which starts from nothing behind the west coping and grows toward the east wall, where it
-is about 3 cm high and a quarter of a metre long, higher under a gust and lower in a lull; the walls send most of
-both back. In any weather a stir of ripples of about 30 cm and 8 mm (the pumps' returns, the eddies over the coping)
+lies the wind's own chop, which starts from nothing behind the west coping and grows toward the east wall, higher
+under a gust and lower in a lull; the walls send most of both back. Up to the rain preset's 7 m/s it is the ripple
+that one run of the wind over 12 m raises (about 1 cm and 12 cm long there). In a storm the pool keeps its chop
+(its waves cross it, come back from the tiled walls and are driven again): in the squall it stands about 7 cm high
+in crests 0.6 m apart, four times the energy of the wind's one run (`WaterDesc::buildUp`). The court's eddies cross
+the water as cat's paws: patches of ripples a few metres wide with smooth lanes between them, which travel
+downwind at about a third of the wind's speed and change within a second or two. Water that rough does not mirror
+the court: it shows the sky's light, and the palms' images come back when the wind drops. In any weather a stir of ripples of about 30 cm and 8 mm (the pumps' returns, the eddies over the coping)
 lays a moving net of sunlight on the floor; seen from the deck the view bends at the surface, so the floor shows
 across the whole pool to the far wall's foot. The pool leaves no foam: its white in a storm is the sky's glint on
 steep faces. Raindrop impacts ring
-the surface with trains a few centimetres wide.
+the surface with trains that spread to two to four decimetres.
 
 Beyond the court lies a garden of coastal trees in groves: tropical almonds with their foliage in nearly level tiers
 and a few red leaves, Alexandrian laurels leaning out on low crooked limbs under a dark dome, and sea grape trees,

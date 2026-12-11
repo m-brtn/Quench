@@ -1184,7 +1184,7 @@ constexpr float kPoolLensRadius = 0.106f;
 constexpr vec3 kPoolLampColor{0.97f, 1.0f, 0.94f};
 
 // A pressed steel bezel retains a convex prismatic glass over the sealed wall niche.
-void poolLights(Fabric& f, Scene& scene) {
+void poolLights(Fabric& f, Scene& scene, PoolLamps& lamps) {
     const std::array bezel{vec2(0.149f, 0.002f), vec2(0.148f, 0.013f), vec2(0.137f, 0.023f),
                            vec2(0.123f, 0.030f), vec2(0.111f, 0.032f), vec2(kPoolLensRadius, 0.021f)};
     const std::array lens{vec2(kPoolLensRadius, 0.022f), vec2(0.088f, 0.027f), vec2(0.058f, 0.034f),
@@ -1210,24 +1210,25 @@ void poolLights(Fabric& f, Scene& scene) {
                 }
             }
             // The reflector's broad, low beam reaches across the mosaic floor.
-            scene.addLight({.type = LightType::Spot,
-                            .color = kPoolLampColor,
-                            .intensity = 37.0f,
-                            .position = centre + inward * 0.052f,
-                            // The south pair light the round end's steps, the north pair the deep end.
-                            .direction = glm::normalize(inward + vec3(0, -0.19f, z < 0 ? -0.30f : 0.24f)),
-                            .range = 5.6f,
-                            .innerAngle = 0.79f,
-                            .outerAngle = 1.38f,
-                            .castsShadows = false,
-                            .sourceRadius = kPoolLensRadius});
+            const LightDesc beam{.type = LightType::Spot,
+                                 .color = kPoolLampColor,
+                                 .intensity = 37.0f,
+                                 .position = centre + inward * 0.052f,
+                                 // The south pair light the round end's steps, the north pair the deep end.
+                                 .direction = glm::normalize(inward + vec3(0, -0.19f, z < 0 ? -0.30f : 0.24f)),
+                                 .range = 5.6f,
+                                 .innerAngle = 0.79f,
+                                 .outerAngle = 1.38f,
+                                 .castsShadows = false,
+                                 .sourceRadius = kPoolLensRadius};
             // Light leaving the curved edge of the diffuser washes the tile around the niche.
-            scene.addLight({.color = kPoolLampColor,
-                            .intensity = 10.0f,
-                            .position = centre + inward * 0.13f,
-                            .range = 1.7f,
-                            .castsShadows = false,
-                            .sourceRadius = 0.13f});
+            const LightDesc wash{.color = kPoolLampColor,
+                                 .intensity = 10.0f,
+                                 .position = centre + inward * 0.13f,
+                                 .range = 1.7f,
+                                 .castsShadows = false,
+                                 .sourceRadius = 0.13f};
+            for (const LightDesc& light : {beam, wash}) lamps.lights.emplace_back(scene.addLight(light), light);
         }
     }
 }
@@ -1311,13 +1312,25 @@ Result<TextureId> contactMap(Scene& scene, const Fabric& fabric) {
 
 } // namespace
 
-quench::Result<void> addArchitecture(Scene& scene, Renderer& renderer, const FinishTextures& timber,
-                                     const FinishTextures& stoneScan, vec2 rainDriftPerMetre) {
+void PoolLamps::light(Scene& scene, bool on) const {
+    for (const auto& [id, lit] : lights) {
+        LightDesc desc = lit;
+        if (!on) desc.intensity = 0.0f;
+        scene.setLight(id, desc);
+    }
+    MaterialDesc glass = lensLit;
+    if (!on) glass.emissive = vec3(0.0f);
+    scene.setMaterial(lens, glass);
+}
+
+quench::Result<PoolLamps> addArchitecture(Scene& scene, Renderer& renderer, const FinishTextures& timber,
+                                          const FinishTextures& stoneScan, vec2 rainDriftPerMetre) {
     Fabric fabric;
     basin(fabric);
     for (const GardenBed& bed : kGardenBeds) gardenBed(fabric, bed.low, bed.high, bed.corner);
     westGardenLights(fabric, scene, kGardenBeds[0].high.x);
-    poolLights(fabric, scene);
+    PoolLamps lamps;
+    poolLights(fabric, scene, lamps);
     std::array<RainShelterMesh, kCount> shelterMeshes;
     for (std::size_t i = 0; i < kCount; ++i) shelterMeshes[i] = {&fabric.meshes[i], fabric.meshes[i].indices.size(), 0};
     pavilion(fabric, scene);
@@ -1410,7 +1423,7 @@ quench::Result<void> addArchitecture(Scene& scene, Renderer& renderer, const Fin
         .baseColor = {0.012f, 0.032f, 0.13f, 1}, .roughness = 0.27f, .name = "Cobalt nosing tile", .wetness = 0};
     for (Finish finish : {Finish::Timber, Finish::Mosaic, Finish::Render}) {
         auto result = detailMaps(scene, materials[static_cast<std::size_t>(finish)], finish);
-        if (!result) return result;
+        if (!result) return Error{result.error()};
     }
     // The nosing tiles share the mosaic's glaze and joints.
     materials[static_cast<std::size_t>(Finish::NoseTile)].textures =
@@ -1435,14 +1448,19 @@ quench::Result<void> addArchitecture(Scene& scene, Renderer& renderer, const Fin
     for (std::size_t i = 0; i < materials.size(); ++i) {
         auto mesh = scene.addMesh(fabric.meshes[i].desc(materials[i].name));
         if (!mesh) return Error{mesh.error()};
+        const MaterialId material = scene.addMaterial(materials[i]);
+        if (i == static_cast<std::size_t>(Finish::PoolLens)) {
+            lamps.lens = material;
+            lamps.lensLit = materials[i];
+        }
         scene.addInstance({.mesh = *mesh,
-                           .material = scene.addMaterial(materials[i]),
+                           .material = material,
                            .custom = rainCoordinates[i],
                            .waterBed = i == static_cast<std::size_t>(Finish::Mosaic) ||
                                        i == static_cast<std::size_t>(Finish::Render) ||
                                        i == static_cast<std::size_t>(Finish::NoseTile)});
     }
-    return {};
+    return lamps;
 }
 
 } // namespace squall
