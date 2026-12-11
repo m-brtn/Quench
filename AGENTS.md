@@ -21,7 +21,16 @@ which carry their own copy of an engine today:
 Both games are to build on the engine, and future games start from it. Long-term features (hardware ray tracing,
 skeletal animation, navigation, asset streaming) are listed in `docs/roadmap.md`.
 
-**Current release (2026-12-11): 0.23.3, the third patch of 0.23.0 of the same day, one fix: the rays that trace a
+**Current release (2026-12-11): 0.23.4, the fourth patch of 0.23.0 of the same day, one fix: the hits of the rays
+that trace a bounded water's floor are lit by every light of the frame (up to 64), not by the 16 nearest the
+camera (`rtShadeUnderWater`); in Serein Baths at night in the squall the light on the pool's floor around a ladder
+came and went as the swinging festoon bulbs reordered that list. See [the release
+notes](docs/releases/v0.23.4.md). Released without the gate at the maintainer's request: on the fix's code before
+the version number changed `tools/check.sh quick render squall demo water` passed (366 tests on the Mac's two Metal
+backends); nothing of it ran on Vulkan through MoltenVK, in the Debug or sanitizer builds, under Node.js, in a
+browser or in the iOS Simulator; the cost of the longer loop was not measured.**
+
+**Before it (2026-12-11): 0.23.3, the third patch of 0.23.0 of the same day, one fix: the rays that trace a
 bounded water's floor shade their hits as seen through the water, without the sky's image in them
 (`rtShadeUnderWater`), and start before what stands in front of the level; Serein Baths' pool showed a pale band
 in the water along a wall at dusk. See [the release notes](docs/releases/v0.23.3.md). Released without the gate at
