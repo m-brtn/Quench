@@ -21,7 +21,15 @@ which carry their own copy of an engine today:
 Both games are to build on the engine, and future games start from it. Long-term features (hardware ray tracing,
 skeletal animation, navigation, asset streaming) are listed in `docs/roadmap.md`.
 
-**Current release (2026-12-11): 0.23.0 makes a water with an end a basin, shows its floor through the water (by rays
+**Current release (2026-12-11): 0.23.1, a patch of 0.23.0 of the same day, fixes two defects the user found in
+Serein Baths' window: rays pass the back of the single-sided instances of a surface that moves its vertices (a
+swaying palm's lee side was black under ray-traced occlusion), and the hems of the game's parasols no longer take
+the sun on their inner face. See [the release notes](docs/releases/v0.23.1.md). Released without the gate at the
+maintainer's request: on the fixes' code before the version number changed `tools/check.sh quick render squall
+demo` passed (350 tests on the Mac's two Metal backends, 25 skipped); nothing of it ran on Vulkan through MoltenVK,
+in the Debug or sanitizer builds, under Node.js or in the iOS Simulator.**
+
+**Before it (2026-12-11): 0.23.0 makes a water with an end a basin, shows its floor through the water (by rays
 where the device traces them), draws lamps' images in smooth surfaces and extends Serein Baths (the paragraph on
 `examples/squall` below describes it). See [the release notes](docs/releases/v0.23.0.md). Its gate: `tools/check.sh
 full` step by step on the release's tree (Debug, ASan and TSan 957 tests each with 72 skipped, Release 1124 with 71
@@ -31,7 +39,7 @@ Chrome on the Mac (the demo's batch 1176 passed, 0 failed, 49 captures within th
 tests ran twenty minutes after the tag, once a simulator runtime was installed again (the Mac had none on 2026-12-11):
 740 with 72 skipped, none failed.**
 
-**Before it (2026-12-08): 0.22.0 added Serein Baths, refractive rain impacts, bounded-water rendering improvements and camera white balance. See [the release notes](docs/releases/v0.22.0.md). The release gate was skipped at the maintainer’s request.**
+**Before that (2026-12-08): 0.22.0 added Serein Baths, refractive rain impacts, bounded-water rendering improvements and camera white balance. See [the release notes](docs/releases/v0.22.0.md). The release gate was skipped at the maintainer’s request.**
 
 **Earlier state (2026-12-04, version 0.21.1, a patch of the water's look and of the demo (`docs/releases/v0.21.1.md`, its own paragraph below), after 0.21.0 of 2026-12-03 (`docs/releases/v0.21.0.md`): stage 16, water, and the demo's Music on demand and Assistant sections, described in their own paragraphs below; before it 2026-11-15, version 0.20.2, a patch of `quench_ui` (`docs/releases/v0.20.2.md`), after 0.20.1: 0.20.0 added `quench_ecs` (`docs/ecs.md`), 64 local lights a frame
 shaded by screen tiles and flat decals (`docs/render.md`, "Many lights", "Decals") and `quench_ui` (`docs/ui.md`),
@@ -597,7 +605,14 @@ waves the screen resolves bending the view and finer ones blurring it; `docs/wat
 Serein Baths has it in its Details ("Pool floor through the water", `water-refraction=screen|traced`; traced at
 Ultra and High). Offscreen stills of four deck views in a clear day, a squall and at night on the Mac's native Metal
 backend, both ways side by side; 1 to 5 ms of a 1080p frame at High and up to 10 at Ultra, measured while the
-game's window was open on the same GPU; not looked at in a window or in motion.
+game's window was open on the same GPU; not looked at in a window or in motion. After 0.23.0 (2026-12-11, released
+as 0.23.1 the same day), from the user's screenshots of the game's window: the inner face of an open parasol's hem no longer
+takes the sun (the sailcloth's tinted shadow leaves out what hangs right behind it, and the sun came through in
+teeth of the shadow map's texels; a rule of the game's cloth shader), and rays pass the back of the single-sided
+instances of a surface that moves its vertices (`SurfaceDesc::shadowVertexShader`; `docs/render.md`, "Surface
+shaders"): a swaying palm's lee side is drawn inside the trunk the rays meet and was black under ray-traced
+occlusion. Offscreen stills on the Mac's native Metal backend, the render, game and demo tests on the Mac's two
+Metal backends; not looked at in a window.
 
 ## Platforms
 
