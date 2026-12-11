@@ -333,7 +333,8 @@ void chaise(Furniture& f, float rise, bool padded, bool towel) {
 // outward over the top and down the outside. The scan lies flat over it: `centre` in the scan at the axis, one metre
 // to `scale` of the scan.
 template <class Profile>
-void turned(Furniture& f, Finish finish, int around, int along, Profile profile, vec3 tint, vec2 centre, float scale) {
+void turned(Furniture& f, Finish finish, int around, int along, Profile profile, vec3 tint, vec2 centre, float scale,
+            const mat4& local = mat4(1)) {
     auto mesh = sheet(around, along, [&](float u, float v) {
         const vec2 p = profile(std::clamp(v, 0.0f, 1.0f));
         const float a = -2.0f * kPi * u;
@@ -346,7 +347,7 @@ void turned(Furniture& f, Finish finish, int around, int along, Profile profile,
         const vec2 p(v.position.x, v.position.z);
         v.uv = centre + scale * (vec2(glm::dot(p, right), glm::dot(p, ahead)) + 0.5f * (v.position.y - profile(0).y));
     }
-    f.append(finish, mesh, mat4(1), tint);
+    f.append(finish, mesh, local, tint);
 }
 
 // The middle of the largest whole stone in the limestone scan (0.39 by 0.23 of it): a top of 0.55 m fits inside at
@@ -413,11 +414,46 @@ void table(Furniture& f, bool tray) {
         f.beam(r * 0.23f + kUp * 0.005f, r * 0.145f + kUp * 0.40f, 0.033f, 0.036f, kTeak);
     }
     if (tray) {
-        // A small stack of saucers, inverted espresso cups left to dry.
+        // Two espresso cups on their saucers, glazed stoneware: one empty, one with coffee left in it.
+        constexpr std::array<Bend, 7> saucer{{{{0.002f, 0.0045f}, 0},
+                                              {{0.026f, 0.0045f}, 0.004f},
+                                              {{0.060f, 0.0135f}, 0.0011f},
+                                              {{0.027f, 0.0012f}, 0.002f},
+                                              {{0.027f, 0.0f}, 0.0008f},
+                                              {{0.0235f, 0.0f}, 0.0008f},
+                                              {{0.002f, 0.0016f}, 0}}};
+        // Out over the inside of its bottom, up the inside, over the lip, down the outside to its foot.
+        constexpr std::array<Bend, 8> cup{{{{0.002f, 0.0115f}, 0},
+                                           {{0.0175f, 0.0115f}, 0.009f},
+                                           {{0.0288f, 0.056f}, 0.0011f},
+                                           {{0.0312f, 0.056f}, 0.0011f},
+                                           {{0.0205f, 0.009f}, 0.008f},
+                                           {{0.0205f, 0.0f}, 0.0008f},
+                                           {{0.0165f, 0.0f}, 0.0008f},
+                                           {{0.002f, 0.002f}, 0}}};
+        int index = 0;
         for (const float x : {-0.095f, 0.084f}) {
-            const vec3 p{x, 0.45f, x * 0.3f};
-            f.rod(Stone, p, p + kUp * 0.009f, 0.058f, kLinen);
-            f.rod(Stone, p + kUp * 0.01f, p + kUp * 0.064f, 0.032f, kLinen * 0.96f);
+            const mat4 place = pose({x, 0.449f, x * 0.3f}, 1.9f * x * 10.0f);
+            const vec3 glaze = kLinen * (index ? 0.97f : 1.0f);
+            turned(f, Stone, 64, 56, [&](float v) { return alongBends(saucer, v); }, glaze, vec2(0), 1.0f, place);
+            const mat4 onSaucer = glm::translate(place, {0.004f * (index ? 1.0f : -1.0f), 0.0045f, 0.002f});
+            turned(f, Stone, 64, 80, [&](float v) { return alongBends(cup, v); }, glaze, vec2(0), 1.0f, onSaucer);
+            // The ear: a loop from the wall under the lip back to the wall over the foot.
+            auto ear = sheet(28, 12, [](float u, float v) {
+                const float bend = glm::radians(std::lerp(-118.0f, 112.0f, u)), round = 2 * kPi * v;
+                const vec2 out(std::cos(bend), std::sin(bend));
+                // Flattened across, thicker where it meets the wall.
+                const float thick = 0.0030f + 0.0012f * std::abs(2 * u - 1), wide = 0.0046f;
+                const vec2 inPlane =
+                    vec2(0.0305f, 0.031f) + out * (0.0135f + thick * std::cos(round)) * vec2(0.95f, 1.25f);
+                return vec3(inPlane.x, inPlane.y, wide * std::sin(round));
+            });
+            f.append(Stone, ear, onSaucer, glaze);
+            if (index == 1)
+                turned(
+                    f, Stone, 48, 4, [](float v) { return vec2(std::lerp(0.001f, 0.0262f, v), 0.036f); },
+                    vec3(0.035f, 0.016f, 0.006f), vec2(0), 1.0f, onSaucer);
+            ++index;
         }
     }
 }
