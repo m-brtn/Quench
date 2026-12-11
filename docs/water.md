@@ -684,6 +684,11 @@ in air, a tiled wall seen steeply from above showed the sky's colour along its l
 the wall at dusk. Where the scene stands in front of the place a pixel's line of sight meets the level (a wave over
 the level before a wall), the ray starts at the level right before what the pixel shows.
 
+These hits are lit by every light of the frame (up to 64), not by the 16 nearest the camera that other rays' hits
+take: a basin's lamps are in the basin, behind the lamps of the deck the viewer stands on. With the nearest 16 a
+pool lamp was in or out of the set by where the court's swinging bulbs were that frame, and its patch of the floor
+went dark and came back. The cost of the longer loop was not measured.
+
 ## Quality levels and fallbacks
 
 | `RenderSettings::water` | Modes per side of a cascade | Cells per side of a ring | The nearest cells | The bed map and the wake map, texels per side | The scene's reflection | Caustics |

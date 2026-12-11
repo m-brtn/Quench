@@ -398,8 +398,9 @@ float3 rtIndirectAt(RtSurface s, float3 V) {
 // (without shadows) and the indirect light; its own reflections are the sky's. `indirectRay`: a ray of the indirect
 // light (rtShadeIndirect), where a hit on a lamp takes no light from that lamp.
 // `mirror`: the share of the sky's and the surroundings' image in a smooth surface that the hit sends back (1 in
-// air; 0 for a hit under water, see rtShadeUnderWater).
-float3 rtShadeLit(RtSurface s, float3 V, bool indirectRay, float mirror) {
+// air; 0 for a hit under water, see rtShadeUnderWater). `lights`: how many of the frame's lights, nearest the camera
+// first (rtLights.count.z: a hit is not in a screen tile; .x: all of them).
+float3 rtShadeLit(RtSurface s, float3 V, bool indirectRay, float mirror, int lights) {
     float3 color = s.emissive;
     const float offset = 0.002 * max(length(s.position - quenchFrame.cameraPos.xyz), 1.0);
     if (quenchFrame.sunDir.w > 0.0 && dot(s.normal, quenchFrame.sunDir.xyz) > 0.0) {
@@ -413,7 +414,6 @@ float3 rtShadeLit(RtSurface s, float3 V, bool indirectRay, float mirror) {
     QuenchLtc ltc = quenchNoLtc();
     if (rtLights.count.y > 0.0)
         ltc = quenchLtcAt(rtAreaTable, s.normal, lobeNormal, V, lobeRoughness, s.albedo, s.metallic);
-    const int lights = int(rtLights.count.z); // the nearest: a hit is not in a screen tile
     for (int k = 0; k < lights; ++k) {
         const LocalLight light = rtLights.lights[k];
         const int type = int(light.color.w);
@@ -454,12 +454,16 @@ float3 rtShadeLit(RtSurface s, float3 V, bool indirectRay, float mirror) {
     return color;
 }
 
-float3 rtShade(RtSurface s, float3 V) { return rtShadeLit(s, V, false, 1.0); }
+float3 rtShade(RtSurface s, float3 V) { return rtShadeLit(s, V, false, 1.0, int(rtLights.count.z)); }
 
 // A hit under water, seen through the water: no image of the sky in it. A glaze in water mirrors a tenth of what it
 // does in air (its index against the water's 1.33, not the air's), and what it would mirror is the pool, not the
 // sky: a tiled wall seen steeply from above glowed with the sky's colour along its whole length.
-float3 rtShadeUnderWater(RtSurface s, float3 V) { return rtShadeLit(s, V, false, 0.0); }
+//
+// It takes every light of the frame, not the ones nearest the camera: the floor fills the picture and the lamps that
+// light it are in the basin, behind the lamps of the deck the camera stands on. With the nearest 16 a pool lamp was
+// in or out by where the court's swinging bulbs were that frame, and its patch of the floor went dark and came back.
+float3 rtShadeUnderWater(RtSurface s, float3 V) { return rtShadeLit(s, V, false, 0.0, int(rtLights.count.x)); }
 
 // Whether a point is on the mesh of a lamp whose light the frame has: within twice the source radius of one of its
 // point or spot lights (LightDesc::sourceRadius; all the frame's local lights, which the raster pass shades with).
@@ -485,7 +489,7 @@ bool rtOnLampOfLight(float3 position) {
 // screen) is kept.
 float3 rtShadeIndirect(RtSurface s, float3 V) {
     [branch] if (any(s.emissive > 0.0) && rtOnLampOfLight(s.position)) s.emissive = float3(0.0, 0.0, 0.0);
-    return rtShadeLit(s, V, true, 1.0);
+    return rtShadeLit(s, V, true, 1.0, int(rtLights.count.z));
 }
 
 // Radiance along a ray of the indirect light: the hit's (rtShadeIndirect), or the sky's without the sun disc.
