@@ -21,7 +21,17 @@ which carry their own copy of an engine today:
 Both games are to build on the engine, and future games start from it. Long-term features (hardware ray tracing,
 skeletal animation, navigation, asset streaming) are listed in `docs/roadmap.md`.
 
-**Current release (2026-12-11): 0.23.4, the fourth patch of 0.23.0 of the same day, one fix: the hits of the rays
+**Current release (2026-12-11): 0.23.5, the fifth patch of 0.23.0 of the same day, one fix: the rays that trace a
+bounded water's floor start in open water (`rt_water_fs`; `docs/water.md`, "The floor by rays"). The ray of a pixel
+of a ladder's rail or of the near coping started at the foot of what the pixel shows, at the rail's steel or under
+the deck behind the wall, and the waves moved those bright values about as patches of light in the water around
+Serein Baths' west ladder at night; 0.23.4 had not fixed them. See [the release notes](docs/releases/v0.23.5.md).
+Released without the gate at the maintainer's request: on the fix's code before the version number changed
+`tools/check.sh quick render squall demo water` passed (366 tests on the Mac's two Metal backends); nothing of it
+ran on Vulkan through MoltenVK, in the Debug or sanitizer builds, under Node.js, in a browser or in the iOS
+Simulator; the cost of the extra short ray was not measured.**
+
+**Before it (2026-12-11): 0.23.4, the fourth patch of 0.23.0 of the same day, one fix: the hits of the rays
 that trace a bounded water's floor are lit by every light of the frame (up to 64), not by the 16 nearest the
 camera (`rtShadeUnderWater`); in Serein Baths at night in the squall the light on the pool's floor around a ladder
 came and went as the swinging festoon bulbs reordered that list. See [the release
