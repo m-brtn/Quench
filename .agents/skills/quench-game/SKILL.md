@@ -175,9 +175,16 @@ Link what the game uses beside `quench_add_game()`:
   or a boat) and the waves fade over the shallows and surf washes up the beach. At `Medium` and `High` the water
   mirrors what stands over it and the sun's caustics lie on the bed (`RenderSettings::waterReflections`,
   `waterCaustics`). A moving hull leaves a wake: `scene.addWake({...})` once and `scene.setWake(id, position,
-  forwardXz, speed)` every frame. A pond or a lake: `WaterDesc::centre` and `halfExtent` (one water per scene). The
-  camera may go under the surface; nothing to set up.
-  For what floats, make a `water::Waves` from the same `SeaState` once and `water::Surface::evaluate(waves, time)`
+  forwardXz, speed)` every frame. A pond, a lake or a pool: `WaterDesc::centre` and `halfExtent` (one water per scene), a basin
+  whose wind raises its own waves over it (leave the swell at 0), `wallReflection` for upright walls that send the
+  waves back (0.9 for a pool), `lee` for the calm strip behind the edge the wind crosses, `gustiness` (the gusts'
+  share of the wind's speed, 0.3 in a court among walls and trees) for the waves of metres that gusts rock the whole
+  basin by: without it only the wind's own chop is there, which starts from nothing at the upwind edge; `stir` (m:
+  8 mm for a pool) for the decimetre ripples that pumps and eddies keep on any basin, which lay the sun's caustics on
+  its floor (a calm day's chop is too short to). The camera
+  may go under the surface; nothing to set up.
+  For what floats, make a `water::Waves` from the same `WaterDesc` (`Waves(desc)`: a basin's waves are not its sea
+  state's) once and `water::Surface::evaluate(waves, time)`
   on the same clock, then `height(xz)` and `normal(xz)` (near a shore `height(xz, waves.shoals(depth))`: what the
   bed leaves of each cascade's waves there, the long ones first); bodies of the
   physics float with `quench::Buoyancy` (`quench/physics/Buoyancy.h`: `add(body)`, `apply(world, waterAt, step)`
@@ -208,6 +215,15 @@ Link what the game uses beside `quench_add_game()`:
   .shape = render::DecalShape::Scorch, .color, .life, .fade})` lays a lit mark on a flat surface, `decals.update(dt)`
   once a frame ages those with a life; at most 256, the oldest replaced. Flat: they do not wrap around edges.
   `docs/render.md`, "Decals".
+- **Lamps over wet or polished ground.** A small bright lamp (a bulb, a lantern) that only reflection rays show
+  breaks into dots that change every frame. Give its point or spot light `sourceRadius` (the lamp's size),
+  `highlightRange` (how far its image shows, m) and `highlightRadiance` (the `emissive` of the lamp's material:
+  without it the image is as bright as the light is strong and outshines the lamp): the engine draws the image
+  itself on surfaces with a roughness below 0.3, a streak toward the viewer, in place of the light's own highlight,
+  and on a scene's water as a glint, and reflection rays pass what is within twice `sourceRadius` of the lamp.
+  In a frame that traces rays, what hides the lamp hides the image (`RenderSettings::lampImageShadows`, one of
+  the four channels of the local lights' ray-traced shadows); without ray tracing it has ambient occlusion only.
+  `docs/render.md`, "Lamps' images in smooth surfaces".
 - **The game's interface.** Link `quench_ui` (Dear ImGui stays for debug panels). In `Game::ui`:
   `ui::Canvas canvas = ui::Canvas::screen(app);`, a `ui::Ui` member's `begin(app, canvas, dt)` and `end()` around
   the widgets. `ui::addFont(name, {base file, subset files...})` once, then `TextStyle{.font, .size, .color}`;

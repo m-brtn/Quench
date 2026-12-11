@@ -50,6 +50,12 @@ SamplerState rtProbeDistanceSampler : QUENCH_SAMPLER(5);
 Texture2DArray<float4> rtAreaTable : QUENCH_TEXTURE(6);
 SamplerState rtAreaSampler : QUENCH_SAMPLER(6);
 
+// The width of a ray where it lands (m), set by a pass before rtSurfaceAt() so that the hit reads its textures at
+// the mip level that fits it (rt_water_fs: its rays are as narrow as the pixels and not filtered afterwards); 0: the
+// textures' first level (reflections, indirect light and the probes, whose rays are spread and filtered).
+static float rtHitFootprint = 0.0;
+static float rtHitLod = 0.0; // the level rtSurfaceAt() chose for its hit
+
 #if QUENCH_RT_SAMPLERS == 7
 StructuredBuffer<RayInstanceData> rtInstances : QUENCH_STORAGE(7);
 StructuredBuffer<float4> rtVertices : QUENCH_STORAGE(8);
@@ -75,14 +81,15 @@ RaytracingAccelerationStructure rtScene : QUENCH_STORAGE(12);
 #define QUENCH_SURFACE_HIT 1
 static MaterialUniforms quenchMaterial;
 
-// A material texture in a hit: its 256 x 256 copy (layer -1: none, white), level 0 whatever the call asks for.
+// A material texture in a hit: its 256 x 256 copy (layer -1: none, white), at the hit's level (rtHitLod) whatever
+// the call asks for.
 struct QuenchHitTexture {
     float layer;
     bool fromLinear; // the linear array (textures 1 and 2), else the color one (sRGB; textures 0 and 3)
     float4 SampleLevel(SamplerState s, float2 uv, float lod) {
         if (layer < 0.0) return float4(1.0, 1.0, 1.0, 1.0);
-        if (fromLinear) return rtHitLinear.SampleLevel(rtHitLinearSampler, float3(uv, layer), 0.0);
-        return rtHitColor.SampleLevel(rtHitColorSampler, float3(uv, layer), 0.0);
+        if (fromLinear) return rtHitLinear.SampleLevel(rtHitLinearSampler, float3(uv, layer), rtHitLod);
+        return rtHitColor.SampleLevel(rtHitColorSampler, float3(uv, layer), rtHitLod);
     }
     float4 Sample(SamplerState s, float2 uv) { return SampleLevel(s, uv, 0.0); }
     float4 SampleBias(SamplerState s, float2 uv, float bias) { return SampleLevel(s, uv, 0.0); }
@@ -226,6 +233,19 @@ RtSurface rtSurfaceAt(RtHit h, float3 origin, float3 direction) {
     const float3 interpolated = n;
     const bool facing = dot(geometric, direction) < 0.0; // counter-clockwise front faces
     const float2 uv = b0.zw * w.x + b1.zw * w.y + b2.zw * w.z;
+    rtHitLod = 0.0;
+    [branch] if (rtHitFootprint > 0.0) {
+        // The texels of the hit textures under the ray's width: by the triangle's area in uv over its area in the
+        // world (the object's area vector turned by the cofactor matrix, which is the normal matrix over its
+        // determinant), and wider where the ray lands at a slant.
+        const float2 e1 = b1.zw - b0.zw, e2 = b2.zw - b0.zw;
+        const float uvArea = abs(e1.x * e2.y - e1.y * e2.x);
+        const float worldArea = length(geometric) / max(abs(determinant(normalMatrix)), 1e-12);
+        const float slant = max(abs(dot(normalize(geometric), direction)), 0.1);
+        const float texels =
+            rtHitFootprint * rsqrt(slant) * sqrt(uvArea / max(worldArea, 1e-12)) * QUENCH_RT_HIT_TEXTURE_SIZE;
+        rtHitLod = max(log2(max(texels, 1e-6)), 0.0);
+    }
     // The anisotropy direction: the vertex tangent turned by the material's rotation (the normal matrix keeps the
     // tangent's direction under rotations and uniform scales).
     const float anisotropy = d.normal0.w;
@@ -249,7 +269,8 @@ RtSurface rtSurfaceAt(RtHit h, float3 origin, float3 direction) {
         if (dot(t, t) > 1e-12) {
             const float handedness = t0.w < 0.0 ? -1.0 : 1.0;
             const float mirrored = dot(cross(d.normal0.xyz, d.normal1.xyz), d.normal2.xyz) < 0.0 ? -1.0 : 1.0;
-            const float3 c = rtHitLinear.SampleLevel(rtHitLinearSampler, float3(uv, d.maps.x), 0.0).rgb * 2.0 - 1.0;
+            const float3 c =
+                rtHitLinear.SampleLevel(rtHitLinearSampler, float3(uv, d.maps.x), rtHitLod).rgb * 2.0 - 1.0;
             const float3 Tn = normalize(t);
             const float3 mapped = Tn * c.x + cross(side, Tn) * (handedness * mirrored) * c.y + side * c.z;
             if (dot(mapped, mapped) > 1e-8 && dot(mapped, direction) < 0.0) shading = normalize(mapped);
@@ -259,11 +280,12 @@ RtSurface rtSurfaceAt(RtHit h, float3 origin, float3 direction) {
     n = shading;
     const float4 vc = rtVertex(d, v0, 2u) * w.x + rtVertex(d, v1, 2u) * w.y + rtVertex(d, v2, 2u) * w.z;
     float4 base = d.color * vc;
-    if (d.layers.x >= 0.0) base *= rtHitColor.SampleLevel(rtHitColorSampler, float3(uv, d.layers.x), 0.0);
+    if (d.layers.x >= 0.0) base *= rtHitColor.SampleLevel(rtHitColorSampler, float3(uv, d.layers.x), rtHitLod);
     float4 mr = float4(1.0, 1.0, 1.0, 1.0);
-    if (d.layers.y >= 0.0) mr = rtHitLinear.SampleLevel(rtHitLinearSampler, float3(uv, d.layers.y), 0.0);
+    if (d.layers.y >= 0.0) mr = rtHitLinear.SampleLevel(rtHitLinearSampler, float3(uv, d.layers.y), rtHitLod);
     float3 emissive = d.emissive.rgb;
-    if (d.layers.z >= 0.0) emissive *= rtHitColor.SampleLevel(rtHitColorSampler, float3(uv, d.layers.z), 0.0).rgb;
+    if (d.layers.z >= 0.0)
+        emissive *= rtHitColor.SampleLevel(rtHitColorSampler, float3(uv, d.layers.z), rtHitLod).rgb;
     RtSurface s;
     s.position = origin + direction * h.t;
     s.normal = n;
@@ -366,8 +388,9 @@ float3 rtIndirectAt(RtSurface s, float3 V) {
 }
 
 // The light a hit sends back along the ray: emissive, the sun (with a shadow ray), the local and area lights
-// (without shadows) and the indirect light; its own reflections are the sky's.
-float3 rtShade(RtSurface s, float3 V) {
+// (without shadows) and the indirect light; its own reflections are the sky's. `indirectRay`: a ray of the indirect
+// light (rtShadeIndirect), where a hit on a lamp takes no light from that lamp.
+float3 rtShadeLit(RtSurface s, float3 V, bool indirectRay) {
     float3 color = s.emissive;
     const float offset = 0.002 * max(length(s.position - quenchFrame.cameraPos.xyz), 1.0);
     if (quenchFrame.sunDir.w > 0.0 && dot(s.normal, quenchFrame.sunDir.xyz) > 0.0) {
@@ -395,6 +418,12 @@ float3 rtShade(RtSurface s, float3 V) {
         if (type != 0) {
             const float3 d = light.positionRange.xyz - s.position;
             const float d2 = max(dot(d, d), 1e-4);
+            // In a ray of the indirect light a hit on the light's own lamp (within twice its source radius, as
+            // rtOnLampOfLight) is not lit by it: the light that leaves the lamp is the light itself, and the lamp's
+            // glass or lens, centimetres from the light's centre, takes thousands of times the light of a surface a
+            // metre away. A probe ray that met such a lens (rarely: it is small) brought that into the grid as one
+            // clipped, very bright sample, and the probe lit the surfaces around it for seconds.
+            if (indirectRay && light.cone.z > 0.0 && d2 < 4.0 * light.cone.z * light.cone.z) continue;
             L = d * rsqrt(d2);
             const float r = d2 / max(light.positionRange.w * light.positionRange.w, 1e-6);
             const float window = saturate(1.0 - r * r);
@@ -416,12 +445,41 @@ float3 rtShade(RtSurface s, float3 V) {
     return color;
 }
 
-// Radiance along a ray: the hit's, or the sky's without the sun disc.
+float3 rtShade(RtSurface s, float3 V) { return rtShadeLit(s, V, false); }
+
+// Whether a point is on the mesh of a lamp whose light the frame has: within twice the source radius of one of its
+// point or spot lights (LightDesc::sourceRadius; all the frame's local lights, which the raster pass shades with).
+bool rtOnLampOfLight(float3 position) {
+    const int lights = int(rtLights.count.x);
+    for (int k = 0; k < lights; ++k) {
+        const LocalLight light = rtLights.lights[k];
+        const int type = int(light.color.w);
+        if ((type != 1 && type != 2) || light.cone.z <= 0.0) continue;
+        const float3 d = position - light.positionRange.xyz;
+        const float r = 2.0 * light.cone.z;
+        if (dot(d, d) < r * r) return true;
+    }
+    return false;
+}
+
+// The light a hit sends back along a ray of the indirect light (the probe rays, the per-pixel rays). The glow of a
+// lamp's own mesh is its light's: a point or spot light with a source radius stands for the lamp it is in and lights
+// the surfaces itself. A ray that saw that glow would count the lamp's light once more, and as a rare bright hit: a
+// small lamp is found by one probe ray in many, and the probe that finds it flares and fades for as long as its
+// history lasts, a patch of light that comes and goes on the floor under it. So a hit on a lamp's mesh
+// (rtOnLampOfLight) sends no glow and takes no light from its lamp (rtShadeLit); a glow with no light in it (a sign, a
+// screen) is kept.
+float3 rtShadeIndirect(RtSurface s, float3 V) {
+    [branch] if (any(s.emissive > 0.0) && rtOnLampOfLight(s.position)) s.emissive = float3(0.0, 0.0, 0.0);
+    return rtShadeLit(s, V, true);
+}
+
+// Radiance along a ray of the indirect light: the hit's (rtShadeIndirect), or the sky's without the sun disc.
 float3 rtRadiance(float3 origin, float3 direction, float tMax, inout uint seed, out RtHit hit) {
     hit = rtTraceClosest(origin, direction, tMax, QUENCH_RT_MASK_VISIBLE, seed);
     if (!hit.hit) return quenchCloudySky(direction);
     const RtSurface s = rtSurfaceAt(hit, origin, direction);
-    return rtShade(s, -direction);
+    return rtShadeIndirect(s, -direction);
 }
 
 #endif

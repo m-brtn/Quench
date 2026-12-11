@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 #include <vector>
 
 using namespace quench;
@@ -551,6 +552,89 @@ QUENCH_TEST(renderer_water_rain_refracts_a_pool_bed) {
     CHECK(changed > 160, "the wave trains move at %d pixels across five frames", changed);
 }
 
+// A pool is a basin: its waves grow with the wind's run over it. In the lee of the wall the wind comes over, the bed's
+// stripes show through the water nearly unbent; a metre or two before the far wall the waves bend them. A far wall that
+// sends the waves back bends them more in front of it (its echo adds to the waves there); the wall the wind blows
+// away from sends back next to nothing.
+QUENCH_TEST(renderer_water_basin_is_calm_in_the_lee) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings(Water::High);
+    settings.waterCaustics = false;
+    settings.waterReflections = false;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    Environment env;
+    env.skyZenith = env.skyGround = env.skyHorizon = env.sunGlow = env.sunDisc = glm::vec3(0);
+    env.skyAmbient = env.groundAmbient = glm::vec3(0);
+    env.atmosphere = 0;
+    scene.setEnvironment(env);
+    // Red and blue stripes 10 cm wide along z, 0.6 m under the water, under the whole pool.
+    const auto stripe = scene.addMesh(planeMesh({0.05f, 3.2f}).desc());
+    REQUIRE(stripe, "%s", stripe.error().c_str());
+    const auto red = scene.addMaterial({.emissive = {1.4f, 0, 0}, .wetness = 0});
+    const auto blue = scene.addMaterial({.emissive = {0, 0, 1.4f}, .wetness = 0});
+    for (int i = -64; i <= 64; ++i) {
+        scene.addInstance({.mesh = *stripe,
+                           .material = (i & 1) ? red : blue,
+                           .transform = glm::translate(glm::mat4(1), glm::vec3(float(i) * 0.1f, -0.6f, 0.0f))});
+    }
+    water::WaterDesc pool;
+    pool.halfExtent = {6.0f, 3.0f};
+    pool.sea.windSpeed = 0.0f;
+    pool.sea.windDirection = {1.0f, 0.0f};
+    pool.sea.depth = 1.6f;
+    pool.lee = 0.5f; // the wind comes down to the water half a metre past the coping
+    pool.look.absorption = pool.look.scattering = glm::vec3(0);
+    pool.look.foam = 0.0f;
+    auto target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    // Straight down from 3.34 m over x = -5 (the wall the wind comes over at x = -6) and x = +5 (the far wall at
+    // +6): 2.4 m across, 2.5 cm a pixel, +x to the right.
+    const auto viewOver = [](float x, double time) {
+        return View{.view = glm::lookAt(glm::vec3(x, 3.34f, 0.0f), glm::vec3(x, 0.0f, 0.0f), glm::vec3(0, 0, -1)),
+                    .fovY = 0.69f,
+                    .nearPlane = 0.05f,
+                    .time = time};
+    };
+    const auto column = [](float x, float centre) { return int((x - centre) / 2.4f * float(kSize) + 0.5f * kSize); };
+    scene.setWater(pool);
+    const auto stillUp = renderOnce(device, *renderer, scene, viewOver(-5.0f, 2.0), *target);
+    const auto stillDown = renderOnce(device, *renderer, scene, viewOver(5.0f, 2.0), *target);
+    // Pixels whose stripe colour the waves changed, in columns from world x a to b, over a few moments.
+    const auto bent = [&](const std::vector<Rgba8>& still, float centre, float a, float b) {
+        int count = 0;
+        for (const double time : {2.0, 3.3, 5.9, 8.1}) {
+            const auto now = renderOnce(device, *renderer, scene, viewOver(centre, time), *target);
+            for (int y = 8; y < int(kSize) - 8; ++y)
+                for (int x = std::max(column(a, centre), 0); x < std::min(column(b, centre), int(kSize)); ++x) {
+                    const Rgba8 s = at(still, x, y), n = at(now, x, y);
+                    count += std::abs(int(n.r) - int(s.r)) > 40 || std::abs(int(n.b) - int(s.b)) > 40;
+                }
+        }
+        return count;
+    };
+    pool.sea.windSpeed = 13.5f;
+    scene.setWater(pool);
+    const int lee = bent(stillUp, -5.0f, -6.0f, -5.6f);
+    const int far = bent(stillDown, 5.0f, 4.0f, 4.4f);
+    const int farEdge = bent(stillDown, 5.0f, 5.2f, 6.0f);
+    const int leeEdge = bent(stillUp, -5.0f, -6.0f, -5.2f);
+    pool.wallReflection = 0.9f;
+    scene.setWater(pool);
+    const int farEdgeWalled = bent(stillDown, 5.0f, 5.2f, 6.0f);
+    const int leeEdgeWalled = bent(stillUp, -5.0f, -6.0f, -5.2f);
+    std::printf("  bent stripe pixels: %d in the lee of the wall the wind comes over (40 cm), %d 1.6 to 2 m before the "
+                "far wall; in the 80 cm before the far wall %d open, %d with walls; after the near one %d, %d\n",
+                lee, far, farEdge, farEdgeWalled, leeEdge, leeEdgeWalled);
+    CHECK(far > 300, "the waves bend the bed's stripes before the far wall: %d pixels", far);
+    CHECK(lee < far / 4, "calm water in the lee of the wall the wind comes over: %d pixels against %d", lee, far);
+    CHECK(farEdgeWalled > farEdge + farEdge / 10, "a wall that sends the waves back bends more: %d against %d",
+          farEdgeWalled, farEdge);
+    CHECK(std::abs(leeEdgeWalled - leeEdge) <= std::max(leeEdge / 5, 20),
+          "the wall the wind blows away from sends back next to nothing: %d against %d", leeEdgeWalled, leeEdge);
+}
+
 // A flat bed 10 cm under the level of a sea whose troughs go deeper than that: marked as the water's bed, the waves
 // fade over it and the water covers all of it; unmarked, the bed stands dry in every trough. The bed map is drawn
 // once, not every frame.
@@ -908,6 +992,73 @@ QUENCH_TEST(renderer_water_mirrors_what_stands_over_it) {
     CHECK(inSky == 0 && inLow == 0, "no image without the march: %d and %d pixels", inSky, inLow);
 }
 
+// A lamp over calm water at night, its light ending short of the water that mirrors it: the reflection of the scene
+// shows the lamp's glowing globe (red) while the lamp draws no image, and only the lamp's own image (green) when it
+// does (LightDesc::highlightRange): the reflection passes the globe.
+QUENCH_TEST(renderer_water_shows_a_lamp_as_its_image) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::Medium));
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    Environment e;
+    e.skyAmbient = e.groundAmbient = glm::vec3(0.0f);
+    e.skyZenith = e.skyHorizon = e.skyGround = e.sunGlow = e.sunDisc = glm::vec3(0.0f);
+    e.atmosphere = 0.0f;
+    scene.setEnvironment(e);
+    Result<MeshId> box = scene.addMesh(boxMesh(glm::vec3(0.3f)).desc());
+    REQUIRE(box, "%s", box.error().c_str());
+    scene.addInstance({.mesh = *box,
+                       .material = scene.addMaterial(
+                           {.baseColor = glm::vec4(0.0f, 0.0f, 0.0f, 1.0f), .emissive = glm::vec3(4.0f, 0.0f, 0.0f)}),
+                       .transform = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 1.5f, -9.0f))});
+    LightDesc lamp{.type = LightType::Point,
+                   .color = glm::vec3(0.0f, 1.0f, 0.0f),
+                   .intensity = 8.0f,
+                   .position = glm::vec3(0.0f, 1.5f, -9.0f),
+                   .range = 2.0f,
+                   .castsShadows = false,
+                   .sourceRadius = 0.3f};
+    const LightId light = scene.addLight(lamp);
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 0.0f;
+    scene.setWater(desc);
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const View view{.view = glm::lookAt(glm::vec3(0.0f, 1.5f, 0.0f), glm::vec3(0.0f, 0.0f, -9.0f), glm::vec3(0, 1, 0)),
+                    .fovY = 0.9f,
+                    .nearPlane = 0.1f,
+                    .time = 3.0};
+    // Red and green pixels below the globe's lowest row: what the water shows.
+    struct Seen {
+        int red = 0, green = 0;
+    };
+    const auto inWater = [&](const std::vector<Rgba8>& pixels) {
+        int lowest = 0;
+        for (int y = 0; y < int(kSize); ++y)
+            for (int x = 0; x < int(kSize); ++x) {
+                const Rgba8 c = at(pixels, x, y);
+                if (y < int(kSize) / 2 && c.r > 60 && c.r > 2 * c.g) lowest = std::max(lowest, y);
+            }
+        Seen seen;
+        for (int y = lowest + 3; y < int(kSize); ++y)
+            for (int x = 0; x < int(kSize); ++x) {
+                const Rgba8 c = at(pixels, x, y);
+                if (c.r > 24 && c.r > 2 * c.g && c.r > 2 * c.b) ++seen.red;
+                if (c.g > 24 && c.g > 2 * c.r && c.g > 2 * c.b) ++seen.green;
+            }
+        return seen;
+    };
+    const Seen globe = inWater(renderOnce(device, *renderer, scene, view, *target));
+    lamp.highlightRange = 20.0f;
+    scene.setLight(light, lamp);
+    const Seen image = inWater(renderOnce(device, *renderer, scene, view, *target));
+    std::printf("  in the water: the globe %d red and %d green pixels, with the lamp's image %d red and %d green\n",
+                globe.red, globe.green, image.red, image.green);
+    CHECK(globe.red > 3 && globe.green == 0, "the globe's red in the water, no lamp: %d red, %d green", globe.red,
+          globe.green);
+    CHECK(image.green > 3 && image.red == 0, "the lamp's green alone: %d red, %d green", image.red, image.green);
+}
+
 // A pale bed under two metres of a sea with waves, seen from above under a high sun and a black sky: with caustics the
 // sun's light on the bed is gathered into bright lines with darker water between them.
 QUENCH_TEST(renderer_water_gathers_the_sun_on_the_bed) {
@@ -1202,6 +1353,97 @@ QUENCH_TEST(renderer_water_ends_at_its_bounds) {
     CHECK(!under(glm::vec3(-6.0f, -0.5f, 0.0f)), "a camera beside the pond is not");
 }
 
+// The floor of a water with an end by rays (WaterRefraction::RayTraced): a pool behind a deck, seen from 6 m away
+// and 1.6 m up. The bent line of sight of the water by the near wall lands on a dark strip of the floor that the
+// deck hides from the camera (the straight line to it passes through the deck), so the frame's image has nothing of
+// it: the rays show it, the screen-space way shows the pale floor farther out instead.
+QUENCH_TEST(renderer_water_traces_its_floor) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings(Water::Medium);
+    settings.waterReflections = false;
+    settings.waterCaustics = false;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    scene.addLight({.type = LightType::Directional,
+                    .color = glm::vec3(2.4f),
+                    .direction = glm::normalize(glm::vec3(0.05f, -1.0f, 0.05f))});
+    Result<MeshId> plane = scene.addMesh(planeMesh(glm::vec2(40.0f)).desc());
+    Result<MeshId> strip = scene.addMesh(boxMesh(glm::vec3(1.5f, 0.02f, 4.0f)).desc());
+    Result<MeshId> deck = scene.addMesh(boxMesh(glm::vec3(10.0f, 0.8f, 10.0f)).desc());
+    REQUIRE(plane && strip && deck, "the meshes");
+    const MaterialId pale = scene.addMaterial({.baseColor = glm::vec4(0.8f, 0.8f, 0.8f, 1.0f), .roughness = 1.0f});
+    const MaterialId dark = scene.addMaterial({.baseColor = glm::vec4(0.02f, 0.02f, 0.02f, 1.0f), .roughness = 1.0f});
+    const auto place = [](glm::vec3 at) { return glm::translate(glm::mat4(1.0f), at); };
+    // The floor 1.5 m under the level, the strip on it from the near wall to 3 m out, the deck up to the wall.
+    scene.addInstance({.mesh = *plane, .material = pale, .transform = place({0.0f, -1.5f, 0.0f})});
+    scene.addInstance({.mesh = *strip, .material = dark, .transform = place({1.5f, -1.48f, 0.0f})});
+    scene.addInstance({.mesh = *deck, .material = pale, .transform = place({-10.0f, -0.75f, 0.0f})});
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 0.0f;
+    desc.centre = glm::vec2(6.0f, 0.0f);
+    desc.halfExtent = glm::vec2(6.0f, 4.0f);
+    scene.setWater(desc);
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const glm::vec3 eye(-6.0f, 1.6f, 0.0f);
+    const float fovY = 0.4f;
+    const View view{.view = glm::lookAt(eye, glm::vec3(4.0f, 0.0f, 0.0f), glm::vec3(0, 1, 0)),
+                    .fovY = fovY,
+                    .nearPlane = 0.1f,
+                    .time = 1.0};
+    // The picture's row of the water x metres out from the near wall.
+    const auto rowOf = [&](float x) {
+        const float below = std::atan(eye.y / (x - eye.x)) - std::atan(eye.y / (4.0f - eye.x));
+        return int(0.5f * float(kSize) * (1.0f + std::tan(below) / std::tan(0.5f * fovY)));
+    };
+    const int nearRow = rowOf(0.7f), farRow = rowOf(9.0f);
+    const auto settled = [&] {
+        std::vector<Rgba8> pixels;
+        for (int f = 0; f < 3; ++f) pixels = renderOnce(device, *renderer, scene, view, *target);
+        return pixels;
+    };
+
+    const std::vector<Rgba8> screen = settled();
+    CHECK(renderer->stats().water == Water::Medium && !renderer->stats().waterFloorTraced, "the frame's image");
+    settings.waterRefraction = WaterRefraction::RayTraced;
+    renderer->setSettings(settings);
+    const std::vector<Rgba8> traced = settled();
+    const glm::vec3 nearScreen = meanAround(screen, int(kSize) / 2, nearRow, 2);
+    const glm::vec3 nearTraced = meanAround(traced, int(kSize) / 2, nearRow, 2);
+    const glm::vec3 farScreen = meanAround(screen, int(kSize) / 2, farRow, 2);
+    const glm::vec3 farTraced = meanAround(traced, int(kSize) / 2, farRow, 2);
+    std::printf("  by the near wall (row %d): the image %.0f %.0f %.0f, rays %.0f %.0f %.0f; farther out (row %d): "
+                "%.0f %.0f %.0f, %.0f %.0f %.0f\n",
+                nearRow, nearScreen.r, nearScreen.g, nearScreen.b, nearTraced.r, nearTraced.g, nearTraced.b, farRow,
+                farScreen.r, farScreen.g, farScreen.b, farTraced.r, farTraced.g, farTraced.b);
+    const bool named = std::ranges::any_of(renderer->fallbacks(), [](const std::string& line) {
+        return line.starts_with("ray-traced water floor: ") && line.ends_with("; the frame's image");
+    });
+    if (renderer->effects().waterRefraction != WaterRefraction::RayTraced) {
+        CHECK(!device.caps().rayTracing, "ray tracing on the device, the frame's image in the renderer");
+        CHECK(named, "Renderer::fallbacks names the fallback");
+        CHECK(!renderer->stats().waterFloorTraced, "no rays");
+        CHECK(glm::distance(nearScreen, nearTraced) < 2.0f && glm::distance(farScreen, farTraced) < 2.0f,
+              "the fallback is the same picture");
+        return;
+    }
+    CHECK(!named && renderer->stats().waterFloorTraced, "the floor is traced");
+    CHECK(nearTraced.g < nearScreen.g - 40.0f, "the hidden dark strip shows by the wall: %.0f against %.0f",
+          nearTraced.g, nearScreen.g);
+    CHECK(glm::distance(farScreen, farTraced) < 16.0f, "the floor the image shows looks the same either way");
+
+    // A sea has no floor to trace, and from under the water nothing is.
+    renderer->setSettings(plainSettings(Water::Low));
+    renderOnce(device, *renderer, scene, view, *target);
+    CHECK(!renderer->stats().waterFloorTraced, "Low does not bend the view");
+    renderer->setSettings(settings);
+    scene.setWater(water::WaterDesc{});
+    renderOnce(device, *renderer, scene, view, *target);
+    CHECK(!renderer->stats().waterFloorTraced, "a sea has no rectangle to trace");
+}
+
 QUENCH_TEST(effects_water_falls_back) {
     using quench::render::detail::DeviceSupport;
     using quench::render::detail::selectEffects;
@@ -1223,4 +1465,13 @@ QUENCH_TEST(effects_water_falls_back) {
     s.water = Water::Off;
     support.water = true;
     CHECK(selectEffects(s, support).water == Water::Off, "off");
+    // The floor by rays: with the ray lighting shaders, and where the view is bent at all.
+    s.water = Water::Medium;
+    s.waterRefraction = WaterRefraction::RayTraced;
+    CHECK(selectEffects(s, support).waterRefraction == WaterRefraction::Screen, "no rays: the frame's image");
+    support.rayTracing = true;
+    support.rayLighting = true;
+    CHECK(selectEffects(s, support).waterRefraction == WaterRefraction::RayTraced, "traced where the device can");
+    s.water = Water::Low;
+    CHECK(selectEffects(s, support).waterRefraction == WaterRefraction::Screen, "Low does not bend the view");
 }

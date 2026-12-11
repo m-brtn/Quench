@@ -176,7 +176,8 @@ Result<render::SurfaceId> stripes = m_renderer->addSurface({
 
 - Without `rayHitShaders` the hits of its materials take the standard surface from the material's values (fine for
   most surfaces; the default). One `quench_add_ray_hits()` set per renderer lists every surface file that needs it.
-- In the hits `QUENCH_SURFACE_HIT` is 1: textures read their 256 x 256 copies at level 0, `ddx`, `ddy` and `fwidth`
+- In the hits `QUENCH_SURFACE_HIT` is 1: textures read their 256 x 256 copies at level 0 (at the level of the
+  ray's footprint for the rays to a water's floor), `ddx`, `ddy` and `fwidth`
   are 0 (filter by the footprint only in the raster), `pixel` is 0. A surface that declares resources of its own keeps
   them behind `#if !QUENCH_SURFACE_HIT`. The files of a set are compiled into one source: their macros must not
   clash.
@@ -303,8 +304,10 @@ quench_add_game(my_game ... COOKED_ASSETS my_game_cooked my_game_weather_sounds)
 
 - `MaterialDesc::wetness` (1 by default) scales how wet a material gets, `puddles` (0..1) collects standing water
   in its hollows, `water` (a lake) shows only the drops' rings. Surfaces under a roof stay dry through the rain
-  occlusion map (the shadow casters, 64 m around the camera). A surface file that defines `QUENCH_SURFACE_NO_RAIN`
-  before `quench/SurfaceEntries.hlsli` is never wet.
+  occlusion map (the shadow casters, 64 m around the camera); wetness follows where the rain has reached in the last
+  minutes, so a swaying tree's shadow leaves no moving dry patches. A surface file that defines
+  `QUENCH_SURFACE_NO_RAIN` before `quench/SurfaceEntries.hlsli` is never wet unless it wets itself:
+  `quenchRainExposureLately(maps, sampler, P)` for its wetness, `quenchRainExposure` for drops falling on it now.
 - `weather.wetness(xz)` gives `{ground, water}` for a game's own use (tyres, footsteps); `Settings::wettingTime`,
   `dryingTime`, `puddleFillTime`, `puddleDryTime` set how fast. `setTime` estimates the wetness of that time, so a
   scripted check that jumps in time gets the same ground.
@@ -486,7 +489,7 @@ m_sea.sea.swellHeight = 0.6f;
 m_sea.sea.swellPeriod = 11.0f;
 m_sea.look.absorption = {0.42f, 0.063f, 0.019f};
 m_scene->setWater(m_sea);
-m_waves = water::Waves(m_sea.sea, {.cascades = 2, .resolution = 64});
+m_waves = water::Waves(m_sea, {.cascades = 2, .resolution = 64}); // a pond's basin too
 
 // update: where the surface is under a boat, at the time the frame is drawn with
 m_surface.evaluate(m_waves, m_time);
@@ -535,10 +538,15 @@ m_world->step(float(step));
 // update: the wake follows the hull (its speed through the water, along its heading)
 m_scene->setWake(m_wake, hullPosition, hullForwardXz, speed);
 
-// a pond instead of a sea: only inside a rectangle of world xz
+// a pond instead of a sea: only inside a rectangle of world xz, a basin whose wind raises its own waves (they grow
+// with the run over the water; no swell), make m_waves from it again
 m_sea.centre = {40.0f, -10.0f};
 m_sea.halfExtent = {25.0f, 12.0f};
-m_sea.sea.fetch = 60.0f; // short waves
+m_sea.sea.swellHeight = 0.0f;
+m_sea.wallReflection = 0.0f; // banks; 0.9 for a pool's upright walls, which send the waves back
+m_sea.lee = 2.0f;            // the calm strip behind the bank the wind comes over (m)
+m_sea.gustiness = 0.1f;      // the gusts' share of the wind's speed: they rock the whole basin (0.3 in a walled court)
+m_sea.stir = 0.0f;           // ripples of decimetres that pumps and eddies keep up (m; 0.008 for a pool: its caustics)
 ```
 
 - **Shores.** `InstanceDesc::waterBed` (or `scene.setWaterBed(id, true)`) on the seabed, an island, a beach, rocks.
@@ -551,6 +559,10 @@ m_sea.sea.fetch = 60.0f; // short waves
 - **Reflections and caustics** are on at `Medium` and `High` (`RenderSettings::waterReflections`, `waterCaustics`).
   The reflection shows what is on the screen only and costs about a millisecond of a 1080p frame on an M4 Pro, also
   where it finds nothing: turn it off for an open sea. Thin things mirror cleanly with TAA only.
+- **A pool's floor by rays**: `RenderSettings::waterRefraction = WaterRefraction::RayTraced` (default `Screen`)
+  traces what a water with an end shows of its floor where the device traces rays (the native Metal backend;
+  elsewhere the frame's image, named in `Renderer::fallbacks`), so steps and walls that the deck hides from the
+  camera show whole. A few milliseconds of a 1080p frame on an M4 Pro; `stats().waterFloorTraced` says when it ran.
 - **Wakes** (`RenderSettings::waterWakes`): up to 16 bodies near the camera, in a map of 128 m around it; a body
   slower than 0.05 m/s leaves the water alone, foam starts at 0.6 m/s. `WakeDesc::foam` scales the foam. Spray is
   the game's particles (a system that spawns by distance moved at the bow).

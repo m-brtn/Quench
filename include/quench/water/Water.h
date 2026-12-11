@@ -34,8 +34,11 @@ inline constexpr float kPeriod = QUENCH_WATER_PERIOD;
 // kWavesAcross fit into its patch and fewer than that into the next one (the first also the longer ones).
 inline constexpr float kCascadeRatio = 4.87f;
 inline constexpr float kWavesAcross = 6.0f;
-// A number per cascade, the longest waves' first: what a shore's bed leaves of each one's waves (Waves::shoals).
+// A number per cascade, the longest waves' first: what a shore's bed leaves of each one's waves (Waves::shoals), or
+// what the wind's run over a basin leaves of them (Basin::shares).
 using BandShares = std::array<float, kMaxCascades>;
+// Steps of a basin's table of what the wind's run over it leaves of each cascade's waves (Basin::fetchShares).
+inline constexpr int kFetchSteps = QUENCH_WATER_FETCH_STEPS;
 
 // What the wind has made of the sea.
 struct SeaState {
@@ -94,17 +97,87 @@ struct WaterDesc {
     float level = 0.0f; // the height of the water at rest (world y, m)
     SeaState sea{};
     WaterLook look{};
-    // A water with an end (a lake, a pond): only inside this rectangle of world xz, around `centre`; a half extent of
-    // 0 (the default): a sea without end. Its waves are still the sea state's: give a lake its fetch and its depth.
-    // What the rectangle cuts off should lie in the ground (the lake's basin), and a game asks contains() before it
-    // floats something.
+    // A water with an end (a pool, a pond, a lake): only inside this rectangle of world xz, around `centre`; a half
+    // extent of 0 (the default): a sea without end. The rectangle is the water's basin (docs/water.md, "Basins"):
+    // the wind raises its waves over it, none where the wind comes over its edge and more the farther it has blown
+    // (the sea state's fetch is the longest it can be, the rectangle's own length along the wind the longest it is).
+    // What the rectangle cuts off should lie in the ground or in the basin's walls, and a game asks contains() before
+    // it floats something.
     glm::vec2 centre{0.0f};
     glm::vec2 halfExtent{0.0f};
+    // What a basin's edges send back of the waves that run into them (0..1): about 0.9 for a pool's smooth upright
+    // walls, a few tenths for a gutter that swallows them or a rough stone bank, 0 (the default) for banks and beaches,
+    // where a bed map fades the waves instead (render::InstanceDesc::waterBed).
+    float wallReflection = 0.0f;
+    // How far from a basin's edge the water lies in the lee of what the wind crosses before it (m): the wind leaves
+    // the bank, a pool's coping or a hedge and comes down to the water again some five to ten times their height over
+    // it further on, and its run over the water starts there. 0 (the default): at the edge.
+    float lee = 0.0f;
+    // How unsteady the wind over a basin is: the root mean square of its gusts over its mean speed, about 0.1 over
+    // open flat ground, 0.3 and more in a court among walls and trees. The gusts' pressure rocks the whole basin
+    // (docs/water.md, "Basins": the slosh): waves of metres that run every way between the walls and are everywhere
+    // on the water, whatever the fetch. 0 (the default): none.
+    float gustiness = 0.0f;
+    // What keeps a basin's water moving whatever the wind (docs/water.md, "Basins": the stir): a pool's pumps and
+    // returns, the eddies of the air over its walls, the people in it. The significant height (m) of waves about
+    // 0.3 m long that run every way: a few millimetres of them gather the sun into the net of light on a pool's floor
+    // (its caustics), which the wind's chop of a calm day, a few millimetres long, does not. 0 (the default): none.
+    float stir = 0.0f;
     bool bounded() const { return halfExtent.x > 0.0f && halfExtent.y > 0.0f; }
     bool contains(glm::vec2 xz) const {
         return !bounded() || (std::abs(xz.x - centre.x) <= halfExtent.x && std::abs(xz.y - centre.y) <= halfExtent.y);
     }
     bool operator==(const WaterDesc&) const = default;
+};
+
+// The basin of a water with an end (docs/water.md, "Basins"), as Waves makes it from a WaterDesc: what the wind's run
+// over the rectangle leaves of each cascade's waves at a place, and what its walls send back. Water::Surface's queries
+// and the renderer read the same numbers.
+struct Basin {
+    bool active = false; // false: a sea without end (every share 1, no walls)
+    glm::vec2 centre{0.0f};
+    glm::vec2 halfExtent{0.0f};
+    glm::vec2 wind{1.0f, 0.0f}; // the sea state's wind direction, unit
+    float lee = 0.0f;           // WaterDesc::lee (m)
+    // The longest fetch over the basin that the waves were drawn for (m): the rectangle's length along the wind less
+    // the lee, or the sea state's fetch, whichever is shorter.
+    float longestFetch = 0.0f;
+    // Per step of the fetch (shader::quenchWaterFetchStep: from none to longestFetch), per cascade: what a fetch that
+    // long leaves of the cascade's waves, as a share of their height (a young sea's short waves may stand higher
+    // than an older one's).
+    std::array<BandShares, kFetchSteps> fetchShares{};
+    // Per wall (+x, -x, +z, -z: the one at centre plus or minus the half extent along x, then along z), per cascade:
+    // how much of the cascade's waves the wall sends back, as a share of their height (WaterDesc::wallReflection
+    // times the root of the share of their energy that runs toward that wall).
+    std::array<BandShares, 4> walls{};
+    // Per cascade: 1 / the distance (m) over which the waves a wall sent back fade, as a film on the water damps
+    // them (shorter waves sooner).
+    BandShares echo{};
+    // Per cascade: how much of a gust its waves follow (0..1): the share of its height that the wind over the basin
+    // raised (those waves are young and grow and fade with the wind within seconds; the slosh and a swell do not).
+    BandShares gusts{};
+    // The slosh (WaterDesc::gustiness): its significant height and its dominant waves' length (m; 0: none).
+    float sloshHeight = 0.0f;
+    float sloshLength = 0.0f;
+    // The stir (WaterDesc::stir): its significant height and its dominant waves' length (m; 0: none).
+    float stirHeight = 0.0f;
+    float stirLength = 0.0f;
+
+    // The wind's run over the water to a world xz (m; 0 at the wall it comes over and in its lee).
+    float fetch(glm::vec2 xz) const;
+    // What a run that long leaves of each cascade's waves (every share 1 without a basin).
+    BandShares sharesAt(float fetch) const;
+    BandShares shares(glm::vec2 xz) const { return sharesAt(fetch(xz)); }
+    // The waves the nearest walls send back to a world xz, each seen as the waves at a mirror image of the place:
+    // across the nearer wall along x, along z, and from their corner. `flip` is the mirror's sign along x and z,
+    // `weight` per cascade what reaches the place of what the wall sent back (0: nothing). Returns how many are in
+    // `out` (0 without walls).
+    struct Echo {
+        glm::vec2 at{0.0f};
+        glm::vec2 flip{1.0f};
+        BandShares weight{};
+    };
+    int echoes(glm::vec2 xz, std::array<Echo, 3>& out) const;
 };
 
 // The waves of a sea state: the cascades and their spectra at time 0. Making one costs a few milliseconds (every
@@ -113,9 +186,20 @@ class Waves {
 public:
     Waves() = default; // no cascades: a flat sea
     explicit Waves(const SeaState& sea, const WaveSettings& settings = {});
+    // The waves of a water: a sea's as above; those of a water with an end in its basin (docs/water.md, "Basins"):
+    // drawn for the longest fetch the rectangle has along the wind (no longer than the sea state's), with a first
+    // patch twice its longer side unless the settings name one, the shares of every fetch over it and its walls.
+    explicit Waves(const WaterDesc& water, const WaveSettings& settings = {});
 
+    // The sea state the waves were drawn for: a basin's fetch is its longest (Basin::longestFetch).
     const SeaState& sea() const { return m_sea; }
+    // The basin of a water with an end (inactive for a sea).
+    const Basin& basin() const { return m_basin; }
     int cascades() const { return m_cascades; }
+    // The cascades worth drawing, the longest waves' first: all of a sea's; of a basin's, not the last ones whose
+    // waves add under half a percent to the variance of its slopes (a pool's shortest patch holds waves of a few
+    // millimetres).
+    int drawnCascades() const { return m_drawnCascades; }
     int resolution() const { return m_resolution; }
     // The side of a cascade's patch (m).
     float patchLength(int cascade) const { return m_lengths[std::size_t(cascade)]; }
@@ -158,8 +242,13 @@ public:
     float subgridSlopes() const { return m_subgridSlopes; }
 
 private:
+    void make(const SeaState& sea, const WaveSettings& settings, double firstPatch, float wallReflection,
+              double sloshHeight = 0.0, double sloshLength = 0.0, double stirHeight = 0.0, double stirLength = 0.0);
+
     SeaState m_sea{};
+    Basin m_basin{};
     int m_cascades = 0;
+    int m_drawnCascades = 0;
     int m_resolution = 0;
     std::array<float, kMaxCascades> m_lengths{};
     std::array<std::vector<shader::QuenchWaveMode>, kMaxCascades> m_modes;
@@ -176,7 +265,9 @@ private:
 
 // The sea's surface at a time, evaluated on the CPU from a Waves: for buoyancy, for what a game asks about the
 // water, and what a renderer without compute shaders draws. Positions are world xz relative to the water's own
-// origin, heights relative to its level (WaterDesc::level).
+// origin, heights relative to its level (WaterDesc::level). The queries of the waves of a water with an end take its
+// basin into account (Waves::basin: the fetch's shares and what the walls send back), as the renderer draws them;
+// the layers are the open water's.
 class Surface {
 public:
     // Takes the first `cascades` cascades of the waves (the longest waves) with `resolution` modes per side of each
@@ -221,7 +312,14 @@ private:
     };
     Sample sample(glm::vec2 rest, const BandShares& left) const;
 
+    Sample layerAt(std::size_t cascade, glm::vec2 rest) const;
+    // A cascade at a rest place as the renderer reads it: in a basin three reads blended (quenchWaterTaps).
+    Sample tappedAt(std::size_t cascade, glm::vec2 rest) const;
+
     std::vector<Layer> m_layers;
+    Basin m_basin{};
+    // The layers the queries take (Waves::drawnCascades): the picture's.
+    std::size_t m_drawn = 0;
     std::vector<float> m_work; // the transforms' scratch memory, kept between evaluations
     float m_choppiness = 1.0f;
     double m_time = 0.0;

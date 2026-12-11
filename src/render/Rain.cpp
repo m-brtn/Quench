@@ -30,6 +30,12 @@ constexpr std::uint32_t kMapSize = QUENCH_WETNESS_ROW - QUENCH_RAIN_MAP_ROW;
 constexpr float kMapExtent = 128.0f;
 constexpr float kMapAbove = 100.0f;
 constexpr float kMapDepth = 200.0f;
+// The memory of the occlusion map (rain_memory_fs): full floats, so that the depths it carries over from frame to frame
+// do not drift. Where the rain no longer reaches, its remembered depth moves up toward the highest surface with this
+// share of the weather's drying time as its time constant: a surface sheltered now dries in about the time soaked
+// ground takes when the rain stops (WeatherSettings::dryingTime).
+constexpr gpu::TextureFormat kMemoryFormat = gpu::TextureFormat::R32Float;
+constexpr float kMemoryDrying = 1.0f / 3.0f;
 // The wind the rain falls with is the wind at this height (the drops near the ground keep their speed from above).
 constexpr float kWindHeight = 10.0f;
 // The streaks: the distance a drop moves in this exposure (12.5 cm at 7.5 m/s), its diameter in light and in heavy
@@ -124,6 +130,26 @@ glm::vec2 fallNear(const weather::Weather& weather, glm::vec2 xz, float reach) {
     return most;
 }
 
+// Whether anything falls, or the ground is wet or under snow, in the wetness grid's cells within `reach` of a point
+// and the cells next to them (the surfaces read the grid filtered between cell centres); true where that leaves the
+// grid.
+bool wetNear(const weather::Weather& weather, glm::vec2 xz, float reach) {
+    constexpr int kGrid = int(weather::Weather::kWetnessGrid);
+    constexpr float kDry = 1e-3f; // wetness and snow cover that no surface shows
+    const glm::vec2 cell = (xz - weather.wetnessOrigin()) / weather::Weather::kWetnessCell;
+    const float margin = reach / weather::Weather::kWetnessCell + 1.0f;
+    const glm::ivec2 lo(glm::floor(cell - margin)), hi(glm::floor(cell + margin));
+    if (lo.x < 0 || lo.y < 0 || hi.x >= kGrid || hi.y >= kGrid) return true;
+    const std::span<const weather::WetnessCell> grid = weather.wetnessGrid();
+    for (int z = lo.y; z <= hi.y; ++z)
+        for (int x = lo.x; x <= hi.x; ++x) {
+            const weather::WetnessCell& c = grid[std::size_t(z) * std::size_t(kGrid) + std::size_t(x)];
+            if (c.precipitation > 0.0f || c.wetness.ground > kDry || c.wetness.water > kDry || c.wetness.snow > kDry)
+                return true;
+        }
+    return false;
+}
+
 } // namespace
 
 bool RainRenderer::supported(gpu::Device& device, TextureFormat depthFormat) {
@@ -171,6 +197,7 @@ bool RainRenderer::init(gpu::Device& device, TextureFormat hdrFormat, TextureFor
                                  gpu::BlendOp::Add,
                                  gpu::ColorWrite::R | gpu::ColorWrite::G | gpu::ColorWrite::B};
     bool ok =
+        make(m_memoryPipeline, fullscreen, "rain_memory_fs", {kMemoryFormat}, "render rain memory") &&
         make(m_mapPipeline, fullscreen, "rain_map_fs", {kWeatherMapsFormat}, "render rain map") &&
         make(m_streakPipeline, rain.find("rain_streak_vs"), "rain_streak_fs", {hdrFormat, drops},
              "render rain streaks") &&
@@ -200,6 +227,8 @@ bool RainRenderer::init(gpu::Device& device, TextureFormat hdrFormat, TextureFor
 
 void RainRenderer::release() {
     m_occlusion = {};
+    m_memory = {};
+    m_memoryValid = false;
     m_image = {};
     m_shafts = {};
     m_shaftsSmooth = {};
@@ -217,6 +246,7 @@ bool RainRenderer::prepare(const Frame& frame, shader::FrameUniforms& fu, Render
     m_quality = Rain::Off;
     m_snow = Snow::Off;
     m_dropsNear = m_flakesNear = false;
+    m_idle = false;
     if (!frame.weather || (frame.quality == Rain::Off && frame.snow == Snow::Off) || !ready()) {
         if (m_occlusion) release();
         return false;
@@ -234,6 +264,23 @@ bool RainRenderer::prepare(const Frame& frame, shader::FrameUniforms& fu, Render
             return false;
         }
         m_occlusion = std::move(*t);
+    }
+    for (gpu::Texture& memory : m_memory) {
+        if (memory) continue;
+        Result<gpu::Texture> t = m_device->createTexture({.format = kMemoryFormat,
+                                                          .usage = TextureUsage::ColorTarget | TextureUsage::Sampled,
+                                                          .width = kMapSize,
+                                                          .height = kMapSize,
+                                                          .name = "render rain memory"});
+        if (!t) {
+            log::error("render", "rain memory {} x {}: {}; no rain", kMapSize, kMapSize, t.error());
+            m_occlusion = {};
+            m_memory = {};
+            m_streakPipeline = {};
+            return false;
+        }
+        memory = std::move(*t);
+        m_memoryValid = false;
     }
     const weather::Weather& weather = *frame.weather;
     const glm::vec3 camera = frame.camera;
@@ -282,8 +329,21 @@ bool RainRenderer::prepare(const Frame& frame, shader::FrameUniforms& fu, Render
         fallNear(weather, glm::vec2(camera.x, camera.z), std::max({q.box, q.splashRadius, s.flakeBox}));
     m_dropsNear = m_quality != Rain::Off && falling.x > 0.0f;
     m_flakesNear = m_snow != Snow::Off && falling.y > 0.0f;
+    // The map's square around the camera, with room for its slant along a wind-driven rain.
+    m_idle = !wetNear(weather, glm::vec2(camera.x, camera.z), kMapExtent * 0.75f);
     m_uniforms = {};
     m_uniforms.invRainViewProj = glm::inverse(m_viewProj);
+    // The memory: this frame's map and the last one's, and how far the remembered depth moves toward this frame's
+    // highest surface in the weather time since then.
+    m_weatherTime = weather.time();
+    if (frame.scene != m_memoryScene) m_memoryValid = false;
+    m_memoryScene = frame.scene;
+    const double since = std::max(m_weatherTime - m_memoryTime, 0.0);
+    const double drying = std::max(double(weather.settings().dryingTime) * kMemoryDrying, 1.0);
+    m_uniforms.rainViewProj = m_viewProj;
+    m_uniforms.previousRainViewProj = m_memoryViewProj;
+    m_uniforms.previousInvRainViewProj = glm::inverse(m_memoryViewProj);
+    m_uniforms.memory = glm::vec4(m_memoryValid ? 1.0f : 0.0f, float(1.0 - std::exp(-since / drying)), 0.0f, 0.0f);
     m_uniforms.box = glm::vec4(camera + glm::vec3(0.0f, q.box * 0.3f, 0.0f), q.box);
     m_uniforms.fall = glm::vec4(rainVelocity, float(std::fmod(frame.time, 4096.0)));
     const float nearBox = q.box * kNearBox;
@@ -333,12 +393,28 @@ void RainRenderer::readCover(RenderStats& stats) {
 void RainRenderer::updateMaps(gpu::CommandBuffer& commands, const gpu::Texture& maps, const weather::Weather& weather,
                               const gpu::Sampler& pointSampler, RenderStats& stats) {
     readCover(stats);
-    // The occlusion map into its region.
+    // How deep the rain has reached lately, from the last frame's memory and this frame's occlusion map.
+    const std::size_t next = m_memoryIndex ^ 1u;
+    if (gpu::RenderPass pass =
+            commands.beginRenderPass(gpu::ColorTarget{.texture = m_memory[next], .load = gpu::LoadOp::DontCare})) {
+        pass.bindPipeline(m_memoryPipeline);
+        pass.pushUniforms(kFragment, 1, m_uniforms);
+        pass.bindSampler(kFragment, 0, {m_occlusion, pointSampler});
+        pass.bindSampler(kFragment, 1, {m_memory[m_memoryIndex], pointSampler});
+        pass.draw(3);
+        pass.end();
+    }
+    m_memoryIndex = next;
+    m_memoryValid = !m_idle;
+    m_memoryViewProj = m_viewProj;
+    m_memoryTime = m_weatherTime;
+    // The occlusion map and the memory into their region.
     if (gpu::RenderPass pass = commands.beginRenderPass(gpu::ColorTarget{.texture = maps, .load = gpu::LoadOp::Load})) {
         pass.setViewport({0.0f, float(QUENCH_RAIN_MAP_ROW), float(kMapSize), float(kMapSize)});
         pass.setScissor({0, QUENCH_RAIN_MAP_ROW, int(kMapSize), int(kMapSize)});
         pass.bindPipeline(m_mapPipeline);
         pass.bindSampler(kFragment, 0, {m_occlusion, pointSampler});
+        pass.bindSampler(kFragment, 1, {m_memory[m_memoryIndex], pointSampler});
         pass.draw(3);
         pass.end();
     }

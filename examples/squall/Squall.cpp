@@ -1,23 +1,31 @@
 #include "Architecture.h"
 #include "Festoon.h"
+#include "Floats.h"
 #include "Furniture.h"
 #include "LeafLitter.h"
+#include "Settings.h"
 #include "Vegetation.h"
 
 #include <quench/app/App.h>
 #include <quench/app/Input.h>
+#include <quench/app/Scenario.h>
 #include <quench/audio/WeatherAudio.h>
+#include <quench/core/Log.h>
+#include <quench/core/Parse.h>
+#include <quench/gpu/Device.h>
 #include <quench/render/Renderer.h>
 
 #include <glm/ext/matrix_transform.hpp>
 #include <glm/geometric.hpp>
 #include <glm/trigonometric.hpp>
+#include <imgui.h>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
 #include <format>
+#include <vector>
 
 namespace squall {
 namespace {
@@ -30,7 +38,7 @@ struct Shot {
     float fovDegrees;
 };
 
-constexpr std::array<Shot, 8> kShots{{
+constexpr std::array<Shot, kShotCount> kShots{{
     {{-11.55f, 1.68f, 13.65f}, {0.30f, 2.24f, -9.20f}, 52.0f},
     {{7.85f, 1.57f, 10.4f}, {-1.85f, 2.10f, -13.7f}, 51.0f},
     {{-7.9f, 1.75f, 6.0f}, {9.0f, 8.0f, -12.0f}, 29.0f},
@@ -42,102 +50,68 @@ constexpr std::array<Shot, 8> kShots{{
 }};
 
 constexpr glm::vec2 kWindDirection{0.94f, 0.34f};
+// Flashes farther than this are not heard: thunder seldom carries farther, and what flashes beyond is silent
+// lightning on the horizon.
+constexpr float kThunderRadius = 15000.0f;
 
-render::RenderSettings stormRendering(bool mobile) {
-    render::RenderSettings settings;
-    settings.clouds = render::Clouds::Volumetric;
-    settings.cloudSteps = mobile ? 32 : 80;
-    settings.skyCubeFacesPerFrame = 2;
-    settings.rain = mobile ? render::Rain::Medium : render::Rain::High;
-    settings.water = mobile ? render::Water::Medium : render::Water::High;
-    settings.waterCaustics = false;
-    settings.waterWakes = false;
-    settings.ambientOcclusion = mobile ? render::AmbientOcclusion::ScreenSpace : render::AmbientOcclusion::RayTraced;
-    settings.screenSpaceFallbacks = true;
-    settings.occlusionRadius = 2.6f;
-    settings.occlusionRays = 3;
-    settings.indirectLight = mobile ? render::IndirectLight::Sky : render::IndirectLight::Probes;
-    settings.probeSpacing = 2.35f;
-    settings.probeCascades = 2;
-    settings.probeRelocation = true;
-    settings.probeUpdatePeriod = 4;
-    settings.reflections = mobile ? render::Reflections::ScreenSpace : render::Reflections::RayTraced;
-    settings.reflectionRoughness = 0.49f;
-    settings.sharpen = 0.03f;
-    settings.toneCurve = render::ToneCurve::Aces;
-    settings.vignette = 0.10f;
-    settings.bloomStrength = 0.035f;
-    settings.renderScale = mobile ? 0.72f : 1.0f;
-    return settings;
-}
+// How unsteady the wind is over the pool at the weather's strongest gusts: the court's walls, palms and parasols
+// break it into eddies.
+constexpr float kCourtGustiness = 0.32f;
 
-void lightCourt(render::Scene& scene) {
-    render::Environment sky;
-    // A little dusk light remains along the coast. The overcast takes its irradiance
-    // from this dome, while the luminaires keep their own colour and output.
-    sky.skyZenith = {0.17f, 0.24f, 0.35f};
-    sky.skyHorizon = {0.61f, 0.54f, 0.53f};
-    sky.skyGround = {0.036f, 0.046f, 0.055f};
-    sky.skyAmbient = {0.61f, 0.72f, 0.90f};
-    sky.groundAmbient = {0.036f, 0.038f, 0.044f};
-    sky.atmosphere = 0.12f;
-    sky.sunGlow = glm::vec3(0.0f);
-    sky.sunDisc = glm::vec3(0.0f);
-    sky.fogColor = {0.14f, 0.19f, 0.24f};
-    sky.fogDensity = 0.021f;
-    sky.fogBaseHeight = 2.0f;
-    sky.fogFalloff = 0.027f;
-    sky.fogSunScatter = 0.18f;
-    sky.exposure = 1.23f;
-    sky.whiteBalance = {0.97f, 1.02f};
-    scene.setEnvironment(sky);
-}
-
-weather::Settings stormSettings() {
-    weather::Settings storm;
-    storm.seed = 9307;
-    storm.coverage = 1.0f;
-    storm.type = weather::CloudType::Stratus;
-    storm.typeVariation = 0.10f;
-    storm.precipitation = 0.48f;
-    storm.cirrus = 0.0f;
-    storm.wind = {.direction = kWindDirection, .speed = 21.0f, .gusts = 0.95f, .turbulence = 0.74f};
-    storm.featureSize = 2300.0f;
-    storm.cloudBase = 460.0f;
-    storm.cloudTop = 2850.0f;
-    storm.lightning = 0.0f;
-    return storm;
-}
-
-water::WaterDesc poolWater() {
+water::WaterDesc poolWater(float wind, float gusts) {
     water::WaterDesc pool;
     pool.level = -0.24f;
     pool.halfExtent = {6.05f, 10.05f}; // extend under the coping so the water closes against its face
+    // A basin: the wind raises its waves over the pool itself (no swell reaches it), from the west wall's lee to the
+    // east wall, which sends most of them back; its gusts cross the water as rougher patches.
     pool.sea.windDirection = kWindDirection;
-    pool.sea.windSpeed = 13.5f;
-    pool.sea.fetch = 18.0f;
-    pool.sea.depth = 1.6f;
-    pool.sea.amplitude = 0.81f;
+    pool.sea.windSpeed = wind;
+    pool.sea.depth = 1.76f;
     pool.sea.choppiness = 0.94f;
     pool.sea.alignment = 0.32f;
-    // Longer residual chop crosses the short ripples raised directly by the wind inside the walls.
-    pool.sea.swellHeight = 0.25f;
-    pool.sea.swellPeriod = 1.36f;
-    pool.sea.swellDirection = {0.64f, 0.77f};
-    pool.look.absorption = {0.37f, 0.255f, 0.24f};
+    pool.wallReflection = 0.9f; // tiled upright walls under the coping
+    // The coping stands 0.24 m over the water. The gusty air that falls over it reaches the water within a few of
+    // its heights, so only a narrow strip lies calm.
+    pool.lee = 0.5f;
+    // The gusts' pressure rocks the whole pool: waves of a metre or two that stand between its walls.
+    pool.gustiness = kCourtGustiness * gusts;
+    // Its pumps' returns and the eddies over the coping keep ripples of a few decimetres on it in any weather, which
+    // lay the net of sunlight on its floor; the wind's chop of a calm day is millimetres long and does not.
+    pool.stir = 0.008f;
+    // Filtered pool water is about as clear as pure water (which takes about 0.35, 0.06 and 0.015 of red, green and
+    // blue light a metre), a little less in blue. Murkier water hides the floor along the few metres a view across the
+    // pool runs through it (down and back up), and the pool looks clear only at its edges.
+    pool.look.absorption = {0.40f, 0.065f, 0.028f};
     pool.look.scattering = {0.0028f, 0.005f, 0.0052f};
+    // No foam: a pool's chop is too small to leave any (its white in a storm is the sky's glint on steep faces).
     pool.look.foam = 0.0f;
     return pool;
 }
 
 class Squall final : public app::Game {
 public:
+    explicit Squall(const StartOptions& start) : m_start(start) {}
+
     Result<void> init(app::App& app) override {
-        auto renderer = render::Renderer::create(app.device(), stormRendering(app.mobile()));
+        m_caps = app.device().caps();
+        m_graphics = preset(m_start.quality.value_or(app.mobile() ? Quality::Medium : Quality::Ultra),
+                            m_start.renderScale.value_or(app.mobile() ? 0.72f : 1.0f));
+        // A window of far more pixels than a 1080p frame (a Retina screen's) starts with MetalFX's temporal
+        // upscaling from about as many pixels as a 1080p frame has, where the device has it: about as sharp, and
+        // the frame costs what a 1080p one does (at 2812 x 2036 a third of the whole).
+        const double pixels = double(app.pixelWidth()) * double(app.pixelHeight());
+        if (!m_start.renderScale && !app.mobile() && m_caps.temporalUpscaling && pixels > 1.5 * 1920.0 * 1080.0) {
+            m_graphics.renderScale = std::clamp(float(std::sqrt(1920.0 * 1080.0 / pixels)), 0.5f, 1.0f);
+            m_graphics[Option::Upscaling] = 2;
+        }
+        for (const auto& [key, value] : m_start.graphics)
+            if (Result<void> set = setOption(m_graphics, key, value); !set) return Error{set.error()};
+        auto renderer = render::Renderer::create(app.device(), renderSettings(m_graphics));
         if (!renderer) return Error{renderer.error()};
         m_renderer.emplace(std::move(*renderer));
+        m_backend = app.device().caps().backend;
         m_scene.emplace(app.device());
-        lightCourt(*m_scene);
+        m_sun = m_scene->addLight({.type = render::LightType::Directional, .color = glm::vec3(0.0f)});
         auto timber = loadFinish(*m_scene, "wood");
         if (!timber) return Error{timber.error()};
         const auto rainfall = m_weather.rainVelocity({0, 10, 0});
@@ -147,16 +121,15 @@ public:
         if (auto result = m_festoon.create(*m_scene); !result) return result;
         if (auto result = m_vegetation.create(*m_renderer, *m_scene); !result) return result;
         if (auto result = m_litter.create(*m_scene); !result) return result;
-        m_scene->setWater(poolWater());
         // The shower has been over the coast long enough to soak the paving before the first frame.
-        m_weather.addCell({.radius = 690.0f,
-                           .type = weather::CloudType::Stratus,
-                           .coverage = 1.0f,
-                           .precipitation = 0.92f,
-                           .drifts = false});
+        applyWeather(m_start.weather);
+        if (auto result = m_floats.create(*m_scene, *m_renderer, app.jobs()); !result) return result;
         m_weather.setTime(180.0);
+        m_strikesUntil = m_weather.time();
+        applyTime(m_start.time);
         m_weatherAudio.emplace(app.audio(), audio::WeatherSoundDesc{.volume = 0.66f});
-        selectShot(0);
+        selectShot(m_start.shot);
+        m_menu = m_start.menu;
         auto& input = app.input();
         auto key = [&](std::string_view name) {
             return input.addAction(std::string(name), {*app::Binding::key(name)});
@@ -167,6 +140,7 @@ public:
         m_right = key("D");
         m_next = key("Space");
         m_quit = key("Escape");
+        m_menuKey = key("Tab");
         m_shotKeys = {key("1"), key("2"), key("3"), key("4"), key("5"), key("6"), key("7"), key("8")};
         return {};
     }
@@ -177,6 +151,7 @@ public:
         m_festoon.update(*m_scene, m_weather, float(dt));
         m_vegetation.update(*m_scene, m_weather, float(dt));
         m_litter.update(*m_scene, m_weather, float(dt));
+        m_floats.update(m_weather, float(dt));
     }
 
     void update(app::App& app, double dt) override {
@@ -185,6 +160,8 @@ public:
         for (std::size_t i = 0; i < m_shotKeys.size(); ++i)
             if (input.pressed(m_shotKeys[i])) selectShot(i);
         if (input.pressed(m_quit)) app.quit();
+        if (input.pressed(m_menuKey)) m_menu = !m_menu;
+        m_pixelWidth = app.pixelWidth();
         glm::vec2 drag(0.0f);
         if (!input.mouseFromTouch() && input.mouseDown(app::MouseButton::Left)) drag = input.mouseDelta();
         const auto fingers = input.fingers();
@@ -198,12 +175,85 @@ public:
         m_eye += move * float(dt) * 2.1f;
         m_eye.x = std::clamp(m_eye.x, -17.0f, 17.0f);
         m_eye.z = std::clamp(m_eye.z, -19.0f, 18.0f);
+        m_vegetation.chooseDetail(*m_scene, m_eye, glm::radians(kShots[m_shot].fovDegrees),
+                                  float(app.pixelHeight()) * m_graphics.renderScale, m_graphics.foliage());
+        m_floats.draw(*m_scene, float(app.alpha()));
         m_scene->setWeather(m_weather);
+        passStrikes();
         m_weatherAudio->update({.precipitation = m_weather.precipitation(m_eye),
                                 .distanceToRain = 0.0f,
                                 .cover = std::max(m_renderer->stats().rainCover, 0.0f),
                                 .wind = glm::length(m_weather.windAt(m_eye))},
                                dt);
+    }
+
+    void ui(app::App& app) override {
+        const app::WindowRect safe = app.safeArea();
+        const float margin = ImGui::GetFontSize() * 0.75f;
+        ImGui::SetNextWindowPos(ImVec2(float(safe.x) + margin, float(safe.y) + margin), ImGuiCond_Always);
+        if (!m_menu) {
+            ImGui::SetNextWindowBgAlpha(0.35f);
+            ImGui::Begin("##menu button", nullptr,
+                         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                             ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove);
+            if (ImGui::Button(app.mobile() ? "Settings" : "Settings (Tab)")) m_menu = true;
+            ImGui::End();
+            return;
+        }
+        ImGui::SetNextWindowBgAlpha(0.82f);
+        ImGui::Begin("Serein Baths", &m_menu,
+                     ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove |
+                         ImGuiWindowFlags_NoCollapse);
+        ImGui::SeparatorText("Graphics");
+        const std::optional<Quality> level = m_graphics.quality();
+        for (std::size_t i = 0; i < kQualityNames.size(); ++i) {
+            if (i > 0) ImGui::SameLine();
+            if (ImGui::RadioButton(kQualityNames[i], level == Quality(i))) setQuality(Quality(i));
+        }
+        if (!level) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("Custom");
+        }
+        backendChoice(app);
+        int percent = int(std::lround(m_graphics.renderScale * 100.0f));
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.0f);
+        if (ImGui::SliderInt("Render scale", &percent, 25, 100, "%d%%")) setRenderScale(float(percent) / 100.0f);
+        optionChoice(Option::Upscaling);
+        const auto& stats = m_renderer->stats();
+        ImGui::TextDisabled("%u x %u of %u x %u", stats.renderWidth, stats.renderHeight, app.pixelWidth(),
+                            app.pixelHeight());
+        if (!app.deterministic()) {
+            const app::FrameStats& frame = app.stats();
+            if (frame.gpuMs >= 0.0)
+                ImGui::TextDisabled("%.0f fps, %.1f ms; GPU %.1f ms", frame.fps, frame.frameMs, frame.gpuMs);
+            else
+                ImGui::TextDisabled("%.0f fps, %.1f ms", frame.fps, frame.frameMs);
+        }
+        if (m_openDetails) ImGui::SetNextItemOpen(true);
+        m_openDetails = false;
+        if (ImGui::TreeNode("Details")) {
+            for (std::size_t o = 0; o < kOptionCount; ++o)
+                if (Option(o) != Option::Upscaling) optionChoice(Option(o));
+            const auto counts = m_vegetation.detailCounts();
+            ImGui::TextDisabled("Plants whole %d, lighter %d, lightest %d", counts[0], counts[1], counts[2]);
+            ImGui::TreePop();
+        }
+        ImGui::SeparatorText("Weather");
+        const auto& skies = weatherPresets();
+        for (std::size_t i = 0; i < skies.size(); ++i) {
+            if (i % 3 != 0) ImGui::SameLine();
+            if (ImGui::RadioButton(skies[i].name, m_weatherPreset == i)) applyWeather(i);
+        }
+        ImGui::SeparatorText("Time of day");
+        const auto& times = timePresets();
+        for (std::size_t i = 0; i < times.size(); ++i) {
+            if (i > 0) ImGui::SameLine();
+            if (ImGui::RadioButton(times[i].name, m_timePreset == i)) applyTime(i);
+        }
+        ImGui::Separator();
+        ImGui::TextDisabled(app.mobile() ? "Drag to look around."
+                                         : "1-8 or Space: viewpoints. Drag: look. WASD: move. Tab: menu. Esc: quit.");
+        ImGui::End();
     }
 
     void render(app::App&, app::Frame& frame) override {
@@ -233,17 +283,246 @@ public:
         if (name == "water_triangles") return stats.waterTriangles;
         if (name == "wave_height") return stats.waterHeight;
         if (name == "reflection_steps") return stats.waterReflectionSteps;
+        if (name == "water_floor_traced") return stats.waterFloorTraced ? 1.0 : 0.0;
         if (name == "wind") return glm::length(m_weather.windAt({9, 8, -12}));
         if (name == "festoon_sway") return m_festoon.eastDeflection();
         if (name == "water_lights") return stats.waterLights;
+        if (name == "lights") return stats.lights;
+        if (name == "lamp_images") return stats.lampImages;
+        if (name == "menu") return m_menu ? 1.0 : 0.0;
+        if (name == "backend_metal") return m_backend == gpu::Backend::Metal ? 1.0 : 0.0;
+        if (name == "quality") return m_graphics.quality() ? double(*m_graphics.quality()) : -1.0;
+        if (name == "render_scale") return m_graphics.renderScale;
+        if (name == "upscaling") return double(m_renderer->effects().upscaling);
+        if (name == "foliage_whole") return m_vegetation.detailCounts()[0];
+        if (name == "foliage_lighter") return m_vegetation.detailCounts()[1];
+        if (name == "foliage_lightest") return m_vegetation.detailCounts()[2];
+        if (name == "foliage_triangles") return double(m_vegetation.triangles());
+        if (name.starts_with("graphics_")) {
+            const auto& options = graphicsOptions();
+            for (std::size_t o = 0; o < options.size(); ++o)
+                if (name.substr(9) == options[o].key) return m_graphics.choice[o];
+            return std::nullopt;
+        }
+        if (name == "render_share") return m_pixelWidth > 0 ? double(stats.renderWidth) / double(m_pixelWidth) : 0.0;
+        if (name == "weather") return double(m_weatherPreset);
+        if (name == "time_of_day") return double(m_timePreset);
+        if (name == "pool_wind") return m_scene->water() ? m_scene->water()->sea.windSpeed : 0.0;
+        if (name == "precipitation") return m_weather.precipitation(m_eye);
+        if (name == "cloud_cover") return stats.cloudCover;
+        if (name == "exposure") return m_scene->environment().exposure;
+        if (name == "sun_light") return glm::length(m_sunColor);
+        if (name == "lightning") return m_renderer->settings().lightning ? 1.0 : 0.0;
+        if (name == "flashes") return m_flashes;
+        if (name == "float_drift") return m_floats.mattressDrift();
+        if (name == "float_flights") return float(m_floats.flights());
+        if (name == "floats_afloat") return m_floats.afloat();
         return std::nullopt;
     }
 
+    // `quality low|medium|high|ultra`, `render_scale 0.25..1`, `graphics KEY VALUE` (an option of graphicsOptions()),
+    // `weather <preset>`, `time_of_day dawn|day|dusk|night`, `menu on|off|details` (details: with its graphics
+    // details open), `backend metal|sdl` (starts the game again on the other backend, with the same script; nothing
+    // on the backend it runs on): what the menu does.
+    app::ScenarioExec scenarioCommand(app::App& app, const app::ScenarioCommand& command) override {
+        const std::string_view arg = command.args.empty() ? std::string_view{} : std::string_view(command.args[0]);
+        if (command.op == "quality") {
+            const auto found = std::find(kQualityKeys.begin(), kQualityKeys.end(), arg);
+            if (found == kQualityKeys.end()) return app::ScenarioExec::Failed;
+            setQuality(Quality(found - kQualityKeys.begin()));
+            return app::ScenarioExec::Done;
+        }
+        if (command.op == "render_scale") {
+            const std::optional<double> value = parseDouble(arg);
+            if (!value || *value < 0.25 || *value > 1.0) return app::ScenarioExec::Failed;
+            setRenderScale(float(*value));
+            return app::ScenarioExec::Done;
+        }
+        if (command.op == "graphics") {
+            if (command.args.size() != 2) return app::ScenarioExec::Failed;
+            if (Result<void> set = setOption(m_graphics, command.args[0], command.args[1]); !set) {
+                log::error("squall", "graphics: {}", set.error());
+                return app::ScenarioExec::Failed;
+            }
+            applyGraphics();
+            return app::ScenarioExec::Done;
+        }
+        if (command.op == "weather") {
+            const auto found = findPreset(weatherPresets(), arg);
+            if (!found) return app::ScenarioExec::Failed;
+            applyWeather(*found);
+            return app::ScenarioExec::Done;
+        }
+        if (command.op == "time_of_day") {
+            const auto found = findPreset(timePresets(), arg);
+            if (!found) return app::ScenarioExec::Failed;
+            applyTime(*found);
+            return app::ScenarioExec::Done;
+        }
+        if (command.op == "look") {
+            // look EX EY EZ TX TY TZ: the eye and a point it looks at (m)
+            if (command.args.size() != 6) return app::ScenarioExec::Failed;
+            std::array<float, 6> v{};
+            for (std::size_t i = 0; i < v.size(); ++i) {
+                const std::optional<double> value = parseDouble(command.args[i]);
+                if (!value) return app::ScenarioExec::Failed;
+                v[i] = float(*value);
+            }
+            lookFrom({v[0], v[1], v[2]}, {v[3], v[4], v[5]});
+            return app::ScenarioExec::Done;
+        }
+        if (command.op == "menu") {
+            if (arg != "on" && arg != "off" && arg != "details") return app::ScenarioExec::Failed;
+            m_menu = arg != "off";
+            m_openDetails = arg == "details";
+            return app::ScenarioExec::Done;
+        }
+        if (command.op == "backend") {
+            if (arg != "metal" && arg != "sdl") return app::ScenarioExec::Failed;
+            const gpu::Backend backend = arg == "metal" ? gpu::Backend::Metal : gpu::Backend::SdlGpu;
+            return switchBackend(app, backend) ? app::ScenarioExec::Done : app::ScenarioExec::Failed;
+        }
+        return app::ScenarioExec::Unknown;
+    }
+
 private:
+    // The GPU backend is chosen when the app starts, so the other one starts the game again, with the menu's
+    // choices on its command line. Shown where the build has both (Apple platforms).
+    void backendChoice(app::App& app) {
+        if (!gpu::backendAvailable(gpu::Backend::Metal) || !gpu::backendAvailable(gpu::Backend::SdlGpu)) return;
+        ImGui::BeginDisabled(!app.canRelaunch());
+        if (ImGui::RadioButton("Metal", m_backend == gpu::Backend::Metal)) switchBackend(app, gpu::Backend::Metal);
+        ImGui::SameLine();
+        if (ImGui::RadioButton("SDL GPU", m_backend == gpu::Backend::SdlGpu)) switchBackend(app, gpu::Backend::SdlGpu);
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (!m_backendError.empty())
+            ImGui::TextDisabled("could not restart");
+        else if (!app.canRelaunch())
+            ImGui::TextDisabled("chosen at launch");
+        else
+            ImGui::TextDisabled(m_backend == gpu::Backend::Metal ? "ray tracing; switching restarts"
+                                                                 : "no ray tracing; switching restarts");
+    }
+
+    // Whether the game runs on `backend` or is starting again on it.
+    bool switchBackend(app::App& app, gpu::Backend backend) {
+        if (backend == m_backend) return true;
+        if (!gpu::backendAvailable(backend)) return false;
+        const std::vector<std::string> args = relaunchArguments(app.arguments(), gpu::backendName(backend),
+                                                                {.quality = m_graphics.quality(),
+                                                                 .renderScale = m_graphics.renderScale,
+                                                                 .weather = m_weatherPreset,
+                                                                 .time = m_timePreset,
+                                                                 .shot = m_shot,
+                                                                 .menu = m_menu},
+                                                                m_graphics);
+        if (Result<void> started = app.relaunch(args); !started) {
+            log::error("squall", "backend {}: {}", gpu::backendName(backend), started.error());
+            m_backendError = started.error();
+            return false;
+        }
+        return true;
+    }
+
+    // One option's choices in a row of the menu; those the device cannot run are greyed out.
+    void optionChoice(Option option) {
+        const OptionInfo& info = graphicsOptions()[std::size_t(option)];
+        ImGui::PushID(info.key);
+        // One column for every option's choice, past the longest name as it stands in the details' indent.
+        float names = 0.0f;
+        for (const OptionInfo& other : graphicsOptions()) names = std::max(names, ImGui::CalcTextSize(other.name).x);
+        const ImGuiStyle& style = ImGui::GetStyle();
+        ImGui::TextUnformatted(info.name);
+        ImGui::SameLine(style.WindowPadding.x + style.IndentSpacing + names + 2.0f * style.ItemSpacing.x);
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 11.0f);
+        if (ImGui::BeginCombo("##choice", info.names[m_graphics[option]])) {
+            for (std::uint8_t c = 0; c < info.count; ++c) {
+                const bool can = available(option, c, m_caps);
+                if (ImGui::Selectable(info.names[c], m_graphics[option] == c,
+                                      can ? ImGuiSelectableFlags_None : ImGuiSelectableFlags_Disabled) &&
+                    m_graphics[option] != c) {
+                    m_graphics[option] = c;
+                    applyGraphics();
+                }
+            }
+            ImGui::EndCombo();
+        }
+        if (!available(option, m_graphics[option], m_caps)) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("not on this device");
+        }
+        ImGui::PopID();
+    }
+
+    void setQuality(Quality quality) {
+        m_graphics = m_graphics.with(quality);
+        applyGraphics();
+    }
+
+    void setRenderScale(float scale) {
+        m_graphics.renderScale = std::clamp(scale, 0.25f, 1.0f);
+        applyGraphics();
+    }
+
+    void applyGraphics() {
+        render::RenderSettings settings = renderSettings(m_graphics);
+        settings.lightning = weatherPresets()[m_weatherPreset].settings.lightning > 0.0f;
+        m_renderer->setSettings(settings);
+        m_cut = true;
+    }
+
+    // A weather preset: the sky, the shower over the court and the wind over the pool. The ground keeps what the
+    // last weather left on it and wets or dries from there.
+    void applyWeather(std::size_t index) {
+        const WeatherPreset& preset = weatherPresets()[index];
+        m_weatherPreset = index;
+        m_weather.setSettings(preset.settings);
+        if (m_shower != weather::kNoCell) m_weather.removeCell(m_shower);
+        m_shower = weather::kNoCell;
+        if (preset.shower > 0.0f)
+            m_shower = m_weather.addCell({.radius = 690.0f,
+                                          .type = preset.showerType,
+                                          .coverage = 1.0f,
+                                          .precipitation = preset.shower,
+                                          .drifts = false});
+        const water::WaterDesc pool = poolWater(preset.poolWind, preset.settings.wind.gusts);
+        m_scene->setWater(pool);
+        m_floats.setWater(pool);
+        applyGraphics();
+        if (m_timePreset < timePresets().size()) applyTime(m_timePreset);
+    }
+
+    void applyTime(std::size_t index) {
+        m_timePreset = index;
+        const Lighting light = lighting(timePresets()[index], weatherPresets()[m_weatherPreset]);
+        m_scene->setEnvironment(light.environment);
+        m_scene->setLight(m_sun, light.sun);
+        m_sunColor = light.sun.color * light.sun.intensity;
+    }
+
+    // The flashes since the last frame, within earshot: their thunder follows when its sound arrives.
+    void passStrikes() {
+        const double now = m_weather.time();
+        if (m_renderer->settings().lightning && now > m_strikesUntil && now - m_strikesUntil < 5.0) {
+            const glm::vec2 here(m_eye.x, m_eye.z);
+            m_weather.strikes(here, kThunderRadius, m_strikesUntil, now, m_strikeList);
+            for (const weather::Strike& strike : m_strikeList) {
+                ++m_flashes;
+                m_weatherAudio->strike(glm::length(strike.position - here), strike.brightness);
+            }
+        }
+        m_strikesUntil = now;
+    }
+
     void selectShot(std::size_t index) {
         m_shot = index;
-        m_eye = kShots[index].eye;
-        const auto direction = glm::normalize(kShots[index].target - m_eye);
+        lookFrom(kShots[index].eye, kShots[index].target);
+    }
+
+    void lookFrom(glm::vec3 eye, glm::vec3 target) {
+        m_eye = eye;
+        const auto direction = glm::normalize(target - m_eye);
         m_yaw = std::atan2(direction.x, -direction.z);
         m_pitch = std::asin(direction.y);
         m_cut = true;
@@ -254,13 +533,30 @@ private:
     Vegetation m_vegetation;
     Festoon m_festoon;
     LeafLitter m_litter;
-    weather::Weather m_weather{stormSettings()};
+    PoolFloats m_floats;
+    weather::Weather m_weather{weatherPresets()[0].settings};
     std::optional<audio::WeatherAudio> m_weatherAudio;
+    render::LightId m_sun{};
+    glm::vec3 m_sunColor{0.0f};
+    weather::CellId m_shower = weather::kNoCell;
+    double m_strikesUntil = 0.0;
+    std::vector<weather::Strike> m_strikeList;
+    int m_flashes = 0;
+    StartOptions m_start;
+    gpu::Backend m_backend = gpu::Backend::Default;
+    std::string m_backendError;
+    gpu::Caps m_caps;
+    Graphics m_graphics;
+    std::size_t m_weatherPreset = 0;
+    std::size_t m_timePreset = 2;
+    bool m_menu = false;
+    bool m_openDetails = false;
+    std::uint32_t m_pixelWidth = 0;
     glm::vec3 m_eye{};
     float m_yaw = 0.0f, m_pitch = 0.0f;
     std::size_t m_shot = 0;
     bool m_cut = true;
-    app::ActionId m_forward{}, m_back{}, m_left{}, m_right{}, m_next{}, m_quit{};
+    app::ActionId m_forward{}, m_back{}, m_left{}, m_right{}, m_next{}, m_quit{}, m_menuKey{};
     std::array<app::ActionId, kShots.size()> m_shotKeys{};
 };
 
@@ -272,9 +568,17 @@ quench::Result<std::unique_ptr<quench::app::Game>> quench::app::createGame(AppDe
     desc.name = QUENCH_GAME_NAME;
     desc.version = QUENCH_GAME_VERSION;
     desc.fixedStep = 1.0 / 60.0;
-    for (std::string_view arg : args) {
-        if (arg != "--help") return Error{std::format("unknown Serein Baths option '{}'", arg)};
-        std::puts("Serein Baths: 1-8 or Space to change viewpoint, drag to look, WASD to move, Esc to quit.");
-    }
-    return std::unique_ptr<Game>(std::make_unique<squall::Squall>());
+    const Result<squall::StartOptions> start = squall::parseStartOptions(args);
+    if (!start) return Error{start.error()};
+    if (start->help)
+        std::puts("Serein Baths: 1-8 or Space to change viewpoint, drag to look, WASD to move, Tab for the settings "
+                  "(graphics, the GPU backend, weather, time of day), Esc to quit.\n"
+                  "  --quality low|medium|high|ultra   --render-scale 0.25..1   --shot 1..8   --menu\n"
+                  "  --graphics KEY=VALUE,...   one option after another over the quality level:\n"
+                  "      upscaling=bilinear|spatial|temporal|denoised   shadows=low|medium|high\n"
+                  "      occlusion=off|screen|traced   indirect=sky|probes   reflections=sky|screen|traced\n"
+                  "      water=low|medium|high   water-reflections=off|on   caustics=off|on\n"
+                  "      clouds=low|medium|high   rain=low|medium|high   foliage=low|medium|high|full\n"
+                  "  --weather squall|thunderstorm|rain|overcast|fair|clear   --time dawn|day|dusk|night");
+    return std::unique_ptr<Game>(std::make_unique<squall::Squall>(*start));
 }

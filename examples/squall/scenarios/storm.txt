@@ -4,10 +4,13 @@ expect rain > 0.65
 expect wetness > 0.8
 expect streaks > 0
 expect water_triangles > 0
-expect wave_height > 0.15
-expect wave_height < 0.35
+expect wave_height > 0.05
+expect wave_height < 0.12
 expect reflection_steps > 0
 expect water_lights >= 4
+expect lamp_images >= 8
+expect floats_afloat == 2
+mark float_drift
 capture court.png
 tap 2
 wait 0.15
@@ -27,6 +30,9 @@ down D
 wait 0.20
 up D
 expect d_eye_x > 0.05
+# The squall blows the air mattress across the pool; the mattress and the ring stay afloat in it.
+expect d_float_drift > 0.2
+expect floats_afloat == 2
 tap 4
 wait 0.20
 expect shot == 4

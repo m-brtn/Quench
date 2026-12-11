@@ -1,6 +1,6 @@
-// Ray-traced reflections, indirect light, the probe grid and the path tracer of quench::render::Renderer
-// (docs/render.md, "Ray-traced lighting"). The tracing entries (rt_reflect_fs, rt_indirect_fs, rt_probe_trace_fs,
-// pt_fs in PathTrace.hlsli) use ray queries and are compiled by DXC (RayHit.hlsli has their bindings); the probe
+// Ray-traced reflections, indirect light, the probe grid, the path tracer and the floor of a bounded water of
+// quench::render::Renderer (docs/render.md, "Ray-traced lighting"). The tracing entries (rt_reflect_fs,
+// rt_indirect_fs, rt_probe_trace_fs, rt_water_fs, pt_fs in PathTrace.hlsli) use ray queries and are compiled by DXC (RayHit.hlsli has their bindings); the probe
 // updates (rt_probe_data_fs, rt_probe_irradiance_fs, rt_probe_distance_fs) by glslang. Each tracing entry has a _maps
 // variant whose hits read normal maps (QUENCH_RT_NORMAL_MAPS), used while an instance in the top level has one: the
 // tangent frame costs the path tracer a few percent even where no hit reads a map.
@@ -103,13 +103,18 @@ int3 rtProbeSlotOfRow(uint row, uint turns) {
 #define QUENCH_ENTRY_pt_fs
 #define pt_fs pt_maps_fs
 #endif
+#if defined(QUENCH_ENTRY_rt_water_maps_fs)
+#define QUENCH_ENTRY_rt_water_fs
+#define rt_water_fs rt_water_maps_fs
+#endif
 #if defined(QUENCH_ENTRY_rt_reflect_maps_fs) || defined(QUENCH_ENTRY_rt_indirect_maps_fs) ||                         \
-    defined(QUENCH_ENTRY_rt_probe_trace_maps_fs) || defined(QUENCH_ENTRY_pt_maps_fs)
+    defined(QUENCH_ENTRY_rt_probe_trace_maps_fs) || defined(QUENCH_ENTRY_pt_maps_fs) ||                              \
+    defined(QUENCH_ENTRY_rt_water_maps_fs)
 #define QUENCH_RT_NORMAL_MAPS
 #endif
 
 #if defined(QUENCH_ENTRY_rt_reflect_fs) || defined(QUENCH_ENTRY_rt_indirect_fs) ||                                   \
-    defined(QUENCH_ENTRY_rt_probe_trace_fs)
+    defined(QUENCH_ENTRY_rt_probe_trace_fs) || defined(QUENCH_ENTRY_rt_water_fs)
 #define QUENCH_RT_SAMPLERS 7
 #include "RayHit.hlsli"
 #endif
@@ -138,9 +143,60 @@ float4 rt_reflect_fs(FullscreenOut vin) : SV_Target0 {
     float3 R = reflect(-V, rtGgxVisibleNormal(N, V, alpha, u));
     if (dot(R, N) <= 0.0) R = reflect(-V, N);
     const float3 origin = P + N * (rtHit.params.y * max(quenchViewDepth(P), 1.0));
-    RtHit hit;
-    const float3 radiance = rtRadiance(origin, R, rtHit.params.z, seed, hit);
+    // A lamp that draws its own image (LightDesc::highlightRange) is not seen a second time: a ray that ends in one
+    // goes on from behind it, once.
+    float3 from = origin;
+    RtHit hit = rtTraceClosest(origin, R, rtHit.params.z, QUENCH_RT_MASK_VISIBLE, seed);
+    [branch] if (hit.hit && rtLights.images.w > 0.0) {
+        const float3 at = origin + R * hit.t;
+        [branch] if (all(at > rtLights.lampLow.xyz) && all(at < rtLights.lampHigh.xyz)) {
+            const int lamps = int(rtLights.images.w);
+            float behind = 0.0;
+            for (int k = 0; k < lamps; ++k)
+                if (rtInLamp(rtLights.lamps[k], at)) behind = hit.t + 2.0 * rtLights.lamps[k].w;
+            [branch] if (behind > 0.0) {
+                from = origin + R * behind;
+                hit = rtTraceClosest(from, R, max(rtHit.params.z - behind, 0.0), QUENCH_RT_MASK_VISIBLE, seed);
+            }
+        }
+    }
+    float3 radiance = quenchCloudySky(R);
+    if (hit.hit) radiance = rtShade(rtSurfaceAt(hit, from, R), -R);
     return float4(rtClampRadiance(radiance), clamp(g.w / cutoff, 0.02, 1.0));
+}
+#endif
+
+#if defined(QUENCH_ENTRY_rt_water_fs)
+// What lies under a water with an end, as the eye sees it through the water (docs/water.md, "Seen to the floor"):
+// the line of sight of each pixel is bent at the water's level as flat water bends it (Snell's law) and followed to
+// what it meets in the scene, whether the image shows that place or not (the floor behind the wall the viewer stands
+// at, under a float, below the screen's edge). rgb: the light that comes back along it, before the water takes its
+// share; a: the way through the water (m; 0: no water under the pixel, or nothing met). The waves' slopes move the
+// place the water's draw reads (water.hlsl).
+float4 rt_water_fs(FullscreenOut vin) : SV_Target0 {
+    const float3 eye = quenchFrame.cameraPos.xyz;
+    const float3 ray = normalize(rtWorldAt(vin.position.xy, 0.5) - eye);
+    const float level = rtHit.water.x;
+    if (ray.y > -1e-4 || eye.y <= level) return float4(0.0, 0.0, 0.0, 0.0);
+    const float reach = (level - eye.y) / ray.y;
+    float3 P = eye + ray * reach;
+    // A wave that stands over the level at the water's far edge shows water where the line of sight meets the level
+    // beyond the edge: such a pixel takes the edge's ray (what is seen there is the wall under the waterline).
+    const float kWaterRayMargin = 0.75;
+    const float kWaterRayInset = 0.004;
+    const float2 outside = abs(P.xz - rtHit.waterBounds.xy) - rtHit.waterBounds.zw;
+    if (max(outside.x, outside.y) > kWaterRayMargin) return float4(0.0, 0.0, 0.0, 0.0);
+    P.xz = clamp(P.xz, rtHit.waterBounds.xy - rtHit.waterBounds.zw + kWaterRayInset,
+                 rtHit.waterBounds.xy + rtHit.waterBounds.zw - kWaterRayInset);
+    const float3 T = refract(ray, float3(0.0, 1.0, 0.0), rtHit.water.y);
+    uint seed = rtSeed(uint2(vin.position.xy), uint(quenchFrame.options.y), 0x51edu);
+    const RtHit hit = rtTraceClosest(P, T, rtHit.water.z, QUENCH_RT_MASK_VISIBLE, seed);
+    if (!hit.hit) return float4(0.0, 0.0, 0.0, 0.0);
+    // As wide as the pixel where it lands: the hit's textures at the level that fits it.
+    const float3 beside = normalize(rtWorldAt(vin.position.xy + float2(1.0, 0.0), 0.5) - eye);
+    rtHitFootprint = length(beside - ray) * (reach + hit.t);
+    const float3 radiance = rtShade(rtSurfaceAt(hit, P, T), -T);
+    return float4(rtClampRadiance(radiance), max(hit.t, 1e-3));
 }
 #endif
 
@@ -188,7 +244,7 @@ float4 rt_probe_trace_fs(FullscreenOut vin) : SV_Target0 {
     if (!hit.hit) return float4(rtClampRadiance(quenchCloudySky(dir)), rtHit.params.z);
     const RtSurface s = rtSurfaceAt(hit, origin, dir);
     if (s.back) return float4(0.0, 0.0, 0.0, -0.2 * hit.t);
-    return float4(rtClampRadiance(rtShade(s, -dir)), hit.t);
+    return float4(rtClampRadiance(rtShadeIndirect(s, -dir)), hit.t);
 }
 #endif
 

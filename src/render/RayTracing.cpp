@@ -33,8 +33,9 @@ constexpr TextureFormat kDistanceFormat = TextureFormat::Rg16Float;
 constexpr std::uint32_t kRefitsPerBuild = 60;
 constexpr std::uint32_t kTopRefitsPerBuild = 30;
 // The hit texture arrays: every material texture once, scaled to one size without mip levels.
-constexpr std::uint32_t kHitTextureSize = 256;
+constexpr std::uint32_t kHitTextureSize = QUENCH_RT_HIT_TEXTURE_SIZE;
 constexpr std::uint32_t kMaxHitLayers = 64;
+constexpr std::uint32_t kWaterFloorLevels = 6; // of the water's traced floor: a blur of up to 32 pixels
 
 std::array<float, 12> rowsOf(const glm::mat4& m) {
     std::array<float, 12> t{};
@@ -116,26 +117,30 @@ bool RayTracing::init(gpu::Device& device, std::uint32_t& pipelines, const RaySa
         return true;
     }
     const gpu::ColorTargetDesc light{kLightFormat}, distance{kDistanceFormat};
-    m_lighting = make(m_reflectPipelines[0][0], shaders::render_raylight.find("rt_reflect_fs"), {&light, 1},
-                      "render ray reflect") &&
-                 make(m_indirectPipelines[0][0], shaders::render_raylight.find("rt_indirect_fs"), {&light, 1},
-                      "render ray indirect") &&
-                 make(m_probeTracePipelines[0][0], shaders::render_raylight.find("rt_probe_trace_fs"), {&light, 1},
-                      "render probe rays") &&
-                 make(m_probeDataPipeline, shaders::render_raylight.find("rt_probe_data_fs"), {&light, 1},
-                      "render probe data") &&
-                 make(m_probeIrradiancePipeline, shaders::render_raylight.find("rt_probe_irradiance_fs"), {&light, 1},
-                      "render probe irradiance") &&
-                 make(m_probeDistancePipeline, shaders::render_raylight.find("rt_probe_distance_fs"), {&distance, 1},
-                      "render probe distance") &&
-                 make(m_reflectPipelines[0][1], shaders::render_raylight.find("rt_reflect_maps_fs"), {&light, 1},
-                      "render ray reflect (normal maps)") &&
-                 make(m_indirectPipelines[0][1], shaders::render_raylight.find("rt_indirect_maps_fs"), {&light, 1},
-                      "render ray indirect (normal maps)") &&
-                 make(m_probeTracePipelines[0][1], shaders::render_raylight.find("rt_probe_trace_maps_fs"), {&light, 1},
-                      "render probe rays (normal maps)") &&
-                 m_reflectionFilter.init(device, kLightFormat, "ray reflections", pipelines) &&
-                 m_indirectFilter.init(device, kLightFormat, "ray indirect", pipelines, true);
+    m_lighting =
+        make(m_reflectPipelines[0][0], shaders::render_raylight.find("rt_reflect_fs"), {&light, 1},
+             "render ray reflect") &&
+        make(m_indirectPipelines[0][0], shaders::render_raylight.find("rt_indirect_fs"), {&light, 1},
+             "render ray indirect") &&
+        make(m_probeTracePipelines[0][0], shaders::render_raylight.find("rt_probe_trace_fs"), {&light, 1},
+             "render probe rays") &&
+        make(m_probeDataPipeline, shaders::render_raylight.find("rt_probe_data_fs"), {&light, 1},
+             "render probe data") &&
+        make(m_probeIrradiancePipeline, shaders::render_raylight.find("rt_probe_irradiance_fs"), {&light, 1},
+             "render probe irradiance") &&
+        make(m_probeDistancePipeline, shaders::render_raylight.find("rt_probe_distance_fs"), {&distance, 1},
+             "render probe distance") &&
+        make(m_reflectPipelines[0][1], shaders::render_raylight.find("rt_reflect_maps_fs"), {&light, 1},
+             "render ray reflect (normal maps)") &&
+        make(m_indirectPipelines[0][1], shaders::render_raylight.find("rt_indirect_maps_fs"), {&light, 1},
+             "render ray indirect (normal maps)") &&
+        make(m_probeTracePipelines[0][1], shaders::render_raylight.find("rt_probe_trace_maps_fs"), {&light, 1},
+             "render probe rays (normal maps)") &&
+        make(m_waterPipelines[0][0], shaders::render_raylight.find("rt_water_fs"), {&light, 1}, "render water rays") &&
+        make(m_waterPipelines[0][1], shaders::render_raylight.find("rt_water_maps_fs"), {&light, 1},
+             "render water rays (normal maps)") &&
+        m_reflectionFilter.init(device, kLightFormat, "ray reflections", pipelines) &&
+        m_indirectFilter.init(device, kLightFormat, "ray indirect", pipelines, true);
     if (!m_lighting)
         log::error("render", "ray-traced lighting pipelines failed (logged); sky reflections and ambient light");
     return true;
@@ -161,7 +166,8 @@ Result<gpu::GraphicsPipeline> RayTracing::hitPipeline(const char* entry, Texture
 void RayTracing::setSurfaceHits(const ShaderTable* table) {
     if (table == m_surfaceTable) return;
     m_surfaceTable = table;
-    for (HitVariants* v : {&m_reflectPipelines, &m_indirectPipelines, &m_probeTracePipelines}) (*v)[1] = {};
+    for (HitVariants* v : {&m_reflectPipelines, &m_indirectPipelines, &m_probeTracePipelines, &m_waterPipelines})
+        (*v)[1] = {};
     m_surfacePipelines = m_surfaceFailed = m_surfaceHits = false;
 }
 
@@ -183,6 +189,9 @@ bool RayTracing::ensureSurfacePipelines() {
         {m_probeTracePipelines,
          {"rt_probe_trace_fs", "rt_probe_trace_maps_fs"},
          {"render probe rays (surfaces)", "render probe rays (surfaces, normal maps)"}},
+        {m_waterPipelines,
+         {"rt_water_fs", "rt_water_maps_fs"},
+         {"render water rays (surfaces)", "render water rays (surfaces, normal maps)"}},
     };
     for (const Pass& pass : passes) {
         for (int maps = 0; maps < 2; ++maps) {
@@ -190,7 +199,9 @@ bool RayTracing::ensureSurfacePipelines() {
             if (!p) {
                 log::error("render", "ray hits of surfaces: pipeline '{}': {}; their hits take the standard surface",
                            pass.names[maps], p.error());
-                for (HitVariants* v : {&m_reflectPipelines, &m_indirectPipelines, &m_probeTracePipelines}) (*v)[1] = {};
+                for (HitVariants* v :
+                     {&m_reflectPipelines, &m_indirectPipelines, &m_probeTracePipelines, &m_waterPipelines})
+                    (*v)[1] = {};
                 m_surfaceFailed = true;
                 return false;
             }
@@ -216,9 +227,9 @@ bool RayTracing::ensureBuffer(gpu::Buffer& buffer, std::uint32_t& capacity, std:
 }
 
 bool RayTracing::createTarget(gpu::Texture& out, TextureFormat format, std::uint32_t width, std::uint32_t height,
-                              const char* name, TextureUsage usage) {
-    Result<gpu::Texture> t =
-        m_device->createTexture({.format = format, .usage = usage, .width = width, .height = height, .name = name});
+                              const char* name, TextureUsage usage, std::uint32_t mipLevels) {
+    Result<gpu::Texture> t = m_device->createTexture(
+        {.format = format, .usage = usage, .width = width, .height = height, .mipLevels = mipLevels, .name = name});
     if (!t) {
         log::error("render", "target '{}' {} x {}: {}", name, width, height, t.error());
         return false;
@@ -256,6 +267,11 @@ bool RayTracing::ensureTargets(std::uint32_t width, std::uint32_t height, Textur
         ok = createTarget(m_indirectRaw, kLightFormat, width, height, "render ray indirect trace") &&
              createTarget(m_indirect, kLightFormat, width, height, "render ray indirect") &&
              m_indirectFilter.ensureTargets(width, height);
+    // With mip levels: the water's draw reads the floor blurred by the waves too short to bend its picture.
+    if (ok && targets.water)
+        ok = createTarget(m_waterFloor, kLightFormat, width, height, "render water rays",
+                          TextureUsage::ColorTarget | TextureUsage::Sampled,
+                          std::min<std::uint32_t>(kWaterFloorLevels, std::bit_width(std::min(width, height))));
     if (ok && targets.probeCascades > 0) {
         // Per cascade a band of rays and a row of tiles in each atlas; the probes' data (a texel each) also below the
         // irradiance atlas's tiles (Probes.hlsli).
@@ -299,6 +315,7 @@ void RayTracing::releaseTargets() {
     m_reflections = {};
     m_indirectRaw = {};
     m_indirect = {};
+    m_waterFloor = {};
     m_probeRays = {};
     m_probeIrradiance = {};
     m_probeDistance = {};
@@ -393,6 +410,7 @@ void RayTracing::updateHitArray(gpu::CommandBuffer& commands, HitArray& array, s
                                                           .width = kHitTextureSize,
                                                           .height = kHitTextureSize,
                                                           .layers = layersNeeded,
+                                                          .mipLevels = std::bit_width(kHitTextureSize),
                                                           .name = array.name});
         if (!t) {
             log::error("render", "hit texture array ({} layers): {}; hits read their material's values only",
@@ -405,6 +423,7 @@ void RayTracing::updateHitArray(gpu::CommandBuffer& commands, HitArray& array, s
         missing.clear();
         for (std::size_t i = 0; i < wanted.size(); ++i) missing.push_back(i);
     }
+    bool copied = false;
     for (const std::size_t i : missing) {
         // A layer not used this frame, empty ones first.
         int free = -1;
@@ -437,7 +456,10 @@ void RayTracing::updateHitArray(gpu::CommandBuffer& commands, HitArray& array, s
                        .filter = gpu::Filter::Linear});
         array.layers[std::size_t(free)] = {scene, wanted[i].first, gpu::TextureRef(source).native, true};
         layers[i] = free;
+        copied = true;
     }
+    // The levels under the copies, for rays as narrow as a pixel (rtHitFootprint).
+    if (copied) commands.generateMipmaps(array.texture);
 }
 
 bool RayTracing::build(gpu::CommandBuffer& commands, const SceneImpl& scene, std::span<const RayCaster> casters,
@@ -778,12 +800,12 @@ void RayTracing::traceShadows(gpu::CommandBuffer& commands, const shader::RayTra
     // Nothing to filter in the sun's mask (hard shadows, no occlusion): the rays write it directly.
     const bool soft = uniforms.denoise.x > 0.0f || uniforms.denoise.z > 0.0f;
     const bool rawMask = filtering == RayFiltering::Raw || !soft;
+    // The local channels hold hard shadows only (the lamps' images'): nothing to filter there either.
+    const bool rawLocal = filtering == RayFiltering::Raw || uniforms.local.y > 0.0f;
     commands.beginTiming("rays");
     std::array<gpu::ColorTarget, 2> targets{
         gpu::ColorTarget{.texture = rawMask ? m_mask : m_raw, .load = gpu::LoadOp::DontCare, .cycle = true},
-        gpu::ColorTarget{.texture = filtering == RayFiltering::Raw ? m_local : m_localRaw,
-                         .load = gpu::LoadOp::DontCare,
-                         .cycle = true}};
+        gpu::ColorTarget{.texture = rawLocal ? m_local : m_localRaw, .load = gpu::LoadOp::DontCare, .cycle = true}};
     if (gpu::RenderPass pass = commands.beginRenderPass(std::span(targets.data(), local ? 2 : 1))) {
         std::array<gpu::TextureSamplerBinding, 1 + QUENCH_RT_ALPHA_TEXTURES> samplers{};
         samplers[0] = {depth(), *m_samplers.point};
@@ -821,7 +843,9 @@ void RayTracing::traceShadows(gpu::CommandBuffer& commands, const shader::RayTra
             pass.end();
         }
     }
-    if (local)
+    if (local && rawLocal)
+        m_localFilter.invalidate();
+    else if (local)
         filter(commands, m_localFilter, m_localRaw, m_local, inputs,
                {.maxHistory = 16.0f, .clampGamma = 1.5f, .steps = 2, .planeTolerance = uniforms.denoise.y}, filtering);
     commands.endTiming();
@@ -942,6 +966,23 @@ void RayTracing::traceReflections(gpu::CommandBuffer& commands, const shader::Ra
         filter(commands, m_reflectionFilter, m_reflectionsRaw, m_reflections, inputs,
                {.maxHistory = 24.0f, .clampGamma = 1.25f, .alphaScale = true, .steps = 2, .planeTolerance = 0.02f},
                filtering);
+    commands.endTiming();
+}
+
+void RayTracing::traceWater(gpu::CommandBuffer& commands, const shader::RayHitUniforms& uniforms,
+                            const shader::LightUniforms& lights) {
+    if (!m_lighting || !m_waterFloor) return;
+    commands.beginTiming("water_rays");
+    const gpu::ColorTarget color{.texture = m_waterFloor, .load = gpu::LoadOp::DontCare, .cycle = true};
+    if (gpu::RenderPass pass = commands.beginRenderPass(color)) {
+        pass.bindPipeline(variant(m_waterPipelines));
+        bindHits(pass, uniforms.params.w > 0.5f);
+        pass.pushUniforms(kFragment, 1, uniforms);
+        pass.pushUniforms(kFragment, 2, lights);
+        pass.draw(3);
+        pass.end();
+    }
+    if (m_waterFloor.desc().mipLevels > 1) commands.generateMipmaps(m_waterFloor);
     commands.endTiming();
 }
 

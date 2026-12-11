@@ -329,13 +329,28 @@ off with a line; the path tracer's frame has no rain (a line). Every backend has
    map over 128 m around the camera, an orthographic view along `Weather::rainVelocity` at the camera (the wind
    slants it), 200 m deep from 100 m above the camera, on its texel grid, without the cascades' slope bias (which
    sank its depth by decimetres under slanted rain and hid the splashes under the ground). A point is under cover
-   where the highest surface along the rain is more than 0.4 m above it. **The cover over the camera** (`RenderStats::rainCover`,
+   where the highest surface along the rain is more than 0.4 m above it. **What the rain has reached lately** (since
+   2026-12-10; `rain_memory_fs`): a second 512² map (R32Float, two kept in turn) holds the lowest surface the rain
+   has reached at each texel in the last minutes. Each frame it takes the lower of this frame's highest surface and
+   the last frame's memory, read where that point was in the last frame's map (so it holds while the map moves with
+   the camera and turns with the wind), and the memory rises back toward this frame's surface with a time constant
+   of a third of `WeatherSettings::dryingTime` (300 s by default) of weather time. Wetness, puddles and the snow
+   cover take it ([Wetness and puddles](#wetness-and-puddles)): ground that a swaying palm or parasol, or a gust that
+   slants the rain, covers for a moment stays as wet as the ground around it, and a roof that moves over wet ground
+   leaves it to dry as soaked ground dries; ground the rain never reached stays dry. It starts again with another
+   scene (`Scene`'s identity). What falls this frame (the streaks, the splashes, the rings on water and puddles)
+   still takes this frame's surface. **The cover over the camera** (`RenderStats::rainCover`,
    what the rain's sound takes): the texels within 0.75 m of the camera in the frame's map, copied in the frame's
    command buffer and read a few frames later without waiting (`CommandBuffer::completionFence`); the share whose surface is more than 0.5 m
-   above the camera.
+   above the camera. **A dry spell** (since 2026-12-11; `RainRenderer::idle`): where nothing falls in the wetness
+   grid's cells within 96 m of the camera (and the cells next to them) and nothing there is wet or under snow (above
+   0.001), the map is cleared without drawing its casters (`RenderStats::rainOccluders` 0), and the memory starts
+   again from the map once something falls or lies there. Serein Baths on a clear day drew its whole garden into
+   the map every frame (6 to 13 ms of the `rain_map` range's busy time; 1 to 3 ms of a 1080p frame at its `High`
+   and `Ultra`, measured by the frame interval).
 2. **The weather maps** (surface sampler 14): one Rgba16Float texture of 512 x 1040 texels in three regions
    (`QUENCH_WEATHER_MAPS_*` in `quench/SceneUniforms.h`): the clouds' shadow (rows 0 to 511), the occlusion map (512
-   to 1023) and the weather's wetness grid (the last rows' first 16 x 16 texels: ground wetness, standing water,
+   to 1023; red this frame's highest surface, green its memory) and the weather's wetness grid (the last rows' first 16 x 16 texels: ground wetness, standing water,
    precipitation, its rain share; the next 16 x 16 the snow cover), uploaded when `Weather::wetnessVersion()`
    changes.
 3. **Wet surfaces** in the HDR pass and the G-buffer ([Wetness and puddles](#wetness-and-puddles)).
@@ -414,13 +429,15 @@ the clouds, drawn behind it, do not).
   the renderer uploads.
 - **On surfaces** (`quenchApplyRain` in `quench/Surface.hlsli`; the surface entries call it after the surface
   function, also for the G-buffer, so traced and screen-space reflections see the wet surface; not in ray hits):
-  where the rain reaches (the occlusion map, read 0.3 m off the surface along its normal: walls see the open ground
-  beside them, floors their roof), the ground's wetness times `MaterialDesc::wetness` (1 by default, 0: never wet),
+  where the rain has reached lately (the occlusion map's memory, read 0.3 m off the surface along its normal: walls
+  see the open ground beside them, floors their roof; `quenchRainExposureLately`; before 2026-12-10 where it fell
+  that frame, so the moving shadow of a palm in the wind made dry patches that came and went), the ground's wetness times `MaterialDesc::wetness` (1 by default, 0: never wet),
   less on steep faces, darkens the albedo (to 0.55 when soaked, less where metallic) and lowers the roughness toward
   `max(0.12, 0.4 r)`. Up-facing parts of a material with `puddles` collect standing water in the hollows of a relief
   (`quenchPuddleHeight`: value noise at 6 and 1.5 m) up to 0.42 of it at full water, about a third of a flat surface:
   a dark mirror there (roughness 0.02, not metallic, the geometric normal). On standing water and on materials with
-  `water` (a lake) the rings of the drops falling now (`quenchRipples` in `quench/Rain.hlsli`) bend the normal, so
+  `water` (a lake) the rings of the drops falling now, where the rain falls this frame (`quenchRipples` and
+  `quenchRainExposure` in `quench/Rain.hlsli`), bend the normal, so
   they show in SSR's and traced reflections. A drop leaves a short packet of capillary waves (since 2026-11-10;
   before, a target of wide rings 6 to 14 cm apart that spread for 0.8 s over a 0.4 m cell): two or three crests
   about 2 cm apart, the short ones leading, running out at about 0.3 m/s, weaker as their circle grows, gone after
@@ -433,7 +450,9 @@ the clouds, drawn behind it, do not).
   duller mirror instead (`quenchRippleRoughness`: roughness 0.05 to 0.15 with the rain).
 - **Opt-out:** a surface file that defines `QUENCH_SURFACE_NO_RAIN` before including `quench/SurfaceEntries.hlsli`
   keeps its surface as its function makes it, or calls `quenchApplyRain` itself and changes what it gets; a material
-  with wetness 0, no puddles and not water costs a branch.
+  with wetness 0, no puddles and not water costs a branch. A surface that wets itself reads `quenchRainExposureLately`
+  for its wetness and `quenchRainExposure` for what falls on it now (`quenchRainMapAt` gives both depths), as Serein
+  Baths' paving and cloth do.
 - `FrameUniforms` has three members for it (`rainViewProj`; `rain`: the maps on, the occlusion map's depth range, the
   precipitation at the camera, the ripples; `rainGrid`: the wetness grid's place and, in w, the cloud base) and
   `MaterialUniforms` one (`weather`).
@@ -472,8 +491,8 @@ own sounds from the same numbers (`WeatherAudio::targetGains` gives the engine's
   degrees, cover 0.500; then 225 s at 5 degrees, cover 0.250, ground 0.500, standing water 0.125.
 - **On surfaces** (`quenchApplySnow` in `quench/Surface.hlsli`, after `quenchApplyRain`, also for the G-buffer; not
   in ray hits): the cover (the grid's, sampled as the wetness is) times `MaterialDesc::snow` (1 by default; 0: never
-  covered; water takes none), only where the snow reaches (the occlusion map, read 0.3 m off the surface: none under
-  a roof) and on faces looking up (none on walls, less on slopes: `smoothstep(0.3, 0.8, N.y)`). A thin cover lies
+  covered; water takes none), only where the snow has reached lately (the occlusion map's memory, read 0.3 m off the
+  surface: none under a roof) and on faces looking up (none on walls, less on slopes: `smoothstep(0.3, 0.8, N.y)`). A thin cover lies
   as a dusting with patches (value noise at 0.8 and 0.2 m) that close as it deepens; from 20 to 100 m away the
   patches give way to the share of the ground they cover. Where it lies the albedo turns to snow's (0.82, 0.85,
   0.9), the roughness to 0.7, the metal and the normal map go, emission and anisotropy fade. **Opt-out:**
@@ -577,6 +596,10 @@ occlusion map's direction) carry the mean wind, not the gusts.
   raining cumulonimbus cell of 3.2 km radius at rate 1; a frame's query 0.001 to 0.002 ms. `Weather::flash(strike,
   time)` is its light: two to four return strokes 40 to 120 ms apart, each fading in 30 ms, and the channel's glow,
   dark again after 1.2 s.
+  The rate is per storm area: a field that is a storm everywhere flashes all over it, about 700 times a minute
+  within 25 km at rate 1 (Serein Baths' thunderstorm preset, 2026-12-09: 344 in 30 s, 708 in 60 s; the user: "like
+  a strobe at a disco"). A game with such a sky lowers the rate: Serein Baths' 0.016 gives 26 flashes in 5 minutes
+  within 15 km.
 - **The lightning's light** (`RenderSettings::lightning`, off by default, with clouds): the flashes within 30 km
   light the scene's ambient light from the sky (and a third of it from the ground), halving at 2 km, and glow in
   the clouds around the brightest of them, halving at 6 km, 800 m above the cloud base. No bolts are drawn; the sky

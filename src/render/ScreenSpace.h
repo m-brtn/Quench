@@ -73,9 +73,9 @@ public:
                      const glm::vec3& cameraPos);
     void dropHistory() { m_historyValid = false; }
     // Reflections from `depth` and the G-buffer's `normal` (at half resolution, hits from the history) into
-    // reflections(): rgb radiance, a confidence.
+    // reflections(): rgb radiance, a confidence. `lights`: the frame's, for the lamps a ray passes.
     void reflect(gpu::CommandBuffer& commands, const gpu::Texture& depth, const gpu::Texture& normal,
-                 const shader::ScreenSpaceUniforms& uniforms);
+                 const shader::ScreenSpaceUniforms& uniforms, const shader::LightUniforms& lights);
 
     // The shadows of the lights with shadow maps (LocalLight::cone.y = channel + 1) from `depth` (at half resolution,
     // the shadow maps through `mapSampler`) into localShadows() (Rgba8Unorm, the render size, blurred and upsampled).

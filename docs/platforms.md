@@ -396,7 +396,7 @@ step by compute, the CPU fallback and the draws are `quench_render`'s, chosen by
 On 2026-12-04 the user said that there is no Windows PC to run on (the plan above and the roadmap's stage 15 were
 written for one). What takes its place for runs on real hardware is a machine rented by the hour: an AWS EC2
 instance with an NVIDIA GPU that has ray tracing hardware (`g4dn.xlarge`: a T4 with 16 GB; `g5.xlarge`: an A10G with
-24 GB), Windows Server 2022 and AWS's NVIDIA gaming driver, which is the one that gives such a card Direct3D (with
+24 GB; `g6.xlarge`: an L4 with 24 GB), Windows Server 2022 and AWS's NVIDIA gaming driver, which is the one that gives such a card Direct3D (with
 DirectX Raytracing) and Vulkan on Windows. Two scripts in `tools/windows/` do the work on it:
 
 - `setup_machine.ps1`, once per machine (pasted as the instance's user data between `<powershell>` and
@@ -430,14 +430,38 @@ The steps in AWS's console (the account, its payment and every paid action are t
    bucket answers only to AWS credentials).
 
    Done on 2026-12-04 in the user's account, region Stockholm (`eu-north-1`): the request for 4 on-demand vCPUs
-   (pending that day), the budget `quench-monthly-20-usd` (20 USD a month, emails at 85% and 100%), the role
+   (refused by AWS the same day; an appeal, a reply in the same support case with a detailed use case, was sent
+   on 2026-12-09 and granted within a day: the quota is 4 vCPUs since 2026-12-10), the budget
+   `quench-monthly-20-usd` (20 USD a month, emails at 85% and 100%), the role
    `quench-ec2-s3-read` and the key pair `quench-windows` (an RSA key made on the Mac with `ssh-keygen`; only its
    public half was imported, so there is no `.pem`: the private key file on the Mac takes its place in the
    commands below). Nothing launched.
-3. EC2, launch an instance: the image "Microsoft Windows Server 2022 Base"; the type `g5.xlarge` or `g4dn.xlarge`;
-   an RSA key pair (`.pem`); a security group that lets TCP 22 in from the user's own address only (3389 too for a
-   desktop); 120 GB of gp3 storage; under the advanced details the role as the instance profile, the shutdown
-   behaviour "Stop" and the script as the user data.
+3. EC2, launch an instance: the image "Microsoft Windows Server 2022 Base"; the type `g4dn.xlarge`, `g6.xlarge` or
+   `g5.xlarge`; an RSA key pair (`.pem`); a security group that lets TCP 22 in from the user's own address only
+   (3389 too for a desktop); 120 GB of gp3 storage; under the advanced details the role as the instance profile, the
+   shutdown behaviour "Stop" and the script as the user data. Instead of the whole script (13.7 KB, easy to garble
+   when typed into the field) the user data can be a bootstrap that fetches it from the public repository at a
+   commit and checks it, with `<commit>` and the hash from `shasum -a 256 tools/windows/setup_machine.ps1` at that
+   commit:
+
+   ```powershell
+   <powershell>
+   $ErrorActionPreference = 'Stop'
+   $ProgressPreference = 'SilentlyContinue'
+   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+   New-Item -ItemType Directory -Force -Path C:\quench | Out-Null
+   $script = 'C:\quench\setup_machine.ps1'
+   Invoke-WebRequest -UseBasicParsing -OutFile $script -Uri 'https://raw.githubusercontent.com/m-brtn/Quench/<commit>/tools/windows/setup_machine.ps1'
+   if ((Get-FileHash -Algorithm SHA256 $script).Hash -ne '<sha256>') { throw 'setup_machine.ps1: wrong SHA-256' }
+   & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script *> C:\quench\setup.out
+   </powershell>
+   ```
+
+   Tried on 2026-12-10 in Stockholm, with the security group `quench-ssh` and that bootstrap (at `0d3c2b2`): 13
+   launches of the three types, every zone that offers each, all refused by AWS, "insufficient capacity" (`g6` is
+   not offered there in `eu-north-1c`, `g5` not in `eu-north-1a`; AWS's hint of a zone with capacity was wrong
+   each time). A granted quota does not mean a machine: on such a day, try later, or ask for the quota in another
+   region (quotas, key pairs and security groups are per region). The bootstrap itself has not run yet.
 4. About half an hour later (not measured): `ssh -i <key>.pem Administrator@<address>`, then
    `Get-Content C:\quench\setup.log -Tail 20`; the machine reboots once at the end.
 5. `scp -i <key>.pem tools/windows/check.ps1 Administrator@<address>:C:/quench/check.ps1`, then over SSH
@@ -447,7 +471,7 @@ The steps in AWS's console (the account, its payment and every paid action are t
 
 Prices an hour with Windows, from AWS's price lists on 2026-12-04 (Stockholm; about 4 to 5% less in N. Virginia):
 `g4dn.xlarge` 0.742 USD on demand and 0.25 spot, `g5.xlarge` 1.251 and 0.31, `g4dn.2xlarge` (8 vCPUs) 1.166 and
-0.45. Spot prices change, and a spot machine can be taken back at two minutes' notice; one whose request is
+0.45; the console on 2026-12-10 listed `g6.xlarge` at 1.0376 on demand. Spot prices change, and a spot machine can be taken back at two minutes' notice; one whose request is
 "one-time" is terminated, with its disk, when Windows shuts down, also by the idle task (a "persistent" request with
 the interruption behaviour "stop" keeps it). What the disk and the address cost was not looked up. A machine left
 on for a month costs about 540 USD at the on-demand price of the smallest: the idle task and the budget's alert are

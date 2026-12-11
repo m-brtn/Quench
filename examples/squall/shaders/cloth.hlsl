@@ -80,8 +80,8 @@ QuenchSurface wovenCover(QuenchSurfaceInput i) {
     s.occlusion = lerp(0.58, 1.0, cavity);
     if (quenchFrame.rain.x > 0 && quenchFrame.rain.w > 0) {
         const float stored = quenchWetnessAt(quenchCloudShadowMap, quenchCloudShadowSampler, i.world.xz).r;
-        const float exposure = quenchRainExposure(quenchCloudShadowMap, quenchCloudShadowSampler,
-                                                   i.world + i.normal * 0.22);
+        const float exposure = quenchRainExposureLately(quenchCloudShadowMap, quenchCloudShadowSampler,
+                                                         i.world + i.normal * 0.22);
         // Capillary absorption darkens yarn even in shelter. Only the exposed face acquires a water film.
         const float damp = stored * lerp(0.38, 1.0, exposure) * quenchMaterial.weather.x;
         s.albedo *= lerp(1.0, 0.48 + 0.12 * cavity, damp);

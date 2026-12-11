@@ -328,7 +328,7 @@ void table(Furniture& f, bool tray) {
 }
 
 void parasol(Furniture& f, float radius, bool banded, bool folded) {
-    constexpr float crown = 2.72f;
+    constexpr float crown = kParasolCrown;
     constexpr int wedges = 9;
     f.rod(Stone, {0, 0, 0}, {0, 0.074f, 0}, 0.23f, vec3(0.37f, 0.37f, 0.33f));
     f.rod(Hardware, {0, 0.07f, 0}, {0, 0.25f, 0}, 0.053f, kBronze);
@@ -387,12 +387,6 @@ void parasol(Furniture& f, float radius, bool banded, bool folded) {
     f.rod(Hardware, {0, crown - 0.56f, 0}, {0, crown - 0.47f, 0}, 0.044f, kBronze);
 }
 
-struct Group {
-    vec3 center;
-    float yaw, radius;
-    bool stripes, folded;
-};
-
 // Upholstery on a low oval platform. The rolled seam catches a thin highlight on the wet fabric, while the
 // cushion flattens toward its edge. The gaps between the hardwood slats stay open to the light.
 void daybed(Furniture& f, vec3 centre, float angle) {
@@ -435,12 +429,8 @@ void daybed(Furniture& f, vec3 centre, float angle) {
 
 quench::Result<void> addFurniture(Scene& scene, Renderer& renderer, const FinishTextures& timber) {
     Furniture f;
-    constexpr Group groups[] = {
-        {{9.5f, 0, 7.2f}, -1.52f, 1.50f, false, true},      {{9.2f, 0, 1.75f}, -1.64f, 1.66f, true, false},
-        {{10.35f, 0, -5.7f}, -1.35f, 1.60f, false, false},  {{4.25f, 0, -12.4f}, -0.16f, 1.53f, true, true},
-        {{-3.55f, 0, -12.55f}, 0.23f, 1.72f, false, false}, {{-10.6f, 0, 4.5f}, 1.31f, 1.65f, true, false}};
     int index = 0;
-    for (const auto& group : groups) {
+    for (const LoungerGroup& group : kLoungerGroups) {
         const mat4 origin = pose(group.center, group.yaw);
         for (const int side : {-1, 1}) {
             f.placement = origin * pose({side * 0.80f, 0, side * 0.055f}, (index % 2 ? 0.13f : 0.065f) * side);
@@ -452,8 +442,7 @@ quench::Result<void> addFurniture(Scene& scene, Renderer& renderer, const Finish
         parasol(f, group.radius, group.stripes, group.folded);
         ++index;
     }
-    daybed(f, {-6.75f, 0, 12.2f}, -0.34f);
-    daybed(f, {1.30f, 0, 13.3f}, 0.60f);
+    for (const DaybedPlace& d : kDaybeds) daybed(f, d.centre, d.angle);
     auto textile = loadFinish(scene, "linen");
     if (!textile) return quench::Error{textile.error()};
     std::array<MaterialDesc, Count> materials{

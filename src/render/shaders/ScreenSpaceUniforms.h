@@ -35,6 +35,14 @@ struct QUENCH_ALIGN16 ScreenSpaceUniforms {
     float4x4 occlusionHistoryViewProj;
 };
 
+// The lamps that draw their own image (LightUniforms::lamps), which the reflections' rays pass.
+struct QUENCH_ALIGN16 ScreenSpaceLamps {
+    float4 count; // x: lamps in use
+    float4 low;   // the box that holds them (world, xyz; LightUniforms::lampLow, lampHigh)
+    float4 high;
+    float4 lamps[32]; // QUENCH_MAX_LAMPS: xyz: the centre (world), w: the radius (m)
+};
+
 QUENCH_SHARED_END
 
 #endif

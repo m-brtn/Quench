@@ -63,6 +63,17 @@ double tma(double w, double depth) {
     return 1.0;
 }
 
+// The wind's speed over the peak waves' at which a sea's spreading stops narrowing its short waves' (Spectrum).
+constexpr double kYoungestSea = 2.5;
+// The peak enhancement of the youngest seas (Spectrum).
+constexpr double kYoungestGamma = 5.9;
+// A basin's slosh has no waves of a frequency much over this many times its peak's.
+constexpr double kSloshCut = 2.2;
+// A basin's stir (WaterDesc::stir): the length of its dominant waves (m), and no waves of a frequency much over
+// kStirCut times theirs.
+constexpr double kStirLength = 0.3;
+constexpr double kStirCut = 2.2;
+
 // The share of a frequency's energy per radian of direction, `theta` from the mean direction: cos^2s(theta / 2),
 // normalized over the circle.
 double spreading(double theta, double s) {
@@ -73,7 +84,10 @@ double spreading(double theta, double s) {
 // The variance of the sea's height per unit of wave vector area: S(kx, kz) in m^2 / (rad/m)^2.
 class Spectrum {
 public:
-    explicit Spectrum(const SeaState& sea)
+    // `sloshHeight` (m, significant) and `sloshLength` (m, its dominant waves'): a basin's slosh, none at 0;
+    // `stirHeight` and `stirLength` the same of its stir.
+    explicit Spectrum(const SeaState& sea, double sloshHeight = 0.0, double sloshLength = 0.0, double stirHeight = 0.0,
+                      double stirLength = 0.0)
         : m_depth(std::max(double(sea.depth), 0.5)), m_scale(sq(double(sea.amplitude))),
           m_alignment(std::clamp(double(sea.alignment), 0.0, 1.0)) {
         const double speed = std::max(double(sea.windSpeed), 0.0);
@@ -83,6 +97,13 @@ public:
             m_speed = speed;
             m_alpha = std::max(0.076 * std::pow(sq(speed) / (fetch * kGravity), 0.22), 0.0081);
             m_peak = std::max(22.0 * std::cbrt(sq(kGravity) / (speed * fetch)), 0.855 * kGravity / speed);
+            // A young sea's peak stands higher and narrower over the rest of its spectrum: the peak enhancement by
+            // the wind's speed over the peak waves' (Donelan, Hamilton and Hui 1985: 1.7 + 6 log10(U / c_p), fitted
+            // up to U / c_p = 5), never under JONSWAP's mean 3.3, so seas up to U / c_p = 1.85 are as they were. A
+            // basin's chop (U / c_p of 20 and more) takes the fit's last value, 5.9: its crests march in trains,
+            // and its height comes nearer to the fetch laws' (which the mean enhancement leaves a third short).
+            m_gamma = std::clamp(1.7 + 6.0 * std::log10(std::max(speed * m_peak / kGravity, 1.0)), kWindGamma,
+                                 kYoungestGamma);
         }
         const glm::dvec2 wind = glm::dvec2(sea.windDirection);
         m_windAngle = glm::length(wind) > 1e-9 ? std::atan2(wind.y, wind.x) : 0.0;
@@ -93,6 +114,18 @@ public:
             m_swellScale = 1.0;
             const double m0 = integrate([&](double w, double) { return swellOmega(w); });
             m_swellScale = m0 > 0.0 ? sq(double(sea.swellHeight) / 4.0) / m0 : 0.0;
+        }
+        if (sloshHeight > 0.0 && sloshLength > 0.0) {
+            m_sloshPeak = dispersion(2.0 * kPi / sloshLength, m_depth).omega;
+            m_sloshScale = 1.0;
+            const double m0 = integrate([&](double w, double) { return sloshOmega(w); });
+            m_sloshScale = m0 > 0.0 ? sq(sloshHeight / 4.0) / m0 : 0.0;
+        }
+        if (stirHeight > 0.0 && stirLength > 0.0) {
+            m_stirPeak = dispersion(2.0 * kPi / stirLength, m_depth).omega;
+            m_stirScale = 1.0;
+            const double m0 = integrate([&](double w, double) { return stirOmega(w); });
+            m_stirScale = m0 > 0.0 ? sq(stirHeight / 4.0) / m0 : 0.0;
         }
     }
 
@@ -108,45 +141,73 @@ public:
         double s = 0.0;
         if (m_alpha > 0.0) s += windOmega(d.omega) * spreading(theta - m_windAngle, windSpread(d.omega));
         if (m_swellScale > 0.0) s += swellOmega(d.omega) * spreading(theta - m_swellAngle, kSwellSpread);
+        // The slosh and the stir run every way alike.
+        if (m_sloshScale > 0.0) s += sloshOmega(d.omega) / (2.0 * kPi);
+        if (m_stirScale > 0.0) s += stirOmega(d.omega) / (2.0 * kPi);
         return s * d.group / k * m_scale;
     }
 
+    // Calls f(omega, k, dOmega) for the steps of the integral over the waves with a wave number from `from` on.
+    template <class F>
+    void sweep(F&& f, double from = 0.0) const {
+        const double lo = std::log(std::max(from, 1e-4));
+        const double hi = std::log(2.0 * kPi / kShortestWave);
+        if (hi <= lo) return;
+        constexpr int kSteps = 2048;
+        const double step = (hi - lo) / double(kSteps);
+        for (int i = 0; i < kSteps; ++i) {
+            const double k = std::exp(lo + (double(i) + 0.5) * step);
+            const Dispersion d = dispersion(k, m_depth);
+            f(d.omega, k, d.group * k * step);
+        }
+    }
     // The integral of f(omega, k) d omega over the waves with a wave number from `from` on (f: a density per rad/s
     // of every direction together, as omegaDensity).
     template <class F>
     double integrate(F&& f, double from = 0.0) const {
-        const double lo = std::log(std::max(from, 1e-4));
-        const double hi = std::log(2.0 * kPi / kShortestWave);
-        if (hi <= lo) return 0.0;
-        constexpr int kSteps = 2048;
-        const double step = (hi - lo) / double(kSteps);
         double sum = 0.0;
-        for (int i = 0; i < kSteps; ++i) {
-            const double k = std::exp(lo + (double(i) + 0.5) * step);
-            const Dispersion d = dispersion(k, m_depth);
-            sum += f(d.omega, k) * d.group * k * step;
-        }
+        sweep([&](double w, double k, double dw) { sum += f(w, k) * dw; }, from);
         return sum;
     }
-    // The variance of the height per rad/s, of every direction together.
-    double omegaDensity(double w) const { return (windOmega(w) + swellOmega(w)) * m_scale; }
+    // The variance of the height per rad/s, of every direction together: of the wind sea and of the waves the wind
+    // over the water did not raise as a sea (the swell and a basin's slosh and stir), and of each.
+    double omegaDensity(double w) const {
+        return (windOmega(w) + swellOmega(w) + sloshOmega(w) + stirOmega(w)) * m_scale;
+    }
+    double windDensity(double w) const { return windOmega(w) * m_scale; }
+    double swellDensity(double w) const { return (swellOmega(w) + sloshOmega(w) + stirOmega(w)) * m_scale; }
 
 private:
     double windOmega(double w) const {
-        return m_alpha > 0.0 ? jonswap(w, m_alpha, m_peak, kWindGamma) * tma(w, m_depth) : 0.0;
+        return m_alpha > 0.0 ? jonswap(w, m_alpha, m_peak, m_gamma) * tma(w, m_depth) : 0.0;
+    }
+    // A basin's slosh: a broad hump at its dominant waves (Pierson and Moskowitz's shape), without the waves much
+    // shorter than them (those are the wind's chop).
+    double sloshOmega(double w) const {
+        if (m_sloshScale <= 0.0) return 0.0;
+        return m_sloshScale * jonswap(w, 1.0, m_sloshPeak, 1.0) * std::exp(-sq(sq(w / (kSloshCut * m_sloshPeak))));
+    }
+    // A basin's stir: the same shape at its own dominant waves.
+    double stirOmega(double w) const {
+        if (m_stirScale <= 0.0) return 0.0;
+        return m_stirScale * jonswap(w, 1.0, m_stirPeak, 1.0) * std::exp(-sq(sq(w / (kStirCut * m_stirPeak))));
     }
     double swellOmega(double w) const {
         return m_swellScale > 0.0 ? m_swellScale * jonswap(w, 1.0, m_swellPeak, kSwellGamma) * tma(w, m_depth) : 0.0;
     }
     // Hasselmann's spreading power (1980): widest at the peak's low side and far above it; the alignment narrows
-    // every frequency toward the wind (Horvath's swell term).
+    // every frequency toward the wind (Horvath's swell term). Its exponent above the peak falls with the wind's speed
+    // over the peak waves' (the sea's inverse age), 0.86 for a developed sea, about 2 for a long fetch in a gale, but
+    // 25 for a basin's young chop, where it would spread every wave a little shorter than the peak's over every
+    // direction (an even grain with no crests): the inverse age is held at kYoungestSea, a young sea's crests are
+    // no shorter than that sea's (they are longer: Donelan, Hamilton and Hui 1985).
     double windSpread(double w) const {
         const double x = w / m_peak;
         double s = 0.0;
         if (x < 1.05) {
             s = 6.97 * std::pow(x, 4.06);
         } else {
-            const double mu = -2.33 - 1.45 * (m_speed * m_peak / kGravity - 1.17);
+            const double mu = -2.33 - 1.45 * (std::min(m_speed * m_peak / kGravity, kYoungestSea) - 1.17);
             s = 9.77 * std::pow(x, mu);
         }
         s += 16.0 * std::tanh(m_peak / w) * sq(m_alignment);
@@ -163,6 +224,11 @@ private:
     double m_swellAngle = 0.0;
     double m_swellPeak = 0.0;
     double m_swellScale = 0.0;
+    double m_gamma = kWindGamma;
+    double m_sloshPeak = 0.0;
+    double m_sloshScale = 0.0;
+    double m_stirPeak = 0.0;
+    double m_stirScale = 0.0;
 };
 
 // Modes with wave numbers below this (in both directions) take the spectrum's mean over their cell.
@@ -196,14 +262,154 @@ glm::dvec2 gaussian(int cascade, int n, int m, std::uint32_t seed) {
 
 bool powerOfTwo(int v) { return v > 0 && (v & (v - 1)) == 0; }
 
+// The water's kinematic viscosity (m^2/s).
+constexpr double kViscosity = 1.0e-6;
+// A basin's fetch shorter than this (m) leaves its waves as tall as this fetch would, times the root of the fetch's
+// share of it: the fetch-limited spectrum's formulas hold from about a metre on, and its height grows with the root
+// of the fetch.
+constexpr double kShortestFetch = 1.0;
+// The dominant waves of a basin's sea across its first patch.
+constexpr double kBasinPeakWaves = 16.0;
+// The slosh of a basin (WaterDesc::gustiness). The gusts' pressure on the water is about the air's density times
+// the wind's speed times the gusts' (rho U u'); as a head of water that is (rho_air / rho_water) U^2 I / g, 1.6 cm
+// in a 21 m/s wind with gusts of 0.3 of it. Of that pressure the part whose eddies travel at a wave's speed drives
+// that wave (Phillips 1957), taken as a half, and walls that send the waves back let them build up, by the root of
+// 1 / (1 - R^2) for walls that send back R of their height (at most 3). An estimate of the order, not a
+// measurement. Its dominant waves are a fifth of the basin's shorter side long (the eddies of a court are metres
+// wide, and waves near the basin's own size are its seiches, which are not drawn), and its first patch holds eight
+// of them.
+constexpr double kAirOverWater = 1.2e-3;
+constexpr double kSloshResonance = 0.5;
+constexpr double kSloshBuildUp = 3.0;
+constexpr double kSloshOfSide = 0.2;
+constexpr double kSloshWaves = 8.0;
+
+// How fast a wave's height fades on still water (1/s). A pool's or a pond's water carries a film (oils, sunscreen,
+// dust) that holds its surface still, and the shear under the film takes far more of the wave's energy than the
+// water's viscosity alone: Lamb's estimate for an inextensible film, k sqrt(nu omega / 8), on top of 2 nu k^2. An
+// estimate: a clean surface damps several times less, rain more.
+double damping(double k, double depth) {
+    const double w = dispersion(k, depth).omega;
+    return 2.0 * kViscosity * k * k + k * std::sqrt(kViscosity * w / 8.0);
+}
+
+// The variance of the height in each cascade's band of wave numbers (from bandFrom[c] to bandFrom[c + 1]): x the
+// wind sea's, y the swell's.
+std::array<glm::dvec2, kMaxCascades> bandVariances(const Spectrum& spectrum,
+                                                   const std::array<double, kMaxCascades + 1>& bandFrom) {
+    std::array<glm::dvec2, kMaxCascades> sums{};
+    int band = 0;
+    spectrum.sweep([&](double w, double k, double dw) {
+        while (band < kMaxCascades - 1 && k >= bandFrom[std::size_t(band) + 1]) ++band;
+        sums[std::size_t(band)] += glm::dvec2(spectrum.windDensity(w), spectrum.swellDensity(w)) * dw;
+    });
+    return sums;
+}
+
 } // namespace
 
-Waves::Waves(const SeaState& sea, const WaveSettings& settings) : m_sea(sea) {
+float Basin::fetch(glm::vec2 xz) const {
+    if (!active) return longestFetch;
+    return shader::quenchWaterFetch(xz, glm::vec4(centre, halfExtent), wind, lee);
+}
+
+BandShares Basin::sharesAt(float run) const {
+    BandShares out{};
+    if (!active) {
+        out.fill(1.0f);
+        return out;
+    }
+    const float s = shader::quenchWaterFetchStep(run, longestFetch > 0.0f ? 1.0f / longestFetch : 0.0f);
+    const int i = std::min(int(s), kFetchSteps - 2);
+    const float f = s - float(i);
+    for (std::size_t c = 0; c < out.size(); ++c)
+        out[c] =
+            fetchShares[std::size_t(i)][c] + (fetchShares[std::size_t(i) + 1][c] - fetchShares[std::size_t(i)][c]) * f;
+    return out;
+}
+
+int Basin::echoes(glm::vec2 xz, std::array<Echo, 3>& out) const {
+    if (!active) return 0;
+    const glm::vec4 bounds(centre, halfExtent);
+    const shader::QuenchWaterWalls w = shader::quenchWaterWalls(xz, bounds);
+    const BandShares& sendX = walls[w.sides.x > 0.0f ? 0 : 1];
+    const BandShares& sendZ = walls[w.sides.y > 0.0f ? 2 : 3];
+    bool any = false;
+    for (std::size_t c = 0; c < sendX.size(); ++c) any = any || sendX[c] > 0.0f || sendZ[c] > 0.0f;
+    if (!any) return 0;
+    const glm::vec2 corner(w.lines.x, w.lines.y);
+    const glm::vec2 feet[3] = {{corner.x, xz.y}, {xz.x, corner.y}, corner};
+    const float distances[3] = {w.lines.z, w.lines.w, w.lines.z + w.lines.w};
+    out[0].at = {2.0f * corner.x - xz.x, xz.y};
+    out[0].flip = {-1.0f, 1.0f};
+    out[1].at = {xz.x, 2.0f * corner.y - xz.y};
+    out[1].flip = {1.0f, -1.0f};
+    out[2].at = 2.0f * corner - xz;
+    out[2].flip = {-1.0f, -1.0f};
+    for (int e = 0; e < 3; ++e) {
+        const BandShares feetShares = shares(feet[e]);
+        // Toward the basin's middle lines the other wall takes over (quenchWaterWalls).
+        const float left = e == 0 ? w.sides.z : e == 1 ? w.sides.w : w.sides.z * w.sides.w;
+        for (std::size_t c = 0; c < sendX.size(); ++c) {
+            const float send = e == 0 ? sendX[c] : e == 1 ? sendZ[c] : sendX[c] * sendZ[c];
+            out[std::size_t(e)].weight[c] = send * std::exp(-distances[e] * echo[c]) * feetShares[c] * left;
+        }
+    }
+    return 3;
+}
+
+Waves::Waves(const SeaState& sea, const WaveSettings& settings) { make(sea, settings, 0.0, 0.0f); }
+
+Waves::Waves(const WaterDesc& water, const WaveSettings& settings) {
+    if (!water.bounded()) {
+        make(water.sea, settings, 0.0, 0.0f);
+        return;
+    }
+    // A basin: the wind blows over the rectangle, so no wave of it has a longer fetch than the rectangle's length
+    // along the wind (its longest chord that way) less the lee, and none longer than the sea state says.
+    Basin& basin = m_basin;
+    basin.active = true;
+    basin.centre = water.centre;
+    basin.halfExtent = water.halfExtent;
+    const glm::vec2 wind = water.sea.windDirection;
+    basin.wind = glm::length(wind) > 1e-6f ? glm::normalize(wind) : glm::vec2(1.0f, 0.0f);
+    basin.lee = std::max(water.lee, 0.0f);
+    float chord = 1.0e9f;
+    if (std::abs(basin.wind.x) > 1.0e-4f) chord = std::min(chord, 2.0f * water.halfExtent.x / std::abs(basin.wind.x));
+    if (std::abs(basin.wind.y) > 1.0e-4f) chord = std::min(chord, 2.0f * water.halfExtent.y / std::abs(basin.wind.y));
+    SeaState sea = water.sea;
+    sea.fetch = std::max(std::min(sea.fetch, chord - basin.lee), float(kShortestFetch));
+    basin.longestFetch = sea.fetch;
+    // The slosh: what the gusts' pressure rocks the basin by (kSloshResonance and the constants with it).
+    const float reflection = std::clamp(water.wallReflection, 0.0f, 1.0f);
+    const double gustiness = std::clamp(double(water.gustiness), 0.0, 1.0);
+    const double speed = std::max(double(sea.windSpeed), 0.0);
+    const double buildUp = std::min(std::sqrt(1.0 / std::max(1.0 - sq(double(reflection)), 1e-3)), kSloshBuildUp);
+    const double slosh = 4.0 * kSloshResonance * buildUp * kAirOverWater * sq(speed) * gustiness / kGravity;
+    const double shorter = 2.0 * double(std::min(water.halfExtent.x, water.halfExtent.y));
+    if (slosh > 1e-4) {
+        basin.sloshHeight = float(slosh);
+        basin.sloshLength = float(kSloshOfSide * shorter);
+    }
+    // The stir: what keeps the water moving whatever the wind.
+    if (water.stir > 0.0f) {
+        basin.stirHeight = water.stir;
+        basin.stirLength = float(kStirLength);
+    }
+    // The first patch holds the basin's dominant waves (Waves::make), at most twice its longer side.
+    const double side = 2.0 * double(std::max(water.halfExtent.x, water.halfExtent.y));
+    make(sea, settings, 2.0 * side, reflection, double(basin.sloshHeight), double(basin.sloshLength),
+         double(basin.stirHeight), double(basin.stirLength));
+}
+
+void Waves::make(const SeaState& sea, const WaveSettings& settings, double firstPatch, float wallReflection,
+                 double sloshHeight, double sloshLength, double stirHeight, double stirLength) {
     QUENCH_ASSERT(powerOfTwo(settings.resolution) && settings.resolution >= 32 && settings.resolution <= 512,
                   "WaveSettings::resolution is a power of two from 32 to 512");
+    m_sea = sea;
     m_cascades = std::clamp(settings.cascades, 1, kMaxCascades);
     m_resolution = powerOfTwo(settings.resolution) ? std::clamp(settings.resolution, 32, 512) : 128;
-    const Spectrum spectrum(sea);
+    const Spectrum spectrum(sea, sloshHeight, sloshLength, stirHeight, stirLength);
     const double depth = spectrum.depth();
 
     if (spectrum.windPeak() > 0.0) {
@@ -214,7 +420,15 @@ Waves::Waves(const SeaState& sea, const WaveSettings& settings) : m_sea(sea) {
     // are enough (a longer patch would leave the last cascade fewer of the short waves).
     double span = 10.0 * double(m_peakLength);
     if (spectrum.swellPeak() > 0.0) span = std::max(span, 4.0 * 2.0 * kPi / waveNumber(spectrum.swellPeak(), depth));
-    const double first = settings.patchLength > 0.0f ? double(settings.patchLength) : std::clamp(span, 250.0, 6000.0);
+    // A basin's waves are short and even: its first patch holds kBasinPeakWaves of the dominant ones, so that they
+    // lie in its widest cascade and not in a patch of a few of them whose repeats would show, and as many of its
+    // stir's; with a slosh, kSloshWaves of its dominant waves (the wind's chop then lies in the next cascade); no
+    // wider than `firstPatch`, twice the basin's longer side.
+    const double basinSpan =
+        std::max({kBasinPeakWaves / 10.0 * span, kSloshWaves * sloshLength, kBasinPeakWaves * stirLength});
+    const double first = settings.patchLength > 0.0f ? double(settings.patchLength)
+                         : firstPatch > 0.0          ? std::clamp(std::max(basinSpan, 1.0), 1.0, firstPatch)
+                                                     : std::clamp(span, 250.0, 6000.0);
     // Every cascade's patch and band, whether sampled here or not: fewer cascades are the same waves without the
     // shortest.
     std::array<double, kMaxCascades + 1> bandFrom{};
@@ -237,6 +451,10 @@ Waves::Waves(const SeaState& sea, const WaveSettings& settings) : m_sea(sea) {
     const double baseOmega = 2.0 * kPi / double(kPeriod);
     std::vector<glm::dvec2> h0(std::size_t(size) * std::size_t(size));
     double variance = 0.0;
+    // Per cascade: the power of its modes that run toward each wall of a basin (+x, -x, +z, -z), of all of them,
+    // and that power times the wave number.
+    std::array<std::array<double, 4>, kMaxCascades> toward{};
+    std::array<double, kMaxCascades> bandPower{}, bandPowerK{};
     for (int c = 0; c < m_cascades; ++c) {
         const double dk = 2.0 * kPi / double(m_lengths[std::size_t(c)]);
         const double from = bandFrom[std::size_t(c)], to = bandFrom[std::size_t(c) + 1];
@@ -265,6 +483,14 @@ Waves::Waves(const SeaState& sea, const WaveSettings& settings) : m_sea(sea) {
                     gaussian(c, n, m, sea.seed) * (0.5 * std::sqrt(power));
                 variance += power;
                 slopesAt[std::size_t(std::max(std::abs(n), std::abs(m)))] += k * k * power;
+                // A mode runs along its wave vector.
+                std::array<double, 4>& runs = toward[std::size_t(c)];
+                runs[0] += kx > 0.0 ? power : 0.0;
+                runs[1] += kx < 0.0 ? power : 0.0;
+                runs[2] += kz > 0.0 ? power : 0.0;
+                runs[3] += kz < 0.0 ? power : 0.0;
+                bandPower[std::size_t(c)] += power;
+                bandPowerK[std::size_t(c)] += power * k;
             }
         }
         std::vector<shader::QuenchWaveMode>& modes = m_modes[std::size_t(c)];
@@ -294,10 +520,66 @@ Waves::Waves(const SeaState& sea, const WaveSettings& settings) : m_sea(sea) {
     }
     m_significantHeight = float(4.0 * std::sqrt(variance));
     m_spectrumHeight = m_heightsFrom[0];
+    // A basin's last cascades whose waves add under half a percent to the variance of its slopes (a quarter of a
+    // percent to their spread) and next to nothing to its height are not drawn.
+    m_drawnCascades = m_cascades;
+    if (m_basin.active) {
+        double slopes = 0.0;
+        for (int c = 0; c < m_cascades; ++c) slopes += double(m_slopesFrom[std::size_t(c)][0]);
+        while (m_drawnCascades > 1) {
+            const int last = m_drawnCascades - 1;
+            const bool flat = bandPower[std::size_t(last)] < 1e-4 * variance &&
+                              double(m_slopesFrom[std::size_t(last)][0]) < 5e-3 * slopes;
+            if (!flat) break;
+            --m_drawnCascades;
+        }
+    }
     // What no texture holds: the waves shorter than two texels of the last cascade's.
     const double finest = kPi * double(size) / double(m_lengths[std::size_t(m_cascades) - 1]);
     m_subgridSlopes =
         float(spectrum.integrate([&](double w, double k) { return k * k * spectrum.omegaDensity(w); }, finest));
+
+    if (!m_basin.active) return;
+    Basin& basin = m_basin;
+    // What a shorter fetch leaves of each band: the fetch-limited spectrum of that fetch over the one the modes were
+    // drawn from (the swell, from elsewhere, is the same everywhere), as a share of the height. A young sea's peak is
+    // shorter and its short waves steeper, so a short band may stand higher at a shorter fetch than at the longest.
+    const std::array<glm::dvec2, kMaxCascades> drawn = bandVariances(spectrum, bandFrom);
+    for (int step = 0; step < kFetchSteps; ++step) {
+        const double t = double(step) / double(kFetchSteps - 1);
+        const double run = double(basin.longestFetch) * t * t; // the inverse of quenchWaterFetchStep
+        SeaState young = sea;
+        young.fetch = float(std::max(run, kShortestFetch));
+        const std::array<glm::dvec2, kMaxCascades> bands =
+            bandVariances(Spectrum(young, sloshHeight, sloshLength, stirHeight, stirLength), bandFrom);
+        const double grown = std::min(run / kShortestFetch, 1.0);
+        for (int c = 0; c < kMaxCascades; ++c) {
+            const double full = drawn[std::size_t(c)].x + drawn[std::size_t(c)].y;
+            const double here = grown * bands[std::size_t(c)].x + bands[std::size_t(c)].y;
+            basin.fetchShares[std::size_t(step)][std::size_t(c)] =
+                full > 1e-14 ? float(std::clamp(std::sqrt(here / full), 0.0, 2.0)) : 1.0f;
+        }
+    }
+    // What follows a gust: the wind's own young waves, by their share of each band's height.
+    for (int c = 0; c < kMaxCascades; ++c) {
+        const double full = drawn[std::size_t(c)].x + drawn[std::size_t(c)].y;
+        basin.gusts[std::size_t(c)] = full > 1e-14 ? float(std::sqrt(drawn[std::size_t(c)].x / full)) : 0.0f;
+    }
+    // What the walls send back: a share of the waves that run into each wall, as the energy of a cascade's modes
+    // splits by direction; and how far the waves sent back carry, by the cascade's mean wave number.
+    for (int c = 0; c < m_cascades; ++c) {
+        const double total = bandPower[std::size_t(c)];
+        for (int wall = 0; wall < 4; ++wall) {
+            const double share = total > 0.0 ? toward[std::size_t(c)][std::size_t(wall)] / total : 0.0;
+            basin.walls[std::size_t(wall)][std::size_t(c)] = float(double(wallReflection) * std::sqrt(share));
+        }
+        if (total > 0.0) {
+            const double k = bandPowerK[std::size_t(c)] / total;
+            basin.echo[std::size_t(c)] = float(damping(k, depth) / std::max(dispersion(k, depth).group, 1e-6));
+        } else {
+            basin.echo[std::size_t(c)] = 1.0e3f;
+        }
+    }
 }
 
 std::span<const shader::QuenchWaveMode> Waves::spectrum(int cascade) const {

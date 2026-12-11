@@ -160,6 +160,18 @@ enum class ParticleSimulation : std::uint8_t {
 // rings of its surface (as many per side; the nearest cells 0.5, 0.25 or 0.125 m).
 enum class Water : std::uint8_t { Off, Low, Medium, High };
 
+// How a water with an end (WaterDesc::halfExtent) shows what lies under it at Medium and High (docs/water.md, "Seen
+// to the floor").
+enum class WaterRefraction : std::uint8_t {
+    // The line of sight bent at the surface is followed through the frame's depth, and the floor's picture is taken
+    // from the frame's image: only what the image shows can be seen under the water, so the floor behind the wall
+    // the viewer stands at, under a float or below the screen's edge is a stretched neighbour.
+    Screen,
+    // A ray per pixel, bent at the water's level and traced into the scene, lit where it lands (gpu::Caps::rayTracing
+    // and the ray query shaders, as Reflections::RayTraced; else Screen). The waves move the place a pixel reads.
+    RayTraced,
+};
+
 // Ray-traced shadows of at most this many local lights per frame (RenderSettings::localLightShadows).
 inline constexpr int kMaxRayLocalShadows = 4;
 // Cascades of the probe grid (RenderSettings::probeCascades).
@@ -189,6 +201,11 @@ struct RenderSettings {
     // Ray-traced shadows of the frame's nearest local lights with castsShadows (0..kMaxRayLocalShadows; one ray per
     // pixel and light, soft by LightDesc::sourceRadius; gpu::Caps::rayTracing, else localShadowMapSize's maps).
     int localLightShadows = 0;
+    // The lamps' images in smooth surfaces (LightDesc::highlightRange) are shadowed by what hides the lamp: one of the
+    // four channels of the local lights' ray-traced shadows, in a frame that traces rays at all and has no local
+    // light shadow maps (lights with ray-traced shadows of their own then get three at most). Off, or without ray
+    // tracing: the surface's ambient occlusion only.
+    bool lampImageShadows = true;
     // Where those shadows cannot be ray traced: shadow maps of this many texels per side (64..4096) for the lights
     // among them: one per spot light and six per point light (the faces of a cube), filtered over 4 x 4 texels; six
     // per area light (five for a one-sided rect or disk), soft by the shape's size. 0: unshadowed there.
@@ -273,7 +290,11 @@ struct RenderSettings {
     bool waterCompute = true;
     // What stands over the water mirrored in it, where the image shows it (a march through the depth of what was
     // drawn before the water: Medium and High; off, and where the march finds nothing, the sky's reflection only).
+    // A water with an end follows the line of sight bent at its surface to its floor at Medium and High either way.
     bool waterReflections = true;
+    // What a water with an end shows of its floor: the frame's image, or what rays bent at its level meet (on a
+    // device that traces rays; docs/water.md, "The floor by rays"). RenderStats::waterFloorTraced says which.
+    WaterRefraction waterRefraction = WaterRefraction::Screen;
     // The sun's light gathered by the waves into bright lines on what lies under the water (Medium and High).
     bool waterCaustics = true;
     // The wakes of the bodies a game adds (Scene::addWake): their waves and foam, simulated around the camera.
@@ -326,6 +347,7 @@ struct ActiveEffects {
     // the CPU. None in the path tracer's frame.
     Water water = Water::Off;
     bool waterCompute = false;
+    WaterRefraction waterRefraction = WaterRefraction::Screen;
 
     friend bool operator==(const ActiveEffects&, const ActiveEffects&) = default;
 };
@@ -418,6 +440,7 @@ struct RenderStats {
     // Lights per screen tile, summed over the 240 tiles (RenderSettings::lightTiles): lights * 240 when every
     // pixel shades every light, less the fewer tiles each light reaches.
     std::uint32_t lightTileRefs = 0;
+    std::uint32_t lampImages = 0; // of `lights`, the lamps whose image shows beyond their range this frame
     // Lights with ray-traced shadows (RenderSettings::localLightShadows) that took a channel another light, or none,
     // had in the previous frame: the channel's history was another light's shadow.
     std::uint32_t localShadowChanges = 0;
@@ -528,6 +551,8 @@ struct RenderStats {
     float waterWash = 0.0f;
     std::uint32_t waterReflectionSteps = 0;
     bool waterCaustics = false;
+    // The floor of a water with an end was traced this frame (WaterRefraction::RayTraced).
+    bool waterFloorTraced = false;
     // The bodies that wrote into the wake map this frame, the steps the map was simulated by, and whether the surface
     // read it (it is left out again some time after the last body stopped).
     std::uint32_t waterWakes = 0;

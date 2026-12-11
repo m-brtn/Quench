@@ -1,0 +1,106 @@
+wait 0.20
+expect menu == 0
+expect weather == 0
+expect time_of_day == 2
+tap Tab
+wait 0.10
+expect menu == 1
+capture menu.png
+quality low
+render_scale 0.5
+wait 0.15
+expect quality == 0
+expect render_scale == 0.5
+expect render_share < 0.55
+capture low-half.png
+quality ultra
+render_scale 1
+wait 0.10
+expect quality == 3
+expect render_share > 0.95
+expect graphics_foliage == 2
+expect graphics_occlusion == 2
+render_scale 0.25
+graphics upscaling temporal
+wait 0.10
+expect render_share < 0.3
+expect graphics_upscaling == 2
+expect quality == 3
+graphics foliage full
+graphics occlusion screen
+wait 0.10
+expect quality == -1
+expect graphics_foliage == 3
+expect graphics_occlusion == 1
+expect foliage_lighter == 0
+expect foliage_lightest == 0
+expect foliage_triangles > 12000000
+menu details
+wait 0.10
+capture details.png
+graphics foliage low
+wait 0.10
+expect foliage_lightest > 200
+expect foliage_triangles < 6000000
+quality ultra
+render_scale 1
+graphics upscaling bilinear
+wait 0.10
+expect quality == 3
+expect graphics_foliage == 2
+expect graphics_occlusion == 2
+expect graphics_water-refraction == 1
+graphics water-refraction screen
+wait 0.10
+expect quality == -1
+expect graphics_water-refraction == 0
+expect water_floor_traced == 0
+quality medium
+wait 0.10
+expect graphics_water-refraction == 0
+quality high
+wait 0.10
+expect graphics_water-refraction == 1
+quality ultra
+wait 0.10
+expect quality == 3
+menu off
+weather clear
+time_of_day day
+wait 0.30
+expect weather == 5
+expect time_of_day == 1
+expect pool_wind < 2.5
+expect precipitation < 0.01
+expect cloud_cover < 0.1
+expect sun_light > 1
+capture clear-day.png
+weather overcast
+time_of_day dawn
+wait 0.30
+expect weather == 3
+expect precipitation < 0.01
+expect cloud_cover > 0.8
+capture overcast-dawn.png
+weather squall
+wait 0.30
+expect weather == 0
+expect cloud_cover > 0.9
+expect sun_light < 1
+capture squall-day.png
+weather thunderstorm
+time_of_day night
+wait 0.30
+expect weather == 1
+expect lightning == 1
+expect precipitation > 0.3
+capture thunderstorm-night.png
+weather squall
+time_of_day dusk
+wait 0.30
+expect weather == 0
+expect lightning == 0
+expect pool_wind > 20
+expect wave_height > 0.01
+capture squall-dusk.png
+quit

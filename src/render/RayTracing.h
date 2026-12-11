@@ -56,6 +56,7 @@ struct RayTargets {
     bool local = false;   // local light shadows
     bool reflections = false;
     bool indirect = false;
+    bool water = false;         // the floor of a water with an end, seen through it (traceWater)
     int probeCascades = 0;      // the probe grid's atlases for this many cascades (0: no grid)
     bool probeData = false;     // with each probe's data (relocation, classification)
     bool temporal = false;      // the histories of RayDenoiser::Temporal
@@ -133,6 +134,9 @@ public:
     const gpu::Texture& localShadows() const { return m_local; }
     const gpu::Texture& reflections() const { return m_reflections; }
     const gpu::Texture& indirect() const { return m_indirect; }
+    // rgb: what lies under the water as the eye sees it through the water's level, a: the way through the water (m;
+    // 0: no water under the pixel). Valid after traceWater().
+    const gpu::Texture& waterFloor() const { return m_waterFloor; }
     // The probe atlases of this frame (valid after updateProbes()).
     const gpu::Texture& probeIrradiance() const { return m_probeIrradiance[std::size_t(m_probeIndex)]; }
     const gpu::Texture& probeDistance() const { return m_probeDistance[std::size_t(m_probeIndex)]; }
@@ -163,6 +167,10 @@ public:
                           const shader::LightUniforms& lights, const FilterInputs& inputs, RayFiltering filtering);
     void traceIndirect(gpu::CommandBuffer& commands, const shader::RayHitUniforms& uniforms,
                        const shader::LightUniforms& lights, const FilterInputs& inputs, RayFiltering filtering);
+    // The floor of a water with an end (uniforms.water, waterBounds): a ray per pixel bent at the water's level, not
+    // filtered (it has no noise but that of translucent instances). After the opaque surfaces of the frame.
+    void traceWater(gpu::CommandBuffer& commands, const shader::RayHitUniforms& uniforms,
+                    const shader::LightUniforms& lights);
     // The denoising upscaler's albedos and roughness from the G-buffer of this frame's prepass; prepass false (no
     // prepass ran): the sky's values everywhere, the G-buffer normal cleared. False without the targets.
     bool writeDenoiseInputs(gpu::CommandBuffer& commands, bool prepass);
@@ -211,7 +219,8 @@ private:
     bool ensureSurfacePipelines();
     bool createTarget(gpu::Texture& out, gpu::TextureFormat format, std::uint32_t width, std::uint32_t height,
                       const char* name,
-                      gpu::TextureUsage usage = gpu::TextureUsage::ColorTarget | gpu::TextureUsage::Sampled);
+                      gpu::TextureUsage usage = gpu::TextureUsage::ColorTarget | gpu::TextureUsage::Sampled,
+                      std::uint32_t mipLevels = 1);
     void filter(gpu::CommandBuffer& commands, TemporalFilter& filter, const gpu::Texture& raw,
                 const gpu::Texture& output, const FilterInputs& inputs, const FilterParams& params,
                 RayFiltering filtering);
@@ -229,7 +238,7 @@ private:
     bool m_lighting = false;
     gpu::GraphicsPipeline m_tracePipeline, m_traceLocalPipeline, m_denoisePipeline, m_denoiseInputsPipeline;
     gpu::GraphicsPipeline m_probeDataPipeline, m_probeIrradiancePipeline, m_probeDistancePipeline;
-    HitVariants m_reflectPipelines, m_indirectPipelines, m_probeTracePipelines;
+    HitVariants m_reflectPipelines, m_indirectPipelines, m_probeTracePipelines, m_waterPipelines;
     bool m_normalMaps = false; // an instance in this frame's tables has a normal map
     const ShaderTable* m_surfaceTable = nullptr;
     bool m_surfacePipelines = false; // made from m_surfaceTable
@@ -244,6 +253,7 @@ private:
     bool m_frameReset = false; // this frame has no history
     gpu::Texture m_gbufferNormal, m_gbufferAlbedo, m_diffuseAlbedo, m_specularAlbedo, m_roughness;
     gpu::Texture m_raw, m_mask, m_localRaw, m_local, m_reflectionsRaw, m_reflections, m_indirectRaw, m_indirect;
+    gpu::Texture m_waterFloor;
 
     gpu::AccelerationStructure m_top;
     std::vector<gpu::RayInstance> m_instances;

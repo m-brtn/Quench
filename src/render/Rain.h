@@ -2,8 +2,9 @@
 
 // The rain and snow (RenderSettings::rain and snow, docs/weather.md, "Rain" and "Snow"): every frame with a weather
 // and either on, the rain occlusion map around the camera (the depth along the rain, or the snow, of the highest
-// surfaces: the renderer draws its shadow casters into occlusion() with viewProj()), copied with the weather's wetness
-// grid and snow cover into the weather maps that surfaces read; the shafts of rain and snow under the clouds and the
+// surfaces: the renderer draws its shadow casters into occlusion() with viewProj()) and its memory (the depth down to
+// which the rain has reached lately), copied with the weather's wetness grid and snow cover into the weather maps that
+// surfaces read; the shafts of rain and snow under the clouds and the
 // rainbow in the HDR image before TAA; the streaks and splashes of the drops and the snow's flakes near the camera
 // after TAA and upscaling; and the cover over the camera, read back a few frames late for the weather's sound
 // (RenderStats::rainCover).
@@ -41,7 +42,8 @@ public:
         Rain quality = Rain::Off;
         Snow snow = Snow::Off;
         glm::vec3 camera{0.0f};
-        double time = 0.0; // View::time: the drops' fall and the ripples
+        double time = 0.0;       // View::time: the drops' fall and the ripples
+        std::uint64_t scene = 0; // the scene's serial: the memory of another scene's roofs is not this one's
     };
     // Before the frame's draw lists: places this frame's occlusion map and fills the rain's and snow's fields of `fu`
     // (rain.x 0 without either) and of `stats`. True when rain or snow is drawn this frame: the renderer then draws
@@ -49,6 +51,10 @@ public:
     bool prepare(const Frame& frame, shader::FrameUniforms& fu, RenderStats& stats);
     const glm::mat4& viewProj() const { return m_viewProj; }
     const gpu::Texture& occlusion() const { return m_occlusion; }
+    // Nothing falls on the occlusion map's ground and nothing there is wet or under snow: the map would only say
+    // where rain that does not fall would not reach. The renderer clears it then without drawing the casters, and
+    // the memory of how deep the rain reached starts again from the map once something falls or lies there.
+    bool idle() const { return m_idle; }
     // The snow's flakes are drawn this frame (drawFlakes): the snow is on and some falls near the camera.
     bool snowing() const { return m_flakesNear; }
 
@@ -109,9 +115,18 @@ private:
     gpu::Device* m_device = nullptr;
     gpu::TextureFormat m_depthFormat = gpu::TextureFormat::Invalid;
     gpu::TextureFormat m_hdrFormat = gpu::TextureFormat::Invalid;
-    gpu::GraphicsPipeline m_mapPipeline, m_streakPipeline, m_splashPipeline, m_flakePipeline, m_shaftsPipeline,
-        m_shaftsBlurPipeline, m_shaftsUpPipeline;
+    gpu::GraphicsPipeline m_memoryPipeline, m_mapPipeline, m_streakPipeline, m_splashPipeline, m_flakePipeline,
+        m_shaftsPipeline, m_shaftsBlurPipeline, m_shaftsUpPipeline;
     gpu::Texture m_occlusion;
+    // The memory of the occlusion map (rain_memory_fs): the depth the rain has reached lately, last frame's and this
+    // frame's in turn; the last frame's map and weather time (s) it is of.
+    std::array<gpu::Texture, 2> m_memory;
+    std::size_t m_memoryIndex = 0;
+    bool m_memoryValid = false;
+    glm::mat4 m_memoryViewProj{1.0f};
+    double m_memoryTime = 0.0;
+    double m_weatherTime = 0.0;
+    std::uint64_t m_memoryScene = 0;
     gpu::Texture m_image;        // the image's copy: drawn into when the image must stay as it is, else what
                                  // the drops read behind them
     gpu::Texture m_shafts;       // the shafts at a reduced size (color, transmittance)
@@ -140,6 +155,7 @@ private:
     float m_snowShare = 0.0f; // of the precipitation at the camera, where the snow is drawn
     // The streaks and splashes, and the flakes, are drawn: on, and some of their kind falls near the camera.
     bool m_dropsNear = false, m_flakesNear = false;
+    bool m_idle = false;
     shader::WeatherUniforms m_field{};
     glm::vec3 m_camera{0.0f};
     glm::mat4 m_viewProj{1.0f};

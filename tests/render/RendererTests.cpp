@@ -1199,6 +1199,139 @@ QUENCH_TEST(renderer_rain_wets_the_open_ground) {
     CHECK(renderer->stats().rain == Rain::Off, "rain without a weather: %d", int(renderer->stats().rain));
 }
 
+// A dry spell (RainRenderer::idle): with nothing falling and nothing wet around the camera the rain's occlusion map
+// is cleared without drawing its casters, and the picture is the one without rain; once it rains, the casters are
+// drawn again and the memory of where the rain reached starts from them (the floor under a roof stays dry at once).
+QUENCH_TEST(renderer_rain_map_idle_while_dry) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    settings.rain = Rain::Medium;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    const MeshId ground = addMesh(scene, planeMesh(glm::vec2(100.0f)));
+    const MeshId roof = addMesh(scene, boxMesh(glm::vec3(25.0f, 0.2f, 40.0f)));
+    const MaterialId grey = scene.addMaterial({.baseColor = glm::vec4(0.5f, 0.5f, 0.5f, 1.0f), .roughness = 0.9f});
+    scene.addInstance({.mesh = ground, .material = grey});
+    scene.addInstance(
+        {.mesh = roof, .material = grey, .transform = glm::translate(glm::mat4(1.0f), {-25.0f, 20.0f, 0})});
+    Environment e = sunOnly();
+    e.skyAmbient = e.groundAmbient = glm::vec3(1.0f);
+    scene.setEnvironment(e);
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const View view = lookAt(glm::vec3(2.0f, 10.0f, 0), glm::vec3(2.0f, 0, 0), glm::vec3(0, 0, -1));
+    const glm::ivec2 open = pixelOf(view, glm::vec3(5.0f, 0, 0)), covered = pixelOf(view, glm::vec3(-2.0f, 0, 0));
+
+    weather::Weather w(weather::Settings{.coverage = 0.0f, .cirrus = 0.0f, .wind = {.speed = 0.0f}});
+    w.setTime(4000.0);
+    scene.setWeather(w);
+    std::vector<Rgba8> dry;
+    for (int frame = 0; frame < 4; ++frame) dry = renderOnce(device, *renderer, scene, view, *target);
+    RenderStats s = renderer->stats();
+    CHECK(s.rain == Rain::Medium && s.rainAtCamera == 0.0f, "rain %d, %.3f at the camera", int(s.rain),
+          double(s.rainAtCamera));
+    CHECK(s.rainOccluders == 0, "%u objects drawn into the idle rain map", s.rainOccluders);
+    settings.rain = Rain::Off;
+    renderer->setSettings(settings);
+    const std::vector<Rgba8> off = renderOnce(device, *renderer, scene, view, *target);
+    int differ = 0;
+    for (std::size_t i = 0; i < dry.size(); ++i) differ += std::abs(sum(dry[i]) - sum(off[i])) > 3 ? 1 : 0;
+    CHECK(differ == 0, "%d pixels differ from the picture without rain", differ);
+
+    settings.rain = Rain::Medium;
+    renderer->setSettings(settings);
+    for (int frame = 0; frame < 3; ++frame) renderOnce(device, *renderer, scene, view, *target);
+    w.addCell({.position = {0.0f, 0.0f}, .radius = 8000.0f, .precipitation = 1.0f, .drifts = false});
+    w.setTime(4000.0);
+    scene.setWeather(w);
+    std::vector<Rgba8> wet;
+    for (int frame = 0; frame < 3; ++frame) wet = renderOnce(device, *renderer, scene, view, *target);
+    s = renderer->stats();
+    CHECK(s.rainOccluders >= 2, "%u objects in the rain map once it rains", s.rainOccluders);
+    const float openDry = sceneValue(at(dry, open)).g, openWet = sceneValue(at(wet, open)).g;
+    const float coveredDry = sceneValue(at(dry, covered)).g, coveredWet = sceneValue(at(wet, covered)).g;
+    std::printf("  open ground %.3f dry, %.3f wet; under the roof %.3f dry, %.3f wet\n", double(openDry),
+                double(openWet), double(coveredDry), double(coveredWet));
+    CHECK(openWet < openDry * 0.75f, "the open ground darkens: %.3f against %.3f", double(openWet), double(openDry));
+    CHECK(std::abs(coveredWet - coveredDry) < coveredDry * 0.05f, "under the roof it stays dry: %.3f against %.3f",
+          double(coveredWet), double(coveredDry));
+}
+
+// Wetness follows where the rain has reached lately, not where it falls this frame (docs/weather.md, "Wetness and
+// puddles"): ground that a roof moves over stays wet and dries with a time constant of a third of the weather's
+// drying time, ground the rain never reached stays dry, and another scene does not take the first one's memory.
+QUENCH_TEST(renderer_rain_wetness_remembers_the_rain) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    const MaterialDesc greyDesc{.baseColor = glm::vec4(0.5f, 0.5f, 0.5f, 1.0f), .roughness = 0.9f};
+    // Only the sky's ambient light: the roof casts no shadow, the ground differs only by its wetness.
+    Environment e = sunOnly();
+    e.skyAmbient = e.groundAmbient = glm::vec3(1.0f);
+    // The roof covers x -50 .. 0 at 20 m where it is placed at -25, and x -40 .. 10 at -15.
+    const auto roofAt = [](float x) { return glm::translate(glm::mat4(1.0f), {x, 20.0f, 0}); };
+    Scene scene(device);
+    scene.addInstance({.mesh = addMesh(scene, planeMesh(glm::vec2(100.0f))), .material = scene.addMaterial(greyDesc)});
+    const InstanceId roof = scene.addInstance({.mesh = addMesh(scene, boxMesh(glm::vec3(25.0f, 0.2f, 40.0f))),
+                                               .material = scene.addMaterial(greyDesc),
+                                               .transform = roofAt(-25.0f)});
+    scene.setEnvironment(e);
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const View view = lookAt(glm::vec3(2.0f, 10.0f, 0), glm::vec3(2.0f, 0, 0), glm::vec3(0, 0, -1));
+    const glm::ivec2 open = pixelOf(view, glm::vec3(5.0f, 0, 0)), covered = pixelOf(view, glm::vec3(-2.0f, 0, 0));
+    weather::Weather w(weather::Settings{.coverage = 0.0f, .cirrus = 0.0f, .wind = {.speed = 0.0f}});
+    w.addCell({.position = {0.0f, 0.0f}, .radius = 8000.0f, .precipitation = 1.0f, .drifts = false});
+    w.setTime(4000.0);
+    scene.setWeather(w);
+    const auto frames = [&](Scene& s, int n) {
+        std::vector<Rgba8> pixels;
+        for (int frame = 0; frame < n; ++frame) pixels = renderOnce(device, *renderer, s, view, *target);
+        return std::array<float, 2>{sceneValue(at(pixels, open)).g, sceneValue(at(pixels, covered)).g};
+    };
+    const std::array<float, 2> dry = frames(scene, 1);
+    settings.rain = Rain::Medium;
+    renderer->setSettings(settings);
+    const std::array<float, 2> wet = frames(scene, 6);
+    // The roof moves over the open ground: the rain no longer reaches it, and it stays as wet as it was.
+    scene.setTransform(roof, roofAt(-15.0f));
+    const std::array<float, 2> sheltered = frames(scene, 6);
+    // The weather's drying time later (900 s by default, three of the memory's time constants) it has dried.
+    w.setTime(4000.0 + double(w.settings().dryingTime));
+    scene.setWeather(w);
+    const std::array<float, 2> later = frames(scene, 2);
+    std::printf("  open ground %.3f dry, %.3f wet, %.3f under the moved roof, %.3f after %.0f s; never reached %.3f "
+                "dry, %.3f, %.3f, %.3f\n",
+                double(dry[0]), double(wet[0]), double(sheltered[0]), double(later[0]), double(w.settings().dryingTime),
+                double(dry[1]), double(wet[1]), double(sheltered[1]), double(later[1]));
+    CHECK(wet[0] < dry[0] * 0.75f, "the open ground darkens: %.3f against %.3f", double(wet[0]), double(dry[0]));
+    CHECK(std::abs(sheltered[0] - wet[0]) < wet[0] * 0.05f, "under the moved roof it stays wet: %.3f against %.3f",
+          double(sheltered[0]), double(wet[0]));
+    CHECK(std::abs(later[0] - dry[0]) < dry[0] * 0.08f, "and dries: %.3f against %.3f dry", double(later[0]),
+          double(dry[0]));
+    CHECK(std::abs(wet[1] - dry[1]) < dry[1] * 0.05f && std::abs(sheltered[1] - dry[1]) < dry[1] * 0.05f,
+          "the ground the rain never reached stays dry: %.3f and %.3f against %.3f", double(wet[1]),
+          double(sheltered[1]), double(dry[1]));
+
+    // The open ground soaked again, then another scene with a roof over it from its first frame: dry there.
+    scene.setTransform(roof, roofAt(-25.0f));
+    const std::array<float, 2> again = frames(scene, 3);
+    Scene other(device);
+    other.addInstance({.mesh = addMesh(other, planeMesh(glm::vec2(100.0f))), .material = other.addMaterial(greyDesc)});
+    other.addInstance({.mesh = addMesh(other, boxMesh(glm::vec3(25.0f, 0.2f, 40.0f))),
+                       .material = other.addMaterial(greyDesc),
+                       .transform = roofAt(-15.0f)});
+    other.setEnvironment(e);
+    other.setWeather(w);
+    const std::array<float, 2> fresh = frames(other, 3);
+    std::printf("  soaked again %.3f; under the roof of another scene %.3f\n", double(again[0]), double(fresh[0]));
+    CHECK(again[0] < dry[0] * 0.75f, "soaked again: %.3f against %.3f", double(again[0]), double(dry[0]));
+    CHECK(std::abs(fresh[0] - dry[0]) < dry[0] * 0.05f, "another scene's roof keeps it dry: %.3f against %.3f",
+          double(fresh[0]), double(dry[0]));
+}
+
 // A slatted roof entirely above the view can only remove bright streaks from the black sky below. Interpolating
 // the rain map's depths across the slats and open gaps instead creates bright splash crowns in that empty sky.
 QUENCH_TEST(renderer_rain_splashes_land_on_surfaces) {
@@ -3354,6 +3487,72 @@ QUENCH_TEST(renderer_indirect_light_bounces) {
           double(redness(at(grid, far))), double(redness(at(traced, near))), double(redness(at(traced, far))));
 }
 
+// A lamp's own mesh in the indirect light (rtShadeIndirect): a white panel with a point light of a 0.3 m source
+// radius 0.12 m in front of it, over a dark ground, and no other light. The light lights the ground itself; the panel,
+// centimetres from the light's centre, would take some 40 times the light of the ground a metre and a half away and,
+// through the probe grid or the traced indirect light, light the ground over again (or, small, flash where a probe ray
+// finds it). A ray of the indirect light finds the panel unlit by its lamp, and without its glow: the ground in front
+// of it is lit as without the panel.
+QUENCH_TEST(renderer_indirect_light_leaves_a_lamp_to_its_light) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    settings.indirectLight = IndirectLight::Probes;
+    settings.probeSpacing = 1.0f;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    if (!lightingActive(device, *renderer, "the probe grid: ")) QUENCH_SKIP("no ray tracing: the sky's ambient light");
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    scene.addInstance({.mesh = addMesh(scene, planeMesh(glm::vec2(10.0f))),
+                       .material = scene.addMaterial({.baseColor = glm::vec4(0.2f, 0.2f, 0.2f, 1), .roughness = 1})});
+    const MaterialId white = scene.addMaterial({.baseColor = glm::vec4(0.9f, 0.9f, 0.9f, 1), .roughness = 1});
+    const InstanceId panel = scene.addInstance({.mesh = addMesh(scene, boxMesh(glm::vec3(0.02f, 0.3f, 0.3f))),
+                                                .material = white,
+                                                .transform = glm::translate(glm::mat4(1.0f), {0.0f, 1.0f, 0})});
+    scene.addLight({.type = LightType::Point,
+                    .color = glm::vec3(1.0f),
+                    .intensity = 4.0f,
+                    .position = {-0.14f, 1.0f, 0.0f},
+                    .range = 6.0f,
+                    .castsShadows = false,
+                    .sourceRadius = 0.3f});
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    View view = kTopView;
+    view.probeCenter = glm::vec3(0.0f, 2.0f, 0.0f);
+    const glm::ivec2 front = pixelOf(view, {-1.2f, 0, 0});
+    // Each case from a cut: no history of the case before it in the grid or the denoiser.
+    const auto ground = [&](IndirectLight indirect, int frames) {
+        settings.indirectLight = indirect;
+        renderer->setSettings(settings);
+        View cut = view;
+        cut.cut = true;
+        (void)renderOnce(device, *renderer, scene, cut, *target);
+        return sceneValue(at(settle(device, *renderer, scene, view, *target, frames), front)).g;
+    };
+    struct Case {
+        const char* name;
+        IndirectLight indirect;
+        int frames;
+    };
+    for (const Case c : {Case{"probes", IndirectLight::Probes, 6}, Case{"traced", IndirectLight::RayTraced, 16}}) {
+        scene.setMaterial(white, {.baseColor = glm::vec4(0.9f, 0.9f, 0.9f, 1), .roughness = 1});
+        scene.setVisible(panel, true);
+        const float lit = ground(c.indirect, c.frames);
+        scene.setMaterial(white,
+                          {.baseColor = glm::vec4(0.9f, 0.9f, 0.9f, 1), .emissive = glm::vec3(3.0f), .roughness = 1});
+        const float glowing = ground(c.indirect, c.frames);
+        scene.setVisible(panel, false);
+        const float without = ground(c.indirect, c.frames);
+        std::printf("  %s: the ground in front of the lamp %.4f, with its glow %.4f, without the panel %.4f\n", c.name,
+                    double(lit), double(glowing), double(without));
+        CHECK(without > 0.02f, "%s: the light reaches the ground: %.4f", c.name, double(without));
+        CHECK(std::abs(lit - without) < without * 0.05f && std::abs(glowing - without) < without * 0.05f,
+              "%s: the lamp's mesh adds no light of its own: %.4f and %.4f against %.4f", c.name, double(lit),
+              double(glowing), double(without));
+    }
+}
+
 // RenderSettings::probeUpdatePeriod: the grid traces 1 / n of its probes per frame. A white tile on a black ground,
 // in a black roof's shadow, is lit by the grid only, from a sunlit white wall beside it (little light bounces back, so
 // the grid settles within the hysteresis). It holds its light while nothing changes, and after the sun doubles or
@@ -4549,6 +4748,151 @@ QUENCH_TEST(renderer_many_lights_by_screen_tiles) {
     renderer->setSettings(settings);
     renderOnce(device, *renderer, scene, view, *target);
     CHECK(renderer->stats().lights == 64, "%u lights of 70", renderer->stats().lights);
+}
+
+// A lamp's image beyond its light's range (LightDesc::highlightRange): a lamp 1 m over a smooth floor, whose light
+// ends 1.5 m from it, shows where the floor mirrors it toward the camera, 3.6 m from it, as a streak toward the
+// viewer, and nowhere else; not on a rough floor and not past the image's own range. Reflection rays, of the screen
+// and traced, pass the lamp's glowing shape, which they would show a second time.
+QUENCH_TEST(renderer_lamp_image_beyond_its_range) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    const MaterialId wet = scene.addMaterial({.baseColor = glm::vec4(0.5f, 0.5f, 0.5f, 1.0f), .roughness = 0.2f});
+    const MaterialId dry = scene.addMaterial({.baseColor = glm::vec4(0.5f, 0.5f, 0.5f, 1.0f), .roughness = 0.8f});
+    const InstanceId floor = scene.addInstance({.mesh = addMesh(scene, planeMesh(glm::vec2(10.0f))), .material = wet});
+    LightDesc lamp{.type = LightType::Point,
+                   .color = glm::vec3(1.0f),
+                   .intensity = 4.0f,
+                   .position = {0, 1.0f, -4.0f},
+                   .range = 1.5f,
+                   .castsShadows = false,
+                   .sourceRadius = 0.1f};
+    const LightId light = scene.addLight(lamp);
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    // The eye as high as the lamp: the floor mirrors it halfway between them.
+    const View view = lookAt(glm::vec3(0, 1.0f, 3.0f), glm::vec3(0, 0, -1.0f));
+    const glm::ivec2 mirror = pixelOf(view, {0, 0, -0.5f}), beside = pixelOf(view, {2.0f, 0, -0.5f}),
+                     under = pixelOf(view, {0, 0, -4.0f});
+
+    const std::vector<Rgba8> plain = renderOnce(device, *renderer, scene, view, *target);
+    REQUIRE(plain.size() == kSize * kSize, "%zu pixels", plain.size());
+    CHECK(renderer->stats().lampImages == 0, "no lamp draws its image: %u", renderer->stats().lampImages);
+    CHECK(sum(at(plain, mirror)) < 6, "past the light's range the floor is dark: %d", sum(at(plain, mirror)));
+    CHECK(sum(at(plain, under)) > 30, "the light under the lamp: %d", sum(at(plain, under)));
+
+    lamp.highlightRange = 10.0f;
+    scene.setLight(light, lamp);
+    const std::vector<Rgba8> imaged = renderOnce(device, *renderer, scene, view, *target);
+    const glm::ivec2 streak = highlightExtent(imaged, mirror);
+    std::printf("  the lamp's image: %d at the mirror point (%d without), %d beside it, %d x %d pixels; under the "
+                "lamp %d (%d without)\n",
+                sum(at(imaged, mirror)), sum(at(plain, mirror)), sum(at(imaged, beside)), streak.x, streak.y,
+                sum(at(imaged, under)), sum(at(plain, under)));
+    CHECK(renderer->stats().lampImages == 1, "one lamp draws its image: %u", renderer->stats().lampImages);
+    CHECK(sum(at(imaged, mirror)) > 300, "the lamp shows in the floor: %d", sum(at(imaged, mirror)));
+    CHECK(sum(at(imaged, beside)) < 6, "and only around the mirror point: %d", sum(at(imaged, beside)));
+    CHECK(streak.y > streak.x, "a streak toward the viewer: %d x %d", streak.x, streak.y);
+    CHECK(std::abs(sum(at(imaged, under)) - sum(at(plain, under))) <= 6, "the light itself is the same: %d and %d",
+          sum(at(imaged, under)), sum(at(plain, under)));
+
+    // A rough floor shows no lamp, and a smooth one none past the image's range.
+    scene.setInstanceMaterial(floor, dry);
+    const std::vector<Rgba8> rough = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(sum(at(rough, mirror)) < 6, "a rough floor: %d", sum(at(rough, mirror)));
+    scene.setInstanceMaterial(floor, wet);
+    lamp.highlightRange = 3.0f;
+    scene.setLight(light, lamp);
+    const std::vector<Rgba8> near = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(sum(at(near, mirror)) < 6, "past the image's range: %d", sum(at(near, mirror)));
+
+    // The image is as bright as the lamp's surface glows, where the game names that: a quarter of what the light's
+    // intensity says of a sphere of 0.1 m, 4 / (pi 0.01).
+    lamp.highlightRange = 10.0f;
+    lamp.highlightRadiance = glm::vec3(4.0f / (glm::pi<float>() * 0.01f) / 4.0f);
+    scene.setLight(light, lamp);
+    const std::vector<Rgba8> dim = renderOnce(device, *renderer, scene, view, *target);
+    // Within the light's range the image takes the place of the light's own highlight: a lamp that does not glow
+    // leaves the floor its diffuse light alone.
+    lamp.range = 20.0f;
+    lamp.highlightRange = 0.0f;
+    scene.setLight(light, lamp);
+    const std::vector<Rgba8> lit = renderOnce(device, *renderer, scene, view, *target);
+    lamp.highlightRange = 30.0f;
+    lamp.highlightRadiance = glm::vec3(0.0f);
+    scene.setLight(light, lamp);
+    const std::vector<Rgba8> black = renderOnce(device, *renderer, scene, view, *target);
+    std::printf("  a quarter of the glow: %d at the mirror point; within the light's range: %d with the light's own "
+                "highlight, %d with the image of a lamp that does not glow\n",
+                sum(at(dim, mirror)), sum(at(lit, mirror)), sum(at(black, mirror)));
+    CHECK(sum(at(dim, mirror)) > 30 && sum(at(dim, mirror)) < sum(at(imaged, mirror)) - 60,
+          "a dimmer lamp, a dimmer image: %d and %d", sum(at(dim, mirror)), sum(at(imaged, mirror)));
+    CHECK(sum(at(lit, mirror)) > 300, "the light's own highlight within its range: %d", sum(at(lit, mirror)));
+    CHECK(sum(at(black, mirror)) < sum(at(lit, mirror)) / 2, "the image in its place: %d and %d",
+          sum(at(black, mirror)), sum(at(lit, mirror)));
+    lamp.highlightRadiance = glm::vec3(-1.0f);
+
+    // The lamp's globe, a red glow around a green lamp, over a mirror: reflections of the screen show the globe
+    // while the lamp draws no image, and only the lamp's own image when it does. Traced ones the same.
+    scene.setInstanceMaterial(floor,
+                              scene.addMaterial({.baseColor = glm::vec4(1.0f), .roughness = 0.05f, .metallic = 1.0f}));
+    scene.addInstance({.mesh = addMesh(scene, boxMesh(glm::vec3(0.3f))),
+                       .material = scene.addMaterial(
+                           {.baseColor = glm::vec4(0.0f, 0.0f, 0.0f, 1.0f), .emissive = glm::vec3(4.0f, 0.0f, 0.0f)}),
+                       .transform = glm::translate(glm::mat4(1.0f), {0, 1.0f, -2.0f}),
+                       .castsShadows = false});
+    lamp.color = glm::vec3(0.0f, 1.0f, 0.0f);
+    lamp.position = {0, 1.0f, -2.0f};
+    lamp.range = 0.5f;
+    lamp.sourceRadius = 0.3f;
+    const glm::ivec2 image = pixelOf(view, {0, -1.0f, -2.0f});
+    const auto reflected = [&](Reflections reflections, float highlightRange, int frames) {
+        settings.reflections = reflections;
+        renderer->setSettings(settings);
+        lamp.highlightRange = highlightRange;
+        scene.setLight(light, lamp);
+        return at(settle(device, *renderer, scene, view, *target, frames), image);
+    };
+    const Rgba8 globe = reflected(Reflections::ScreenSpace, 0.0f, 3);
+    if (renderer->effects().reflections != Reflections::ScreenSpace) {
+        std::printf("  no depth buffer to sample: no reflections of the screen\n");
+        return;
+    }
+    const Rgba8 own = reflected(Reflections::ScreenSpace, 12.0f, 3);
+    std::printf("  in the mirror, reflections of the screen: the globe %d %d %d, with the lamp's image %d %d %d\n",
+                globe.r, globe.g, globe.b, own.r, own.g, own.b);
+    CHECK(globe.r > 150 && globe.g < 40, "the globe's red in the mirror: %d %d %d", globe.r, globe.g, globe.b);
+    CHECK(own.g > 150 && own.r < 40, "the lamp's green alone: %d %d %d", own.r, own.g, own.b);
+
+    const Rgba8 tracedGlobe = reflected(Reflections::RayTraced, 0.0f, 16);
+    if (renderer->effects().reflections != Reflections::RayTraced) {
+        std::printf("  no ray tracing: no traced reflections\n");
+        return;
+    }
+    const Rgba8 tracedOwn = reflected(Reflections::RayTraced, 12.0f, 16);
+    std::printf("  traced reflections: the globe %d %d %d, with the lamp's image %d %d %d\n", tracedGlobe.r,
+                tracedGlobe.g, tracedGlobe.b, tracedOwn.r, tracedOwn.g, tracedOwn.b);
+    CHECK(tracedGlobe.r > 150 && tracedGlobe.g < 40, "traced, the globe's red: %d %d %d", tracedGlobe.r, tracedGlobe.g,
+          tracedGlobe.b);
+    CHECK(tracedOwn.g > 150 && tracedOwn.r < 40, "traced, the lamp's green alone: %d %d %d", tracedOwn.r, tracedOwn.g,
+          tracedOwn.b);
+
+    // What stands between the floor and the lamp hides the image, in a frame that traces rays: a board halfway.
+    scene.addInstance({.mesh = addMesh(scene, boxMesh(glm::vec3(1.2f, 0.5f, 0.05f))),
+                       .material = scene.addMaterial({.baseColor = glm::vec4(0.0f, 0.0f, 0.0f, 1.0f)}),
+                       .transform = glm::translate(glm::mat4(1.0f), {0, 0.6f, -1.0f})});
+    const Rgba8 hidden = reflected(Reflections::RayTraced, 12.0f, 16);
+    settings.lampImageShadows = false;
+    const Rgba8 unshadowed = reflected(Reflections::RayTraced, 12.0f, 16);
+    std::printf("  a board between the floor and the lamp: %d %d %d, without the image's shadow %d %d %d\n", hidden.r,
+                hidden.g, hidden.b, unshadowed.r, unshadowed.g, unshadowed.b);
+    CHECK(hidden.g < 60, "the board hides the lamp's image: %d %d %d", hidden.r, hidden.g, hidden.b);
+    CHECK(unshadowed.g > 150, "without the shadow the image shows through it: %d %d %d", unshadowed.r, unshadowed.g,
+          unshadowed.b);
 }
 
 // Decals: a dark disc laid on a lit white ground darkens the ground under it and nothing beside it; it fades out at

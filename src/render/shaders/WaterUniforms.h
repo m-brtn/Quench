@@ -17,6 +17,10 @@
 #define QUENCH_WATER_BED_RANGE 512.0f
 // Bodies whose wakes are stamped into the wake map in one frame.
 #define QUENCH_WATER_WAKES 16
+// Steps of a basin's fetch table (also quench/WaterField.h's; water::kFetchSteps).
+#ifndef QUENCH_WATER_FETCH_STEPS
+#define QUENCH_WATER_FETCH_STEPS 12
+#endif
 
 QUENCH_SHARED_BEGIN
 
@@ -57,8 +61,10 @@ struct QUENCH_ALIGN16 WaterDrawUniforms {
     float4 slopes[QUENCH_WATER_SLOPE_LEVELS];
     // The bed map's layers, the finest first: xy: the centre (world xz, m), z: 1 / the side (1/m; 0: no layer).
     float4 bed[QUENCH_WATER_BED_LAYERS];
-    // The shore: x: unused, y: the depth of the surf zone (m), z: the time between two washes up the shore (s),
-    // w: 1 when the bed map is read
+    // The shore: x: 1 when a water with an end follows the line of sight bent at its surface down to its floor
+    // (Medium and High, with or without the scene's reflection), 2 when the frame also traced that floor
+    // (RayTracing::waterFloor(); the frame's image where a ray met nothing), y: the depth of the surf zone (m), z: the
+    // time between two washes up the shore (s), w: 1 when the bed map is read
     float4 shore;
     // Per cascade: 1 / the depth (m) from which its waves are whole over a bed (water::Waves::wholeDepth); they fade
     // to nothing at the waterline, the long waves from far out, the short ones over the last of the way
@@ -73,6 +79,17 @@ struct QUENCH_ALIGN16 WaterDrawUniforms {
     float4 under;
     // A water with an end: xy: its rectangle's centre (world xz), zw: its half extents (m; 0: a sea without end)
     float4 bounds;
+    // Its basin (water::Basin): x: its lee (m; negative: no basin), yz: the wind's direction over it (unit, world
+    // xz), w: 1 / the longest fetch over it (1/m)
+    float4 basin;
+    // Per step of the fetch (quenchWaterFetchStep), per cascade: what the wind's run leaves of its waves
+    float4 fetchShares[QUENCH_WATER_FETCH_STEPS];
+    // Per wall (+x, -x, +z, -z), per cascade: how much of the waves that run into it the wall sends back
+    float4 walls[4];
+    // Per cascade: 1 / the distance (m) over which the waves a wall sent back fade
+    float4 echo;
+    // A basin: per cascade, how much of a gust its waves follow (water::Basin::gusts; 0: none, as a sea's)
+    float4 gusts;
 };
 
 // Uniform slot 1 of the fragment shader that steps the wake map (water_wake_fs).

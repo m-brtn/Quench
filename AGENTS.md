@@ -456,7 +456,10 @@ no Windows PC of their own: a machine rented by the hour takes its place (an AWS
 `tools/windows/setup_machine.ps1` sets it up, `tools/windows/check.ps1` builds and checks the engine there;
 `docs/platforms.md`, "A rented Windows machine with a GPU"). Neither script has run yet, and no machine has been
 rented: the user's AWS account has a budget alert and a role for the machine since 2026-12-04, and its request for
-a GPU quota (4 vCPUs in Stockholm) was pending that day.
+a GPU quota (4 vCPUs in Stockholm) was refused by AWS that day and granted on appeal (the quota is 4 vCPUs since
+2026-12-10: one `xlarge` GPU machine at a time). On 2026-12-10 every launch of `g4dn.xlarge`, `g6.xlarge` and
+`g5.xlarge` there was refused by AWS for capacity (13 tries, every zone; the security group `quench-ssh` was made for
+it): none has been launched yet.
 
 The web (since 2026-11-10, the user's request; experimental; published at <https://m-brtn.github.io/Quench/> by
 `tools/publish_web.sh`, at every release; the site's `games/outpost/` is the page of Outpost, an experimental
@@ -491,8 +494,100 @@ their licences: `docs/dependencies.md`.
 
 `examples/squall` is Serein Baths, a standalone pool court in a coastal squall. It uses the retained renderer,
 weather audio, bounded water, wind-driven palms and scanned surface materials. Its controls and build target are in
-`examples/squall/README.md`, its asset credits in `examples/squall/materials/CREDITS.md`, and its scenario is
-`squall_storm`.
+`examples/squall/README.md`, its asset credits in `examples/squall/materials/CREDITS.md`, and its scenarios are
+`squall_storm`, `squall_settings` and `squall_options`. Since 2026-12-09 (after 0.22.0, not released) a bounded water is a basin
+(`docs/water.md`, "Basins": waves by the fetch over it, walls that send them back, a first patch of 16 dominant
+waves read three times with random shifts so that its repeats do not show; a young sea's spreading held at an
+inverse age of 2.5 and its peak sharper; a slosh of waves of metres that gusts rock the whole basin by,
+`WaterDesc::gustiness`, and the wind's chop rising and falling with the weather's gusts) and Serein Baths has a settings menu (graphics quality, the GPU backend, which starts the game again with the menu's
+choices as start options, render scale, six weather presets, four times of day); run on the Mac only, offscreen
+(`devlog/2026-12-09.md`). The same evening: a point or spot light draws its lamp's image in smooth surfaces beyond
+its range (`LightDesc::highlightRange`; `docs/render.md`, "Lamps' images in smooth surfaces": reflection rays pass
+the lamp, and the resolve of the screen-space reflections holds a lone bright ray down), so Serein Baths' bulbs and
+pendants show in the wet court as streaks where reflection rays gave dots that changed every frame, and its
+thunderstorm flashes about every 12 s within 15 km (it was a strobe); offscreen stills on the Mac only, nobody has
+seen it in motion. The user found that first image unreal (it was as bright as the light is strong, far brighter
+than the lamp): since 2026-12-10 the image is as bright as the lamp glows (`LightDesc::highlightRadiance`) and
+takes the place of the light's own highlight on smooth surfaces, Serein Baths' globes glow 8 times as bright, and
+the streaks were compared with the mean of 240 frames of reflection rays (`devlog/2026-12-10.md`); offscreen on the
+Mac only. The user then looked at the game's window on the Mac (2026-12-10) and found the same dots in the pool's
+water and the image's missing shadow a mistake: since then a frame that traces rays shadows the image by what
+hides the lamp (`RenderSettings::lampImageShadows`, one channel of the local lights' ray-traced shadows; without
+ray tracing ambient occlusion only), and a scene's water passes such a lamp's globe in its reflection of the screen
+and draws the lamp's glint itself; offscreen stills and a clip on the Mac's native Metal backend, the two render
+cases on the Mac's three backends, not looked at in a window. The user then found the wet daybed and paving
+shimmering with dark patches: since then wetness, puddles and the snow cover follow how far down the rain has
+reached lately (a memory of the rain occlusion map; `docs/weather.md`, "Rain"), not this frame's shadow of the
+swaying palms, and the rays of the indirect light take neither glow nor light from a lamp's own mesh (a probe ray
+that met a pool lamp's lens lit the court for seconds; `docs/render.md`, "Lamps in the indirect light"); measured in
+offscreen series and the render, demo, weather, water and game tests on the Mac's three backends, not looked at in
+a window (`devlog/2026-12-10.md`). After the user's references the same day its pool has a round south end with
+curved entry steps of white render and cobalt nosing tiles, a coping, grating and deck cut to the curve, and water
+about as clear as pure water (its murky water hid the floor across the pool); the water is still the engine's
+rectangle under the deck at the round end's corners. Offscreen stills on the Mac only. Then (the user's request) the
+steps' ends have their row of tiles on top too, and an air mattress and a swim ring drift on the pool: `quench_physics`'
+`Buoyancy` on the CPU copy of the pool's long waves (`water::Surface`, its first cascade at 32 modes a side; the
+water damps their bobbing and tilting, which shivered with the chop; glossy colourful vinyl) and
+`WindDrag` in the weather's wind, the pool's walls and ladders as static bodies; offscreen stills and a clip on the
+Mac's native Metal backend and the game's checks, not looked at in a window. After the user's photos the mattress is a
+yellow welded one and the ring a donut whose print the game paints at startup (`DonutPrint.cpp`), of vinyl that the
+light shines through, and gusts of about 7 m/s lift them as flat plates out of the water onto the court, where its
+furniture stops them (`float_flights`); offscreen stills, a clip and the game's checks, not looked at in a window.
+After the user's photo of a classic pool mattress it is one of translucent lemon vinyl (1.83 x 0.69 m, five flat
+tubes, a puffy pillow, a thin flange; an alpha-blended material with its own tinted shadow), and a float that the
+wind presses against the downwind wall no longer leans on the coping: the air climbs the wall's step and presses on
+the part of it over the deck, so it tips onto the deck (in the squall and the thunderstorm within about a second;
+in rain and calm it stays afloat); 60 s logs in four weathers, a clip and stills offscreen, the game's checks, not
+looked at in a window.
+The user then found the pool still clear by the wall and murky toward the middle, and its floor without the light of
+the waves: a bounded water at `Medium` and `High` now follows the line of sight bent at its surface to the floor
+(`docs/water.md`, "Seen to the floor"), a basin can have a stir of decimetre ripples in any weather
+(`WaterDesc::stir`; a basin's caustics take its first cascade), and Serein Baths has caustics on and a stir of 8 mm;
+offscreen stills and clips, the water, render, physics, game and demo tests on the Mac, its cost not yet measured.
+The user then found the garden's broadleaf trees modelled like those of very old games, and a first rework stamped
+and as dated: the garden now has four species (tropical almond, Alexandrian laurel, sea grape tree and shrub) in 15
+meshes, each grown from a plan of foliage clumps toward which its limbs divide, with the scanned leaflets of the
+deck's planting darkened by the sky each leaf sees, planted at random in groves with a shade of green per tree
+(`examples/squall/Vegetation.cpp`); about 3 to 4 ms more GPU time at Ultra in views of the garden on the Mac's native
+Metal backend, offscreen stills and clips and the game's checks, not looked at in a window.
+The user then found the refraction broken on the round end's steps (teeth along the wall, cut nosings): a basin has
+no wash now (its least reach lifted the mesh over shallow steps and by the walls, where the view was not bent), and
+a water with an end has the bed map's finer square over itself (`docs/water.md`, "Shores"); offscreen stills, the
+water, render, game and demo tests on the Mac.
+In the game's window (2026-12-11) the user still found the nosings broken, seen from the west deck about 15 m away:
+there the near wall hides from the camera what the bent line of sight reaches, and the bend is now taken toward
+the last place the image shows under the water as it is at the screen's edge (`docs/water.md`, "Seen to the
+floor"); an offscreen clip of that view, the water, render, game and demo tests on the Mac, not looked at in a
+window. The same night the user asked why its frame is so slow: the rain's occlusion map is no longer drawn in a dry
+spell (`docs/weather.md`, "Rain"; 1 to 3 ms of a 1080p frame), and the rest was measured, not changed: at 1080p in
+the view from the west deck the frame takes about 47 ms at `Ultra` (its ray-traced reflections, probes and
+occlusion together about 25 ms, the palms and broadleaf trees 13 to 19 ms, the pool at `Water::High` 9 to 10 ms)
+and about 25 ms at `High`; in a window on a Retina screen the game renders at the screen's pixels (98 ms at
+2812 x 2036); `devlog/2026-12-11.md`. Then (the user's request to make that adjustable) its settings have a Details
+part with each of a level's parts on its own (shadows, occlusion, indirect light, reflections, the water, its
+reflection of the court, caustics, clouds, rain, palms and trees; Custom when one differs from the level; what the
+device cannot run greyed out; `--graphics KEY=VALUE,...`, the scenario command `graphics`), a render scale from 25 %
+and an upscaler (bilinear or MetalFX's), a window of far more pixels than 1080p (a Retina screen's) starts at about
+1080p's pixels with MetalFX's temporal upscaling, and each palm and broadleaf tree has three meshes chosen by how
+long its leaves look on the screen (Full, High, Ultra's choice, Medium, Low): at 1080p in the west deck's view
+Ultra's frame takes about 45 ms with High plants against 48 with every plant whole (8 against 12 million
+triangles; 43 against 49 ms in the second viewpoint), and at 2812 x 2036 its frame about 51 ms against 112;
+offscreen on the Mac's native Metal backend while other programs used the GPU, the game's checks, not looked at in
+a window. A screenshot of the user's window then showed the round end's steps spread far out from the wall, as
+offscreen frames show them at `Water::Low` and, until then, with the scene's reflection off (which the new menu can
+do: the water's bent view of its floor was taken only where that reflection was marched); it is now taken at
+`Medium` and `High` either way (`docs/water.md`, "Seen to the floor"; offscreen stills; the user's settings at the
+time are not known). Four more screenshots from the west deck then showed the steps' nosings in dashes
+and streaks by the near wall ("I don't think our refraction works right"): what the bent line reaches there is
+hidden by the coping or off the screen, so the frame's image does not hold it. Since then a frame that can trace
+rays traces the floor of a water with an end (`RenderSettings::waterRefraction = WaterRefraction::RayTraced`,
+default `Screen`; `rt_water_fs`, one ray a pixel bent by flat water, its hit shaded as a reflection ray's with
+textures at the mip level of the ray's footprint; the water's waves choose which pixel's ray a fragment reads, the
+waves the screen resolves bending the view and finer ones blurring it; `docs/water.md`, "The floor by rays"), and
+Serein Baths has it in its Details ("Pool floor through the water", `water-refraction=screen|traced`; traced at
+Ultra and High). Offscreen stills of four deck views in a clear day, a squall and at night on the Mac's native Metal
+backend, both ways side by side; 1 to 5 ms of a 1080p frame at High and up to 10 at Ultra, measured while the
+game's window was open on the same GPU; not looked at in a window or in motion.
 
 ## Platforms
 

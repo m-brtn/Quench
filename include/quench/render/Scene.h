@@ -206,6 +206,19 @@ struct LightDesc {
     float outerAngle = 0.5f;  // spot: half angle where the light ends
     bool castsShadows = true; // the sun; local lights with traced local light shadows or shadow maps
     float sourceRadius = 0.0f; // point, spot: the radius of the emitting sphere (m): soft traced shadows
+    // Point, spot: how far the lamp's own image shows in smooth surfaces (m; 0: no farther than `range`). The light
+    // still ends at `range`; beyond it only the highlight of the emitting sphere is drawn, on opaque surfaces with
+    // a roughness below 0.3 (a streak on wet ground), with the light's shadows where it has any and the surface's
+    // ambient occlusion. Reflection rays pass what is within twice `sourceRadius` of such a lamp, its glowing
+    // shape, which they would show a second time (the nearest 32 such lamps of a frame).
+    float highlightRange = 0.0f;
+    // The radiance of the lamp's glowing surface as its mesh shows it (MaterialDesc::emissive): the image is the
+    // reflection of a sphere of `sourceRadius` that glows so, which is what reflection rays would bring of the mesh
+    // if enough of them found it. Negative (the default): what the light's intensity says of such a sphere,
+    // color x intensity / (pi sourceRadius^2), which is far more than a lamp's mesh usually glows with: its image
+    // then outshines the lamp. A lamp with an image shows in smooth surfaces as that image at any distance, in
+    // place of the light's own highlight.
+    glm::vec3 highlightRadiance{-1.0f};
     // Area lights (m): rect: width along `tangent` and height; disk: x the radius; tube: x the length along
     // `tangent`, y the radius.
     glm::vec2 size{1.0f, 1.0f};

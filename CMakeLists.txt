@@ -416,7 +416,7 @@ if(NOT QUENCH_HEADLESS)
     # The rain and snow (RenderSettings::rain, snow): their occlusion map into the weather maps, the drops' streaks
     # and splashes, the snow's flakes, the shafts and the rainbow (marched, smoothed, upsampled).
     quench_add_shaders(quench_render NAME render_rain SOURCE src/render/shaders/rain.hlsl
-        ENTRIES rain_map_fs:fragment rain_streak_vs:vertex rain_streak_fs:fragment rain_splash_vs:vertex
+        ENTRIES rain_memory_fs:fragment rain_map_fs:fragment rain_streak_vs:vertex rain_streak_fs:fragment rain_splash_vs:vertex
                 rain_splash_fs:fragment rain_flake_vs:vertex rain_flake_fs:fragment rain_shafts_fs:fragment
                 rain_shafts_blur_fs:fragment rain_shafts_up_fs:fragment)
     # The particles and trails (Scene::addParticles, addTrail; docs/particles.md): the step on the GPU, the particles'
@@ -437,6 +437,7 @@ if(NOT QUENCH_HEADLESS)
         ENTRIES rt_reflect_fs:fragment:rayquery rt_indirect_fs:fragment:rayquery rt_probe_trace_fs:fragment:rayquery
                 pt_fs:fragment:rayquery rt_reflect_maps_fs:fragment:rayquery rt_indirect_maps_fs:fragment:rayquery
                 rt_probe_trace_maps_fs:fragment:rayquery pt_maps_fs:fragment:rayquery
+                rt_water_fs:fragment:rayquery rt_water_maps_fs:fragment:rayquery
                 rt_probe_data_fs:fragment rt_probe_irradiance_fs:fragment rt_probe_distance_fs:fragment)
     quench_add_shaders(quench_render NAME render_raydenoise SOURCE src/render/shaders/raydenoise.hlsl
         ENTRIES rt_temporal_fs:fragment rt_temporal_deviation_fs:fragment rt_atrous_fs:fragment

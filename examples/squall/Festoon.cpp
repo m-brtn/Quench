@@ -113,13 +113,20 @@ vec3 pendant(MeshData& hardware, MeshData& glass, vec3 clamp, int index) {
     return neck - 0.102f * kUp;
 }
 
+// What the opal globes glow with: their material's emission, and what the wet court mirrors of them. Bright enough
+// for a globe to bloom at night, as a lit bulb does, and for its streak in the court to be dimmer than it.
+const vec3 kGlow{32.0f, 14.9f, 5.5f};
+
 LightDesc bulb(vec3 worldCenter) {
     return {.color = {1.0f, 0.47f, 0.20f},
             .intensity = 5.0f,
             .position = worldCenter,
             .range = 5.6f,
             .castsShadows = false,
-            .sourceRadius = 0.071f};
+            .sourceRadius = 0.071f,
+            // Each globe shows in the wet court as far as the court is long, as bright as it glows.
+            .highlightRange = 32.0f,
+            .highlightRadiance = kGlow};
 }
 } // namespace
 
@@ -127,7 +134,7 @@ quench::Result<void> Festoon::create(Scene& scene) {
     const auto bronze = scene.addMaterial({.roughness = 0.43f, .metallic = 0.74f, .name = "Mast bronze"});
     const auto rubber = scene.addMaterial({.roughness = 0.54f, .metallic = 0.14f, .name = "Festoon cable and sockets"});
     const auto opal = scene.addMaterial({.baseColor = {0.92f, 0.79f, 0.59f, 1},
-                                         .emissive = {4.0f, 1.86f, 0.69f},
+                                         .emissive = kGlow,
                                          .roughness = 0.31f,
                                          .name = "Warm opal bulbs",
                                          .wetness = 0.25f});

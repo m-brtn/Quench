@@ -60,24 +60,45 @@ float3 quenchRainMapPos(float3 P) {
     return float3(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5, c.z);
 }
 
-// The depth (0..1) of the highest surface the rain meets at a uv of the occlusion map (1 where it meets none).
-float quenchRainOccluder(Texture2D<float4> maps, SamplerState s, float2 uv) {
+// A texel of the occlusion map's region at a uv of the map: r the depth (0..1) of the highest surface the rain meets
+// (1 where it meets none), g the depth down to which the rain has reached lately.
+float2 quenchRainMapAt(Texture2D<float4> maps, SamplerState s, float2 uv) {
     const float rows = float(QUENCH_WETNESS_ROW - QUENCH_RAIN_MAP_ROW);
     const float edge = 0.5 / rows;
     const float v =
         (float(QUENCH_RAIN_MAP_ROW) + clamp(uv.y, edge, 1.0 - edge) * rows) / float(QUENCH_WEATHER_MAPS_HEIGHT);
-    return maps.SampleLevel(s, float2(uv.x, v), 0.0).r;
+    return maps.SampleLevel(s, float2(uv.x, v), 0.0).rg;
 }
 
-// How open a point is to the rain: 1 in the open (also outside the occlusion map), 0 under cover and at and above
+// The depth (0..1) of the highest surface the rain meets at a uv of the occlusion map (1 where it meets none).
+float quenchRainOccluder(Texture2D<float4> maps, SamplerState s, float2 uv) { return quenchRainMapAt(maps, s, uv).r; }
+
+// The depth (0..1) down to which the rain has reached lately at a uv of the occlusion map: the highest surface's or
+// deeper, where something has come between since (the map's memory, docs/weather.md, "Rain").
+float quenchRainReached(Texture2D<float4> maps, SamplerState s, float2 uv) { return quenchRainMapAt(maps, s, uv).g; }
+
+// How open a point is to the rain now: 1 in the open (also outside the occlusion map), 0 under cover and at and above
 // the cloud base (quenchFallReach). Surfaces look up a point a little off them along their normal, so that walls see
-// the open ground beside them and floors their roof.
+// the open ground beside them and floors their roof. For the drops falling now (their rings, splashes and streaks);
+// what the rain has wet is quenchRainExposureLately.
 float quenchRainExposure(Texture2D<float4> maps, SamplerState s, float3 P) {
     const float reach = quenchFallReach(P.y);
     const float3 m = quenchRainMapPos(P);
     if (any(m.xy < 0.0) || any(m.xy > 1.0) || m.z < 0.0) return reach;
     const float top = quenchRainOccluder(maps, s, m.xy);
     return reach * saturate(1.0 - (m.z - top) * quenchFrame.rain.y / QUENCH_RAIN_COVER_DEPTH);
+}
+
+// How much the rain (or the snow) has reached a point lately, as quenchRainExposure has it now: what a surface's
+// wetness, its puddles and the snow lying on it go by. Something that comes between the point and the rain for a
+// while (a palm's crown or an awning swaying in the gusts, whose rain shadow moves every frame) leaves it as wet as it
+// was; under a roof it dries over the weather's drying time.
+float quenchRainExposureLately(Texture2D<float4> maps, SamplerState s, float3 P) {
+    const float reach = quenchFallReach(P.y);
+    const float3 m = quenchRainMapPos(P);
+    if (any(m.xy < 0.0) || any(m.xy > 1.0) || m.z < 0.0) return reach;
+    const float reached = quenchRainReached(maps, s, m.xy);
+    return reach * saturate(1.0 - (m.z - reached) * quenchFrame.rain.y / QUENCH_RAIN_COVER_DEPTH);
 }
 
 // The relief whose hollows puddles fill (MaterialDesc::puddles): 0 deepest .. 1 highest, value noise at 6 m and

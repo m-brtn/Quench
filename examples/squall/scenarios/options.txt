@@ -1,0 +1,18 @@
+wait 0.30
+expect backend_metal == 0
+expect quality == -1
+expect graphics_water == 1
+expect graphics_clouds == 1
+expect graphics_foliage == 0
+expect graphics_reflections == 0
+expect foliage_lightest > 200
+expect render_scale == 0.75
+expect render_share < 0.8
+expect weather == 2
+expect time_of_day == 1
+expect shot == 3
+expect menu == 1
+expect rt_ao == 0
+expect water_triangles > 0
+capture options.png
+quit

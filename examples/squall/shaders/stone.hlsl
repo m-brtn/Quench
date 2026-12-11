@@ -6,11 +6,18 @@
 #if defined(QUENCH_STAGE_FRAGMENT)
 // Rain depth is orthographic. A horizontal offset translates directly in all three map coordinates,
 // including depth when the wind slants the rain. All samples on the horizontal disk share a cloud height.
-float openStoneAt(float3 m) {
-    const float roof = quenchRainOccluder(quenchCloudShadowMap, quenchCloudShadowSampler, m.xy);
+// The stone's wetness goes by how deep the rain has reached lately; the drops on a puddle, by where it falls now.
+float openStoneAt(float3 m, bool now) {
+    const float2 map = quenchRainMapAt(quenchCloudShadowMap, quenchCloudShadowSampler, m.xy);
+    const float roof = now ? map.r : map.g;
     const float open = saturate(1.0 - (m.z - roof) * (quenchFrame.rain.y / QUENCH_RAIN_COVER_DEPTH));
     return any(m.xy < 0.0) || any(m.xy > 1.0) || m.z < 0.0 ? 1.0 : open;
 }
+
+// The film of rain water on soaked stone. Its surface, which the falling rain keeps uneven, sets how far a lamp's
+// image runs over the court as a streak, the same on every slab, and it levels most of the stone's own relief.
+static const float kFilmRoughness = 0.20;
+static const float kFilmLevels = 0.6;
 
 void ripplePuddle(inout QuenchSurface s, QuenchSurfaceInput i, float puddle, float rain) {
     if (rain <= .02 || puddle <= .01) return;
@@ -100,18 +107,17 @@ QuenchSurface wetStone(QuenchSurfaceInput i) {
     const float3 scale = float3(0.5, -0.5, 1);
     const float3 dx = mul(quenchFrame.rainViewProj, float4(2.4, 0, 0, 0)).xyz * scale;
     const float3 dz = mul(quenchFrame.rainViewProj, float4(0, 0, 2.4, 0)).xyz * scale;
-    const float central = openStoneAt(m);
-    const float open = central * reach;
+    const float central = openStoneAt(m, false);
     // Check four sides of the original disk first. Fully exposed ground saturates this finish even
     // if one or two of its inner sites sit under thin twigs. At a shelter use all twelve sample sites.
     static const float2 taps[] = {float2(-0.23, -0.74), float2(0.73, 0.38), float2(-0.84, 0.24), float2(0.19, 0.96),
                                   float2(0.19, 0.11), float2(-0.31, 0.17), float2(0.15, -0.43), float2(0.12, 0.52),
                                   float2(-0.51, -0.28), float2(0.63, -0.12), float2(-0.30, 0.64), float2(0.49, -0.79)};
     float sum = 0.0;
-    [unroll] for (int tap = 0; tap < 4; ++tap) sum += openStoneAt(m + taps[tap].x * dx + taps[tap].y * dz);
+    [unroll] for (int tap = 0; tap < 4; ++tap) sum += openStoneAt(m + taps[tap].x * dx + taps[tap].y * dz, false);
     float exposure = 1.0;
     [branch] if (sum + central < 5.0) {
-        [unroll] for (int tap = 4; tap < 12; ++tap) sum += openStoneAt(m + taps[tap].x * dx + taps[tap].y * dz);
+        [unroll] for (int tap = 4; tap < 12; ++tap) sum += openStoneAt(m + taps[tap].x * dx + taps[tap].y * dz, false);
         exposure = sum / 12.0;
     }
     const float surrounding = smoothstep(0.0, 0.83, exposure * reach);
@@ -119,14 +125,15 @@ QuenchSurface wetStone(QuenchSurfaceInput i) {
     const float soaked = saturate(grid.r * reach) * lerp(0.68, 1.0, surrounding);
     const float finish = s.roughness;
     s.albedo *= lerp(1.0, 0.58, soaked);
-    s.roughness = lerp(finish, min(finish, 0.12 + 0.09 * finish), soaked);
+    s.roughness = lerp(finish, min(finish, kFilmRoughness), soaked);
+    s.normal = normalize(lerp(s.normal, i.normal, kFilmLevels * soaked));
     const float level = 0.46 * grid.g * reach * lerp(0.64, 1.0, surrounding);
     const float hollow = quenchPuddleHeight(i.world.xz);
     const float puddle = smoothstep(hollow - 0.065, hollow + 0.065, level) * soaked;
     s.albedo *= lerp(1.0, 0.76, puddle);
     s.normal = normalize(lerp(s.normal, i.normal, puddle));
     s.roughness = lerp(s.roughness, 0.045, puddle);
-    ripplePuddle(s, i, puddle, grid.b * grid.a * open);
+    ripplePuddle(s, i, puddle, grid.b * grid.a * openStoneAt(m, true) * reach);
     return s;
 }
 #endif

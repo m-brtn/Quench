@@ -31,6 +31,10 @@
 #define QUENCH_WATER_PERIOD 1024.0f
 // Threads per side of a group of the compute passes.
 #define QUENCH_WATER_GROUP 8
+// Steps of a basin's table of what the wind's run over the water leaves of each cascade (quenchWaterFetchStep).
+#ifndef QUENCH_WATER_FETCH_STEPS
+#define QUENCH_WATER_FETCH_STEPS 12
+#endif
 
 #ifdef __cplusplus
 namespace quench::shader {
@@ -38,6 +42,14 @@ namespace quench::shader {
 #define QUENCH_SHADER_TRIG
 inline float sin(float v) { return std::sin(v); }
 inline float cos(float v) { return std::cos(v); }
+#endif
+#ifndef QUENCH_SHADER_MIN // also quench/ParticleField.h's
+#define QUENCH_SHADER_MIN
+inline float min(float a, float b) { return a < b ? a : b; }
+#endif
+#ifndef QUENCH_SHADER_ABS
+#define QUENCH_SHADER_ABS
+inline float abs(float v) { return std::abs(v); }
 #endif
 } // namespace quench::shader
 
@@ -97,6 +109,102 @@ QUENCH_WATER_FN float quenchWaterWholeDepth(float significantHeight) { return 1.
 QUENCH_WATER_FN float quenchWaterShoal(float depth, float perWholeDepth) {
     const float s = saturate(depth * perWholeDepth);
     return s * s * (3.0f - 2.0f * s);
+}
+
+// Basins (docs/water.md, "Basins"): a water with an end, its rectangle `bounds` (xy: the centre, zw: the half
+// extents; world xz, m) and the wind over it (`wind`: a unit vector of world xz, the way the air moves). The wind's
+// waves grow with the distance it has blown over the water (none at the wall it comes over), and the walls send back
+// a share of the waves that run into them.
+//
+// How far the wind has blown over the water to a point of it (m): back against the wind to the rectangle's edge, less
+// the `lee` (m) in which the water lies sheltered behind that edge.
+QUENCH_WATER_FN float quenchWaterFetch(float2 xz, float4 bounds, float2 wind, float lee) {
+    const float px = xz.x - bounds.x;
+    const float pz = xz.y - bounds.y;
+    float run = 1.0e9f;
+    if (abs(wind.x) > 1.0e-4f) run = min(run, (bounds.z + (wind.x > 0.0f ? px : -px)) / abs(wind.x));
+    if (abs(wind.y) > 1.0e-4f) run = min(run, (bounds.w + (wind.y > 0.0f ? pz : -pz)) / abs(wind.y));
+    return max(run - lee, 0.0f);
+}
+
+// Where a fetch falls in a basin's table (0 .. QUENCH_WATER_FETCH_STEPS - 1), with 1 / the longest fetch the table
+// holds in `perLongest`: the steps lie closer together at the short end, where the waves change fastest.
+QUENCH_WATER_FN float quenchWaterFetchStep(float fetch, float perLongest) {
+    return sqrt(saturate(fetch * perLongest)) * float(QUENCH_WATER_FETCH_STEPS - 1);
+}
+
+// The walls of a basin nearest a point, one across x and one across z. A wall sends waves back as if they came from
+// the point's mirror image behind it: across x at (2 lines.x - x, z), across z at (x, 2 lines.y - z), and from the
+// corner at both.
+struct QUENCH_ALIGN16 QuenchWaterWalls {
+    // xy: the nearer wall across x (its world x) and across z (its world z), zw: the distances to them (m; 0 on a
+    // wall and outside the rectangle)
+    float4 lines;
+    // xy: +1 where that wall is the one at the centre plus the half extent, -1 where it is the other; zw: what is
+    // left of that wall's waves here: all of them over the half of the way to the basin's middle line, none on that
+    // line, where the other wall takes over (waves that fade slowly would show the change as a seam)
+    float4 sides;
+};
+
+QUENCH_WATER_FN QuenchWaterWalls quenchWaterWalls(float2 xz, float4 bounds) {
+    const float sx = xz.x >= bounds.x ? 1.0f : -1.0f;
+    const float sz = xz.y >= bounds.y ? 1.0f : -1.0f;
+    QuenchWaterWalls w;
+    w.lines = float4(bounds.x + sx * bounds.z, bounds.y + sz * bounds.w, max(bounds.z - abs(xz.x - bounds.x), 0.0f),
+                     max(bounds.w - abs(xz.y - bounds.y), 0.0f));
+    const float tx = min(max(2.0f * w.lines.z / max(bounds.z, 1.0e-6f) - 1.0f, 0.0f), 1.0f);
+    const float tz = min(max(2.0f * w.lines.w / max(bounds.w, 1.0e-6f) - 1.0f, 0.0f), 1.0f);
+    w.sides = float4(sx, sz, 1.0f - tx * tx * (3.0f - 2.0f * tx), 1.0f - tz * tz * (3.0f - 2.0f * tz));
+    return w;
+}
+
+// A basin's cascades without their repeats: a cascade's patch repeats along both axes, and a basin's chop is short
+// and even enough for the repeats to show. Its field at a place is three reads of the patch, each shifted by a
+// random part of it, from the corners of the triangle of an even triangular grid (edges of half the patch) the place
+// lies in, weighted by how near the place is to each corner (variance-preserving blending of Gaussian textures:
+// Heitz and Neyret 2018); the weights' squares sum to 1, so the waves' height and slopes are the spectrum's
+// everywhere, and the water a patch away is other water. A read fades out where its corner's weight falls to a
+// quarter and is then skipped: about 1.7 reads a place on average.
+struct QUENCH_ALIGN16 QuenchWaterTaps {
+    float4 shifts;  // xy: the first read's shift (parts of the patch), zw: the second's
+    float4 shift;   // xy: the third's; zw: unused
+    float4 weights; // xyz: the reads' weights; w: unused
+};
+
+QUENCH_WATER_FN float2 quenchWaterTapShift(int x, int z, uint seed) {
+    return float2(quenchWeatherHash(x, z, 0, seed), quenchWeatherHash(x, z, 1, seed));
+}
+
+QUENCH_WATER_FN QuenchWaterTaps quenchWaterTaps(float2 xz, float patch, int cascade) {
+    // The grid's own coordinates (its corners at whole numbers), shifted for each cascade.
+    const float edge = 0.5f * patch;
+    const float px = xz.x / edge + 0.37f * float(cascade);
+    const float pz = xz.y / edge + 0.71f * float(cascade);
+    const float sx = px - pz * 0.57735027f;
+    const float sz = pz * 1.15470054f;
+    const float bx = floor(sx);
+    const float bz = floor(sz);
+    const float fx = sx - bx;
+    const float fz = sz - bz;
+    const int ix = int(bx);
+    const int iz = int(bz);
+    const uint seed = 0x5EA1u + uint(cascade) * 0x9E37u;
+    float3 w;
+    QuenchWaterTaps taps;
+    if (fx + fz < 1.0f) {
+        w = float3(1.0f - fx - fz, fx, fz);
+        taps.shifts = float4(quenchWaterTapShift(ix, iz, seed), quenchWaterTapShift(ix + 1, iz, seed));
+        taps.shift = float4(quenchWaterTapShift(ix, iz + 1, seed), 0.0f, 0.0f);
+    } else {
+        w = float3(fx + fz - 1.0f, 1.0f - fx, 1.0f - fz);
+        taps.shifts = float4(quenchWaterTapShift(ix + 1, iz + 1, seed), quenchWaterTapShift(ix, iz + 1, seed));
+        taps.shift = float4(quenchWaterTapShift(ix + 1, iz, seed), 0.0f, 0.0f);
+    }
+    // Near a corner its read alone, between two corners two, all three only around the triangle's middle.
+    w = float3(w.x > 0.25f ? w.x - 0.25f : 0.0f, w.y > 0.25f ? w.y - 0.25f : 0.0f, w.z > 0.25f ? w.z - 0.25f : 0.0f);
+    const float r = 1.0f / sqrt(w.x * w.x + w.y * w.y + w.z * w.z);
+    taps.weights = float4(w.x * r, w.y * r, w.z * r, 0.0f);
+    return taps;
 }
 
 QUENCH_SHARED_END

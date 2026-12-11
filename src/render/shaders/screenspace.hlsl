@@ -286,6 +286,20 @@ SamplerState normalSampler : QUENCH_SAMPLER(1);
 Texture2D<float4> historyTex : QUENCH_TEXTURE(2);
 SamplerState historySampler : QUENCH_SAMPLER(2);
 
+cbuffer ScreenSpaceLampBlock : QUENCH_UNIFORM(2) {
+    ScreenSpaceLamps ssLamps;
+};
+
+// Whether a camera-relative point is in a lamp that draws its own image in surfaces (rtInLamp).
+bool ssInLamp(float3 X) {
+    const float3 world = X + quenchFrame.cameraPos.xyz;
+    if (any(world <= ssLamps.low.xyz) || any(world >= ssLamps.high.xyz)) return false;
+    const int lamps = int(ssLamps.count.x);
+    for (int k = 0; k < lamps; ++k)
+        if (rtInLamp(ssLamps.lamps[k], world)) return true;
+    return false;
+}
+
 // Radiance above this is clipped, as the traced reflections' is.
 static const float kMaxReflectedRadiance = 64.0;
 
@@ -342,8 +356,10 @@ float4 ss_reflect_fs(FullscreenOut vin) : SV_Target0 {
         const float behind = c.w - near / max(sd, 1e-8); // the sky (0) is never in front
         if (behind > 0.0 && behind < max(ss.reflection.z * near / sd, 2.0 * stride * depthRate)) {
             // Not the surface the ray leaves: within a pixel of a grazing plane the ray seems behind it. The ray
-            // stays above the tangent plane at its origin, so what it hits does too.
-            if (dot(ssViewAt(float2(q) + 0.5, sd) - P, N) > 0.002 * z) {
+            // stays above the tangent plane at its origin, so what it hits does too. Nor a lamp that draws its own
+            // image: the ray goes on past it.
+            const float3 at = ssViewAt(float2(q) + 0.5, sd);
+            if (dot(at - P, N) > 0.002 * z && !ssInLamp(at)) {
                 hit = true;
                 hitUv = uv;
                 break;
@@ -418,6 +434,9 @@ float4 ss_reflect_resolve_fs(FullscreenOut vin) : SV_Target0 {
     // does not stand out as a square of the ray's texel.
     float4 sum = float4(0.0, 0.0, 0.0, 0.0);
     float weight = 0.0, colorWeight = 0.0;
+    // The brightest of the sixteen rays, what it weighs here, and the next brightest.
+    float4 top = float4(0.0, 0.0, 0.0, 0.0);
+    float topLevel = 0.0, topWeight = 0.0, next = 0.0;
     for (int y = 0; y < 4; ++y)
         for (int x = 0; x < 4; ++x) {
             const int2 t = clamp(first + int2(x, y), int2(0, 0), halfLast);
@@ -429,11 +448,30 @@ float4 ss_reflect_resolve_fs(FullscreenOut vin) : SV_Target0 {
                                                    exp(dot(offset, offset) * falloff)
                                              : 0.0;
             const float4 term = termTex.Load(int3(t, 0));
-            const float k = term.a * w / (1.0 + max(max(term.r, term.g), term.b));
+            const float l = max(max(term.r, term.g), term.b);
+            const float k = term.a * w / (1.0 + l);
             sum += float4(term.rgb * k, term.a * w);
             colorWeight += k;
             weight += w;
+            if (l > topLevel) {
+                next = topLevel;
+                topLevel = l;
+                top = term;
+                topWeight = w;
+            } else {
+                next = max(next, l);
+            }
         }
+    // A ray brighter than every other of the sixteen is a firefly, a ray that alone found something small and bright
+    // (a lamp seen over water that the rain ripples): it counts as no brighter than the next one, and as that much
+    // less of a hit.
+    if (topLevel > next) {
+        const float less = next / topLevel;
+        const float was = top.a * topWeight / (1.0 + topLevel);
+        const float now = top.a * less * topWeight / (1.0 + next);
+        sum += float4(top.rgb * (less * now - was), top.a * topWeight * (less - 1.0));
+        colorWeight += now - was;
+    }
     if (weight <= 0.0 || sum.a <= 1e-5 || colorWeight <= 0.0) return float4(0.0, 0.0, 0.0, 0.0);
     return float4(sum.rgb / colorWeight, sum.a / weight);
 }

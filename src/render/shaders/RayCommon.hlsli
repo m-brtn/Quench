@@ -79,6 +79,14 @@ float3 rtGgxVisibleNormal(float3 N, float3 V, float alpha, float2 u) {
     return normalize(T * m.x + B * m.y + N * m.z);
 }
 
+// Whether a point (world) is in a lamp that draws its own image in surfaces (LightUniforms::lamps: its centre and
+// the radius of its glowing shape, twice its emitting sphere's). A reflection ray that ends there would bring that
+// image a second time, as a few bright rays among many dark ones.
+bool rtInLamp(float4 lamp, float3 world) {
+    const float3 d = world - lamp.xyz;
+    return dot(d, d) < lamp.w * lamp.w;
+}
+
 // The area an area light is sampled over from P: the whole rect or disk, the half of a tube that faces P.
 float rtAreaOf(LocalLight light) {
     const int type = int(light.color.w);

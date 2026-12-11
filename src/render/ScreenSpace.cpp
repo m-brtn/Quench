@@ -10,6 +10,8 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include <algorithm>
+#include <iterator>
 #include <span>
 
 namespace quench::render::detail {
@@ -204,7 +206,7 @@ void ScreenSpace::keepHistory(gpu::CommandBuffer& commands, const gpu::Texture& 
 }
 
 void ScreenSpace::reflect(gpu::CommandBuffer& commands, const gpu::Texture& depth, const gpu::Texture& normal,
-                          const shader::ScreenSpaceUniforms& uniforms) {
+                          const shader::ScreenSpaceUniforms& uniforms, const shader::LightUniforms& lights) {
     {
         const gpu::ColorTarget color{.texture = m_reflectTerm, .load = gpu::LoadOp::DontCare, .cycle = true};
         if (gpu::RenderPass pass = commands.beginRenderPass(color)) {
@@ -213,6 +215,14 @@ void ScreenSpace::reflect(gpu::CommandBuffer& commands, const gpu::Texture& dept
             pass.bindPipeline(m_reflectPipeline);
             pass.bindSamplers(kFragment, 0, samplers);
             pass.pushUniforms(kFragment, 1, uniforms);
+            // The lamps a ray passes (LightDesc::highlightRange).
+            shader::ScreenSpaceLamps lamps{};
+            static_assert(std::size(lamps.lamps) == QUENCH_MAX_LAMPS);
+            lamps.count = glm::vec4(lights.images.w, 0.0f, 0.0f, 0.0f);
+            lamps.low = lights.lampLow;
+            lamps.high = lights.lampHigh;
+            std::copy(std::begin(lights.lamps), std::end(lights.lamps), std::begin(lamps.lamps));
+            pass.pushUniforms(kFragment, 2, lamps);
             pass.draw(3);
             pass.end();
         }

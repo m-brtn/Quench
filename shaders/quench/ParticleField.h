@@ -39,7 +39,10 @@ inline float cos(float v) { return std::cos(v); }
 #endif
 inline float pow(float a, float b) { return std::pow(a, b); }
 inline float ceil(float v) { return std::ceil(v); }
+#ifndef QUENCH_SHADER_MIN // also quench/WaterField.h's
+#define QUENCH_SHADER_MIN
 inline float min(float a, float b) { return a < b ? a : b; }
+#endif
 inline float frac(float v) { return v - std::floor(v); }
 inline float4 lerp(float4 a, float4 b, float t) { return a + (b - a) * t; }
 } // namespace quench::shader

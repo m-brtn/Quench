@@ -113,6 +113,10 @@ QuenchSurface rainForestSurface(QuenchSurfaceInput i) {
         const float underside = i.front ? 0.0 : 1.0;
         leaf.occlusion = lerp(.80, 1.0, arm.r);
         leaf.roughness = lerp(.11 + .63 * arm.g, .41 + .48 * arm.g, underside);
+        // Seen edge-on, the glossy cuticle would mirror the bright horizon as a thin white line; a real leaf's curl
+        // scatters it (the same as the plain blades below).
+        const float3 face = normalize(cross(ddx(i.world), ddy(i.world)));
+        leaf.roughness = lerp(leaf.roughness, .85, smoothstep(.6, .95, 1.0 - abs(dot(face, i.view))));
         // The scanned lamina is dark forest green. Lift its linear reflectance in the coastal planting
         // and keep the scanned contrast of the lime midrib, mottled margins and lateral veins.
         leaf.albedo *= lerp(float3(1.95, 1.73, 1.50), float3(2.14, 1.98, 1.92), underside);
@@ -159,6 +163,18 @@ QuenchSurface rainForestSurface(QuenchSurfaceInput i) {
         s.normal = i.normal;
         s.roughness = .74;
         s.albedo = i.color.rgb * (.77 + .29 * valueNoise(i.world.xz * 89.0 + i.world.y * 51.0));
+        // Old bark is cracked into long ridges along the wood, with grey-green lichen in patches. The ridges run
+        // up a standing trunk: the noise is stretched along y, and two oblique planes keep it unbroken around
+        // the stem. A twig is too thin to cross a crack.
+        const float2 a = float2(i.world.x * 31.0 + i.world.z * 19.0, i.world.y * 2.2);
+        const float2 b = float2(i.world.z * 31.0 - i.world.x * 19.0, i.world.y * 2.2 + 17.0);
+        // A crack follows the level line through the middle of the noise: long thin furrows, not spots.
+        const float ridges = .5 * (valueNoise(a) + valueNoise(b));
+        const float crack = smoothstep(.055, .015, abs(ridges - .5)) * (1.0 - abs(i.normal.y));
+        const float lichen = smoothstep(.55, .75, valueNoise(i.world.xz * 2.3 + i.world.y * 1.7));
+        s.albedo = lerp(s.albedo, float3(.30, .31, .25), .45 * lichen);
+        s.albedo *= 1.0 - .55 * crack;
+        s.roughness = lerp(.74, .9, crack);
         return s;
     }
     if (stipe) {
@@ -188,6 +204,10 @@ QuenchSurface rainForestSurface(QuenchSurfaceInput i) {
         const float3 pigment = lerp(float3(.86, .90, .82), float3(1.21, 1.10, 1.18), underside);
         s.albedo *= lerp(1.0, pigment, thin);
         s.roughness = lerp(s.roughness, lerp(.31, .61, underside), thin);
+        // Seen edge-on, a glossy blade mirrors the bright horizon as a thin white line. A real leaf's curl and
+        // waviness scatter that light, so the gloss fades as the blade turns its edge to the eye.
+        const float3 face = normalize(cross(ddx(i.world), ddy(i.world)));
+        s.roughness = lerp(s.roughness, .85, smoothstep(.6, .95, 1.0 - abs(dot(face, i.view))));
         float3 transmitted = quenchAmbient(-i.normal);
         float direct = saturate(-dot(i.normal, quenchFrame.sunDir.xyz)) * quenchFrame.sunDir.w;
         if (direct > 0.0 && quenchFrame.cloudShadow.w > 0.0)

@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <format>
@@ -820,6 +821,9 @@ void RendererImpl::applySettings() {
                                         noLighting));
     if (settings.pathTracer && !next.pathTracer)
         fallbacks.push_back(std::format("path tracer: {}; the real-time frame", noLighting));
+    if (settings.waterRefraction == WaterRefraction::RayTraced && next.waterRefraction != WaterRefraction::RayTraced &&
+        next.water != Water::Off && next.water != Water::Low)
+        fallbacks.push_back(std::format("ray-traced water floor: {}; the frame's image", noLighting));
     if (settings.rayDenoiser == RayDenoiser::Temporal && next.rayDenoiser != RayDenoiser::Temporal)
         fallbacks.emplace_back("temporal ray denoiser: needs a sampled depth buffer and Rg16Float targets; spatial");
     if (settings.upscaling == Upscaling::Spatial && next.upscaling != Upscaling::Spatial && settings.renderScale < 1.0f)
@@ -1687,6 +1691,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         bool area = false;
         std::uint32_t key = 0; // scene slot + 1
         float reach = -1.0f;   // m around its position that it lights; negative: everywhere (a directional light)
+        float lamp = 0.0f;     // a lamp that draws its own image: the radius (m) of what reflection rays pass
+        bool lit = true;       // its light reaches the view (false: only its image may, and it is in no tile)
     };
     std::vector<Candidate> candidates;
     for (std::uint32_t i = 0; i < scene.lights.capacity(); ++i) {
@@ -1701,9 +1707,9 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         }
         if (std::max({color.r, color.g, color.b}) <= 0.0f) continue; // switched off
         if (l.type == LightType::Directional) {
-            candidates.push_back(
-                {-1.0f,
-                 {glm::vec4(0.0f), glm::vec4(color, 0.0f), glm::vec4(dir, 0.0f), glm::vec4(0.0f), glm::vec4(0.0f)}});
+            candidates.push_back({-1.0f,
+                                  {glm::vec4(0.0f), glm::vec4(color, 0.0f), glm::vec4(dir, 0.0f), glm::vec4(0.0f),
+                                   glm::vec4(0.0f), glm::vec4(0.0f)}});
             continue;
         }
         if (isAreaLight(l.type)) {
@@ -1720,15 +1726,28 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                                   true, i + 1, reach});
             continue;
         }
-        if (l.range <= 0.0f || !sphereVisible(planes, l.position, l.range)) continue;
+        // A lamp whose image shows farther than its light (LightDesc::highlightRange) is in the frame that far. Its
+        // tiles stay those of its light: smooth surfaces find it by LightUniforms::images.
+        const float highlight = l.highlightRange > l.range ? l.highlightRange : 0.0f;
+        const float reach = std::max(l.range, highlight);
+        if (l.range <= 0.0f || !sphereVisible(planes, l.position, reach)) continue;
         shader::LocalLight local{};
         local.positionRange = glm::vec4(l.position, l.range);
         local.color = glm::vec4(color, l.type == LightType::Spot ? 2.0f : 1.0f);
         const float cosOuter = std::cos(l.outerAngle), cosInner = std::cos(std::min(l.innerAngle, l.outerAngle));
         local.direction = glm::vec4(dir, cosOuter);
-        local.cone = glm::vec4(1.0f / std::max(cosInner - cosOuter, 1e-4f), 0.0f, std::max(l.sourceRadius, 0.0f), 0.0f);
+        local.cone =
+            glm::vec4(1.0f / std::max(cosInner - cosOuter, 1e-4f), 0.0f, std::max(l.sourceRadius, 0.0f), highlight);
+        // What the image reflects: a sphere of the radiance the game names, as an intensity, or the light's own.
+        if (highlight > 0.0f) {
+            const float disc = glm::pi<float>() * l.sourceRadius * l.sourceRadius;
+            local.image = glm::vec4(
+                l.highlightRadiance.x >= 0.0f ? glm::max(l.highlightRadiance, glm::vec3(0.0f)) * disc : color, 0.0f);
+        }
+        // Nearest by its light: an image does not put a lamp before a light that reaches the camera.
         candidates.push_back({std::max(0.0f, glm::length(l.position - cameraPos) - l.range), local, l.castsShadows,
-                              false, i + 1, l.range});
+                              false, i + 1, l.range, highlight > 0.0f ? 2.0f * std::max(l.sourceRadius, 0.0f) : 0.0f,
+                              highlight <= 0.0f || sphereVisible(planes, l.position, l.range)});
     }
     std::stable_sort(candidates.begin(), candidates.end(),
                      [](const Candidate& a, const Candidate& b) { return a.score < b.score; });
@@ -1746,6 +1765,28 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     }
     lu.count = glm::vec4(float(lightCount), float(areaCount),
                          float(std::min<std::size_t>(lightCount, QUENCH_MAX_RAY_LIGHTS)), 0.0f);
+    // The lamps that draw their own image: their set, and the nearest ones' shapes for the reflection rays.
+    {
+        constexpr std::uint64_t kWord = (std::uint64_t(1) << QUENCH_LIGHT_TILE_BITS) - 1;
+        std::uint64_t set = 0;
+        std::size_t lamps = 0;
+        glm::vec3 low(0.0f), high(0.0f);
+        for (std::size_t i = 0; i < lightCount; ++i) {
+            if (candidates[i].area || candidates[i].light.cone.w <= 0.0f) continue;
+            set |= std::uint64_t(1) << i;
+            if (candidates[i].lamp <= 0.0f || lamps >= std::size_t(QUENCH_MAX_LAMPS)) continue;
+            const glm::vec3 centre(candidates[i].light.positionRange);
+            const glm::vec3 radius(candidates[i].lamp);
+            low = lamps == 0 ? centre - radius : glm::min(low, centre - radius);
+            high = lamps == 0 ? centre + radius : glm::max(high, centre + radius);
+            lu.lamps[lamps++] = glm::vec4(centre, candidates[i].lamp);
+        }
+        lu.images = glm::vec4(float(set & kWord), float((set >> QUENCH_LIGHT_TILE_BITS) & kWord),
+                              float(set >> (2 * QUENCH_LIGHT_TILE_BITS)), float(lamps));
+        lu.lampLow = glm::vec4(low, 0.0f);
+        lu.lampHigh = glm::vec4(high, 0.0f);
+        stats.lampImages = std::uint32_t(std::popcount(set));
+    }
     stats.lights = std::uint32_t(lightCount);
     stats.areaLights = std::uint32_t(areaCount);
     // The screen's tiles: each light's sphere of reach as a rectangle of tiles (its box in view space, projected:
@@ -1756,6 +1797,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         std::array<std::uint64_t, kTilesX * kTilesY> sets{};
         std::uint32_t refs = 0;
         for (std::size_t i = 0; i < lightCount; ++i) {
+            if (!candidates[i].lit) continue; // a lamp here for its image alone
             int x0 = 0, x1 = kTilesX - 1, y0 = 0, y1 = kTilesY - 1;
             const float r = candidates[i].reach;
             const glm::vec3 c(view.view * glm::vec4(glm::vec3(lu.lights[i].positionRange), 1.0f));
@@ -1812,9 +1854,15 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     const int probeCascades = std::clamp(settings.probeCascades, 1, kMaxProbeCascades);
     const std::uint32_t probeFlags = (settings.probeRelocation ? 1u : 0u) | (settings.probeClassification ? 2u : 0u);
     bool rayIndirect = !pathTracing && effects.indirectLight == IndirectLight::RayTraced;
-    const auto anyTraced = [&] {
+    // The floor of a water with an end, seen along rays bent at its level.
+    bool rayWater = !pathTracing && effects.waterRefraction == WaterRefraction::RayTraced && scene.water &&
+                    scene.water->bounded() && cameraPos.y > scene.water->level;
+    // A frame that traces rays for its light (the water's floor alone does not make it one: it would bring the
+    // lamps' images their shadow rays, the cost of another effect).
+    const auto tracedLight = [&] {
         return rayShadows || rayOcclusion || localShadows > 0 || rayReflections || probes || pathTracing;
     };
+    const auto anyTraced = [&] { return tracedLight() || rayWater; };
     if (anyTraced() && !rayTracing.available()) {
         if (!rayTracingTried)
             rayTracing.init(*device, pipelineCount,
@@ -1823,14 +1871,14 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         if (!rayTracing.available()) {
             support.rayTracing = support.rayLighting = false;
             applySettings();
-            rayShadows = rayOcclusion = rayReflections = probes = rayIndirect = pathTracing = false;
+            rayShadows = rayOcclusion = rayReflections = probes = rayIndirect = pathTracing = rayWater = false;
             localShadows = 0;
         }
     }
-    if ((rayReflections || probes || pathTracing) && !rayTracing.lighting()) {
+    if ((rayReflections || probes || pathTracing || rayWater) && !rayTracing.lighting()) {
         support.rayLighting = false; // the pipelines failed (logged)
         applySettings();
-        rayReflections = probes = rayIndirect = pathTracing = false;
+        rayReflections = probes = rayIndirect = pathTracing = rayWater = false;
     }
     if (pathTracing && !pathTracer.ready()) {
         if (!pathTracerTried && !pathTracer.init(*device, rayTracing)) {
@@ -1903,6 +1951,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         waterMode = water.ready() ? effects.water : Water::Off;
     }
     if (waterMode == Water::Off && (settings.water == Water::Off || !scene.water)) water.release();
+    if (waterMode == Water::Off || waterMode == Water::Low) rayWater = false;
     if ((rainMode != Rain::Off || snowMode != Snow::Off || (cloudMode != Clouds::Off && settings.cloudShadows)) &&
         !ensureWeatherMaps()) {
         rainMode = Rain::Off;
@@ -1916,7 +1965,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                                        .quality = rainMode,
                                        .snow = snowMode,
                                        .camera = cameraPos,
-                                       .time = view.time},
+                                       .time = view.time,
+                                       .scene = scene.serial},
                                       fu, stats);
     const std::array<Plane, 5> rainPlanes = raining ? frustumPlanes(rain.viewProj()) : std::array<Plane, 5>{};
     rainItems.clear();
@@ -1924,7 +1974,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     // stamp of which they are and where (the map is drawn again when it changes).
     std::array<WaterRenderer::BedSquare, WaterRenderer::kBedLayers> bedSquares{};
     for (int layer = 0; layer < WaterRenderer::kBedLayers; ++layer) {
-        bedSquares[std::size_t(layer)] = WaterRenderer::bedSquare(layer, cameraPos);
+        bedSquares[std::size_t(layer)] =
+            WaterRenderer::bedSquare(layer, cameraPos, scene.water ? &*scene.water : nullptr);
         bedItems[std::size_t(layer)].clear();
     }
     std::uint64_t bedStamp = 0;
@@ -1940,7 +1991,16 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     for (std::size_t c = 0; c < owners.size(); ++c)
         if (owners[c] != 0 && owners[c] != shadowChannels[c]) ++stats.localShadowChanges;
     shadowChannels = owners;
+    // The lamps' images (LightDesc::highlightRange) share one more channel in a frame that traces rays: what hides
+    // the lamp nearest a pixel's mirror direction (LightUniforms::lampLow.w = channel + 1).
+    lu.lampLow.w = 0.0f;
+    const int ownShadows = channels;
+    if (settings.lampImageShadows && stats.lampImages > 0 && !pathTracing && tracedLight() && rayTracing.available() &&
+        effects.localShadowMaps == 0 && channels < QUENCH_RT_LOCAL_SHADOWS)
+        lu.lampLow.w = float(++channels);
     localShadows = channels;
+    // The images' shadow is hard (one ray to the lamp's centre): alone, it needs no denoising.
+    const bool hardLocalShadows = ownShadows == 0 && channels > 0;
     // Without ray tracing: shadow maps for the nearest lights that cast shadows.
     localMaps.clear();
     const int mapLights = pathTracing ? 0 : effects.localShadowMaps;
@@ -2040,7 +2100,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         fu.localShadows = glm::vec4(float(mapSize), 1.0f / float(mapSize), kLocalShadowNormalOffset, cubeTan);
     bool rayTraced = anyTraced();
     // Hits are shaded (not only tested for shadows): every visible instance is in the top level, with its material.
-    const bool hitData = rayReflections || probes || pathTracing;
+    const bool hitData = rayReflections || probes || pathTracing || rayWater;
     const bool denoisedUpscale = effects.upscaling == Upscaling::TemporalDenoised;
     const bool gbuffer = rayReflections || rayIndirect || denoisedUpscale || screenReflections;
     if (!rayTraced) rayTracing.releaseTargets();
@@ -2222,8 +2282,9 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 localShadowItems[f].push_back(local);
             }
         }
-        // The rain's occluders are the shadow casters, translucent ones solid (a glass roof keeps the rain off).
-        if (raining && sphereVisible(rainPlanes, center, radius)) {
+        // The rain's occluders are the shadow casters, translucent ones solid (a glass roof keeps the rain off); none
+        // while nothing falls or lies around the camera (RainRenderer::idle: the map is only cleared).
+        if (raining && !rain.idle() && sphereVisible(rainPlanes, center, radius)) {
             Item item{0, 0.0f, i, nullptr, true};
             if (m.alphaCutoff > 0.0f) {
                 item.pipeline = surfaceMaskPipeline(*surface, true);
@@ -2367,6 +2428,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                                  .local = localShadows > 0,
                                  .reflections = rayReflections,
                                  .indirect = rayIndirect,
+                                 .water = rayWater,
                                  .probeCascades = probes ? probeCascades : 0,
                                  .probeData = probes && probeFlags != 0,
                                  .temporal = rayTemporal,
@@ -2596,6 +2658,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     };
 
     // ---- 0. Ray tracing: the camera's depth (and G-buffer) of the opaque surfaces, then the traced effects
+    bool waterFloorTraced = false; // RayTracing::waterFloor() holds this frame's
     shader::RayHitUniforms hu{};
     hu.params =
         glm::vec4(std::clamp(settings.reflectionRoughness, 0.05f, 1.0f), kRayNormalOffset, kRayLightLength, 0.0f);
@@ -2631,7 +2694,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                       0.0f),
             glm::vec4(cone > 0.0f && settings.shadowRays > 0 ? float(kRayDenoiseShadowRadius) : 0.0f,
                       kRayDenoiseTolerance, rayOcclusion ? float(kRayDenoiseOcclusionRadius) : 0.0f, 0.0f),
-            glm::vec4(float(localShadows), 0.0f, 0.0f, 0.0f)};
+            glm::vec4(float(localShadows), hardLocalShadows ? 1.0f : 0.0f, 0.0f, 0.0f)};
         const RayFiltering filtering = effects.upscaling == Upscaling::TemporalDenoised ? RayFiltering::Raw
                                        : rayTemporal                                    ? RayFiltering::Temporal
                                                                                         : RayFiltering::Spatial;
@@ -2646,6 +2709,15 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         hu.params.w = probes && rayTracing.probesValid() ? 1.0f : 0.0f;
         if (rayReflections) rayTracing.traceReflections(commands, hu, lu, inputs, filtering);
         if (rayIndirect) rayTracing.traceIndirect(commands, hu, lu, inputs, filtering);
+        if (rayWater) {
+            const auto& w = *scene.water;
+            // A floor deeper than this, or a way through the water longer than it, is not met (the screen's image
+            // then).
+            hu.water = glm::vec4(w.level, 1.0f / 1.333f, 64.0f, 0.0f);
+            hu.waterBounds = glm::vec4(w.centre, w.halfExtent);
+            rayTracing.traceWater(commands, hu, lu);
+            waterFloorTraced = true;
+        }
         commands.endTiming();
     }
     // ---- 0b. Screen-space effects: the depth (and G-buffer) of the opaque surfaces where nothing is traced (also read
@@ -2708,7 +2780,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         if (screenReflect) {
             commands.beginTiming("ssr");
             screenSpace.reflect(commands, screenDepth,
-                                tracedPrepass ? rayTracing.gbufferNormal() : screenSpace.gbufferNormal(), su);
+                                tracedPrepass ? rayTracing.gbufferNormal() : screenSpace.gbufferNormal(), su, lu);
             commands.endTiming();
         }
     }
@@ -2978,28 +3050,32 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 pass.end();
                 commands.beginTiming("water");
                 if (water.copyBehind(commands, hdr, depth, pointClamp) && reopen(keepDepth || cloudsOver || more)) {
-                    water.draw(pass, *scene.water,
-                               {.camera = cameraPos,
-                                .proj = proj,
-                                .nearPlane = view.nearPlane,
-                                .shadowMap = shadowBinding,
-                                .weatherMaps = weatherMapsBinding,
-                                .skyCube = clouds.cubeBinding(noSkyCube, linearClamp),
-                                .lights = &lu,
-                                .linearClamp = &linearClamp,
-                                .pointClamp = &pointClamp,
-                                .reflectionSteps = waterReflectionSteps,
-                                .caustics = waterCaustics ? 1.0f : 0.0f,
-                                .rain = raining,
-                                .gusts = static_cast<bool>(scene.weather),
-                                .under = water.cameraNearSurface(*scene.water, cameraPos, view.nearPlane)},
-                               stats);
+                    water.draw(
+                        pass, *scene.water,
+                        {.camera = cameraPos,
+                         .proj = proj,
+                         .nearPlane = view.nearPlane,
+                         .shadowMap = shadowBinding,
+                         .weatherMaps = weatherMapsBinding,
+                         .skyCube = clouds.cubeBinding(noSkyCube, linearClamp),
+                         .lights = &lu,
+                         .linearClamp = &linearClamp,
+                         .pointClamp = &pointClamp,
+                         .reflectionSteps = waterReflectionSteps,
+                         .refractToFloor = waterMode != Water::Low,
+                         .tracedFloor = waterFloorTraced ? gpu::TextureRef(rayTracing.waterFloor()) : gpu::TextureRef{},
+                         .caustics = waterCaustics ? 1.0f : 0.0f,
+                         .rain = raining,
+                         .gusts = static_cast<bool>(scene.weather),
+                         .under = water.cameraNearSurface(*scene.water, cameraPos, view.nearPlane)},
+                        stats);
                     stats.water = waterMode;
                     stats.waterCompute = effects.waterCompute;
                     stats.waterBedLayers = std::uint32_t(water.bedLayers());
                     stats.waterWash = water.washReach();
                     stats.waterReflectionSteps = std::uint32_t(waterReflectionSteps);
                     stats.waterCaustics = waterCaustics;
+                    stats.waterFloorTraced = waterFloorTraced;
                     stats.waterWakeMap = water.wakeMap();
                     pass.end();
                 }

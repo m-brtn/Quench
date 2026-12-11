@@ -41,6 +41,13 @@ struct QUENCH_ALIGN16 RainUniforms {
                        // x: in the forward lobe (as the sun's), y: to every side; zw: unused
     float4 water;      // the scene's sea, through which a lamp under it lights the drops over it: rgb: its
                        // extinction (1/m), w: its level (m; far below everything without a sea)
+    // What the rain has reached lately (rain_memory_fs): this frame's occlusion map, world -> clip, and the last
+    // frame's, world -> clip and back.
+    float4x4 rainViewProj;
+    float4x4 previousRainViewProj;
+    float4x4 previousInvRainViewProj;
+    float4 memory; // x: 1 when the last frame's memory is there, y: the share of the way from the remembered depth to
+                   // this frame's top that it moves (where the rain no longer reaches, the surfaces dry), zw: unused
 };
 
 QUENCH_SHARED_END

@@ -41,6 +41,8 @@
 // The lights a ray's hit is shaded with and the path tracer samples: the nearest of the frame's (a hit is anywhere
 // in the world, so the screen's tiles below do not serve it).
 #define QUENCH_MAX_RAY_LIGHTS 16
+// The lamps that draw their own image (LightDesc::highlightRange) whose shapes reflection rays pass.
+#define QUENCH_MAX_LAMPS 32
 // The screen in tiles, each with the set of lights that can reach a pixel in it (LightUniforms::tiles): a surface
 // shades only those. The grid is laid over the render target whatever its size.
 #define QUENCH_LIGHT_TILES_X 20
@@ -184,13 +186,17 @@ struct QUENCH_ALIGN16 LocalLight {
     // x: spot: 1 / (cos inner - cos outer); rect: half width, disk: radius, tube: half length (m); y: the channel of
     // its ray-traced shadow or of its shadow maps + 1 (0: none); z: point, spot: radius of the emitting sphere; rect:
     // half height, tube: radius (m); w: area lights with shadow maps (FrameUniforms::localShadows): the layer of the
-    // first map + 1 (0: none)
+    // first map + 1 (0: none); point, spot: how far the lamp's highlight shows where that is farther than its range
+    // (m; 0: no farther)
     float4 cone;
     // Area lights: xyz the unit tangent (rect: along the width, tube: the axis), w: 1 + the light's id (the id its
     // shape's RayInstanceData refers to). Point and spot lights with shadow maps (FrameUniforms::localShadows): x: the
     // layer of the first map + 1 (0: none), y: a spot light's one map: the tangent of half its field of view, 0: six
     // maps (+x, -x, +y, -y, +z, -z), z: the maps' near plane (m), w: unused.
     float4 shape;
+    // Point, spot lights whose lamp shows beyond their range (cone.w): rgb: the intensity of the lamp's image, a
+    // sphere of the lamp's radiance (LightDesc::highlightRadiance) or the light's own color times intensity.
+    float4 image;
 };
 
 struct QUENCH_ALIGN16 LightUniforms {
@@ -201,6 +207,16 @@ struct QUENCH_ALIGN16 LightUniforms {
     // Per screen tile (row by row from the top left): xyz: the set of lights that reach it, bits 0..23, 24..47 and
     // 48..63 of the light indices as whole numbers; w: unused.
     float4 tiles[QUENCH_LIGHT_TILES_X * QUENCH_LIGHT_TILES_Y];
+    // The lamps whose image shows beyond their range (LocalLight::cone.w). xyz: the set of their lights, as a
+    // tile's: smooth surfaces look at them wherever they are on the screen; w: how many of them `lamps` holds.
+    float4 images;
+    // Of those lamps the nearest: xyz: the centre (world), w: the radius (m) of what reflection rays pass, the
+    // lamp's glowing shape.
+    float4 lamps[QUENCH_MAX_LAMPS];
+    // The box (world, xyz) that holds those shapes: a ray that ends outside it is in none. lampLow.w: the channel + 1
+    // of the local lights' ray-traced shadows that holds the images' shadow (0: none).
+    float4 lampLow;
+    float4 lampHigh;
 };
 
 QUENCH_SHARED_END

@@ -53,9 +53,11 @@ scene.addInstance({.mesh = island, .material = sand, .transform = place, .waterB
 const render::WakeId wake = scene.addWake({.halfLength = 2.4f, .halfWidth = 0.8f, .draft = 0.25f});
 scene.setWake(wake, hullPosition, hullForwardXz, speed);
 
-// A pond instead of a sea: the water only inside a rectangle.
+// A pond instead of a sea: the water only inside a rectangle, a basin whose wind raises its own waves over it.
 sea.centre = {40.0f, -10.0f};
 sea.halfExtent = {25.0f, 12.0f};
+sea.wallReflection = 0.9f; // upright walls send most of the waves back (0, the default: banks that take them)
+sea.lee = 1.5f;            // the wind comes down to the water 1.5 m past the edge it crosses
 ```
 
 What floats by the physics is under [Buoyancy](#buoyancy).
@@ -84,6 +86,16 @@ peak of its own (JONSWAP's shape with a peak enhancement of 8, in a narrow fan o
 but its enhancement stays JONSWAP's 3.3 there, so a long fetch gives waves about a third higher than a fully
 developed sea's: 1.2 m significant height at 6.5 m/s with a 0.3 m swell (the demo's Breeze), where the Pierson and
 Moskowitz height for the wind alone is 0.9 m.
+
+Hasselmann's exponent for the spreading above the peak falls with the sea's inverse age, the wind's speed over the
+peak waves' (`U omega_p / g`: 0.86 for a developed sea, up to about 1.8 for the demo's seas). For a basin's young
+chop it is about 25, where the exponent spreads every wave a little shorter than the peak's over every direction,
+an even grain without crests; the inverse age in it is held at 2.5 (`kYoungestSea` in `src/water/Waves.cpp`, since
+2026-12-09), so a young sea's short waves keep a direction (young seas are, if anything, narrower: Donelan, Hamilton
+and Hui 1985). Seas older than that are unchanged. A young sea's peak is also sharper: its enhancement is
+`1.7 + 6 log10(U omega_p / g)` (the same paper), JONSWAP's 3.3 up to an inverse age of 1.85 and at most 5.9
+(`kYoungestGamma`), which a basin's chop has, so its dominant waves stand out of the shorter ones as crests; with
+the same Phillips constant it is also about a sixth higher (Serein Baths' pool at 13.5 m/s: 2.2 cm, 1.9 with 3.3).
 
 `WaterLook` says what the water does to the light that enters it: `absorption` and `scattering` per colour (1/m; the
 defaults are clear sea water, where red goes within a few metres and blue last), and the foam (`foam`: how much,
@@ -152,11 +164,15 @@ vertex takes the displacement filtered to its spacing.
   from higher up than a mirror's would be;
 - what is behind the water, from the copy of the image at a place moved against the surface's slope, dimmed per
   colour by the path through the water (to the bed along the sun's refracted direction and back along the view),
-  and the water's own scattered light: turquoise over pale sand, blue where no bed shows;
+  and the water's own scattered light: turquoise over pale sand, blue where no bed shows (a water with an end
+  follows the line of sight bent at the surface down to its floor instead: [Seen to the floor](#seen-to-the-floor));
 - the sun through a crest between it and the viewer;
 - the scene's point and spot lights (the frame's local lights and the screen tiles they reach, as the surfaces have
   them; since the afternoon of 2026-12-03). On the surface, for a light on its outer side: a glint with the same
-  roughness, and its light on the foam. In the water: **the light the water scatters toward the viewer** along the
+  roughness, and its light on the foam. A lamp that shows as its image (`LightDesc::highlightRange`; since
+  2026-12-10) has the glint of its glowing sphere instead, as far as the image reaches, and the reflection of the
+  scene passes the lamp's globe, which a pool's chop broke into dots (`docs/render.md`, "Lamps' images in smooth
+  surfaces", "On the water"). In the water: **the light the water scatters toward the viewer** along the
   line to what is behind it, so a lamp under the water glows in the water's colour for some metres around it (green
   in a coastal sea, whose water takes the red and some of the blue; bluer and wider in clear water, which takes
   less of the light on its way), and a lamp over the water lights the water under it. A point's light falls with the square of the
@@ -194,7 +210,10 @@ side, 256, 512 or 1024 texels by the quality level), each snapped to an eighth o
 it moves or a bed instance changes (the timed range `water_bed`; `RenderStats::waterBedInstances`,
 `waterBedLayers`, `waterBedDraws`). It holds beds from 512 m under the level to 256 m over it; beyond the larger
 square, and in a scene without a marked instance, the sea is deep everywhere and nothing below is drawn or costs
-anything. What stands over the water (a pier, a boat) is not marked.
+anything. What stands over the water (a pier, a boat) is not marked. A water with an end has its finer square over
+itself instead (its longer half side times 1.25, plus a metre, at most 256 m; it stays in place), so that a pool's
+steps and walls are a few texels each: Serein Baths' 12 by 20 m pool, 27 m, 2.6 cm a texel at `High` (it was 25 cm,
+and the bent view below drew the steps' edges as blocks).
 
 Over a bed:
 
@@ -300,7 +319,11 @@ from the waves about a twentieth of the depth long and longer (shorter ones' lig
 above the bed), and applied by the sun's share of the light at the surface over the bed: under a shadow on the
 water, and under a low sun, there are none. On the mean the bed keeps its light (171.7 of 255 with them against
 174.1 without in the render test, the spread 21.9 against 8.6). The shadow that counts is the one on the surface,
-not the bed's own, and what stands in the water casts no caustic shadow of its own.
+not the bed's own, and what stands in the water casts no caustic shadow of its own. A sea's first cascade holds waves
+of tens of metres and more, too gently curved to matter, and is left out; a basin's holds its own short waves and is
+taken. A calm basin has no waves that gather the light at its floor (a pool's chop on a calm day is millimetres
+long, and its light has crossed and run together a few centimetres down) unless it has a stir
+([Basins](#basins)); Serein Baths' pool, whose game had turned the caustics off, has one since 2026-12-10.
 
 ## Rain and gusts
 
@@ -316,15 +339,20 @@ With a `weather::Weather` in the scene:
   the rings it fades out by the distance. It is a mark on the surface, not the upright crown the rain draws on
   solid ground.
 - **Rain on bounded water.** On a pool or pond, larger drops send out short trains of concentric waves from
-  independently timed impacts. Each wave front travels at 0.4 m/s. Crests near the leading edge are about 5–10 cm
-  apart, depending on drop size, with a wider spacing in their wake. They lose energy as they spread and die out in
-  roughly 0.7–1.3 s. These slopes travel with the moving water and bend both the reflected scene and the view of
+  independently timed impacts, at most one every 0.42 to 0.72 s in each 13 cm of the water (about a hundred a
+  second on a square metre in the heaviest rain). Each wave front travels at 0.24 m/s. Crests near the leading edge
+  are 1.4 to 2.5 cm apart, depending on drop size, with a wider spacing in their wake. They lose energy as they
+  spread and die out in 0.3 to 0.5 s, 7 to 12 cm from where the drop fell (since 2026-12-09: trains that lived a
+  second and reached half a metre read as rings a metre wide, the user's report; capillary waves of this length
+  travel at about a quarter of a metre a second and are damped within a few tenths of a second). These slopes travel
+  with the moving water and bend both the reflected scene and the view of
   the bed. Overlapping trains add their slopes. The shader filters each arc by its projected wavelength, so an arc
   seen edge-on can fade while the sides remain visible. The fresh impact has an aerated crown and a short jet for
   up to 0.16 s. Rain exposure uses the same weather and overhead cover as on open water.
 - **Gusts**: the weather's gusts and lulls a couple of metres over the water roughen and smooth the short waves a
   pixel does not resolve (per vertex: gusts are tens of metres wide), so darker patches cross the water with the
-  wind. The waves themselves stay the sea state's: a game copies the weather's mean wind into it in steps.
+  wind. The waves themselves stay the sea state's: a game copies the weather's mean wind into it in steps. On a
+  basin the wind's own chop also rises and falls with them ("Basins", gusts).
 
 Snow does not lie on the water or change it.
 
@@ -430,9 +458,225 @@ is not bent by the waves beyond the surface's normal.
 `WaterDesc::centre` and `halfExtent` give the water an end: it is drawn only inside that rectangle of world xz
 (`bounded()`, `contains(xz)`; a half extent of 0, the default, is a sea without end), and a camera outside it is not
 under water however low it is. The rectangle's edge is a straight cut: it should lie in the ground, in the basin's
-banks. The waves are still the sea state's: a pond takes a short `fetch` and its `depth`, and the banks are its bed
-(`waterBed`), so the waves fade toward them. There is one water in a scene: a lake and a sea together, a river with
-a slope and a current are not built.
+banks or under a pool's coping. A pool of another shape lies in the rectangle around it, with what is outside its
+walls under the deck (Serein Baths' round end, since 2026-12-10); its waves still come back from the rectangle's
+sides, not from its curved walls. Banks can also be its bed (`waterBed`), so the waves fade toward them. There is one
+water in a scene: a lake and a sea together, a river with a slope and a current are not built.
+
+### Basins
+
+A water with an end is a basin (since 2026-12-09, the user's request: a pool's water rocked like a piece of the sea).
+Its wind raises only the waves that its own water lets it raise:
+
+- **Fetch.** The wind's waves grow with how far it has blown over the water. `water::Basin::fetch(xz)` is the run
+  back against the wind to the rectangle's edge, less `WaterDesc::lee` (the strip behind a bank, a coping or a hedge
+  where the wind has not come down to the water yet, about five to ten times their height). The waves are made for
+  the longest run (the rectangle's length along the wind less the lee, or `SeaState::fetch` if that is shorter; at
+  least 1 m), so the spectrum's peak and height are a fetch-limited sea's (JONSWAP: the height grows as the root of
+  the fetch, the peak frequency as its cube root). A swell the sea state sets comes from outside the basin and is
+  everywhere in it, whatever the fetch: leave it at 0 for a pool or a pond. Each place takes a share of
+  every cascade's waves by its own fetch: `Basin::fetchShares`, a table of 12 steps from none to the longest (the
+  root of the share of the cascade's variance that a sea of that fetch has; uniform `WaterDrawUniforms::fetchShares`),
+  so the water lies calm along the wall the wind comes over and the chop grows across the basin. In the CPU's
+  queries and in the shaders the same function (`quenchWaterFetch` in `shaders/quench/WaterField.h`) gives the run.
+- **Walls.** `WaterDesc::wallReflection` (0..1; 0.9 for a pool's upright tiled walls, a few tenths for a rough
+  gutter, 0 for banks) is how much of the waves that run into a wall it sends back. Each wall's share per cascade
+  (`Basin::walls`, in the order +x, -x, +z, -z) is that times the root of the share of the cascade's energy that
+  travels toward it, so the wall the wind blows at sends back most and the one it blows away from little. The waves a
+  wall sends back are the waves at the place's mirror image behind it, mirrored (the method of images): at a wall
+  that sends back all of them the water's slope across the wall and its motion through it cancel and the surface
+  rises and falls twice as high there, the crests of standing waves. Each place takes the images in its nearest two
+  walls and their corner; what a wall sent back fades as it travels away by the waves' damping over their group speed
+  (`Basin::echo`: a viscous surface film, `2 nu k^2 + k sqrt(nu omega / 8)` per second, Lamb's estimate for an
+  inextensible film), a few metres for the short waves of a pool, tens of metres for the longest. A wall's waves
+  also fade out over the second half of the way to the basin's middle line (`quenchWaterWalls`, `sides.zw`), where
+  the opposite wall takes over: waves long enough to cross the basin would else show a seam along the middle lines,
+  where the nearest wall changes.
+- **The slosh.** The wind's chop alone starts from nothing at the wall the wind comes over, so half of a pool lay
+  flat in a squall (the user, 2026-12-09: a flat sheet with ripples, against a photograph of a pool in a storm whose
+  whole surface heaves). What rocks all of a basin is the gusts' pressure, which does not need a fetch.
+  `WaterDesc::gustiness` is the root mean square of the gusts over the wind's mean speed (about 0.1 over open flat
+  ground, 0.3 and more in a court among walls and trees; 0, the default: no slosh). The pressure of a gust on the
+  water is about `rho_air U u'`, as a head of water `(rho_air / rho_water) U^2 I / g`, 1.6 cm at 21 m/s with gusts
+  of 0.3. The slosh's root mean square height is that head times a half (the part of the pressure whose eddies
+  travel at a wave's speed drives that wave: Phillips 1957) times what walls that send the waves back let build up,
+  the root of `1 / (1 - R^2)`, at most 3; its significant height is four times that (`Basin::sloshHeight`). Its
+  dominant waves are a fifth of the basin's shorter side long (`Basin::sloshLength`; a court's eddies are metres
+  wide), with a Pierson and Moskowitz shape cut off above 2.2 times the peak's frequency, and they run every way
+  alike, so that between walls they stand and slap rather than march. With a slosh the first patch holds eight of
+  its dominant waves and the wind's chop lies in the next cascade. In the fetch's shares the slosh counts as a
+  swell does: it is everywhere. This is an estimate of the order made to give the look of a real pool in a storm,
+  not a measured law: the constants are in `src/water/Waves.cpp` (`kSloshResonance` and those with it).
+- **The stir** (since 2026-12-10: the user asked why the pool's floor had no light of the waves, as the demo's sea
+  has). A real pool's floor carries the moving net of sunlight on any sunny day; what draws it are waves of one to
+  a few decimetres and a millimetre or two high, which its pumps' returns, the eddies of the air over its walls and
+  the people in it keep up. A calm day's wind raises none: over Serein Baths' pool at 2 m/s its sea is 4 mm high and
+  its peak 5 cm long, and its waves longer than 18 cm bend the surface by 0.001 per metre (a pool 1.76 m deep needs
+  about 2 for a sharp line). `WaterDesc::stir` is the significant height of such waves (m; 0, the default: none):
+  dominant waves 0.3 m long (`Basin::stirLength`), the slosh's shape cut off above 2.2 times their frequency, every
+  way alike, everywhere on the water, not following the gusts (in the fetch's shares it counts as a swell does). The
+  first patch holds 16 of its dominant waves too, so they do not lie in a patch of a few whose repeats would show.
+  Like the slosh this is a model of the order, chosen for the look: Serein Baths takes 8 mm, where 5 mm left the
+  floor's light faint and 1.6 cm made a calm day's pool look windy and broke the palms' reflection
+  (`water_basin_stir`: with 8 mm at 2 m/s the water is 9.0 mm high, against 4.0 without, its waves over 18 cm bend it
+  by 1.02 per metre, and 30 cm from the upwind wall its root mean square height is 1.9 mm, against 0.02 without).
+- **Gusts.** A basin's chop is young: it grows and fades with the wind within seconds, and a fetch-limited sea's
+  height goes with the wind's speed. So each cascade's waves follow the weather's gust at the place (the gust along
+  the mean wind as a share of its speed, per vertex) by the share of their height that the wind over the basin
+  raised (`Basin::gusts`, the uniform `WaterDrawUniforms::gusts`): their height and slopes are times
+  `1 + share (clamp(1 + gust, 0.35, 1.9) - 1)`. A gust crosses the pool as a rougher patch of higher crests, a lull
+  as a smoother one; the slosh and a swell do not follow. In the picture only: `water::Surface`'s queries are the
+  mean wind's.
+- **The mesh.** A basin's nearest cells are an eighth of its chop's dominant wave (at most the quality level's
+  cell, at least an eighth of it), so that the crests are in the geometry and not only in the normals: 3 cm for
+  Serein Baths' pool. It costs 1.5 to 2 ms there (below).
+- **Patches.** A basin's waves are short and even, so its first patch is sized by them: 16 of the dominant waves
+  across (at most twice the rectangle's longer side) rather than 10 and at least 250 m, which put a pool's peak in a
+  patch of 1.7 m whose repeats showed (the user, 2026-12-09: the ripple tiled). And a patch's repeats are hidden: a
+  basin's field at a place is three reads of each cascade's patch, shifted by random parts of it from the corners of
+  the triangle of an even triangular grid (edges of half the patch, one grid per cascade) the place lies in, weighted
+  by how near the place is to each corner, the weights scaled so that their squares sum to 1 (variance-preserving
+  blending of Gaussian textures, Heitz and Neyret 2018; `quenchWaterTaps` in `shaders/quench/WaterField.h`, which the
+  shaders and `water::Surface` share). The waves' height and slopes are the spectrum's everywhere, and the water a
+  patch away is other water. A read fades out where its corner's weight falls to a quarter, so a place near a corner
+  takes one read, between two corners two and only around a triangle's middle three (about 1.7 on average). A
+  basin's last cascades whose waves add under half a percent to the variance of its slopes are not drawn or queried
+  (`Waves::drawnCascades`; Serein Baths' fourth, of waves under 5 mm, has 0.1 % of them). A sea's patches are read
+  once, as before, and all of its cascades drawn.
+- **What is left out.** Each wall sends back once (no waves bounce from wall to wall), and the images are of the
+  basin's own fetch, not of the far side's. Seiches, the basin's own slow modes (`cos(m pi x / L)` along each side,
+  periods of seconds to minutes), are not drawn: the slosh is a random field of shorter waves, not the basin's
+  modes. The caustics take the fetch's shares but not the walls' images. `water::Surface`'s queries (height,
+  normal, displacement, rest position) are the same as the picture's except for the gusts. A basin's foam is the
+  sea's (crests that fold over): a pool's chop is too small to leave any, and a game sets `WaterLook::foam` to 0
+  for it (Serein Baths does; with foam on, a squall's steep chop covered its pool with white lace, the user's
+  report of 2026-12-09).
+
+Over the 12.1 by 20.1 m pool of Serein Baths in a 13.5 m/s wind blowing mostly across it (`water_basin_fetch`):
+the longest fetch is 12.87 m, the significant height 2.2 cm and the peak 0.19 m long, 0.35 s; the patches are 3.02 m
+to 2.6 cm; the waves' root mean square height grows from 0.4 mm 10 cm downwind of the wall to 4.1 mm 12.2 m
+downwind. Against a wind straight at a wall that sends back all of the waves (`water_basin_walls`), the water at
+that wall rises 2.02 times as high as the open water's (the side walls' waves, which the dominant ones carry about
+4 m before they fade to a third, add a little), its slope across the wall is 0.03 of the open water's and its motion
+through the wall 0.001; 5 m from the wall the slopes are back to 1.01 of the open water's. The heights a patch apart
+(`water_basin_does_not_repeat`, over 2.8 by 2.8 m in the middle of the pool) correlate by -0.009 and are 1.017 times
+as high; a sea's, by 0.997. With a gustiness of 0.3 at 21 m/s and walls that send back 0.9 (`water_basin_slosh`)
+the slosh is 7.4 cm high and its waves 2.42 m long, the sea 8.1 cm with it and 3.2 cm without, the patches 19.4 m
+to 17 cm; gusts take none of the first cascade and 0.91 of the second; 30 cm from the wall the wind comes over the
+water's root mean square height is 2.2 cm (nothing without the slosh), 1.5 m from the far wall 2.6 cm. The three reads cost the water 1.6 ms of GPU time in a 1920 by 1080 frame of Serein
+Baths on the native Metal backend at its Ultra level (the water's range 4.9 ms with one read, 6.5 with the reads;
+the frame 43.2 and 47.0 to 48.1 ms, offscreen; three reads everywhere took 8.0). With the slosh, whose pool draws
+all four cascades again, and the basin's finer mesh the range is 9.3 to 9.6 ms (the frame 51.5 to 55.7 ms): 7.5 to
+7.8 ms with the quality level's own cells and 8.9 to 9.2 with cells a quarter of the dominant wave, so the mesh
+costs 1.5 to 2 ms and the slosh's cascade about 1.2. The fine cells stay: with the level's cells of 12.5 cm the
+chop's crests are in the normals only and the water reads as a flat sheet with glints from a low eye. The render case `renderer_water_basin_is_calm_in_the_lee` looks down through such a pool
+at stripes on its floor: none of them bent in the lee, 1868 pixels bent 1.6 to 2 m before the far wall, and in the
+last 80 cm before it 4482 with a far wall that sends back 0.9 against 3935 without.
+
+### Seen to the floor
+
+The sea shows what is behind it at a place of the copied image moved a little by the surface's slope: the line of
+sight goes on straight. Across clear water with a floor that is wrong by metres (the user, 2026-12-10: Serein Baths'
+water was clear by the wall they stood at and not toward the middle, with a line across the pool between the two).
+From an eye 1.9 m over the water looking 15 degrees down, the straight line would reach a floor 1.76 m under the
+surface 13.8 m away; bent at the surface (46 degrees from the vertical under it) it reaches it 9.1 m away. So the
+straight picture showed the floor only up to about the pool's middle and, beyond a line across it, the foot of the
+far wall through metres of water, darker. At `Medium` and `High` a water with an end follows the refracted line (its
+own fragment entry: a sea is drawn as before), with or without the scene's reflection
+(`RenderSettings::waterReflections`; until 2026-12-11 the bend was taken only where the scene's reflection was
+marched, so with it off a pool's steps lay where they would with no water in it, as a screenshot of Serein Baths,
+whose menu has that switch since then, showed them):
+
+- through the copy of the depth, 14 even steps up to the straight line's length to what is behind the pixel (at
+  most 16 m), then five halvings (`waterRefractScene`);
+- where that loses the line (off the screen, or behind a float or a ladder that stands over the water), through the
+  bed map (16 steps and five halvings: where the line is as deep as the bed there; without a bed map, the depth of
+  what is straight behind the pixel; `waterRefractBed`);
+- what the line meets near the camera lies off the bottom of the screen, where the image holds nothing. There the
+  bend is taken only so far that what the pixel shows stays on the screen: its share falls toward the edge at 1 /
+  2.5 of the pixels' own pace, so that neighbouring pixels never swap what they show and every place of the floor
+  shows once (taking the image's nearest place or its last rows instead drew a float's shadow a second time under
+  the near water, or streaks); the share not taken keeps the sea's small shift by the slope, so the floor wavers
+  there too;
+- what the line meets may be hidden from the camera by something out of the water: seen low across a pool from its
+  deck, the near wall's coping hides the floor and the steps beyond it that the bent line reaches. There the image
+  ends as it ends at the screen's edge, and the bend is taken in the same way: toward the last place on the way
+  back from the full bend that the image shows 10 cm or more under the level (eight steps back and four halvings),
+  at 1 / 2.5 of the pixels' pace (since 2026-12-11; before, the pixel stepped back toward its own place in four
+  jumps, and neighbouring pixels showed different rows of the image: the user found Serein Baths' step nosings
+  broken into dashes, seen from the west deck about 15 m away). In that view it adds about 0.1 ms to the water's
+  8.8 ms of GPU time at 1080p (Ultra, the native Metal backend, offscreen);
+- behind something over the water the pixel shows the first place on the way back to its own that the image shows
+  10 cm or more under the level;
+- the water's way to what is shown, its colour and the caustics are taken at the place that is shown.
+
+A basin has no wash (`WaterRenderer::washReach` is 0 there): its walls and steps stand in the water, and its own
+waves rise and fall at them. Before (until 2026-12-10, found by the user on Serein Baths' round end: white teeth
+along the wall's foot over the top step), the wash's least reach of 6 cm lifted the surface's mesh over every bed
+shallower than about 20 cm and within a texel of the wall, and where a vertex was lifted the fragment took the
+wash's straight view without the bend: the edge between the two followed the triangles of the water's grid.
+
+In Serein Baths' view across its pool on a clear day (the eye at the west wall, 1280 by 720, Ultra) the middle
+column of the water was 98 to 109 of 255 beyond the line and stepped to 117 at it; with the bent line it is 125 to 131
+there and falls smoothly toward the camera, and the floor shows to the far wall's foot (offscreen stills on the Mac's
+native Metal backend; nobody has looked at it in a window).
+
+### The floor by rays
+
+Seen low across a pool from its deck, most of what the bent line of sight reaches by the near wall is not in the
+frame's image: the wall's coping hides it, or it lies off the screen. The screen-space way above can only show the
+image's nearest part there, and under waves its choice changes from pixel to pixel (the user, 2026-12-11, four
+screenshots of Serein Baths' round end from the west deck: the steps' nosing lines in dashes by the near wall,
+streaks down the picture, "I don't think our refraction works right"). With
+`RenderSettings::waterRefraction = WaterRefraction::RayTraced` (default `Screen`) a frame traces the floor instead,
+on a device that traces rays (`gpu::Caps::rayTracing` and the ray lighting shaders: the native Metal backend), for a
+water with an end at `Medium` and `High`, the camera over the level, not in the path tracer's frame:
+
+- **The pass** (`rt_water_fs` in `raylight.hlsl`, timed range `water_rays`, after the indirect light): for every
+  pixel whose view ray meets the level in the water's rectangle (or within 0.75 m of it, for fragments the waves
+  move; the ray then starts 4 mm inside), one ray bent by flat water at the level (n = 1.333) is traced through the
+  scene's acceleration structures, at most 64 m. Its hit is shaded as a reflection ray's is (the sun with a shadow
+  ray, the local lights, the probe grid or the sky's light; a surface's own hit function where the game has a
+  `quench_add_ray_hits()` set, which now also holds this entry), with its textures read at the mip level of the
+  ray's footprint (the hit texture arrays have mip levels since then; every other ray reads level 0 as before).
+  The target (`Rgba16Float`, the frame's size, 6 mip levels made after the pass) holds the light from there and the
+  way through the water; 0 where the ray met nothing, and such a pixel takes the screen-space way.
+- **The water's fragment** (`water_bounded_fs`, texture 9, `WaterDrawUniforms::shore.x` 2) follows the line bent
+  by its own waves to the place F on the floor, and reads the pixel whose flat-water ray lands at F: F carried back
+  up to the level along that pixel's ray, twice (the depth found at the first place corrects the second). The
+  water's colour by the way through it, the caustics and the rest are taken at that place as before. The water is
+  not in the acceleration structures, so nothing of it is in the traced picture.
+- **Waves the screen resolves bend the view, finer ones blur it.** A cascade whose waves take a dozen pixels or
+  more each bends the line (its slope at the fragment); one whose waves take four or fewer would move the floor's
+  picture by many pixels from one pixel to the next and tear a line on the floor into dashes, so it widens what is
+  read instead: the spread of the place seen on the floor (how far a tilt of the surface moves it, a quarter of the
+  depth from straight above and about the depth at 60 degrees from the vertical, times the root of the cascade's
+  mean square slope) chooses the target's mip level. Of that spread 0.4 is taken, a value chosen by eye: with all of
+  it the nosings of Serein Baths' steps, under 0.3 m of water, were gone from 4 m away on a day of 2 m/s, which
+  pools do not show. (The pool's waves that day: the cascades of 3 to 14 cm and of 0.6 to 3 cm hold nearly all of
+  a mean square slope of 0.029, an rms slope of 0.17; with every slope bending the view the nosings were torn, the
+  first version here.)
+- **Fallbacks**: without ray tracing (SDL GPU, Vulkan, a browser) or at `Low` the screen-space way, named once in
+  `Renderer::fallbacks` ("ray-traced water floor: ...; the frame's image"). `RenderStats::waterFloorTraced` says
+  whether a frame traced it. A frame that traces only this builds the acceleration structures for it; the lamps'
+  images get their shadow rays only in a frame that traces rays for its light.
+
+Serein Baths has it as "Pool floor through the water" in its Details (`water-refraction=screen|traced`; traced at
+Ultra and High). Offscreen stills at 1080p on the Mac's native Metal backend, Ultra, a clear day, four views from the
+west deck 4 to 12 m from the round end, both ways in the same run: with the rays the four nosings run as whole arcs
+round to the near wall and waver with the ripples; with the screen's image they end, break into dashes and smear
+toward the camera there. Also looked at: a squall (the steps keep their lines under the chop), night (the pool's
+lamps and the dark floor agree with the image), viewpoints 1 and 2 and a view from 6 m above (no difference to the
+eye where the image holds the floor). Nobody has seen it in a window or in motion.
+
+Its cost at 1080p in two of those views (the deck 5 m from the steps / viewpoint 2), offscreen on the native Metal
+backend, traced and screen in turns twice in one process, while the game's own window was open on the same GPU (so
+every frame time here is about twice a quiet run's; `taa` read within 0.1 ms in each pair but one): at `High`, where nothing else
+traces, the frame's p50 was 47.2 and 47.6 ms against 42.5 and 43.7 (the deck) and 55.2 and 53.0 against 51.4 and
+52.1 (viewpoint 2): 0.9 to 4.7 ms more, with `water_rays` 5.6 to 5.8 / 3.4 to 3.5 ms, `accel` 0.8 to 1.0 ms for the
+structures that level does not otherwise build, and `water` 1.7 to 2.9 ms less (no march through the image). At
+`Ultra` 96.5 and 90.1 ms against 86.6 and 82.0 (the deck) and 98.1 and 94.3 against 99.3 and 87.6 (viewpoint 2):
+between nothing and 10 ms more, `water_rays` 6.0 to 8.1 / 3.2 to 4.0 ms. Not measured on a quiet GPU.
 
 ## Quality levels and fallbacks
 
@@ -453,14 +697,16 @@ By device (`gpu::Caps`, `RendererEffects::water` and `waterCompute`, each fallba
 - in the path tracer's frame: no water.
 
 `RenderSettings::waterReflections`, `waterCaustics` and `waterWakes` (all on by default) turn those parts off; the
-bed map is there when an instance is marked, the view from under the water when the camera is there. A pipeline of
+bed map is there when an instance is marked, the view from under the water when the camera is there.
+`RenderSettings::waterRefraction` (`Screen` by default, `RayTraced`) chooses how a water with an end shows its floor
+([The floor by rays](#the-floor-by-rays)). A pipeline of
 one of them that fails to build takes that part away, with a log line, and leaves the rest.
 
 `RenderStats` has what was drawn: `water`, `waterCompute`, `waterModes`, `waterRings`, `waterTriangles`,
 `waterHeight` (the significant wave height, m), `waterLights` (the frame's point and spot lights, which light the
 water where they reach), `waterBedInstances`, `waterBedLayers`, `waterBedDraws`, `waterWash` (how high the washes
-run up a shore, m), `waterReflectionSteps`, `waterCaustics`, `waterWakes`, `waterWakeSteps`, `waterWakeMap` and
-`waterUnder`.
+run up a shore, m), `waterReflectionSteps`, `waterCaustics`, `waterWakes`, `waterWakeSteps`, `waterWakeMap`, `waterUnder` and
+`waterFloorTraced`.
 
 ## Cost
 
@@ -695,7 +941,7 @@ Tests:
   1.82 m of waves, and never more than the water is deep: 0.52 to 0.91 of the depth from 0.25 to 8 m; the same
   depths with 2 cascades of 64 modes; the surface with every cascade's share is the open sea's, with none flat
   water, and its cascades add up) with a water's bounds, and the costs below.
-- `render.renderer_water_*`, `render.effects_water_falls_back` (`tests/render/WaterRenderTests.cpp`, 16 cases): the
+- `render.renderer_water_*`, `render.effects_water_falls_back` (`tests/render/WaterRenderTests.cpp`, 17 cases): the
   waves evaluated on the GPU and on the CPU give the same picture (0.000 levels apart on average, no pixel of 9216
   more than 12 apart); a pale bed under 0.5 m of calm water is turquoise and under 8 m blue (186 186 186 bare, 157 181
   183 and 6 113 161); a box above the water is not bent into it (none of its 786 pixels changed, no red in 2208 water
@@ -710,7 +956,12 @@ Tests:
   191 with the stern's wash of 2026-12-03, 138 143 151 before it, where still water is 34 45 73) and none ahead,
   the map stepped 181 times in 91 frames of 1/30 s, no map for a body 600 m away, at rest or with the wakes off; from 2 m under still water the sky stands in Snell's window (68 164
   215 at the zenith, 5 29 82 outside the window) and a red box 6 m away has lost its red (195 45 50 in air, 22 37 57);
-  a pond of 8 m by 8 m is water in all of its 1980 pixels and in none of the 5852 outside it; the fallbacks by device.
+  a pond of 8 m by 8 m is water in all of its 1980 pixels and in none of the 5852 outside it; the fallbacks by device;
+  since 2026-12-11 `renderer_water_traces_its_floor`: a pool behind a deck, seen from 6 m away and 1.6 m up, whose
+  floor has a dark strip by the near wall that the deck hides from the camera: the water by the wall shows the pale
+  floor farther out with the frame's image (22 130 153) and the strip with the rays (9 20 23), and 9 m out both
+  show the same (45 110 121 and 44 109 120; the native Metal backend; elsewhere the fallback is named and the
+  picture does not change).
   The same numbers on SDL GPU's Metal driver and the native Metal backend (both with the Metal validation layer) and
   on Vulkan through MoltenVK with the Khronos validation layer (`render_metal_native.*`, `render_vulkan.*`;
   2026-12-03).
@@ -768,7 +1019,9 @@ Not built (the rest of part 4 of the [Roadmap](roadmap.md), and what the parts l
 - **No rivers, no flow.** The water lies at one level; nothing runs downhill, along a path or with a current, and
   there is no flow map. `Buoyancy::Water::velocity` takes a current a game makes up, which the picture does not show.
 - **One water in a scene**: a sea, or a pond or lake in its rectangle, not both, and not two lakes at two levels. A
-  bounded water's edge is a straight cut, and its waves are a sea state's.
+  bounded water's edge is a straight cut, and its basin's walls are the rectangle's (a round or free-form pool sends
+  its waves back from the rectangle around it). Its basin sends the waves back once from each wall and has no seiches
+  ([Basins](#basins)).
 - **Not in ray tracing**: the water is in no acceleration structure, so traced reflections, shadows and indirect
   light do not see it, and where the sun's shadows are traced the water itself is unshadowed. None in the path
   tracer's frame.
@@ -789,7 +1042,14 @@ Not built (the rest of part 4 of the [Roadmap](roadmap.md), and what the parts l
   flatter than that can still show pools in a high sea (not measured). Not in `water::Surface`, the
   physics or the view from under the water.
 - **The scene's reflection is the screen's**: nothing off the screen or hidden in the image is mirrored, the march
-  costs its time where it finds nothing, and without TAA thin things are mirrored as a stipple.
+  costs its time where it finds nothing, and without TAA thin things are mirrored as a stipple. So is what a basin
+  shows of its floor ([Seen to the floor](#seen-to-the-floor)): near the bottom of the screen the floor is bent less
+  than it would be, and what a float or a ladder hides in the image is shown by the floor next to it (not where
+  the frame traces the floor: [The floor by rays](#the-floor-by-rays)). The traced floor has its own limits: the
+  rain's rings and a wake do not bend it, a place on the floor that no pixel's flat-water ray reaches (beside the
+  screen) shows as the nearest that one does, the blur of the short waves is a mip level (a box, the same along and
+  across the sight), and the floor's light is the rays' (local lights without shadows, as in reflections), not the
+  raster's.
 - **Caustics are an estimate from the surface's curvature**, not traced light: no caustic shadows of what stands in
   the water, none from local lights, none on what stands over the water (a hull's side, a pier's underside).
 - **Wakes**: one wave speed (no Kelvin pattern), 128 m around the camera, lost when the camera leaves; they do not
@@ -802,7 +1062,8 @@ Not built (the rest of part 4 of the [Roadmap](roadmap.md), and what the parts l
   drawn after the water and are not dimmed by it; the scene's shadows are not bent or rippled; the waterline on the
   lens is a rim of three pixels, not a meniscus with drops.
 - **Rain and snow**: the rings are near the camera only; snow does not lie on the water, and no ice.
-- **Local lights without shadows, and point and spot lights only**: a hull does not shadow a lamp's glow or glint;
+- **Local lights without shadows, and point and spot lights only**: a hull does not shadow a lamp's glow or glint
+  (the glint of a lamp that shows as its image is hidden by what the water's mirrored ray met on the screen);
   area lights and directional lights other than the sun do not light the water. A lamp's light on the bed is the
   opaque pass's, drawn before the water and without it, and is then dimmed like the sun's (through all the water
   above the bed), so a lamp close to the bed lights it too little. A lamp's light is not bent at the surface, and

@@ -249,6 +249,36 @@ ShadowOut rt_shadow_local_fs(FullscreenOut vin) {
         o.local = c == 2 ? float4(o.local.xy, visible, o.local.w) : o.local;
         o.local = c == 3 ? float4(o.local.xyz, visible) : o.local;
     }
+    // The lamps' images (LightDesc::highlightRange) share a channel: what hides the lamp nearest the pixel's mirror
+    // direction, the one a smooth surface shows there (of LightUniforms::lamps, the shapes reflection rays pass). No
+    // ray where no lamp is within 32 degrees of that direction; the ray goes to the lamp's centre (a hard shadow) and
+    // ends at the lamp's shape.
+    [branch] if (rtLights.lampLow.w > 0.0) {
+        const float3 V = normalize(quenchFrame.cameraPos.xyz - P);
+        const float3 R = reflect(-V, N);
+        const int lamps = int(rtLights.images.w);
+        float nearest = 0.85;
+        int lamp = -1;
+        for (int k = 0; k < lamps; ++k) {
+            const float3 d = rtLights.lamps[k].xyz - P;
+            const float toward = dot(d, R) * rsqrt(max(dot(d, d), 1e-6));
+            if (toward > nearest) {
+                nearest = toward;
+                lamp = k;
+            }
+        }
+        [branch] if (lamp >= 0) {
+            const float3 toLamp = rtLights.lamps[lamp].xyz - origin;
+            const float distance = length(toLamp);
+            const float visible = luminance(
+                traceVisibility(origin, toLamp / max(distance, 1e-4), max(distance - rtLights.lamps[lamp].w, 0.0)));
+            const int c = int(rtLights.lampLow.w) - 1;
+            o.local = c == 0 ? float4(visible, o.local.yzw) : o.local;
+            o.local = c == 1 ? float4(o.local.x, visible, o.local.zw) : o.local;
+            o.local = c == 2 ? float4(o.local.xy, visible, o.local.w) : o.local;
+            o.local = c == 3 ? float4(o.local.xyz, visible) : o.local;
+        }
+    }
     return o;
 }
 #endif

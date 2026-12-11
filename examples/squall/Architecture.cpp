@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstdint>
 #include <initializer_list>
+#include <limits>
 #include <numbers>
 #include <span>
 #include <vector>
@@ -51,6 +52,8 @@ enum class Finish {
     InteriorWood,
     PoolLens,
     BarFloor,
+    Render,   // the white render of the pool's steps
+    NoseTile, // the row of glazed tiles on each step's nose
     Count
 };
 constexpr auto kCount = static_cast<std::size_t>(Finish::Count);
@@ -89,6 +92,12 @@ GrainSample finishAt(Finish finish, vec2 uv) {
         const float kiln = grain(int(tiles.x), int(tiles.y));
         return {std::lerp(0.42f, 0.77f + 0.23f * kiln, glaze), glaze * 0.28f,
                 std::lerp(0.96f, 0.55f + 0.2f * kiln, glaze)};
+    }
+    if (finish == Finish::Render) {
+        // A white pool render with crushed marble in it: a slow mottle, a fine grain and a few grey chips.
+        const float mottle = noise(uv, 5, 5), fine = noise(uv, 64, 64);
+        const float chip = grain(int(uv.x * 256.0f), int(uv.y * 256.0f)) > 0.94f ? 0.16f : 0.0f;
+        return {0.86f + 0.08f * mottle + 0.06f * fine - chip, 0.05f * fine, 0.52f + 0.2f * fine};
     }
     const float drift = noise(uv, 3, 5);
     const float bands = std::cos(2 * kPi * (uv.y * 31.0f + drift * 1.2f));
@@ -162,12 +171,172 @@ void box(MeshData& m, vec3 lo, vec3 hi, vec3 tint = vec3(1)) {
     quad(m, {l, b, k}, {l, b, f}, {l, t, f}, {l, t, k}, tint);
 }
 
-void paving(Fabric& f, float l, float r, float b, float front) {
+// A quad of four corners in order around it, each with its own normal, uv and tangent, wound to face along them.
+struct Corner {
+    vec3 position;
+    vec3 normal;
+    vec2 uv;
+    vec4 tangent;
+};
+
+void corners(MeshData& m, const std::array<Corner, 4>& c, vec3 tint = vec3(1)) {
+    const auto first = static_cast<std::uint32_t>(m.vertices.size());
+    for (const auto& k : c) m.vertices.push_back({k.position, k.normal, k.uv, vec4(tint, 1), k.tangent});
+    const vec3 facing = glm::cross(c[1].position - c[0].position, c[2].position - c[0].position);
+    if (glm::dot(facing, c[0].normal + c[2].normal) >= 0)
+        m.indices.insert(m.indices.end(), {first, first + 1, first + 2, first, first + 2, first + 3});
+    else
+        m.indices.insert(m.indices.end(), {first, first + 2, first + 1, first, first + 3, first + 2});
+}
+
+// The tangent along +u for a normal, with the sign that points the bitangent toward -v (Vertex::tangent).
+vec4 frame(vec3 normal, vec3 alongU, vec3 alongV) {
+    return vec4(alongU, glm::dot(glm::cross(normal, alongU), -alongV) >= 0 ? 1.0f : -1.0f);
+}
+
+// A quad that faces along `facing`, its corners in either order.
+void facingQuad(MeshData& m, vec3 a, vec3 b, vec3 c, vec3 d, vec3 facing, vec3 tint = vec3(1)) {
+    if (glm::dot(glm::cross(b - a, c - a), facing) >= 0)
+        quad(m, a, b, c, d, tint);
+    else
+        quad(m, a, d, c, b, tint);
+}
+
+// A disc a floor is cut around (the pool's round end with its coping).
+struct Disc {
+    vec2 centre;
+    float radius;
+    float outside(vec2 p) const { return glm::distance(p, centre) - radius; }
+};
+
+// The part of a convex polygon (in the xz plane) outside a disc: its corners outside, the points where its sides
+// cross the circle and, between those, the circle in steps of 0.02 rad. Empty where the disc covers it.
+std::vector<vec2> outsideDisc(std::span<const vec2> polygon, const Disc& disc) {
+    const std::size_t n = polygon.size();
+    std::size_t start = 0;
+    while (start < n && disc.outside(polygon[start]) < 0) ++start;
+    if (start == n) return {};
+    // Between an end inside the circle and one outside it, by halving.
+    const auto crossing = [&](vec2 p, vec2 q, float lo, float hi) {
+        const bool loOutside = disc.outside(glm::mix(p, q, lo)) >= 0;
+        for (int k = 0; k < 40; ++k) {
+            const float mid = 0.5f * (lo + hi);
+            if ((disc.outside(glm::mix(p, q, mid)) >= 0) == loOutside)
+                lo = mid;
+            else
+                hi = mid;
+        }
+        return glm::mix(p, q, 0.5f * (lo + hi));
+    };
+    std::vector<vec2> out;
+    vec2 entered{};
+    const auto arcTo = [&](vec2 to) {
+        const float a = std::atan2(entered.y - disc.centre.y, entered.x - disc.centre.x);
+        float turn = std::atan2(to.y - disc.centre.y, to.x - disc.centre.x) - a;
+        if (turn > kPi) turn -= 2 * kPi;
+        if (turn < -kPi) turn += 2 * kPi;
+        const int steps = std::max(1, int(std::ceil(std::abs(turn) / 0.02f)));
+        for (int j = 1; j < steps; ++j) {
+            const float u = a + turn * float(j) / float(steps);
+            out.push_back(disc.centre + disc.radius * vec2(std::cos(u), std::sin(u)));
+        }
+        out.push_back(to);
+    };
+    for (std::size_t k = 0; k < n; ++k) {
+        const vec2 p = polygon[(start + k) % n], q = polygon[(start + k + 1) % n];
+        const bool pOutside = disc.outside(p) >= 0, qOutside = disc.outside(q) >= 0;
+        if (pOutside) out.push_back(p);
+        if (pOutside && !qOutside) {
+            entered = crossing(p, q, 0, 1);
+            out.push_back(entered);
+        } else if (!pOutside && qOutside) {
+            arcTo(crossing(p, q, 0, 1));
+        } else if (pOutside && qOutside) {
+            // The circle can still cut into a side between two corners outside it.
+            const vec2 e = q - p;
+            const float nearest = std::clamp(glm::dot(disc.centre - p, e) / glm::dot(e, e), 0.0f, 1.0f);
+            if (disc.outside(glm::mix(p, q, nearest)) < 0) {
+                entered = crossing(p, q, 0, nearest);
+                out.push_back(entered);
+                arcTo(crossing(p, q, nearest, 1));
+            }
+        }
+    }
+    std::vector<vec2> kept;
+    for (vec2 p : out)
+        if (kept.empty() || glm::distance(p, kept.back()) > 1e-5f) kept.push_back(p);
+    while (kept.size() > 1 && glm::distance(kept.front(), kept.back()) <= 1e-5f) kept.pop_back();
+    if (kept.size() < 3) kept.clear();
+    return kept;
+}
+
+// Triangles over a simple polygon in the xz plane (ears cut off one by one), each wound to face up.
+std::vector<std::uint32_t> upwardTriangles(std::span<const vec2> p) {
+    const auto cross = [](vec2 a, vec2 b) { return a.x * b.y - a.y * b.x; };
+    float area = 0;
+    for (std::size_t i = 0; i < p.size(); ++i) area += cross(p[i], p[(i + 1) % p.size()]);
+    std::vector<std::uint32_t> left(p.size());
+    for (std::uint32_t i = 0; i < left.size(); ++i) left[i] = i;
+    if (area < 0) std::reverse(left.begin(), left.end()); // counter-clockwise in (x, z)
+    const auto within = [&](vec2 x, vec2 a, vec2 b, vec2 c) {
+        return cross(b - a, x - a) > 0 && cross(c - b, x - b) > 0 && cross(a - c, x - c) > 0;
+    };
+    // Counter-clockwise in (x, z) is clockwise seen from above: each triangle goes in reverse.
+    std::vector<std::uint32_t> triangles;
+    while (left.size() > 3) {
+        const std::size_t m = left.size();
+        std::size_t ear = m, flattest = 0;
+        float flat = std::numeric_limits<float>::max();
+        for (std::size_t i = 0; i < m && ear == m; ++i) {
+            const vec2 a = p[left[(i + m - 1) % m]], b = p[left[i]], c = p[left[(i + 1) % m]];
+            const float turn = cross(b - a, c - b);
+            if (std::abs(turn) < flat) {
+                flat = std::abs(turn);
+                flattest = i;
+            }
+            if (turn <= 1e-9f) continue;
+            bool empty = true;
+            for (std::size_t j = 0; j < m && empty; ++j)
+                if (j != i && j != (i + m - 1) % m && j != (i + 1) % m) empty = !within(p[left[j]], a, b, c);
+            if (empty) ear = i;
+        }
+        if (ear == m) {
+            left.erase(left.begin() + static_cast<std::ptrdiff_t>(flattest)); // a corner on a straight side
+            continue;
+        }
+        triangles.insert(triangles.end(), {left[(ear + 1) % m], left[ear], left[(ear + m - 1) % m]});
+        left.erase(left.begin() + static_cast<std::ptrdiff_t>(ear));
+    }
+    triangles.insert(triangles.end(), {left[2], left[1], left[0]});
+    return triangles;
+}
+
+// A floor over a polygon in the xz plane at height y, mapped as floorQuad maps it.
+void floorPolygon(MeshData& m, std::span<const vec2> polygon, float y) {
+    const auto first = static_cast<std::uint32_t>(m.vertices.size());
+    for (vec2 p : polygon)
+        m.vertices.push_back({vec3(p.x, y, p.y), vec3(0, 1, 0), p * 0.68f, vec4(1), vec4(1, 0, 0, 1)});
+    for (std::uint32_t i : upwardTriangles(polygon)) m.indices.push_back(first + i);
+}
+
+void paving(Fabric& f, float l, float r, float b, float front, const Disc* cut = nullptr) {
     // The photographed floor covers 1.50 m and includes the narrow joints and pores of individual stones.
     // Separate the wider construction joints at 4.5 m. A slow change in the stone tone marks the low, damp
     // parts of the deck between them. The live water film supplies their moving normals and reflections.
+    // Around a cut (the pool's round end) the stones are cut to its curve.
     constexpr float patch = 1.5f, cell = patch / 3;
-    floorQuad(f[Finish::Joint], l, r, b, front, -0.003f);
+    if (!cut) {
+        floorQuad(f[Finish::Joint], l, r, b, front, -0.003f);
+    } else {
+        for (float z = b; z < front; z += patch) {
+            for (float x = l; x < r; x += patch) {
+                const float x1 = std::min(x + patch, r), z1 = std::min(z + patch, front);
+                const std::array block{vec2(x, z), vec2(x1, z), vec2(x1, z1), vec2(x, z1)};
+                const auto kept = outsideDisc(block, *cut);
+                if (!kept.empty()) floorPolygon(f[Finish::Joint], kept, -0.003f);
+            }
+        }
+    }
     auto& m = f[Finish::Paving];
     for (int j = int(std::floor(b / cell)); j * cell < front; ++j) {
         const float z = j * cell;
@@ -180,7 +349,15 @@ void paving(Fabric& f, float l, float r, float b, float front) {
             const float x1 = std::min(r, x + cell - ((i + 1) % 9 == 0 ? 0.0015f : 0.0f));
             if (x1 <= x0 || z1 <= z0) continue;
             const auto first = m.vertices.size();
-            floorQuad(m, x0, x1, z0, z1, 0);
+            const vec2 nearest = cut ? glm::clamp(cut->centre, vec2(x0, z0), vec2(x1, z1)) : vec2(0);
+            if (!cut || cut->outside(nearest) >= 0) {
+                floorQuad(m, x0, x1, z0, z1, 0);
+            } else {
+                const std::array stone{vec2(x0, z0), vec2(x1, z0), vec2(x1, z1), vec2(x0, z1)};
+                const auto kept = outsideDisc(stone, *cut);
+                if (kept.empty()) continue;
+                floorPolygon(m, kept, 0);
+            }
             for (std::size_t k = first; k < m.vertices.size(); ++k) {
                 auto& v = m.vertices[k];
                 const vec2 p(v.position.x, v.position.z);
@@ -196,57 +373,113 @@ void paving(Fabric& f, float l, float r, float b, float front) {
     }
 }
 
+// The line a coping follows, with the water on its inner side: a straight run from `start` along `along`, or, with a
+// radius, an arc around `centre` whose angle (in the xz plane, from +x toward +z) starts at `phase` and changes by
+// `turn` (+1 or -1) times the length over the radius.
+struct Rim {
+    vec3 start{}, along{}, outward{};
+    vec2 centre{};
+    float radius = 0.0f, phase = 0.0f, turn = 0.0f;
+    float length = 0.0f;
+    int pieces = 0; // the coping's stones; the grate's panels are half as long
+
+    float angle(float t) const { return phase + turn * t / radius; }
+    vec3 base(float t) const {
+        if (radius == 0.0f) return start + along * t;
+        const float u = angle(t);
+        return {centre.x + radius * std::cos(u), 0.0f, centre.y + radius * std::sin(u)};
+    }
+    vec3 out(float t) const {
+        if (radius == 0.0f) return outward;
+        const float u = angle(t);
+        return {std::cos(u), 0.0f, std::sin(u)};
+    }
+    vec3 dir(float t) const {
+        if (radius == 0.0f) return along;
+        const float u = angle(t);
+        return turn * vec3(-std::sin(u), 0.0f, std::cos(u));
+    }
+    // A point `depth` m outward from the water's edge at `height` m.
+    vec3 point(float t, float height, float depth) const { return base(t) + out(t) * depth + vec3(0, height, 0); }
+    // Flat facets between a and b: one on a straight run, about 10 cm long on an arc.
+    int facets(float a, float b) const { return radius == 0.0f ? 1 : std::max(1, int(std::ceil((b - a) / 0.1f))); }
+};
+
+// A box along a rim from a to b: across it from `in` to `out` m outward from the water's edge, from `low` to `high`.
+void rimBox(MeshData& m, const Rim& rim, float a, float b, float in, float out, float low, float high, vec3 tint) {
+    if (rim.radius == 0.0f) {
+        const vec3 p = rim.point(a, low, in), q = rim.point(b, high, out);
+        box(m, glm::min(p, q), glm::max(p, q), tint);
+        return;
+    }
+    const int n = rim.facets(a, b);
+    for (int k = 0; k < n; ++k) {
+        const float s = glm::mix(a, b, float(k) / n), t = glm::mix(a, b, float(k + 1) / n);
+        const vec3 side = rim.out(0.5f * (s + t));
+        const auto at = [&](float u, float height, float depth) { return rim.point(u, height, depth); };
+        facingQuad(m, at(s, high, in), at(t, high, in), at(t, high, out), at(s, high, out), {0, 1, 0}, tint);
+        facingQuad(m, at(s, low, in), at(t, low, in), at(t, low, out), at(s, low, out), {0, -1, 0}, tint);
+        facingQuad(m, at(s, low, in), at(t, low, in), at(t, high, in), at(s, high, in), -side, tint);
+        facingQuad(m, at(s, low, out), at(t, low, out), at(t, high, out), at(s, high, out), side, tint);
+    }
+}
+
 // Each coping piece has a projecting nose. The dark slots behind it carry rain into a separate channel.
-void edge(Fabric& f, vec3 start, vec3 along, vec3 outward, int metres) {
-    auto point = [&](float length, float height, float depth) {
-        return start + along * length + outward * depth + vec3(0, height, 0);
-    };
-    auto rect = [&](Finish finish, float a, float b, float in, float out, float low, float high, float v) {
-        const vec3 p = point(a, low, in), q = point(b, high, out);
-        box(f[finish], glm::min(p, q), glm::max(p, q), vec3(v));
-    };
+void edge(Fabric& f, const Rim& rim) {
     // The nose rolls over the inside face instead of ending in a razor edge. The slight fall drains away from the pool.
     constexpr std::array profile{vec2(-0.012f, -0.072f), vec2(-0.023f, -0.063f), vec2(-0.024f, -0.012f),
                                  vec2(-0.021f, -0.002f), vec2(-0.014f, 0.004f),  vec2(0.003f, 0.008f),
                                  vec2(0.333f, 0.004f),   vec2(0.340f, -0.002f),  vec2(0.340f, -0.063f)};
-    const bool flip = glm::cross(along, outward).y > 0;
-    for (int i = 0; i < metres; ++i) {
-        const float a = i + 0.0016f, b = i + 0.9984f;
-        const float tint = 0.86f + 0.14f * grain(i, metres);
-        auto& m = f[Finish::PoolRim];
+    const bool flip = glm::cross(rim.dir(0), rim.out(0)).y > 0;
+    const float piece = rim.length / float(rim.pieces);
+    auto& m = f[Finish::PoolRim];
+    for (int i = 0; i < rim.pieces; ++i) {
+        const float a = i * piece + 0.0016f, b = (i + 1) * piece - 0.0016f;
+        const float tint = 0.86f + 0.14f * grain(i, rim.pieces);
+        // Cut each coping strip from the inside of one scanned block. The only joint crosses the actual break.
+        const float shift = grain(i, rim.pieces + 1);
+        const float u0 = i % 2 ? 0.075f : 0.35f, v0 = i % 2 ? 0.23f : 0.48f;
+        const int n = rim.facets(a, b);
         for (std::size_t j = 0; j + 1 < profile.size(); ++j) {
-            const auto at = [&](float t, std::size_t k) { return point(t, profile[k].y, profile[k].x); };
-            const auto first = m.vertices.size();
-            if (flip)
-                quad(m, at(a, j), at(b, j), at(b, j + 1), at(a, j + 1), vec3(tint));
-            else
-                quad(m, at(a, j + 1), at(b, j + 1), at(b, j), at(a, j), vec3(tint));
-            // Cut each coping strip from the inside of one scanned block. The only joint crosses the actual break.
-            const float t = grain(i, metres + 1);
-            const float u0 = i % 2 ? 0.075f : 0.35f, v0 = i % 2 ? 0.23f : 0.48f;
-            for (std::size_t k = first; k < m.vertices.size(); ++k) {
-                auto& v = m.vertices[k];
-                const vec3 p = v.position - start;
-                v.uv = {u0 + 0.018f * t + 0.237f * (glm::dot(p, along) - i),
-                        v0 + 0.022f * t + 0.35f * (glm::dot(p, outward) + 0.025f)};
-                const vec3 n = v.normal;
-                v.tangent = vec4(along, glm::dot(glm::cross(n, along), -outward) > 0 ? 1.0f : -1.0f);
+            for (int k = 0; k < n; ++k) {
+                const float s = glm::mix(a, b, float(k) / n), t = glm::mix(a, b, float(k + 1) / n);
+                // Each corner: its length along the rim and its point of the profile.
+                const std::array<float, 4> lengths{s, t, t, s};
+                const std::array<std::size_t, 4> points = flip ? std::array<std::size_t, 4>{j, j, j + 1, j + 1}
+                                                               : std::array<std::size_t, 4>{j + 1, j + 1, j, j};
+                const auto at = [&](int c) {
+                    return rim.point(lengths[c], profile[points[c]].y, profile[points[c]].x);
+                };
+                const auto first = m.vertices.size();
+                quad(m, at(0), at(1), at(2), at(3), vec3(tint));
+                for (int c = 0; c < 4; ++c) {
+                    auto& v = m.vertices[first + c];
+                    v.uv = {u0 + 0.018f * shift + 0.237f * (lengths[c] - i * piece),
+                            v0 + 0.022f * shift + 0.35f * (profile[points[c]].x + 0.025f)};
+                    const vec3 along = rim.dir(lengths[c]);
+                    v.tangent =
+                        vec4(along, glm::dot(glm::cross(v.normal, along), -rim.out(lengths[c])) > 0 ? 1.0f : -1.0f);
+                }
             }
         }
     }
-    rect(Finish::Joint, 0, float(metres), 0.0f, 0.338f, -0.071f, -0.023f, 0.75f);
-    rect(Finish::Joint, 0, float(metres), 0.34f, 0.49f, -0.046f, -0.026f, 0.56f);
-    for (float d : {0.344f, 0.483f}) rect(Finish::Steel, 0, float(metres), d, d + 0.004f, -0.02f, -0.001f, 0.54f);
-    // Individual removable grate panels have a 3 mm break every half metre and chamfered slot edges.
-    for (int j = 0; j < metres * 2; ++j) {
+    rimBox(f[Finish::Joint], rim, 0, rim.length, 0.0f, 0.338f, -0.071f, -0.023f, vec3(0.75f));
+    rimBox(f[Finish::Joint], rim, 0, rim.length, 0.34f, 0.49f, -0.046f, -0.026f, vec3(0.56f));
+    for (float d : {0.344f, 0.483f})
+        rimBox(f[Finish::Steel], rim, 0, rim.length, d, d + 0.004f, -0.02f, -0.001f, vec3(0.54f));
+    // Individual removable grate panels have a 3 mm break every half metre and chamfered slot edges. Around an arc
+    // their slats run across it, fanning out.
+    const int panels = 2 * rim.pieces;
+    const float panel = rim.length / float(panels), slat = panel / 12.0f;
+    for (int j = 0; j < panels; ++j) {
         for (int i = 0; i < 12; ++i) {
-            const float a = 0.5f * j + i / 24.0f + 0.0035f + (i == 0 ? 0.0015f : 0.0f);
-            const float b = 0.5f * j + (i + 1) / 24.0f - 0.0035f - (i == 11 ? 0.0015f : 0.0f);
+            const float a = panel * j + slat * i + 0.0035f + (i == 0 ? 0.0015f : 0.0f);
+            const float b = panel * j + slat * (i + 1) - 0.0035f - (i == 11 ? 0.0015f : 0.0f);
             const vec3 tint(0.71f + 0.06f * grain(j, i));
             const std::array rib{vec2(a, -0.024f),          vec2(a, -0.005f), vec2(a + 0.002f, -0.003f),
                                  vec2(b - 0.002f, -0.003f), vec2(b, -0.005f), vec2(b, -0.024f)};
             for (std::size_t k = 0; k + 1 < rib.size(); ++k) {
-                const auto at = [&](std::size_t n, float depth) { return point(rib[n].x, rib[n].y, depth); };
+                const auto at = [&](std::size_t n, float depth) { return rim.point(rib[n].x, rib[n].y, depth); };
                 if (flip)
                     quad(f[Finish::Grate], at(k, 0.35f), at(k + 1, 0.35f), at(k + 1, 0.482f), at(k, 0.482f), tint);
                 else
@@ -451,10 +684,111 @@ void gardenBed(Fabric& f, vec2 lo, vec2 hi, float corner) {
     leafLitter(f[Finish::Litter], lo, hi, corner);
 }
 
+// The tiled wall around the round end, smooth. Its tiles go on from the side walls' (whole tiles over the arc, so
+// both side walls meet it at a joint between two).
+void roundWall(MeshData& m, const Rim& rim) {
+    const float uStart = rim.base(0).z * 0.68f; // the east wall's u (quad: z * 0.68) where the arc starts
+    const float perMetre = std::round(rim.length * 0.68f * 12.0f) / 12.0f / rim.length;
+    const int n = rim.facets(0, rim.length);
+    constexpr float low = -2.02f, high = -0.034f, back = 0.12f;
+    for (int k = 0; k < n; ++k) {
+        const float s = rim.length * float(k) / n, t = rim.length * float(k + 1) / n;
+        const auto corner = [&](float at, float y, float depth) {
+            const vec3 normal = depth > 0 ? rim.out(at) : -rim.out(at);
+            const vec3 alongU = -rim.dir(at); // u falls along the rim
+            return Corner{rim.point(at, y, depth), normal, vec2(uStart - at * perMetre, -y * 0.68f),
+                          frame(normal, alongU, vec3(0, -1, 0))};
+        };
+        corners(m, {corner(s, low, 0), corner(t, low, 0), corner(t, high, 0), corner(s, high, 0)});
+        corners(m, {corner(s, low, back), corner(t, low, back), corner(t, high, back), corner(s, high, back)});
+    }
+}
+
+// Entry steps around the round end, as in Roman-end pools: rings of white render, each nose wrapped in a row of
+// 6 cm cobalt tiles (whole tiles along each ring), ending against the side walls' line.
+void roundSteps(Fabric& f, vec2 centre, float radius) {
+    constexpr int count = 4, facets = 189;
+    constexpr float tread = 0.4f, tile = 0.06f, row = 1.0f / 12.0f; // the mosaic's map holds 12 tiles a side
+    const auto radial = [](float a) { return vec3(std::cos(a), 0.0f, std::sin(a)); };
+    const auto onward = [](float a) { return vec3(std::sin(a), 0.0f, -std::cos(a)); }; // toward falling angles
+    const auto at = [&](float r, float a, float y) { return vec3(centre.x, y, centre.y) + r * radial(a); };
+    const vec3 up(0, 1, 0), down(0, -1, 0);
+    auto& render = f[Finish::Render];
+    auto& nose = f[Finish::NoseTile];
+    for (int i = 0; i < count; ++i) {
+        const float outer = radius - tread * i, inner = outer - tread;
+        const float top = -0.41f - 0.27f * i, below = i + 1 < count ? top - 0.27f : -2.0f;
+        const float tiles = std::round(kPi * inner / tile);
+        const auto u = [&](float a) { return -a / kPi * tiles * row; };
+        // Where a facet's chord at radius r crosses the line a tile's width in from an end (the end at angle `end`,
+        // the facet's other edge at `next`): the tread's row of tiles along the end lies between the two.
+        const auto cut = [&](float r, float end, float next) {
+            const vec3 p = at(r, end, top), q = at(r, next, top);
+            return glm::mix(p, q, tile / (p.z - q.z));
+        };
+        for (int k = 0; k < facets; ++k) {
+            const float a = -kPi * float(k) / facets, b = -kPi * float(k + 1) / facets;
+            // The facets at the ends stop a tile's width short of them.
+            const auto spot = [&](float r, float angle) {
+                if (k == 0 && angle == a) return cut(r, a, b);
+                if (k + 1 == facets && angle == b) return cut(r, b, a);
+                return at(r, angle, top);
+            };
+            // The tread: render, then the row of tiles at its nose.
+            const auto flat = [&](float r, float angle) {
+                const vec3 p = spot(r, angle);
+                return Corner{p, up, vec2(p.x, p.z) * 0.68f, vec4(1, 0, 0, 1)};
+            };
+            corners(render, {flat(inner + tile, a), flat(outer, a), flat(outer, b), flat(inner + tile, b)});
+            const auto band = [&](float r, float angle) {
+                const vec3 p = spot(r, angle);
+                const float bearing = std::atan2(p.z - centre.y, p.x - centre.x);
+                return Corner{p, up, vec2(u(bearing), (r - inner) / tile * row),
+                              frame(up, onward(bearing), radial(bearing))};
+            };
+            corners(nose, {band(inner, a), band(inner + tile, a), band(inner + tile, b), band(inner, b)});
+            // The riser: the row of tiles under the nose, then render down to the next tread.
+            const auto riser = [&](float angle, float y, bool tiled) {
+                const vec3 normal = -radial(angle);
+                const vec2 uv =
+                    tiled ? vec2(u(angle), row + (top - y) / tile * row) : vec2(-angle * inner * 0.68f, -y * 0.68f);
+                return Corner{at(inner, angle, y), normal, uv, frame(normal, onward(angle), down)};
+            };
+            corners(nose,
+                    {riser(a, top, true), riser(b, top, true), riser(b, top - tile, true), riser(a, top - tile, true)});
+            corners(render, {riser(a, top - tile, false), riser(b, top - tile, false), riser(b, below, false),
+                             riser(a, below, false)});
+        }
+        // The ends, toward the straight sides: a row of tiles along the tread's end, over the end's face of render
+        // under a row of tiles.
+        for (float side : {1.0f, -1.0f}) {
+            const float endAngle = side > 0.0f ? 0.0f : -kPi, next = side > 0.0f ? -kPi / facets : -kPi + kPi / facets;
+            const auto cap = [&](vec3 p) {
+                return Corner{p, up, vec2(p.x / (tile / row), (centre.y - p.z) / tile * row),
+                              frame(up, vec3(1, 0, 0), vec3(0, 0, -1))};
+            };
+            corners(nose, {cap(at(inner, endAngle, top)), cap(at(outer, endAngle, top)),
+                           cap(cut(outer, endAngle, next)), cap(cut(inner, endAngle, next))});
+            const vec3 normal(0, 0, 1);
+            const auto end = [&](float x, float y, bool tiled) {
+                const vec2 uv = tiled ? vec2(x / (tile / row), row + (top - y) / tile * row) : vec2(x, -y) * 0.68f;
+                return Corner{vec3(centre.x + x, y, centre.y), normal, uv, frame(normal, vec3(1, 0, 0), down)};
+            };
+            const float x0 = side * inner, x1 = side * outer;
+            corners(nose,
+                    {end(x0, top - tile, true), end(x1, top - tile, true), end(x1, top, true), end(x0, top, true)});
+            corners(render, {end(x0, -2.0f, false), end(x1, -2.0f, false), end(x1, top - tile, false),
+                             end(x0, top - tile, false)});
+        }
+    }
+}
+
 void basin(Fabric& f) {
+    // The coping's gutter ends 0.49 m out from the water's edge; around the round end the deck is cut 2 mm inside it.
+    const Disc roundDeck{kRoundEnd, kPoolHalfWidth + 0.488f};
     paving(f, -23, -6.49f, -25, 22);
     paving(f, 6.49f, 23, -25, 22);
-    paving(f, -6.49f, 6.49f, -25, -10.49f);
+    paving(f, -6.49f, 6.49f, -25, kRoundEnd.y, &roundDeck);
     paving(f, -6.49f, 6.49f, 10.49f, 22);
     // Retain the elevated pool court where the gardens drop to the natural grade.
     for (float side : {-1.0f, 1.0f})
@@ -465,24 +799,33 @@ void basin(Fabric& f) {
     for (auto& v : f[Finish::Soil].vertices) v.uv = vec2(v.position.x, v.position.z) * 0.5f;
     // The pool floor sits below the rounded, overhanging nose of the coping.
     box(f[Finish::Mosaic], {-6.12f, -2.12f, -10.12f}, {6.12f, -2.0f, 10.12f});
+    const float straight = kPoolNorth - kRoundEnd.y;
     for (float s : {-1.0f, 1.0f}) {
-        box(f[Finish::Mosaic], {s * 6.06f - 0.06f, -2.02f, -10.1f}, {s * 6.06f + 0.06f, -0.034f, 10.1f});
-        box(f[Finish::Mosaic], {-6, -2.02f, s * 10.06f - 0.06f}, {6, -0.034f, s * 10.06f + 0.06f});
-        edge(f, {s * 6, 0, -10}, {0, 0, 1}, {s, 0, 0}, 20);
-        edge(f, {-6, 0, s * 10}, {1, 0, 0}, {0, 0, s}, 12);
-        for (float t : {-1.0f, 1.0f})
-            box(f[Finish::PoolRim], {s * 6.245f - 0.245f, -0.075f, t * 10.245f - 0.245f},
-                {s * 6.245f + 0.245f, 0.009f, t * 10.245f + 0.245f});
+        box(f[Finish::Mosaic], {s * 6.06f - 0.06f, -2.02f, kRoundEnd.y}, {s * 6.06f + 0.06f, -0.034f, 10.1f});
+        edge(f, {.start = {s * kPoolHalfWidth, 0, kRoundEnd.y},
+                 .along = {0, 0, 1},
+                 .outward = {s, 0, 0},
+                 .length = straight,
+                 .pieces = int(straight)});
+        box(f[Finish::PoolRim], {s * 6.245f - 0.245f, -0.075f, 10.0f}, {s * 6.245f + 0.245f, 0.009f, 10.49f});
     }
-    ladder(f, -1, 3.7f);
-    ladder(f, 1, -6.4f);
-    // Broad submerged entry steps, each finished with a contrasting narrow nosing.
-    for (int i = 0; i < 4; ++i) {
-        const float z = -9.62f + 0.39f * i;
-        const float top = -0.41f - 0.27f * i;
-        box(f[Finish::Mosaic], {-5.98f, -2.01f, z - 0.4f}, {-1.9f, top, z});
-        box(f[Finish::Mosaic], {-5.96f, top, z - 0.044f}, {-1.92f, top + 0.004f, z - 0.015f}, vec3(0.52f));
-    }
+    box(f[Finish::Mosaic], {-6, -2.02f, 10.0f}, {6, -0.034f, 10.12f});
+    edge(f, {.start = {-kPoolHalfWidth, 0, kPoolNorth},
+             .along = {1, 0, 0},
+             .outward = {0, 0, 1},
+             .length = 12,
+             .pieces = 12});
+    // The round end, from the east side's end around by the south to the west side's.
+    const Rim round{.centre = kRoundEnd,
+                    .radius = kPoolHalfWidth,
+                    .phase = 0.0f,
+                    .turn = -1.0f,
+                    .length = kPi * kPoolHalfWidth,
+                    .pieces = 19};
+    roundWall(f[Finish::Mosaic], round);
+    edge(f, round);
+    roundSteps(f, kRoundEnd, kPoolHalfWidth);
+    for (const PoolLadder& l : kPoolLadders) ladder(f, l.side, l.z);
 }
 
 void roofBay(Fabric& f, float mid, float halfWidth, float eave, float rise, float back, float front) {
@@ -510,8 +853,8 @@ void roofBay(Fabric& f, float mid, float halfWidth, float eave, float rise, floa
         quad(lining, {l.x, .39f, l.z}, {r.x, .39f, r.z}, r, l, vec3(.91f + .09f * grain(board, 17)));
         for (std::size_t j = first; j < lining.vertices.size(); ++j) {
             auto& vertex = lining.vertices[j];
-            vertex.uv = vec2(vertex.position.x - l.x, -vertex.position.y) * .85f
-                        + vec2(grain(board, 23), grain(board, 31));
+            vertex.uv =
+                vec2(vertex.position.x - l.x, -vertex.position.y) * .85f + vec2(grain(board, 23), grain(board, 31));
         }
         quad(f[Finish::Plaster], point(i, back, 0.14f), point(i, front, 0.14f), point(i + 1, front, 0.14f),
              point(i + 1, back, 0.14f));
@@ -632,7 +975,7 @@ void westGardenLights(Fabric& fabric, Scene& scene, float wallX) {
 void pavilion(Fabric& f, Scene& scene) {
     // Three tile risers lead to the raised bar. Sidewalls protect the open arcade from the trade winds.
     for (int i = 0; i < 3; ++i)
-        box(f[Finish::BarFloor], {-8.25f, -0.03f, -24.4f}, {7.25f, 0.13f * (i + 1), -15.92f - 0.36f * i},
+        box(f[Finish::BarFloor], {kBarWest, -0.03f, kBarBack}, {kBarEast, 0.13f * (i + 1), kBarFront - 0.36f * i},
             vec3(1.0f - 0.035f * i));
     box(f[Finish::Plaster], {-8.18f, 0.38f, -24.32f}, {7.18f, 3.65f, -23.91f});
     // Lit niches in the rear timber screen, including individual shelves and ceramic shapes.
@@ -698,6 +1041,21 @@ void pavilion(Fabric& f, Scene& scene) {
                         .range = 6.4f,
                         .castsShadows = false,
                         .sourceRadius = 0.27f});
+        // The diffuser shows in the wet court in front of the bar: a disc lit from inside that glows downward under
+        // its shade, so a spot light of no range of its own draws its image, weaker toward the court as the disc
+        // turns its edge to it. Its strength is what a reflection ray's mean of the diffuser's mesh comes to
+        // (devlog/2026-12-10.md), far less than the light above would say of a bare bulb.
+        scene.addLight({.type = LightType::Spot,
+                        .color = {1.0f, 0.62f, 0.33f},
+                        .intensity = 4.5f,
+                        .position = lamp,
+                        .direction = {0, -1, 0},
+                        .range = 0.05f,
+                        .innerAngle = 0.3f,
+                        .outerAngle = 1.5f,
+                        .castsShadows = false,
+                        .sourceRadius = 0.2f,
+                        .highlightRange = 24.0f});
     }
 }
 
@@ -722,7 +1080,7 @@ void pillow(MeshData& mesh, vec3 centre, vec3 size, float recline, vec3 tint) {
 
 void cabana(Fabric& f) {
     // Leave a clear path behind the pool loungers. The colonnade opens westwards across the water.
-    constexpr float west = 14.9f, east = 18.25f, north = -0.85f, south = 3.85f;
+    constexpr float west = kCabanaLow.x, east = kCabanaHigh.x, north = kCabanaLow.y, south = kCabanaHigh.y;
     const vec3 teak(0.69f, 0.72f, 0.70f);
     for (float x : {west, east}) {
         for (float z : {north, south}) {
@@ -834,7 +1192,7 @@ void poolLights(Fabric& f, Scene& scene) {
         const vec3 inward(-side, 0, 0);
         // Rotate the lathed profile's +Y axis onto the normal to the tiled wall.
         const auto orient = [side](vec3 v) { return vec3(-side * v.y, side * v.x, v.z); };
-        for (float z : {-5.3f, 5.1f}) {
+        for (float z : {-1.5f, 5.1f}) {
             const vec3 centre(6.0f * side, -0.76f, z);
             for (auto finish : {Finish::Steel, Finish::PoolLens}) {
                 auto& mesh = f[finish];
@@ -855,7 +1213,8 @@ void poolLights(Fabric& f, Scene& scene) {
                             .color = kPoolLampColor,
                             .intensity = 37.0f,
                             .position = centre + inward * 0.052f,
-                            .direction = glm::normalize(inward + vec3(0, -0.19f, 0.24f)),
+                            // The south pair light the round end's steps, the north pair the deep end.
+                            .direction = glm::normalize(inward + vec3(0, -0.19f, z < 0 ? -0.30f : 0.24f)),
                             .range = 5.6f,
                             .innerAngle = 0.79f,
                             .outerAngle = 1.38f,
@@ -895,13 +1254,11 @@ quench::Result<void> addArchitecture(Scene& scene, Renderer& renderer, const Fin
                                      vec2 rainDriftPerMetre) {
     Fabric fabric;
     basin(fabric);
-    gardenBed(fabric, {-14.8f, 1.4f}, {-12.1f, 11.8f}, 0.92f);
-    westGardenLights(fabric, scene, -12.1f);
-    gardenBed(fabric, {-9.05f, -4.4f}, {-7.2f, 0.6f}, 0.61f);
+    for (const GardenBed& bed : kGardenBeds) gardenBed(fabric, bed.low, bed.high, bed.corner);
+    westGardenLights(fabric, scene, kGardenBeds[0].high.x);
     poolLights(fabric, scene);
     std::array<RainShelterMesh, kCount> shelterMeshes;
-    for (std::size_t i = 0; i < kCount; ++i)
-        shelterMeshes[i] = {&fabric.meshes[i], fabric.meshes[i].indices.size(), 0};
+    for (std::size_t i = 0; i < kCount; ++i) shelterMeshes[i] = {&fabric.meshes[i], fabric.meshes[i].indices.size(), 0};
     pavilion(fabric, scene);
     for (auto& part : shelterMeshes) {
         if (part.mesh != &fabric[Finish::BarFloor]) part.indexCount = part.mesh->indices.size() - part.firstIndex;
@@ -984,10 +1341,17 @@ quench::Result<void> addArchitecture(Scene& scene, Renderer& renderer, const Fin
         const float stain = noise(glm::fract(vec2(v.position.x + v.position.z, v.position.y) * 0.063f), 41, 3);
         v.color *= vec4(vec3(1.0f - (0.12f + 0.16f * stain) * nearFoot), 1);
     }
-    for (Finish finish : {Finish::Timber, Finish::Mosaic}) {
+    materials[static_cast<std::size_t>(Finish::Render)] = {
+        .baseColor = {0.80f, 0.85f, 0.85f, 1}, .roughness = 0.6f, .name = "White pool render", .wetness = 0};
+    materials[static_cast<std::size_t>(Finish::NoseTile)] = {
+        .baseColor = {0.012f, 0.032f, 0.13f, 1}, .roughness = 0.27f, .name = "Cobalt nosing tile", .wetness = 0};
+    for (Finish finish : {Finish::Timber, Finish::Mosaic, Finish::Render}) {
         auto result = detailMaps(scene, materials[static_cast<std::size_t>(finish)], finish);
         if (!result) return result;
     }
+    // The nosing tiles share the mosaic's glaze and joints.
+    materials[static_cast<std::size_t>(Finish::NoseTile)].textures =
+        materials[static_cast<std::size_t>(Finish::Mosaic)].textures;
     materials[static_cast<std::size_t>(Finish::Coping)].textures =
         materials[static_cast<std::size_t>(Finish::Paving)].textures;
     auto& barFloor = materials[static_cast<std::size_t>(Finish::BarFloor)];
@@ -1011,7 +1375,9 @@ quench::Result<void> addArchitecture(Scene& scene, Renderer& renderer, const Fin
         scene.addInstance({.mesh = *mesh,
                            .material = scene.addMaterial(materials[i]),
                            .custom = rainCoordinates[i],
-                           .waterBed = i == static_cast<std::size_t>(Finish::Mosaic)});
+                           .waterBed = i == static_cast<std::size_t>(Finish::Mosaic) ||
+                                       i == static_cast<std::size_t>(Finish::Render) ||
+                                       i == static_cast<std::size_t>(Finish::NoseTile)});
     }
     return {};
 }

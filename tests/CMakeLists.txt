@@ -595,6 +595,21 @@ if(NOT QUENCH_HEADLESS)
                 --user-dir ${capture_dir}/squall --script ${Quench_SOURCE_DIR}/examples/squall/scenarios/storm.txt)
             set_tests_properties(squall_storm PROPERTIES LABELS squall FAIL_REGULAR_EXPRESSION "FAIL line"
                                  COST ${app_run_cost})
+            # The settings menu: quality, render scale, the graphics details, weather and time of day.
+            add_test(NAME squall_settings COMMAND quench_squall --frame-size 640x360
+                --user-dir ${capture_dir}/squall_settings
+                --script ${Quench_SOURCE_DIR}/examples/squall/scenarios/settings.txt)
+            set_tests_properties(squall_settings PROPERTIES LABELS squall FAIL_REGULAR_EXPRESSION "FAIL line"
+                                 COST ${app_run_cost})
+            # The start options, which a switch of the GPU backend in the menu starts the game again with, on SDL
+            # GPU: a preset with two of its details changed.
+            add_test(NAME squall_options COMMAND quench_squall --frame-size 640x360 --gpu-backend sdl
+                --quality medium --render-scale 0.75 --graphics foliage=low,reflections=sky --weather rain --time day
+                --shot 3 --menu
+                --user-dir ${capture_dir}/squall_options
+                --script ${Quench_SOURCE_DIR}/examples/squall/scenarios/options.txt)
+            set_tests_properties(squall_options PROPERTIES LABELS squall FAIL_REGULAR_EXPRESSION "FAIL line"
+                                 COST ${app_run_cost})
         endif()
 
         if(TARGET quench_demo)

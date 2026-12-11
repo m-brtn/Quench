@@ -6,6 +6,7 @@
 #include <glm/geometric.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <utility>
 
@@ -55,7 +56,9 @@ void Surface::evaluate(const Waves& waves, double time, int cascades, int resolu
     QUENCH_ASSERT(resolution > 0 && (resolution & (resolution - 1)) == 0, "Surface::evaluate: a power of two");
     m_time = time;
     m_choppiness = waves.sea().choppiness;
+    m_basin = waves.basin();
     const int count = std::clamp(cascades, 0, waves.cascades());
+    m_drawn = std::size_t(std::min(count, waves.drawnCascades()));
     m_layers.resize(std::size_t(count));
     if (count == 0) return;
     const int source = waves.resolution();
@@ -127,27 +130,72 @@ constexpr BandShares kWhole = [] {
 }();
 } // namespace
 
-Surface::Sample Surface::sample(glm::vec2 rest, const BandShares& left) const {
+Surface::Sample Surface::layerAt(std::size_t cascade, glm::vec2 rest) const {
+    const Layer& layer = m_layers[cascade];
+    const glm::vec2 p = rest * (float(layer.size) / layer.length);
+    const glm::vec2 base = glm::vec2(std::floor(p.x), std::floor(p.y));
+    const glm::vec2 f = p - base;
+    const int x0 = wrap(int(base.x), layer.size), x1 = wrap(x0 + 1, layer.size);
+    const int z0 = wrap(int(base.y), layer.size), z1 = wrap(z0 + 1, layer.size);
+    const auto at = [&](const std::vector<glm::vec4>& texels, int x, int z) {
+        return texels[std::size_t(z) * std::size_t(layer.size) + std::size_t(x)];
+    };
+    const auto bilinear = [&](const std::vector<glm::vec4>& texels) {
+        const glm::vec4 near = at(texels, x0, z0) * (1.0f - f.x) + at(texels, x1, z0) * f.x;
+        const glm::vec4 far = at(texels, x0, z1) * (1.0f - f.x) + at(texels, x1, z1) * f.x;
+        return near * (1.0f - f.y) + far * f.y;
+    };
+    return {bilinear(layer.a), bilinear(layer.b)};
+}
+
+Surface::Sample Surface::tappedAt(std::size_t cascade, glm::vec2 rest) const {
+    if (!m_basin.active) return layerAt(cascade, rest);
+    const float length = m_layers[cascade].length;
+    const shader::QuenchWaterTaps taps = shader::quenchWaterTaps(rest, length, int(cascade));
+    const std::array<glm::vec2, 3> shifts{glm::vec2(taps.shifts.x, taps.shifts.y),
+                                          glm::vec2(taps.shifts.z, taps.shifts.w),
+                                          glm::vec2(taps.shift.x, taps.shift.y)};
     Sample out;
-    for (std::size_t c = 0; c < m_layers.size(); ++c) {
-        const Layer& layer = m_layers[c];
-        const float share = left[std::min(c, left.size() - 1)];
-        if (share <= 0.0f) continue;
-        const glm::vec2 p = rest * (float(layer.size) / layer.length);
-        const glm::vec2 base = glm::vec2(std::floor(p.x), std::floor(p.y));
-        const glm::vec2 f = p - base;
-        const int x0 = wrap(int(base.x), layer.size), x1 = wrap(x0 + 1, layer.size);
-        const int z0 = wrap(int(base.y), layer.size), z1 = wrap(z0 + 1, layer.size);
-        const auto at = [&](const std::vector<glm::vec4>& texels, int x, int z) {
-            return texels[std::size_t(z) * std::size_t(layer.size) + std::size_t(x)];
-        };
-        const auto bilinear = [&](const std::vector<glm::vec4>& texels) {
-            const glm::vec4 near = at(texels, x0, z0) * (1.0f - f.x) + at(texels, x1, z0) * f.x;
-            const glm::vec4 far = at(texels, x0, z1) * (1.0f - f.x) + at(texels, x1, z1) * f.x;
-            return near * (1.0f - f.y) + far * f.y;
-        };
-        out.a += bilinear(layer.a) * share;
-        out.b += bilinear(layer.b) * share;
+    for (std::size_t j = 0; j < shifts.size(); ++j) {
+        const float weight = taps.weights[int(j)];
+        if (weight <= 0.0f) continue;
+        const Sample s = layerAt(cascade, rest + shifts[j] * length);
+        out.a += s.a * weight;
+        out.b += s.b * weight;
+    }
+    return out;
+}
+
+Surface::Sample Surface::sample(glm::vec2 rest, const BandShares& left) const {
+    // In a basin, what the wind's run to here leaves of each cascade, and the waves the nearest walls send back: the
+    // field at the place's mirror image behind each wall, mirrored (a horizontal motion and a slope across the wall
+    // change their sign, and with both the shear).
+    BandShares own = left;
+    std::array<Basin::Echo, 3> echoes{};
+    int count = 0;
+    if (m_basin.active) {
+        const BandShares run = m_basin.shares(rest);
+        for (std::size_t c = 0; c < own.size(); ++c) own[c] *= run[c];
+        count = m_basin.echoes(rest, echoes);
+    }
+    Sample out;
+    for (std::size_t c = 0; c < m_drawn; ++c) {
+        const std::size_t band = std::min(c, own.size() - 1);
+        const float share = own[band];
+        if (share > 0.0f) {
+            const Sample s = tappedAt(c, rest);
+            out.a += s.a * share;
+            out.b += s.b * share;
+        }
+        for (int e = 0; e < count; ++e) {
+            const Basin::Echo& echo = echoes[std::size_t(e)];
+            const float weight = echo.weight[band] * left[band];
+            if (weight <= 0.0f) continue;
+            const Sample s = tappedAt(c, echo.at);
+            const float fx = echo.flip.x, fz = echo.flip.y;
+            out.a += glm::vec4(s.a.x * fx, s.a.y * fz, s.a.z, s.a.w * fx * fz) * weight;
+            out.b += glm::vec4(s.b.x * fx, s.b.y * fz, s.b.z, s.b.w) * weight;
+        }
     }
     return out;
 }

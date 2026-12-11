@@ -1,5 +1,5 @@
-// The rain and snow (src/render/Rain.cpp, docs/weather.md, "Rain" and "Snow"): the rain occlusion map copied into
-// the weather maps, the streaks and splashes of the drops and the snow's flakes near the camera (drawn after TAA and
+// The rain and snow (src/render/Rain.cpp, docs/weather.md, "Rain" and "Snow"): the rain occlusion map and its memory
+// (how deep the rain has reached lately) copied into the weather maps, the streaks and splashes of the drops and the snow's flakes near the camera (drawn after TAA and
 // upscaling into the output-size image, tested against the scene's depth here), and the shafts of rain and snow with
 // the rainbow (marched at half or a quarter of the render size after the HDR pass, smoothed there, then blended into
 // the render-size HDR image).
@@ -36,13 +36,50 @@ cbuffer RainBlock : QUENCH_UNIFORM(1) {
 
 // ---------------------------------------------------------------- the occlusion map
 
+#if defined(QUENCH_ENTRY_rain_memory_fs)
+Texture2D<float> occlusionTex : QUENCH_TEXTURE(0);
+SamplerState occlusionSampler : QUENCH_SAMPLER(0);
+Texture2D<float> memoryTex : QUENCH_TEXTURE(1);
+SamplerState memorySampler : QUENCH_SAMPLER(1);
+
+// A world point of the occlusion map: its uv (0..1, top left 0, 0) and depth through an inverse of its view-projection.
+float3 rainMapWorld(float4x4 invViewProj, float2 uv, float depth) {
+    return mul(invViewProj, float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0)).xyz;
+}
+
+// A texel of the memory of the occlusion map (docs/weather.md, "Rain"): the depth along the rain down to which the
+// rain has reached lately. The rain wets a surface where it reaches it and leaves it wet when something comes between
+// for a while: a palm's crown or an awning that sways in the gusts throws a rain shadow that moves every frame, and
+// the ground under it is wet all the same. So the remembered depth goes down at once to where the rain reaches now and
+// comes up toward the highest surface only slowly, where the rain no longer reaches (the surfaces there dry). The
+// last frame's memory is read where this frame's highest surface lay in the last frame's map (the map moves with the
+// camera and turns with the rain), and its depth is taken back to this frame's map; a ray new in the map starts at
+// its highest surface.
+float rain_memory_fs(FullscreenOut vin) : SV_Target0 {
+    const float top = occlusionTex.SampleLevel(occlusionSampler, vin.uv, 0.0);
+    [branch] if (rain.memory.x <= 0.0) return top;
+    const float3 world = rainMapWorld(rain.invRainViewProj, vin.uv, top);
+    const float3 before = mul(rain.previousRainViewProj, float4(world, 1.0)).xyz;
+    const float2 uv = float2(before.x * 0.5 + 0.5, 0.5 - before.y * 0.5);
+    [branch] if (any(uv < 0.0) || any(uv > 1.0)) return top;
+    const float remembered = memoryTex.SampleLevel(memorySampler, uv, 0.0);
+    const float3 reached = rainMapWorld(rain.previousInvRainViewProj, uv, remembered);
+    const float deep = mul(rain.rainViewProj, float4(reached, 1.0)).z;
+    return max(top, lerp(deep, top, rain.memory.y));
+}
+#endif
+
 #if defined(QUENCH_ENTRY_rain_map_fs)
 Texture2D<float> occlusionTex : QUENCH_TEXTURE(0);
 SamplerState occlusionSampler : QUENCH_SAMPLER(0);
+Texture2D<float> memoryTex : QUENCH_TEXTURE(1);
+SamplerState memorySampler : QUENCH_SAMPLER(1);
 
-// A texel of the rain occlusion map's region of the weather maps: the depth along the rain of the highest surface.
+// A texel of the rain occlusion map's region of the weather maps: r the depth along the rain of the highest surface,
+// g the depth down to which the rain has reached lately (rain_memory_fs).
 float4 rain_map_fs(FullscreenOut vin) : SV_Target0 {
-    return float4(occlusionTex.SampleLevel(occlusionSampler, vin.uv, 0.0), 0.0, 0.0, 1.0);
+    return float4(occlusionTex.SampleLevel(occlusionSampler, vin.uv, 0.0),
+                  memoryTex.SampleLevel(memorySampler, vin.uv, 0.0), 0.0, 1.0);
 }
 #endif
 

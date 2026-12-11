@@ -64,10 +64,13 @@ public:
         const shader::LightUniforms* lights = nullptr;
         const gpu::Sampler* linearClamp = nullptr;
         const gpu::Sampler* pointClamp = nullptr;
-        int reflectionSteps = 0; // of the scene's reflection (0: the sky's only)
-        float caustics = 0.0f;   // 0: none
-        bool rain = false;       // the rain's rings (the frame has the rain's maps)
-        bool gusts = false;      // the wind's gusts (the frame has a weather's wind)
+        int reflectionSteps = 0;     // of the scene's reflection (0: the sky's only)
+        bool refractToFloor = false; // a water with an end: the bent line of sight followed to its floor
+        // RayTracing::waterFloor() of this frame, for a water with an end (null: the frame's image only).
+        gpu::TextureRef tracedFloor;
+        float caustics = 0.0f; // 0: none
+        bool rain = false;     // the rain's rings (the frame has the rain's maps)
+        bool gusts = false;    // the wind's gusts (the frame has a weather's wind)
         // The camera is in the water or within a wave's reach over it: the surface is shaded from below too, and
         // the pixels whose place on the lens is under it take the water between (the frame has depth to copy).
         bool under = false;
@@ -88,7 +91,9 @@ public:
         float side = 0.0f;      // m
     };
     // Where a layer's square is for a camera (the finest first): around it, moved in steps of an eighth of its side.
-    static BedSquare bedSquare(int layer, glm::vec3 camera);
+    // A water with an end (`water`, when it is bounded) has its finest square over itself and a little around it, so
+    // that its texels are a few centimetres: a pool's steps and walls are much smaller than a sea's shore.
+    static BedSquare bedSquare(int layer, glm::vec3 camera, const water::WaterDesc* water = nullptr);
     // The frame's bed, before its passes. `stamp` says which instances are the bed and where they are (0: none; the
     // map is dropped and the waves reach every shore whole). Returns the layers that have to be drawn again: for
     // each, the bed's depth into bedDepth() by bedViewProj(layer), then resolveBed(layer).
@@ -100,6 +105,8 @@ public:
     bool resolveBed(gpu::CommandBuffer& commands, int layer, const gpu::Sampler& pointClamp);
     int bedLayers() const; // the layers the surface reads this frame
     // How high over its level the water runs up a shore (m): the reach of the washes; 0 without a bed map.
+    // How high a wash runs up a shore over the level (m): 0 without a bed map, and in a basin, whose walls and steps
+    // stand in the water (no beach for a wash to run up; its own waves rise and fall at the walls).
     float washReach() const;
 
     // ---- the wake map
@@ -129,7 +136,7 @@ public:
     void release();
 
 private:
-    bool ensureWaves(const water::SeaState& sea, int modes);
+    bool ensureWaves(const water::WaterDesc& desc, int modes);
     bool ensureTextures(int modes);
     bool ensureBuffers(int modes, bool compute);
     bool ensureMesh(int cells);
@@ -146,10 +153,11 @@ private:
     gpu::ComputePipeline m_spectrumPipeline, m_fftPipeline;
     gpu::Sampler m_wavesSampler;  // repeat, trilinear, anisotropic: the pixels'
     gpu::Sampler m_vertexSampler; // repeat, trilinear: the vertices'
+    gpu::Sampler m_floorSampler;  // clamp, trilinear: the traced floor of a water with an end
 
     // The sea the textures hold: its waves, and their spectrum on the GPU.
     water::Waves m_waves;
-    water::SeaState m_sea{};
+    water::WaterDesc m_basinDesc{}; // the sea state and the basin the waves were made for
     bool m_wavesMade = false;
     bool m_spectrumUploaded = false;
     water::Surface m_surface; // the waves on the CPU (no compute)

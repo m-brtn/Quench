@@ -28,9 +28,13 @@ struct QUENCH_ALIGN16 RayTracingUniforms {
     // Denoise: x: radius of the sun's visibility (rgb) in pixels (0: as traced), y: depth tolerance (relative to
     // the view depth), z: radius of the ambient occlusion (a) in pixels, w: unused
     float4 denoise;
-    // x: local lights with ray-traced shadows (LocalLight::cone.y = channel + 1), yzw: unused
+    // x: channels of the local lights' ray-traced shadows in use (LocalLight::cone.y = channel + 1, and the lamps'
+    // images' LightUniforms::lampLow.w), y: 1 when they are hard and written without denoising, zw: unused
     float4 local;
 };
+
+// The side of the copies of the material textures that hits read (the hit texture arrays, with every mip level).
+#define QUENCH_RT_HIT_TEXTURE_SIZE 256
 
 // Every instance in the top level, at its instance id: where its triangles are in the tables and what a hit reads.
 // The geometry indices are asuint() of the floats.
@@ -79,6 +83,11 @@ struct QUENCH_ALIGN16 RayHitUniforms {
     // The path tracer: x: bounces, y: samples so far, z: 1 on the first sample, w: unused
     float4 path;
     float4x4 rotation; // a random rotation of the probe rays, new every frame
+    // The floor of a water with an end, seen through its level (rt_water_fs): x: the level (world y, m), y: 1 / the
+    // water's index of refraction, z: the longest way through the water (m), w: unused
+    float4 water;
+    // Its rectangle: xy: the centre (world xz, m), zw: the half extents (m)
+    float4 waterBounds;
 };
 
 // The temporal denoiser (raydenoise.hlsl).

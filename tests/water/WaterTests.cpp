@@ -377,6 +377,345 @@ QUENCH_TEST(water_shoals_and_ends) {
     CHECK(lake != sea, "the bounds are a part of the water's description");
 }
 
+namespace {
+
+// A pool of 12.1 x 20.1 m, 1.6 m deep, in a 13.5 m/s wind blowing mostly across it (Serein Baths' pool).
+WaterDesc squallPool(float reflection) {
+    WaterDesc pool;
+    pool.centre = {3.0f, -2.0f};
+    pool.halfExtent = {6.05f, 10.05f};
+    pool.sea.windSpeed = 13.5f;
+    pool.sea.windDirection = {0.94f, 0.34f};
+    pool.sea.depth = 1.6f;
+    pool.wallReflection = reflection;
+    return pool;
+}
+
+// The root mean square of a query over a line of points from a to b, at three times.
+template <class F>
+float lineRms(const Waves& waves, glm::vec2 a, glm::vec2 b, F&& query) {
+    double sum = 0.0;
+    int count = 0;
+    for (const double time : {3.0, 11.5, 27.25, 40.5, 63.0, 91.75}) {
+        Surface surface;
+        surface.evaluate(waves, time, waves.cascades(), waves.resolution());
+        for (int i = 0; i <= 240; ++i) {
+            const float v = query(surface, a + (b - a) * (float(i) / 240.0f));
+            sum += double(v) * double(v);
+            ++count;
+        }
+    }
+    return float(std::sqrt(sum / double(count)));
+}
+
+} // namespace
+
+// A water with an end is a basin: the wind's waves grow with how far it has blown over the water, none at the wall
+// it comes over and a fetch-limited sea of the rectangle's length along the wind at the far one (the sea state's
+// fetch is the longest), their height about as the root of the fetch. A sea is not a basin.
+QUENCH_TEST(water_basin_fetch) {
+    const WaterDesc desc = squallPool(0.0f);
+    const Waves waves(desc, {.cascades = 4, .resolution = 64});
+    const Basin& basin = waves.basin();
+    REQUIRE(basin.active, "a water with an end has a basin");
+    const glm::vec2 wind = glm::normalize(desc.sea.windDirection);
+    const float chord = 2.0f * desc.halfExtent.x / wind.x;
+    std::printf("basin: longest fetch %.2f m, significant height %.3f m, peak %.3f m and %.2f s, patches %.2f to "
+                "%.3f m\n",
+                double(basin.longestFetch), double(waves.significantHeight()), double(waves.peakLength()),
+                double(waves.peakPeriod()), double(waves.patchLength(0)), double(waves.patchLength(3)));
+    CHECK(std::abs(basin.longestFetch - chord) < 0.01f && waves.sea().fetch == basin.longestFetch,
+          "the longest fetch %.3f m, the rectangle's length along the wind %.3f m, the waves' %.3f m",
+          double(basin.longestFetch), double(chord), double(waves.sea().fetch));
+    CHECK(waves.significantHeight() > 0.015f && waves.significantHeight() < 0.04f,
+          "a 13.5 m/s wind over %.1f m of water raises %.3f m", double(chord), double(waves.significantHeight()));
+
+    const glm::vec2 c = desc.centre, h = desc.halfExtent;
+    CHECK(basin.fetch({c.x - h.x, c.y}) < 1e-4f, "no fetch at the wall the wind comes over: %.4f m",
+          double(basin.fetch({c.x - h.x, c.y})));
+    CHECK(std::abs(basin.fetch({c.x + h.x, c.y}) - chord) < 1e-3f, "the whole chord at the far wall: %.3f m",
+          double(basin.fetch({c.x + h.x, c.y})));
+    const float corner = basin.fetch({c.x + h.x, c.y - h.y + 1.0f});
+    CHECK(std::abs(corner - 1.0f / wind.y) < 1e-3f, "a metre from the side the wind comes over: %.3f m",
+          double(corner));
+    // The cascades that hold the pool's waves (the first patch holds 16 of the dominant ones, the last holds waves
+    // shorter than 5 mm: none, and a share of nothing is 1) are none of them with no fetch and all of them with the
+    // longest.
+    for (int k = 0; k < kFetchSteps; k += 3) {
+        const BandShares& s = basin.fetchShares[std::size_t(k)];
+        std::printf("fetch step %2d: %.3f %.3f %.3f %.3f\n", k, double(s[0]), double(s[1]), double(s[2]), double(s[3]));
+    }
+    const BandShares none = basin.sharesAt(0.0f), whole = basin.sharesAt(basin.longestFetch);
+    for (int k = 0; k < kMaxCascades - 1; ++k) {
+        CHECK(none[std::size_t(k)] < 1e-6f && std::abs(whole[std::size_t(k)] - 1.0f) < 1e-5f,
+              "cascade %d: %.6f with no fetch, %.6f with the longest", k, double(none[std::size_t(k)]),
+              double(whole[std::size_t(k)]));
+    }
+
+    // The waves along lines across the wind (along z), farther and farther from the wall it comes over.
+    const auto height = [](const Surface& s, glm::vec2 p) { return s.height(p); };
+    float before = 0.0f, last = 0.0f;
+    float first = 0.0f;
+    std::printf("fetch (m)  rms height (m)  4 x rms over sqrt(fetch)\n");
+    for (const float from : {0.1f, 1.0f, 3.0f, 6.0f, 11.5f}) {
+        const float x = c.x - h.x + from;
+        const float rms = lineRms(waves, {x, c.y - 9.0f}, {x, c.y + 9.0f}, height);
+        const float run = basin.fetch({x, c.y});
+        std::printf("%9.2f  %14.4f  %.4f\n", double(run), double(rms), double(4.0f * rms / std::sqrt(run)));
+        CHECK(rms > before * 0.9f, "the waves do not grow with the fetch: %.4f m at %.2f m, %.4f before", double(rms),
+              double(run), double(before));
+        if (from == 0.1f) first = rms;
+        before = rms;
+        last = rms;
+    }
+    CHECK(first < 0.25f * last, "a strip of calm water along the wall the wind comes over: %.4f m against %.4f m",
+          double(first), double(last));
+
+    // A lee: the wind's run starts that far from the wall it comes over, and the longest is that much shorter.
+    WaterDesc sheltered = desc;
+    sheltered.lee = 1.5f;
+    const Waves lee(sheltered, {.cascades = 4, .resolution = 32});
+    CHECK(lee.basin().fetch({c.x - h.x + 1.4f, c.y}) == 0.0f &&
+              std::abs(lee.basin().fetch({c.x - h.x + 2.5f, c.y}) - (2.5f / wind.x - 1.5f)) < 1e-3f &&
+              std::abs(lee.basin().longestFetch - (chord - 1.5f)) < 0.01f,
+          "a lee of 1.5 m: %.3f m at 1.4 m from the wall, %.3f m at 2.5 m, %.3f m the longest",
+          double(lee.basin().fetch({c.x - h.x + 1.4f, c.y})), double(lee.basin().fetch({c.x - h.x + 2.5f, c.y})),
+          double(lee.basin().longestFetch));
+
+    // A sea is not a basin: the same waves as from its sea state.
+    WaterDesc sea;
+    sea.sea = breeze();
+    const Waves open(sea, {.cascades = 2, .resolution = 32});
+    const Waves plain(sea.sea, {.cascades = 2, .resolution = 32});
+    CHECK(!open.basin().active && open.patchLength(0) == plain.patchLength(0) &&
+              open.spectrum(1)[37].amplitude == plain.spectrum(1)[37].amplitude,
+          "a sea's waves are its sea state's");
+}
+
+// A basin's patches would repeat in plain view (its chop is short and even): its field is three reads of each patch
+// blended by a noise that does not repeat, so the water one patch along is another, and as high. A sea's repeats.
+QUENCH_TEST(water_basin_does_not_repeat) {
+    WaterDesc desc = squallPool(0.0f);
+    desc.sea.windDirection = {1.0f, 0.0f}; // the same fetch all along z
+    const WaveSettings settings{.cascades = 4, .resolution = 64};
+    const Waves basin(desc, settings);
+    const float patch = basin.patchLength(0);
+    std::printf("basin: peak %.3f m, first patch %.2f m (%.1f peak waves), %d of %d cascades drawn\n",
+                double(basin.peakLength()), double(patch), double(patch / basin.peakLength()), basin.drawnCascades(),
+                basin.cascades());
+    CHECK(basin.drawnCascades() == 3, "the pool's waves are in its first three cascades: %d drawn",
+          basin.drawnCascades());
+    CHECK(patch > 10.0f * basin.peakLength() && patch < 2.0f * 2.0f * desc.halfExtent.y,
+          "the first patch holds the dominant waves: %.2f m for waves of %.3f m", double(patch),
+          double(basin.peakLength()));
+    // The height here and a patch along z, over the middle of the pool.
+    const auto correlation = [&](const Waves& waves, glm::vec2 from, float shift) {
+        Surface surface;
+        surface.evaluate(waves, 17.0, waves.cascades(), waves.resolution());
+        double ab = 0.0, aa = 0.0, bb = 0.0;
+        for (int j = 0; j < 40; ++j) {
+            for (int i = 0; i < 40; ++i) {
+                const glm::vec2 p = from + glm::vec2(float(i), float(j)) * 0.071f;
+                const double a = surface.displacement(p).y, b = surface.displacement(p + glm::vec2(0.0f, shift)).y;
+                ab += a * b;
+                aa += a * a;
+                bb += b * b;
+            }
+        }
+        return std::pair{float(ab / std::sqrt(aa * bb)), float(std::sqrt(bb / aa))};
+    };
+    const glm::vec2 from = desc.centre + glm::vec2(1.0f, -4.5f);
+    const auto [repeat, ratio] = correlation(basin, from, patch);
+    std::printf("the heights a patch apart: correlation %.3f, rms ratio %.3f\n", double(repeat), double(ratio));
+    CHECK(repeat < 0.6f, "the water a patch along is the same water: correlation %.3f", double(repeat));
+    CHECK(ratio > 0.8f && ratio < 1.25f, "a patch along the waves are %.3f times as high", double(ratio));
+
+    WaterDesc sea;
+    sea.sea = desc.sea;
+    const Waves open(sea, settings);
+    // A sea's widest patch, which holds most of its height, repeats (the others are not whole parts of it).
+    const float same = correlation(open, from, open.patchLength(0)).first;
+    std::printf("a sea's heights a patch apart: correlation %.4f\n", double(same));
+    CHECK(same > 0.95f, "a sea's patches repeat: correlation %.4f", double(same));
+}
+
+// A wall sends back the waves that run into it, seen as the waves at the place's mirror image behind it. At a wall
+// that sends back all of them, against a wind straight at it, the surface meets the wall level (no slope across it),
+// the water does not move through it, and it rises and falls about twice as high as the open water's waves: the
+// crests of standing waves. The wall the wind blows away from sends back little.
+QUENCH_TEST(water_basin_walls) {
+    WaterDesc desc = squallPool(1.0f);
+    desc.sea.windDirection = {1.0f, 0.0f};
+    desc.sea.alignment = 1.0f;
+    const WaveSettings settings{.cascades = 4, .resolution = 64};
+    const Waves walled(desc, settings);
+    desc.wallReflection = 0.0f;
+    const Waves open(desc, settings);
+    const Basin& basin = walled.basin();
+    for (int k = 0; k < kMaxCascades - 1; ++k) {
+        std::printf("cascade %d: the walls send back %.3f (+x) %.3f (-x) %.3f (+z) %.3f (-z); echo %.3f 1/m\n", k,
+                    double(basin.walls[0][std::size_t(k)]), double(basin.walls[1][std::size_t(k)]),
+                    double(basin.walls[2][std::size_t(k)]), double(basin.walls[3][std::size_t(k)]),
+                    double(basin.echo[std::size_t(k)]));
+        CHECK(basin.walls[0][std::size_t(k)] > 0.85f && basin.walls[1][std::size_t(k)] < 0.4f,
+              "cascade %d: the downwind wall sends back %.3f, the upwind one %.3f", k,
+              double(basin.walls[0][std::size_t(k)]), double(basin.walls[1][std::size_t(k)]));
+    }
+    CHECK(open.basin().walls[0][3] == 0.0f, "banks send nothing back");
+
+    const glm::vec2 c = desc.centre, h = desc.halfExtent;
+    const glm::vec2 a{c.x + h.x, c.y - 6.0f}, b{c.x + h.x, c.y + 6.0f}; // along the downwind wall
+    const auto height = [](const Surface& s, glm::vec2 p) { return s.height(p); };
+    const auto across = [](const Surface& s, glm::vec2 p) {
+        const glm::vec3 n = s.normal(p);
+        return -n.x / n.y;
+    };
+    const auto through = [](const Surface& s, glm::vec2 p) { return s.displacement(p).x; };
+    const float risen = lineRms(walled, a, b, height) / lineRms(open, a, b, height);
+    const float slope = lineRms(walled, a, b, across) / lineRms(open, a, b, across);
+    const float moved = lineRms(walled, a, b, through) / lineRms(open, a, b, through);
+    std::printf("at the downwind wall, walled over open: height %.3f, slope across %.3f, motion through %.3f\n",
+                double(risen), double(slope), double(moved));
+    // About twice; the side walls' waves, which the dominant ones carry far, add a little.
+    CHECK(risen > 1.6f && risen < 2.15f, "the water at the wall rises %.3f times as high", double(risen));
+    CHECK(slope < 0.3f, "the slope across the wall is %.3f of the open water's", double(slope));
+    CHECK(moved < 0.3f, "the motion through the wall is %.3f of the open water's", double(moved));
+
+    // Away from the wall what it sent back fades: the short waves' within a few metres.
+    const glm::vec2 a5 = a - glm::vec2(5.0f, 0.0f), b5 = b - glm::vec2(5.0f, 0.0f);
+    const float away = lineRms(walled, a5, b5, across) / lineRms(open, a5, b5, across);
+    std::printf("5 m from it, the slope across: %.3f of the open water's\n", double(away));
+    CHECK(away > 0.75f && away < 1.6f, "5 m from the wall the slopes are %.3f of the open water's", double(away));
+}
+
+// The slosh of a basin (WaterDesc::gustiness): the gusts' pressure rocks the whole basin, so its waves are on the
+// water everywhere, the lee of the wall the wind comes over included, and run every way alike; the wind's own chop
+// is the part that follows a gust. Without gustiness there is none, and the basin is as it was.
+QUENCH_TEST(water_basin_slosh) {
+    WaterDesc desc = squallPool(0.9f);
+    desc.sea.windSpeed = 21.0f;
+    desc.lee = 0.5f;
+    const WaveSettings settings{.cascades = 4, .resolution = 64};
+    const Waves still(desc, settings);
+    desc.gustiness = 0.3f;
+    const Waves rocked(desc, settings);
+    const Basin& basin = rocked.basin();
+    std::printf("slosh: %.3f m high, its waves %.2f m long; the sea %.3f m with it, %.3f m without; patches %.2f "
+                "and %.2f m; gusts take %.2f %.2f %.2f %.2f of the cascades\n",
+                double(basin.sloshHeight), double(basin.sloshLength), double(rocked.significantHeight()),
+                double(still.significantHeight()), double(rocked.patchLength(0)), double(still.patchLength(0)),
+                double(basin.gusts[0]), double(basin.gusts[1]), double(basin.gusts[2]), double(basin.gusts[3]));
+    CHECK(still.basin().sloshHeight == 0.0f, "no slosh without gustiness");
+    CHECK(basin.sloshHeight > 0.04f && basin.sloshHeight < 0.12f, "the slosh is %.3f m high",
+          double(basin.sloshHeight));
+    CHECK(std::abs(basin.sloshLength - 0.2f * 2.0f * desc.halfExtent.x) < 1e-3f, "the slosh's waves are %.3f m long",
+          double(basin.sloshLength));
+    CHECK(rocked.patchLength(0) > 6.0f * basin.sloshLength && rocked.patchLength(0) < 4.0f * desc.halfExtent.y,
+          "the first patch, %.2f m, holds the slosh's waves", double(rocked.patchLength(0)));
+    // The slosh is the first cascade's, the wind's chop the others': the chop follows a gust.
+    CHECK(basin.gusts[0] < 0.5f && basin.gusts[1] > 0.8f && basin.gusts[2] > 0.8f,
+          "gusts take %.2f of the first cascade and %.2f, %.2f of the next", double(basin.gusts[0]),
+          double(basin.gusts[1]), double(basin.gusts[2]));
+    CHECK(still.basin().gusts[0] > 0.99f, "without a slosh every wave is the wind's");
+    // It runs every way: each wall gets about half of its energy, where the chop's goes to the downwind wall.
+    CHECK(basin.walls[0][0] > 0.5f && basin.walls[1][0] > 0.5f && basin.walls[2][0] > 0.5f && basin.walls[3][0] > 0.5f,
+          "the walls send back %.2f %.2f %.2f %.2f of the first cascade", double(basin.walls[0][0]),
+          double(basin.walls[1][0]), double(basin.walls[2][0]), double(basin.walls[3][0]));
+    CHECK(still.basin().walls[1][0] < 0.4f, "the chop alone hardly runs upwind: %.2f",
+          double(still.basin().walls[1][0]));
+
+    // In the lee of the wall the wind comes over (30 cm from it) and near the wall it blows at, away from the side
+    // walls.
+    const glm::vec2 c = desc.centre, h = desc.halfExtent;
+    const auto height = [](const Surface& s, glm::vec2 p) { return s.height(p); };
+    const glm::vec2 leeA{c.x - h.x + 0.3f, c.y - 3.0f}, leeB{c.x - h.x + 0.3f, c.y + 3.0f};
+    const glm::vec2 farA{c.x + h.x - 1.5f, c.y - 3.0f}, farB{c.x + h.x - 1.5f, c.y + 3.0f};
+    const float leeStill = lineRms(still, leeA, leeB, height), leeRocked = lineRms(rocked, leeA, leeB, height);
+    const float farRocked = lineRms(rocked, farA, farB, height);
+    std::printf("root mean square height in the lee: %.4f m without the slosh, %.4f m with it; near the far wall "
+                "%.4f m\n",
+                double(leeStill), double(leeRocked), double(farRocked));
+    CHECK(leeStill < 0.002f, "the lee without a slosh is calm: %.4f m", double(leeStill));
+    CHECK(leeRocked > 0.008f, "the slosh reaches the lee: %.4f m", double(leeRocked));
+    CHECK(leeRocked > 0.4f * farRocked, "the lee, %.4f m, is rocked as the far side, %.4f m", double(leeRocked),
+          double(farRocked));
+
+    // On a middle line of the basin neither wall's waves are left (the other wall takes over there): no seam.
+    std::array<Basin::Echo, 3> echoes{};
+    CHECK(basin.echoes({c.x - 0.001f, c.y + 4.0f}, echoes) == 3, "a basin with walls has echoes");
+    CHECK(echoes[0].weight[0] < 1e-3f, "the wall across x leaves %.4f on the middle line", double(echoes[0].weight[0]));
+    CHECK(basin.echoes({c.x + h.x - 0.5f, c.y + 4.0f}, echoes) == 3 && echoes[0].weight[0] > 0.3f,
+          "near a wall its waves are there: %.3f", double(echoes[0].weight[0]));
+}
+
+// The stir of a basin (WaterDesc::stir): waves of about 30 cm that run every way and are everywhere, the lee
+// included, whatever the wind. On a calm day the wind's chop is millimetres long, and only the stir has the
+// decimetre waves whose curvature gathers the sun on a pool's floor (the caustics take waves longer than about a
+// twentieth of the depth). Without a stir the basin is as it was.
+QUENCH_TEST(water_basin_stir) {
+    WaterDesc desc = squallPool(0.9f);
+    desc.sea.windSpeed = 2.0f;
+    desc.lee = 0.5f;
+    const WaveSettings settings{.cascades = 4, .resolution = 64};
+    const Waves still(desc, settings);
+    desc.stir = 0.008f;
+    const Waves stirred(desc, settings);
+    const Basin& basin = stirred.basin();
+    // The curvature of the waves longer than 18 cm (the caustics' at a pool's depth), from the modes.
+    const auto curvature = [](const Waves& waves) {
+        double sum = 0.0;
+        for (int c = 0; c < waves.cascades(); ++c) {
+            for (const shader::QuenchWaveMode& m : waves.spectrum(c)) {
+                const double k2 = double(m.wave.x) * m.wave.x + double(m.wave.y) * m.wave.y;
+                if (k2 < 35.0 * 35.0) {
+                    sum += (double(m.amplitude.x) * m.amplitude.x + double(m.amplitude.y) * m.amplitude.y) * k2 * k2;
+                }
+            }
+        }
+        return float(std::sqrt(2.0 * sum));
+    };
+    const float bentStill = curvature(still), bentStirred = curvature(stirred);
+    const float expected = std::hypot(still.significantHeight(), desc.stir);
+    // The cascade whose band holds the stir's dominant waves (kWavesAcross and more of them across its patch).
+    std::size_t at = 0;
+    for (int c = 1; c < stirred.cascades(); ++c) {
+        if (stirred.patchLength(c) / kWavesAcross >= basin.stirLength) at = std::size_t(c);
+    }
+    std::printf("stir: %.3f m high, its waves %.2f m long, in cascade %d of a first patch of %.2f m (%.2f m without "
+                "it); the water %.4f m with it, %.4f m without; the curvature of the waves over 18 cm %.3f /m with "
+                "it, %.3f /m without; gusts take %.2f of its cascade\n",
+                double(basin.stirHeight), double(basin.stirLength), int(at), double(stirred.patchLength(0)),
+                double(still.patchLength(0)), double(stirred.significantHeight()), double(still.significantHeight()),
+                double(bentStirred), double(bentStill), double(basin.gusts[at]));
+    CHECK(still.basin().stirHeight == 0.0f && still.basin().stirLength == 0.0f, "no stir by default");
+    CHECK(basin.stirHeight == desc.stir && std::abs(basin.stirLength - 0.3f) < 1e-6f, "the stir is %.3f m, %.2f m long",
+          double(basin.stirHeight), double(basin.stirLength));
+    CHECK(stirred.patchLength(0) >= 16.0f * basin.stirLength - 1e-3f,
+          "the first patch, %.2f m, holds 16 of the stir's waves, so that their repeats do not show",
+          double(stirred.patchLength(0)));
+    CHECK(std::abs(stirred.significantHeight() - expected) < 0.2f * expected,
+          "the water's height %.4f m adds the stir's to the chop's (%.4f m)", double(stirred.significantHeight()),
+          double(expected));
+    CHECK(bentStill < 0.05f, "a calm day's chop has no decimetre waves: %.3f /m", double(bentStill));
+    CHECK(bentStirred > 0.4f && bentStirred < 2.0f, "the stir's decimetre waves bend %.3f /m", double(bentStirred));
+    // The wind did not raise it: a gust does not change it.
+    CHECK(basin.gusts[at] < 0.3f, "gusts take %.2f of the cascade that holds the stir", double(basin.gusts[at]));
+    // It runs every way: each wall gets about half of its energy.
+    CHECK(basin.walls[0][at] > 0.5f && basin.walls[1][at] > 0.5f && basin.walls[2][at] > 0.5f &&
+              basin.walls[3][at] > 0.5f,
+          "the walls send back %.2f %.2f %.2f %.2f of the stir's cascade", double(basin.walls[0][at]),
+          double(basin.walls[1][at]), double(basin.walls[2][at]), double(basin.walls[3][at]));
+    // In the lee of the wall the wind comes over (30 cm from it), where a calm day's chop has not started.
+    const glm::vec2 c = desc.centre, h = desc.halfExtent;
+    const auto height = [](const Surface& s, glm::vec2 p) { return s.height(p); };
+    const glm::vec2 leeA{c.x - h.x + 0.3f, c.y - 3.0f}, leeB{c.x - h.x + 0.3f, c.y + 3.0f};
+    const float leeStill = lineRms(still, leeA, leeB, height), leeStirred = lineRms(stirred, leeA, leeB, height);
+    std::printf("root mean square height in the lee: %.5f m without the stir, %.5f m with it\n", double(leeStill),
+                double(leeStirred));
+    CHECK(leeStirred > 0.0012f && leeStirred > 4.0f * leeStill, "the stir reaches the lee: %.5f m (%.5f m without)",
+          double(leeStirred), double(leeStill));
+}
+
 // What making the waves and evaluating a surface cost (printed; a loose bound so that a regression shows).
 QUENCH_TEST(water_costs) {
     using Clock = std::chrono::steady_clock;

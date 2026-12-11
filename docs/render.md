@@ -167,8 +167,10 @@ Since 2026-11-07 (stage 13, part 2; [Weather](weather.md#rain)): `RenderSettings
 `Medium`, `High`) draws the rain of the scene's weather where its precipitation falls. A **rain occlusion map** (the
 shadow casters drawn along the rain into a 512² depth map over 128 m around the camera, without the cascades' slope
 bias; timed range `rain_map`) keeps the rain and the wetness from under roofs and gives the cover over the camera (`RenderStats::rainCover`, read
-back a few frames late). **Surfaces** get wet where the rain reaches them, by the weather's remembered wetness
-(`quench/Rain.hlsli`, `quenchApplyRain` in the surface entries and the G-buffer entry): darker and glossier,
+back a few frames late), and since 2026-12-10 a **memory** of how far down the rain has reached in the last minutes,
+which surfaces get wet by (a swaying palm's or parasol's moving shadow in the rain left patches of dry ground that
+came and went every frame). **Surfaces** get wet where the rain has reached them lately, by the weather's remembered
+wetness (`quench/Rain.hlsli`, `quenchApplyRain` in the surface entries and the G-buffer entry): darker and glossier,
 standing water in the hollows of materials with `MaterialDesc::puddles`, rings of drops on it and on `water`
 materials; `MaterialDesc::wetness` (1 by default) scales it, `QUENCH_SURFACE_NO_RAIN` opts a surface file out.
 **Streaks and splashes** (procedural instances around the camera; range `rain`) are drawn after TAA and upscaling
@@ -177,7 +179,8 @@ rain under raining clouds at a quarter or half of the render size after the HDR 
 `rainbow` (off) adds a rainbow to them. Surface sampler 14 holds the **weather maps** since: one Rgba16Float texture
 of the clouds' shadow, the rain occlusion map and the wetness grid (`QUENCH_WEATHER_MAPS_*` in
 `quench/SceneUniforms.h`); `FrameUniforms` `rainViewProj`, `rain`, `rainGrid` and `MaterialUniforms::weather`. Tests
-`renderer_rain_wets_the_open_ground` and `renderer_rain_shafts_from_afar` on every backend variant; the costs in
+`renderer_rain_wets_the_open_ground`, `renderer_rain_wetness_remembers_the_rain` and `renderer_rain_shafts_from_afar`
+on every backend variant; the costs in
 [Weather](weather.md#cost).
 
 ### Snow
@@ -382,6 +385,135 @@ without at a reach of 4 m (9.6 lights per tile on average); 10.3 ms and 13.6 ms 
 without lamps was not measured. Not run: on the screen, in a browser (the WGSL of the changed shaders is not
 built here), on a phone, on Windows.
 
+### Lamps' images in smooth surfaces
+
+Since 2026-12-09 (after 0.22.0, asked for Serein Baths: its string of bulbs showed in the wet court as dots that
+changed every frame). A small bright lamp is the worst case of a stochastic reflection: of the rays a wet floor
+sends out, one in many ends in the lamp, so its image is a few very bright texels among dark ones, different every
+frame, whatever the filter (one ray per 2 x 2 pixels and a 4 x 4 resolve for the reflections of the screen, one ray
+a pixel and the temporal filter for the traced ones). The lamp's own light does not help: its range ends a few
+metres from it, and the floor that mirrors it toward the camera is farther.
+
+`LightDesc::highlightRange` (point and spot lights, m; 0: off) draws that image analytically, as far as it says,
+and `LightDesc::highlightRadiance` says how bright the lamp is:
+
+- **What is drawn.** The reflection of a sphere of `sourceRadius` that glows with `highlightRadiance`, the
+  radiance of the lamp's surface as its mesh shows it (its material's `emissive`): GGX toward the sphere's point
+  nearest the mirror direction, the peak lowered by how much wider the sphere makes the lobe,
+  (alpha / (alpha + radius / 2d))^2, so that the light it reflects stays (the representative point of Karis 2013;
+  `quenchLampHighlight` in `quench/Surface.hlsli`). A mirror shows the lamp's disc, a wet floor a streak toward the
+  viewer, as long as the floor is rough and the view grazing. It is what reflection rays bring of the lamp's mesh
+  in the mean, so the image is never brighter than the lamp that is seen beside it. Without `highlightRadiance`
+  (negative, the default) the sphere glows as the light's intensity says, color x intensity / (pi radius^2): for
+  a game's light that is usually far more than its lamp's mesh glows with (Serein Baths' bulbs: 316 against 4 at
+  first), and the image then outshines the lamp. That was the first version of 2026-12-09, which the user found
+  unreal; since 2026-12-10 the radiance has its own field.
+- **In place of the light's highlight.** On a smooth surface such a lamp shows as its image at any distance: within
+  `range` the light's own specular highlight, a point's and as strong as the light, is taken out by as much as the
+  image shows (`quenchDirectSpecular`), so the lamp's reflection does not change in brightness where its light
+  ends. The diffuse light is the light's own and ends at `range`; rough surfaces keep the light's highlight.
+- **Where.** On opaque surfaces built on `Surface.hlsli` with a roughness below 0.3 (all of it below 0.22): a
+  rougher one would spread every lamp around into a sheen. The image has a spot light's cone (a disc that glows
+  downward turns its edge to a far floor: Serein Baths' pendants), a shadow (next) and, beyond the light's range,
+  the surface's ambient occlusion (the material's, times the traced or screen-space one): dark at the foot of what
+  stands on the floor and under what covers it. It fades to zero at `highlightRange` as the light does at its
+  range. On a scene's water: below.
+- **Its shadow** (2026-12-10; the first version had none, and the user called leaving it out a mistake: a lamp
+  behind a wall showed in the floor before the wall). What hides the lamp from a point of a surface hides the
+  image there. A frame that traces rays (any traced effect; not the path tracer, not with local light shadow maps)
+  gives one of the four channels of the local lights' ray-traced shadows to the images
+  (`LightUniforms::lampLow.w`; lights with ray-traced shadows of their own then get three at most;
+  `RenderSettings::lampImageShadows`, on by default). For each pixel the shadow pass (`rt_shadow_local_fs`) takes
+  the lamp nearest the pixel's mirror direction, of `LightUniforms::lamps` and within 32 degrees of it (GGX of the
+  roughest surface that shows an image is under a hundredth of its peak there; no lamp, no ray), and casts one ray
+  from the surface to the lamp's centre, which ends at the lamp's shape and reads cut-out textures and tinted
+  glass as the lights' own shadow rays do. Every image at the pixel is multiplied by what the channel holds (a
+  light with a traced shadow of its own keeps its own channel). So the wet floor before a planter shows the
+  planter's mirror image as a dark shape across the streaks, and a lamp behind a wall is not in the floor before
+  it. The shadow is hard, and where it is the only local channel it is written without the denoiser. Without ray
+  tracing (reflections of the screen, SDL GPU, the fallbacks of a phone or a browser) the image has the ambient
+  occlusion only, as before.
+- **On the water** (2026-12-10; the user's screenshot of Serein Baths' pool at night: orange dots all over the
+  water). The water's reflection of the scene is one mirror ray a pixel through the copied depth, and over chop
+  every pixel's ray goes its own way: a few end in a globe. The march now takes no hit where the pixel it ends at
+  shows such a lamp (the camera's line through that pixel passes within 2 x `sourceRadius` of the lamp and what
+  the pixel shows is not nearer than the lamp; the place the ray reached says little, since the march takes a ray
+  that passes well behind something thin for a hit: `waterLampAt` in `water.hlsl`), and the water draws the lamp's
+  glint itself: GGX over the roughness of the waves a pixel does not resolve, toward the sphere's point nearest
+  the mirror direction, as bright as `highlightRadiance`, the peak lowered as on surfaces, a spot's cone, fading
+  at `highlightRange`. A lamp with an image has no other glint on the water (within its range the tile loop leaves
+  its highlight to the image). Where the mirrored ray met the scene nearer than 0.9 of the way to the lamp, the
+  glint is hidden by as much of that hit as the march shows; the traced shadow channel is not read on the water.
+  The lamp's light on the foam and the light the water scatters are as before.
+- **How.** Such a lamp is in the frame while its image's sphere is in view, counted among the 64 lights, and in
+  the screen tiles only as far as its light reaches. The lamps with an image are one more set of 64 bits
+  (`LightUniforms::images`); a smooth surface looks through that set in a loop of its own after the tile's lights
+  and drops a lamp by the angle between it and the mirror direction (beyond 2 atan(8 alpha) + 0.1, where GGX is a
+  4000th of its peak) before anything else is computed. A frame without such a lamp and a rough surface skip the
+  loop.
+- **Reflection rays pass the lamp.** Its glowing shape would show a second time, as the dots: a ray of the
+  reflections of the screen takes no hit within 2 x `sourceRadius` of such a lamp and marches on, a traced one that
+  ends there is cast once more from behind it (`LightUniforms::lamps`, the nearest 32 such lamps, and the box that
+  holds them; the precedent is the shape of an area light, which reflection rays do not see either). The water's
+  march passes them too (above). So give the lamp's globe a `sourceRadius` of at least half its size.
+- **Fireflies of the resolve.** Other small emitters stay stochastic. Since the same day the resolve of the
+  reflections of the screen counts the brightest of its 16 rays as no brighter than the next one, and as that much
+  less of a hit: a ray that alone found something bright no longer stands out.
+- **`RenderStats::lampImages`**: the lamps of the frame that show as their image.
+- **Against the rays** (2026-12-10, Serein Baths, a squall at night, traced reflections, 1280 x 720 offscreen on
+  the native Metal backend; the same lamps in each build, means of 240 consecutive frames of the tone-mapped
+  image): the streaks of the formula lie where the rays' do and are as long. They are brighter: the wet court
+  reads 34.1 to 34.2 of 255 on average with rays and the temporal filter, 35.8 to 36.0 with rays and the spatial
+  filter (no history clamp: where few rays find the lamp, a pixel's neighbourhood often holds no hit, and the clamp
+  to its spread takes the history down), 37.5 to 38.2 with the formula. A mean of tone-mapped frames reads sparkles
+  low (each clips), so the rest of the gap is not attributed. The pendants' image is matched to the rays' mean of
+  their diffuser (81.9 and 84.8 at its core).
+- **Test** `renderer_lamp_image_beyond_its_range` (64 x 64; SDL GPU's Metal driver, the native backend, Vulkan
+  through MoltenVK): a lamp 1 m over a floor of roughness 0.2, range 1.5 m: the mirror point 3.6 m from it is black
+  without the image and saturated with it (0 and 729 of 765), 2 x 4 pixels above half the peak, 2 m beside it
+  black, the floor under the lamp the same (441); black on a floor of roughness 0.8 and with an image range of
+  3 m; with a quarter of the glow named as `highlightRadiance` the image is dimmer (597); with a range of 20 m
+  the light's own highlight is there (723) and the image of a lamp that does not glow leaves the diffuse light
+  alone (42); over a mirror, a red glowing box around a green lamp reflects red while the lamp draws no image
+  (247 12 14 from the screen, 247 0 0 traced) and only the lamp's green when it does (0 255 0 both); with a
+  board between the floor and the lamp and traced reflections the mirror point is black (0 0 0), and shows the
+  lamp through the board with `lampImageShadows` off (0 255 0; where the frame traces rays, the native Metal
+  backend: the case ends before these checks on the other two). On the water:
+  `renderer_water_shows_a_lamp_as_its_image` (96 x 96, the three backends): a red glowing box of 0.6 m around a
+  green lamp 1.5 m over calm water at night, the lamp's light ending 2 m from it: the water shows 52 red pixels
+  and no green one while the lamp draws no image, 50 green and no red one when it does.
+- **Cost** in Serein Baths (25 lamps with an image among the frame's 35 to 42 lights: the bulbs of two strings,
+  32 m, and the bar's pendants, 24 m; a squall at night, 1920 x 1080 offscreen on the native Metal backend, M4
+  Pro, medians over 4 s in two views, before and after in one session):
+  with reflections of the screen the frame 23.7 to 24.7 and 24.8 to 25.9 ms, of which the HDR pass 11.2 to 12.3 and
+  11.7 to 12.7 and `ssr` 1.34 to 1.48 and 1.26 to 1.36; with traced reflections the frame 42.2 to 43.4 and 44.7 to
+  45.8 ms, the HDR pass 14.8 to 15.8 and 16.4 to 17.5, `reflections` 11.1 to 11.5 and 9.9 to 10.1. The ranges
+  whose work did not change read the same (`prepass` 2.45 and 2.46, `shadows` 7.05 and 7.05, `taa` 0.62 and 0.63).
+  With no lamp using it the frame's cost was not measured apart; the tile loop is the one of before.
+  On 2026-12-10, with the image in place of the light's highlight (frame medians over 8 s, two runs each, against
+  a build whose lamps draw no image): 24.09 and 25.13 to 25.17 ms with reflections of the screen, 43.65 to 43.68
+  and 44.52 to 44.67 ms with traced ones.
+  Later on 2026-12-10, with the image's shadow and the lamps on the water (the same view and session rules,
+  against a build whose lamps draw no image): with reflections of the screen 23.94 to 24.07 and 25.87 to 25.88 ms
+  (`water` 5.02 to 5.05 and 6.13 to 6.14, the HDR pass, which holds it, 11.35 to 11.42 and 13.35); with traced
+  reflections 42.65 to 42.76 and 48.07 to 48.15 ms (`rays` 6.93 and 10.30, `denoise` 0.96 to 0.97 and 0.97 to
+  0.98, the HDR pass 14.98 to 15.05 and 17.17 to 17.19, `water` 5.05 and 6.22 to 6.24). The shadow alone, against
+  a build with `lampImageShadows` off: the frame 46.4 to 48.2 and 49.7 to 50.6 ms, `rays` 6.94 to 6.98 and 10.40
+  to 10.45; before it was written without the denoiser it took 1.05 ms more (`denoise` 2.02 to 2.03). A shadow
+  ray that takes every triangle for solid was tried and read no cheaper (`rays` 10.94 against 10.36 to 10.43), so
+  the ray reads the leaves' textures.
+- **Limits.** The image's shadow needs a frame that traces rays; without one (Serein Baths at High and below, SDL
+  GPU's drivers, a browser) a lamp behind a wall still shows in the floor before the wall unless ambient occlusion
+  darkens it. The shadow is of one lamp a pixel, the one nearest the mirror direction of the surface's geometry
+  (the normal the depth gives, not the normal map's): two lamps close together in a reflection share it, and it is
+  hard where a rough floor would blur the edge of what hides the lamp. On the water a lamp is hidden only by what
+  the water's own march through the screen met, not by the traced channel. Not on transparent surfaces' far side,
+  not in ray hits or the path tracer (a lamp's image in a reflection of a reflection is missing). A lamp that is
+  not a sphere (a tube, a sign) is drawn as one; its radiance is the game's to name, the engine does not read it
+  from the lamp's mesh. The user saw the first version in the game's window on the Mac (2026-12-10: the dots in
+  the water, the missing shadow); the shadow and the water's glints were seen only in offscreen stills and a clip
+  of captured frames on the Mac's native Metal backend; the WGSL of the changed shaders is not built here.
+
 ### Decals
 
 Since 2026-11-14 (`render::Decals`, `include/quench/render/Decals.h`): marks laid on flat surfaces of a scene: a
@@ -482,7 +614,8 @@ by default until measured on the iPhone, and each runs from the prepass at the r
   the surface's `surface_gbuffer_fs` (`SurfaceDesc::gbufferShader`; without it the standard surface's material values
   and maps). A ray that hits reads the instance's triangle and material from the tables (`RayHit.hlsli`): the
   interpolated normal and uv, the base color, metallic-roughness, normal and emissive textures as layers of two
-  256 x 256 texture arrays (every material texture once, scaled down, no mip levels, at most 64 layers), and shades
+  256 x 256 texture arrays (every material texture once, scaled down, at most 64 layers; with mip levels since
+  2026-12-11, which only the rays to a water's floor read: every other ray reads level 0), and shades
   it with the standard surface's BRDF: the emissive light, the sun with a shadow ray, the local lights without shadow
   rays, and the probe grid or the sky's ambient light. Its albedo, roughness, metallic, normal, emissive and
   anisotropy are the standard surface's from the material's values, or, for a surface whose hits are in the game's
@@ -513,6 +646,12 @@ by default until measured on the iPhone, and each runs from the prepass at the r
   Without ray tracing the sky's reflection, or since 2026-11-07 screen-space reflections with
   `screenSpaceFallbacks` ([below](#screen-space-reflections)). Test `renderer_ray_traced_reflections`: a mirror floor shows an emissive box's red texture where the sky's
   reflection was (247 7 14 against 66 105 198), with one material texture in the hit arrays.
+- **A bounded water's floor** (`RenderSettings::waterRefraction = WaterRefraction::RayTraced`, default `Screen`;
+  2026-12-11): one ray per pixel of a water with an end, bent by flat water at its level, its hit shaded as above
+  with textures at the mip level of the ray's footprint (`rtHitFootprint`), into a target with mip levels that the
+  water's shader reads in place of the frame's image (`rt_water_fs`, timed range `water_rays`; `docs/water.md`,
+  "The floor by rays"). Alone it makes the frame build the acceleration structures, but not one that traces rays
+  for its light: the lamps' images get no shadow rays for it.
 - **Probe grid** (`IndirectLight::Probes`): 16 x 8 x 16 probes `probeSpacing` apart (2 m) at the cell centers of a
   world-aligned grid around `View::probeCenter` (default the camera; a top-down camera sets the point it looks at).
   Every frame each probe traces 64 rays (a spherical Fibonacci set turned per frame), and two passes blend them into
@@ -522,6 +661,18 @@ by default until measured on the iPhone, and each runs from the prepass at the r
   probes that stay keep their history, new ones start from their first frame. Surfaces read it with trilinear
   weights, visibility and a normal bias (`quench/Probes.hlsli`, samplers 10 and 11, bit 32) in place of
   `Environment::skyAmbient` and `groundAmbient`; beyond the grid they fade to them.
+- **Lamps in the indirect light** (2026-12-10; `rtShadeIndirect` in `RayHit.hlsli`): the rays of the indirect light
+  (the probe rays, the per-pixel rays) take nothing from a lamp's own mesh, a hit within twice the `sourceRadius` of
+  a point or spot light: neither its glow nor that light's own light on it. The light stands for the lamp and lights
+  the surfaces itself. Its glass or lens, centimetres from the light's centre, took thousands of times the light of a
+  surface a metre away, and a probe ray that met a small lens (one frame in many) brought that in as one clipped
+  sample of 64 (`kMaxRayRadiance`) that the probe held for seconds: in Serein Baths at night a daybed and the floor
+  next to the pool, whose lamps' lenses the probe rays see through the water, lit up by 5 % at once and faded over
+  three seconds. Reflection rays still show a lamp as it is drawn. A glow with no light in it (a sign, a screen) is
+  kept. Test `renderer_indirect_light_leaves_a_lamp_to_its_light` (native backend): the ground in front of a white
+  panel with a point light of a 0.3 m source radius 0.12 m in front of it reads 0.0894 with the panel, with the panel
+  glowing and without it, with the grid and with traced indirect light; without the rule 0.168 and 0.155 (0.176 and
+  0.168 glowing).
 - **Probe updates in turns** (`RenderSettings::probeUpdatePeriod`, 1, 2, 4 or 8, default 1; 0.10.0): the grid
   traces 1 / n of its probes per frame, each probe once in n frames, for phones where the grid's 2048 probes cost
   about 3 ms at any render scale. A probe's turn is a sub-lattice of the grid (2 turns a 3D checkerboard, 8 every
@@ -754,7 +905,10 @@ first one, after a cut or a resize, or after a frame without SSR), which keeps t
 - **Resolve** (`ss_reflect_resolve_fs`, full resolution, `Rgba16Float`): the 4 x 4 term texels around the pixel,
   weighted by the depth gradient as GTAO's blur (tolerance 2 % of the view depth) and by a Gaussian of 0.8 + 6 x
   roughness pixels; the colors also by 1 / (1 + brightness) (Karis's average), so a single ray that finds a lamp does
-  not stay a bright square. Surfaces built on `Surface.hlsli` take rgb in place of the sky's reflection as the traced
+  not stay a bright square. Since 2026-12-09 the brightest of the 16 rays counts as no brighter than the next one,
+  and as that much less of a hit (a lone ray that found a lamp over rippled water was a dot that changed every
+  frame), and a ray takes no hit inside a lamp that draws its own image
+  ([Lamps' images](#lamps-images-in-smooth-surfaces)). Surfaces built on `Surface.hlsli` take rgb in place of the sky's reflection as the traced
   reflections (sampler 7, `FrameUniforms::options.w` bit 64 beside bit 8), weighted by its alpha, the confidence: the
   sky's reflection where the screen has nothing.
 - **History.** After the HDR pass a copy of the image (timed range `ssr history`), kept with the camera-relative
@@ -1006,7 +1160,7 @@ const render::SurfaceId checker = *renderer.addSurface({
 
 - `quench_add_ray_hits()` (`cmake/QuenchShaders.cmake`) writes a source that includes `src/render/shaders/raylight.hlsl`
   with `QUENCH_RT_SURFACES` 1 and a generated `QuenchRaySurfaces.hlsli` with every listed file in a namespace of its
-  own and `quenchRaySurface(n, input)`, and compiles the 8 tracing entries (with and without normal maps) through
+  own and `quenchRaySurface(n, input)`, and compiles the 10 tracing entries (with and without normal maps) through
   `quench_add_shaders()` as ray query entries (DXC; no entries without it, then the hits take the standard surface).
   Every listed file is compiled into the same source: functions and globals may share names across files, macros may
   not (each file's `QUENCH_SURFACE` and `QUENCH_SURFACE_VERTEX` are undefined after it).
