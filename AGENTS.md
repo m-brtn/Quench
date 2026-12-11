@@ -21,7 +21,16 @@ which carry their own copy of an engine today:
 Both games are to build on the engine, and future games start from it. Long-term features (hardware ray tracing,
 skeletal animation, navigation, asset streaming) are listed in `docs/roadmap.md`.
 
-**Current release (2026-12-08): 0.22.0 adds Serein Baths, refractive rain impacts, bounded-water rendering improvements and camera white balance. See [the release notes](docs/releases/v0.22.0.md). The release gate was skipped at the maintainer’s request.**
+**Current release (2026-12-11): 0.23.0 makes a water with an end a basin, shows its floor through the water (by rays
+where the device traces them), draws lamps' images in smooth surfaces and extends Serein Baths (the paragraph on
+`examples/squall` below describes it). See [the release notes](docs/releases/v0.23.0.md). Its gate: `tools/check.sh
+full` step by step on the release's tree (Debug, ASan and TSan 957 tests each with 72 skipped, Release 1124 with 71
+skipped on the Mac's three backends, Vulkan through MoltenVK, of which `demo_raytracing_screen_metal` failed once and
+passed alone; `wasm-node` 362 with 12 skipped under Node.js; the Xcode project; a new game) and `step web` in headless
+Chrome on the Mac (the demo's batch 1176 passed, 0 failed, 49 captures within the thresholds). The iOS Simulator's
+tests did not run: no simulator runtime is installed on the Mac (found on 2026-12-11; `ios-sim-release` builds).**
+
+**Before it (2026-12-08): 0.22.0 added Serein Baths, refractive rain impacts, bounded-water rendering improvements and camera white balance. See [the release notes](docs/releases/v0.22.0.md). The release gate was skipped at the maintainer’s request.**
 
 **Earlier state (2026-12-04, version 0.21.1, a patch of the water's look and of the demo (`docs/releases/v0.21.1.md`, its own paragraph below), after 0.21.0 of 2026-12-03 (`docs/releases/v0.21.0.md`): stage 16, water, and the demo's Music on demand and Assistant sections, described in their own paragraphs below; before it 2026-11-15, version 0.20.2, a patch of `quench_ui` (`docs/releases/v0.20.2.md`), after 0.20.1: 0.20.0 added `quench_ecs` (`docs/ecs.md`), 64 local lights a frame
 shaded by screen tiles and flat decals (`docs/render.md`, "Many lights", "Decals") and `quench_ui` (`docs/ui.md`),
@@ -495,7 +504,7 @@ their licences: `docs/dependencies.md`.
 `examples/squall` is Serein Baths, a standalone pool court in a coastal squall. It uses the retained renderer,
 weather audio, bounded water, wind-driven palms and scanned surface materials. Its controls and build target are in
 `examples/squall/README.md`, its asset credits in `examples/squall/materials/CREDITS.md`, and its scenarios are
-`squall_storm`, `squall_settings` and `squall_options`. Since 2026-12-09 (after 0.22.0, not released) a bounded water is a basin
+`squall_storm`, `squall_settings` and `squall_options`. Since 2026-12-09 (after 0.22.0; all of this paragraph was released with 0.23.0 on 2026-12-11) a bounded water is a basin
 (`docs/water.md`, "Basins": waves by the fetch over it, walls that send them back, a first patch of 16 dominant
 waves read three times with random shifts so that its repeats do not show; a young sea's spreading held at an
 inverse age of 2.5 and its peak sharper; a slosh of waves of metres that gusts rock the whole basin by,
