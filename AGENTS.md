@@ -28,8 +28,10 @@ a squall blows off its table. See [the release notes](docs/releases/v0.23.2.md).
 maintainer's request: on its code before the version number changed `tools/check.sh quick render squall demo`
 passed (350 tests on the Mac's two Metal backends) and, after the cups, `quick squall` (3 tests); nothing of it ran
 on Vulkan through MoltenVK, in the Debug or sanitizer builds, under Node.js, in a browser or in the iOS Simulator.
-Open: the user saw the pool's water glow in a pale band along a wall at dusk in rain in the game's window; it did
-not show in offscreen frames of that view.**
+The pale band the user saw in the pool's water along a wall at dusk in the squall is not fixed in 0.23.2: it was
+found and fixed after it (the floor's rays shaded their hits with the sky's image in the glazed tiles;
+`rtShadeUnderWater`, `docs/water.md`, "The floor by rays"; offscreen frames and the render, water, game and demo
+tests on the Mac's two Metal backends; not committed yet).**
 
 **Before it (2026-12-11): 0.23.1, a patch of 0.23.0 of the same day, fixes two defects the user found in
 Serein Baths' window: rays pass the back of the single-sided instances of a surface that moves its vertices (a

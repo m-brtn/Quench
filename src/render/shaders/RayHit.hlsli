@@ -397,7 +397,9 @@ float3 rtIndirectAt(RtSurface s, float3 V) {
 // The light a hit sends back along the ray: emissive, the sun (with a shadow ray), the local and area lights
 // (without shadows) and the indirect light; its own reflections are the sky's. `indirectRay`: a ray of the indirect
 // light (rtShadeIndirect), where a hit on a lamp takes no light from that lamp.
-float3 rtShadeLit(RtSurface s, float3 V, bool indirectRay) {
+// `mirror`: the share of the sky's and the surroundings' image in a smooth surface that the hit sends back (1 in
+// air; 0 for a hit under water, see rtShadeUnderWater).
+float3 rtShadeLit(RtSurface s, float3 V, bool indirectRay, float mirror) {
     float3 color = s.emissive;
     const float offset = 0.002 * max(length(s.position - quenchFrame.cameraPos.xyz), 1.0);
     if (quenchFrame.sunDir.w > 0.0 && dot(s.normal, quenchFrame.sunDir.xyz) > 0.0) {
@@ -448,11 +450,16 @@ float3 rtShadeLit(RtSurface s, float3 V, bool indirectRay) {
     const float NdotV = max(dot(s.normal, V), 1e-3);
     const float3 R = reflect(-V, lobeNormal);
     const float3 specular = lerp(quenchCloudySky(R), indirect, saturate(lobeRoughness * 1.2));
-    color += specular * envBRDFApprox(F0, lobeRoughness, NdotV);
+    color += specular * envBRDFApprox(F0, lobeRoughness, NdotV) * mirror;
     return color;
 }
 
-float3 rtShade(RtSurface s, float3 V) { return rtShadeLit(s, V, false); }
+float3 rtShade(RtSurface s, float3 V) { return rtShadeLit(s, V, false, 1.0); }
+
+// A hit under water, seen through the water: no image of the sky in it. A glaze in water mirrors a tenth of what it
+// does in air (its index against the water's 1.33, not the air's), and what it would mirror is the pool, not the
+// sky: a tiled wall seen steeply from above glowed with the sky's colour along its whole length.
+float3 rtShadeUnderWater(RtSurface s, float3 V) { return rtShadeLit(s, V, false, 0.0); }
 
 // Whether a point is on the mesh of a lamp whose light the frame has: within twice the source radius of one of its
 // point or spot lights (LightDesc::sourceRadius; all the frame's local lights, which the raster pass shades with).
@@ -478,7 +485,7 @@ bool rtOnLampOfLight(float3 position) {
 // screen) is kept.
 float3 rtShadeIndirect(RtSurface s, float3 V) {
     [branch] if (any(s.emissive > 0.0) && rtOnLampOfLight(s.position)) s.emissive = float3(0.0, 0.0, 0.0);
-    return rtShadeLit(s, V, true);
+    return rtShadeLit(s, V, true, 1.0);
 }
 
 // Radiance along a ray of the indirect light: the hit's (rtShadeIndirect), or the sky's without the sun disc.

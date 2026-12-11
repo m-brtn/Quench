@@ -678,6 +678,12 @@ structures that level does not otherwise build, and `water` 1.7 to 2.9 ms less (
 `Ultra` 96.5 and 90.1 ms against 86.6 and 82.0 (the deck) and 98.1 and 94.3 against 99.3 and 87.6 (viewpoint 2):
 between nothing and 10 ms more, `water_rays` 6.0 to 8.1 / 3.2 to 4.0 ms. Not measured on a quiet GPU.
 
+A hit of these rays is shaded as one seen through the water (`rtShadeUnderWater`): it sends back no image of the
+sky. A glaze in water mirrors about a tenth of what it does in air, and what it would mirror is the basin; shaded as
+in air, a tiled wall seen steeply from above showed the sky's colour along its length, a pale band in the water by
+the wall at dusk. Where the scene stands in front of the place a pixel's line of sight meets the level (a wave over
+the level before a wall), the ray starts at the level right before what the pixel shows.
+
 ## Quality levels and fallbacks
 
 | `RenderSettings::water` | Modes per side of a cascade | Cells per side of a ring | The nearest cells | The bed map and the wake map, texels per side | The scene's reflection | Caustics |

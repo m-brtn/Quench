@@ -188,6 +188,19 @@ float4 rt_water_fs(FullscreenOut vin) : SV_Target0 {
     if (max(outside.x, outside.y) > kWaterRayMargin) return float4(0.0, 0.0, 0.0, 0.0);
     P.xz = clamp(P.xz, rtHit.waterBounds.xy - rtHit.waterBounds.zw + kWaterRayInset,
                  rtHit.waterBounds.xy + rtHit.waterBounds.zw - kWaterRayInset);
+    // The same where the scene stands in front of that place: a wave over the level before a wall (or the rectangle
+    // reaching under the coping) put the ray's start inside the wall, and it brought back the light of the stone's
+    // far side, a pale band in the water along the wall. The ray starts at the level right before what the pixel
+    // shows.
+    const float d = rtDepth.Load(int3(vin.position.xy, 0));
+    if (d > 0.0) {
+        const float3 S = rtWorldAt(vin.position.xy, d);
+        if (dot(S - eye, ray) < reach - 0.002 && S.y > level - 0.02) {
+            if (S.y > level + 1.0) return float4(0.0, 0.0, 0.0, 0.0);
+            const float2 back = normalize(ray.xz + float2(1e-6, 0.0)) * 0.01;
+            P = float3(S.x - back.x, level, S.z - back.y);
+        }
+    }
     const float3 T = refract(ray, float3(0.0, 1.0, 0.0), rtHit.water.y);
     uint seed = rtSeed(uint2(vin.position.xy), uint(quenchFrame.options.y), 0x51edu);
     const RtHit hit = rtTraceClosest(P, T, rtHit.water.z, QUENCH_RT_MASK_VISIBLE, seed);
@@ -195,7 +208,7 @@ float4 rt_water_fs(FullscreenOut vin) : SV_Target0 {
     // As wide as the pixel where it lands: the hit's textures at the level that fits it.
     const float3 beside = normalize(rtWorldAt(vin.position.xy + float2(1.0, 0.0), 0.5) - eye);
     rtHitFootprint = length(beside - ray) * (reach + hit.t);
-    const float3 radiance = rtShade(rtSurfaceAt(hit, P, T), -T);
+    const float3 radiance = rtShadeUnderWater(rtSurfaceAt(hit, P, T), -T);
     return float4(rtClampRadiance(radiance), max(hit.t, 1e-3));
 }
 #endif
