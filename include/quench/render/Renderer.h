@@ -362,7 +362,10 @@ struct SurfaceDesc {
     // surface_local_shadows_fs: surface_fs with the local lights' shadow maps (RenderSettings::localShadowMapSize),
     // drawn in frames that have them. Without it the surface's local lights stay unshadowed in those frames.
     const ShaderBlob* localShadowFragmentShader = nullptr;
-    const ShaderBlob* shadowVertexShader = nullptr; // surface_shadow_vs, for surfaces with QUENCH_SURFACE_VERTEX
+    // surface_shadow_vs, for surfaces with QUENCH_SURFACE_VERTEX: their shadows move as they do. It also tells the
+    // ray tracing that the surface is drawn away from its mesh, which is what the rays meet: they pass the back of
+    // its single-sided instances (docs/render.md, "Surface shaders").
+    const ShaderBlob* shadowVertexShader = nullptr;
     // The shadows of cut-out and translucent materials of this surface: surface_shadow_fs and
     // surface_transmittance_fs. Without them those shadows take the standard surface's opacity (base color alpha
     // times texture 0 alpha times the vertex color alpha).

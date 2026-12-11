@@ -78,6 +78,18 @@ QuenchSurface wovenCover(QuenchSurfaceInput i) {
     QuenchSurface s = quenchStandardSurface(i);
     const float cavity = quenchTexture1.Sample(quenchSampler1, i.uv).r;
     s.occlusion = lerp(0.58, 1.0, cavity);
+    // Under an open canopy no face that looks toward the pole sees the sun: the cloth overhead is in the way, at any
+    // height of the sun. The shadow maps cannot say so of the valance: it hangs right under the roof's rim, within
+    // the distance behind a translucent caster that its tinted shadow leaves out (so that the cloth does not shade
+    // itself), and the sun came through onto its inner face in teeth the size of the map's texels. Such a face's
+    // normal is turned until the sun is behind it.
+    [branch] if (i.custom.x > 0.0 && i.custom.y < 0.5) {
+        const float2 toPole = i.custom.zw - i.world.xz;
+        const float inward = dot(i.normal.xz, toPole) / max(length(toPole), 1e-3);
+        const float under = smoothstep(0.05, 0.30, inward);
+        const float3 sun = quenchFrame.sunDir.xyz;
+        s.normal = normalize(s.normal - sun * ((max(dot(s.normal, sun), 0.0) + 0.02) * under));
+    }
     if (quenchFrame.rain.x > 0 && quenchFrame.rain.w > 0) {
         const float stored = quenchWetnessAt(quenchCloudShadowMap, quenchCloudShadowSampler, i.world.xz).r;
         const float exposure = quenchRainExposureLately(quenchCloudShadowMap, quenchCloudShadowSampler,

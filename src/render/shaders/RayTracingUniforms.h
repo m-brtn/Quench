@@ -57,7 +57,8 @@ struct QUENCH_ALIGN16 RayInstanceData {
     float4 normal2;
     // x: layer of the normal map in the linear hit texture array (-1: none), y: the surface whose own function shades
     // the hits (SurfaceDesc::rayHit; 0: the standard surface from the values above), z: the material's textures (bit
-    // n: texture n), w: unused
+    // n: texture n), w: 1 when rays pass the back of its triangles (a single-sided instance of a surface that moves
+    // its vertices: its hits are candidates, opaque or not)
     float4 maps;
     // For a surface's own function (maps.y > 0; else not filled): the material's base color and params, the
     // instance's color and custom vector.

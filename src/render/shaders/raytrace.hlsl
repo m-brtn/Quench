@@ -6,7 +6,8 @@
 // occlusion, rays over the hemisphere of the normal reconstructed from the depth. Opaque instances end a ray. For
 // the others (RayInstanceData at the instance id) every hit is a candidate: cut-out materials let the ray through
 // where their alpha is below the cutoff, translucent ones tint it as their transmittance map does
-// (quenchTransmittanceOf), once per instance. Output: rgb the sun's transmittance, a the ambient occlusion.
+// (quenchTransmittanceOf), once per instance, and a single-sided instance of a surface that moves its vertices lets
+// it through its back (RayInstanceData::maps.w). Output: rgb the sun's transmittance, a the ambient occlusion.
 // rt_shadow_local_fs also traces one ray per pixel toward each local light with ray-traced shadows (LocalLight::cone:
 // y the channel + 1, z the light's radius; area lights: toward a point of their shape) into a second target.
 //
@@ -99,9 +100,12 @@ float3 traceVisibility(float3 origin, float3 direction, float tMax) {
     while (q.Proceed()) {
         const uint id = q.CandidateInstanceID();
         const RayInstanceData d = rtInstances[id];
-        const float4 c = candidateColor(d, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics());
+        if (d.maps.w > 0.5 && !q.CandidateTriangleFrontFace()) continue; // the back of a surface that moves
+        const int mode = int(d.geometry.w);
+        float4 c = float4(1.0, 1.0, 1.0, 1.0);
+        if (mode != 0) c = candidateColor(d, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics());
         if (d.emissive.w > 0.0 && c.a < d.emissive.w) continue; // a cut-out hole
-        if (int(d.geometry.w) != 2) {
+        if (mode != 2) {
             q.CommitNonOpaqueTriangleHit();
             q.Abort();
             break;
@@ -117,7 +121,8 @@ float3 traceVisibility(float3 origin, float3 direction, float tMax) {
 }
 
 // The distance to the nearest opaque or cut-out caster along a ray (translucent ones are not in the mask); tMax:
-// none.
+// none. The candidates are cut-out casters and the single-sided instances of surfaces that move their vertices, whose
+// backs the ray passes: it starts from where such a surface is drawn, which can be inside the mesh the rays meet.
 float traceDistance(float3 origin, float3 direction, float tMax) {
     RayDesc ray;
     ray.Origin = origin;
@@ -128,8 +133,11 @@ float traceDistance(float3 origin, float3 direction, float tMax) {
     q.TraceRayInline(rtScene, RAY_FLAG_NONE, QUENCH_RT_MASK_CASTER, ray);
     while (q.Proceed()) {
         const RayInstanceData d = rtInstances[q.CandidateInstanceID()];
-        const float4 c = candidateColor(d, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics());
-        if (d.emissive.w > 0.0 && c.a < d.emissive.w) continue;
+        if (d.maps.w > 0.5 && !q.CandidateTriangleFrontFace()) continue;
+        if (d.emissive.w > 0.0) {
+            const float4 c = candidateColor(d, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics());
+            if (c.a < d.emissive.w) continue;
+        }
         q.CommitNonOpaqueTriangleHit();
     }
     return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? q.CommittedRayT() : tMax;

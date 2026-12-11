@@ -622,14 +622,23 @@ bool RayTracing::build(gpu::CommandBuffer& commands, const SceneImpl& scene, std
                     : c.translucent ? QUENCH_RT_MASK_SEE_THROUGH
                                     : QUENCH_RT_MASK_VISIBLE;
         if (mask == 0) continue;
+        // A surface with a vertex function is drawn away from its mesh, which is what the bottom level holds: a ray
+        // from where a closed, single-sided mesh is drawn can start inside the one the rays meet, and would end on
+        // the inside of its own far wall. The back of such an instance is not there for the rays, as it is not for
+        // the rasterizer: its hits are candidates, and the shaders pass the back-facing ones (RayInstanceData::maps).
+        const bool frontOnly = c.moved && !m.doubleSided && !c.translucent && !emitter;
         gpu::RayInstance instance{.bottomLevel = bottom,
                                   .transform = rowsOf(c.instance->desc.transform),
                                   .mask = mask,
-                                  .flags = c.translucent || cutOut ? gpu::RayInstanceFlags::NonOpaque
-                                                                   : gpu::RayInstanceFlags::Opaque};
-        if (hitData || c.translucent || cutOut) {
-            const auto table = std::lower_bound(m_tableMeshes.begin(), m_tableMeshes.end(), c.instance->desc.mesh,
+                                  .flags = c.translucent || cutOut || frontOnly ? gpu::RayInstanceFlags::NonOpaque
+                                                                                : gpu::RayInstanceFlags::Opaque};
+        if (hitData || c.translucent || cutOut || frontOnly) {
+            // Only what the shaders read of a mesh is in the tables: none of an opaque one's without hit shading.
+            const auto found = std::lower_bound(m_tableMeshes.begin(), m_tableMeshes.end(), c.instance->desc.mesh,
                                                 [](const TableMesh& t, MeshId id) { return idLess(t.id, id); });
+            const TableMesh none{};
+            const TableMesh* table =
+                found != m_tableMeshes.end() && found->id == c.instance->desc.mesh ? &*found : &none;
             int alphaSlot = -1;
             const TextureEntry* texture = scene.textures.get(m.textures[0]);
             if ((c.translucent || cutOut) && texture && texture->texture) {
@@ -667,7 +676,7 @@ bool RayTracing::build(gpu::CommandBuffer& commands, const SceneImpl& scene, std
             d.normal0 = glm::vec4(normal[0][0], normal[1][0], normal[2][0], std::clamp(m.anisotropy, 0.0f, 1.0f));
             d.normal1 = glm::vec4(normal[0][1], normal[1][1], normal[2][1], std::cos(m.anisotropyRotation));
             d.normal2 = glm::vec4(normal[0][2], normal[1][2], normal[2][2], std::sin(m.anisotropyRotation));
-            d.maps = glm::vec4(layerOf(linearWanted, linearLayers, m.textures[2]), 0.0f, 0.0f, 0.0f);
+            d.maps = glm::vec4(layerOf(linearWanted, linearLayers, m.textures[2]), 0.0f, 0.0f, frontOnly ? 1.0f : 0.0f);
             m_normalMaps = m_normalMaps || d.maps.x >= 0.0f;
             if (c.rayHit > 0 && hitData) {
                 // What the surface's function reads of the material (textures: the ones in the hit arrays).

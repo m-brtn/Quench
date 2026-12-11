@@ -577,7 +577,10 @@ occlusion map's direction) carry the mean wind, not the gusts.
   Built with `surface_shadow_vs` too, the shadows sway. **The motion vectors, the traced effects' acceleration
   structures and the rays see the plants unbent** (the sway is a vertex function of the surface entries, not a
   deformation of the mesh): TAA reprojects a swaying leaf as if it stood still (in the demo's gale it looks
-  steady; a fast flutter could smear), and ray-traced shadows and reflections show the plant upright. Without a
+  steady; a fast flutter could smear), and ray-traced shadows and reflections show the plant upright. A ray from
+  the lee side of a swaying trunk starts inside the upright one: the rays pass the back of the single-sided
+  instances of such a surface (`docs/render.md`, "Surface shaders"; since 2026-12-11, before it that side was black
+  under ray-traced occlusion). Without a
   weather, in a calm or with no wind uniforms the vertex is returned as it is.
 - **Physics** (`quench_physics`, `include/quench/physics/WindDrag.h`): `WindDrag` pushes the bodies a game adds to
   it, each with its area facing the wind (m²) and its drag coefficient: F = 1/2 ρ C_d A |w - v| (w - v), with w

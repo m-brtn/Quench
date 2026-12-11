@@ -387,7 +387,9 @@ m_rainSound->update({.precipitation = m_weather.precipitation(listener), // as a
 - `quenchWindSway` turns a plant about its object's origin; `quenchWindSwayAbout(p, n, instance, root, ...)` takes
   a root per vertex (`float3(v.position.x, 0, v.position.z)` for a patch of grass in one instance). Stiffness 1 is
   grass, about 2 a bush, 4 or more a tree's crown. Motion vectors, acceleration structures and rays see the plant
-  unbent. Build the shadow entry (`surface_shadow_vs`) too and the shadows sway.
+  unbent. Build the shadow entry (`surface_shadow_vs`) too and the shadows sway; rays then pass the back of the
+  surface's single-sided instances (a trunk's lee side is drawn inside the trunk the rays meet), so give a moving
+  surface's single-sided meshes closed shapes.
 - `windAt` includes the gusts, `meanWindAt` is the profile alone, `windOffset` how far the gusts moved the air.
   `WindDrag` has no torque, lift or shelter: lower the wind a game passes for a body behind a wall.
 - The sound's `WindLight` and `WindStrong` layers and the thunder's `Thunder::Near` and `Far` sounds come with

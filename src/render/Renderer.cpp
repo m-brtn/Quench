@@ -2219,8 +2219,16 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 if (skinnedMesh) skinnedOffset(*inst, i, *mesh);
                 const bool translucent =
                     caster ? shadowMode == ShadowMode::Translucent : m.blend == BlendMode::AlphaBlend;
-                rayCasters.push_back(
-                    {i, inst, mesh, material, {}, caster, translucent, m.doubleSided, surface->rayHit});
+                rayCasters.push_back({i,
+                                      inst,
+                                      mesh,
+                                      material,
+                                      {},
+                                      caster,
+                                      translucent,
+                                      m.doubleSided,
+                                      surface->rayHit,
+                                      surface->shadowVertex != nullptr});
             }
         }
         if (waterMode != Water::Off && inst->desc.waterBed) {

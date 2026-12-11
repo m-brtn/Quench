@@ -36,6 +36,9 @@ struct RayCaster {
     bool translucent = false;     // ShadowMode::Translucent: tints the rays it crosses
     bool doubleSided = false;
     std::uint32_t rayHit = 0; // the surface function that shades its hits (SurfaceDesc::rayHit; 0: the standard one)
+    // Its surface has a vertex function (SurfaceDesc::shadowVertexShader): it is drawn away from where its mesh, and
+    // so its bottom level, is. Rays pass the back of such an instance when it is single-sided.
+    bool moved = false;
 };
 
 struct RayTracingStats {

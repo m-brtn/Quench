@@ -2712,6 +2712,70 @@ QUENCH_TEST(renderer_ray_traced_ambient_occlusion) {
           "open ground and the box's top are not occluded: %.3f, %.3f", double(farRatio), double(topRatio));
 }
 
+// A surface with a vertex function is drawn away from its mesh, and the rays meet the mesh where it was: a ray from
+// what the camera sees inside that place must not end on the inside of the mesh (a swaying trunk's lee side starts
+// its rays inside the trunk the rays know). Two boxes are lifted out of view by their surface; a plate lies where
+// each stood, 0.16 m under its top. The single-sided box lets the plate's rays out through its back and still
+// occludes the ground beside its front; the double-sided one keeps its inside.
+QUENCH_TEST(renderer_rays_pass_the_back_of_a_moved_surface) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    settings.ambientOcclusion = AmbientOcclusion::RayTraced;
+    settings.occlusionRays = 8;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    if (renderer->effects().ambientOcclusion != AmbientOcclusion::RayTraced) {
+        CHECK(!device.caps().rayTracing, "ray tracing on the device, unused by the renderer");
+        QUENCH_SKIP("no ray tracing: no ambient occlusion");
+    }
+    Result<SurfaceId> surface =
+        renderer->addSurface({.vertexShader = shaders::render_test.find("surface_vs"),
+                              .fragmentShader = shaders::render_test.find("surface_fs"),
+                              .shadowVertexShader = shaders::render_test.find("surface_shadow_vs"),
+                              .name = "flat"});
+    REQUIRE(surface, "%s", surface.error().c_str());
+    Scene scene(device);
+    Environment e = sunOnly();
+    e.skyAmbient = e.groundAmbient = glm::vec3(1.0f); // ambient light only
+    scene.setEnvironment(e);
+    const MaterialId grey = scene.addMaterial({.baseColor = glm::vec4(0.5f, 0.5f, 0.5f, 1.0f), .roughness = 1.0f});
+    scene.addInstance({.mesh = addMesh(scene, planeMesh(glm::vec2(10.0f))), .material = grey});
+    const MeshId box = addMesh(scene, boxMesh(glm::vec3(0.5f)));
+    const MeshId plate = addMesh(scene, boxMesh(glm::vec3(0.2f, 0.02f, 0.2f)));
+    const float singleX = -2.0f, doubleX = 2.0f;
+    for (const float x : {singleX, doubleX}) {
+        // Drawn 40 m up, behind the camera.
+        scene.addInstance({.mesh = box,
+                           .material = scene.addMaterial({.surface = *surface, .doubleSided = x == doubleX}),
+                           .transform = glm::translate(glm::mat4(1.0f), {x, 0.5f, 0}),
+                           .custom = glm::vec4(0.0f, 40.0f, 0.0f, 0.0f)});
+        scene.addInstance(
+            {.mesh = plate, .material = grey, .transform = glm::translate(glm::mat4(1.0f), {x, 0.82f, 0})});
+    }
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const glm::ivec2 inSingle = pixelOf(kTopView, {singleX, 0.84f, 0}),
+                     inDouble = pixelOf(kTopView, {doubleX, 0.84f, 0}),
+                     beside = pixelOf(kTopView, {singleX + 0.6f, 0, 0}), open = pixelOf(kTopView, {0, 0, 2.5f});
+    const std::vector<Rgba8> on = renderOnce(device, *renderer, scene, kTopView, *target);
+    REQUIRE(on.size() == kSize * kSize, "%zu pixels", on.size());
+    settings.ambientOcclusion = AmbientOcclusion::None;
+    renderer->setSettings(settings);
+    const std::vector<Rgba8> off = renderOnce(device, *renderer, scene, kTopView, *target);
+    REQUIRE(off.size() == kSize * kSize, "%zu pixels", off.size());
+    const auto ratio = [&](glm::ivec2 p) { return sceneValue(at(on, p)).g / sceneValue(at(off, p)).g; };
+    std::printf("  ambient light with occlusion: %.3f inside the single-sided box, %.3f inside the double-sided one, "
+                "%.3f beside the single-sided one, %.3f in the open\n",
+                double(ratio(inSingle)), double(ratio(inDouble)), double(ratio(beside)), double(ratio(open)));
+    CHECK(sceneValue(at(off, inSingle)).g > 0.1f, "the plate is in view: %.3f",
+          double(sceneValue(at(off, inSingle)).g));
+    CHECK(ratio(inSingle) > 0.9f, "the rays leave through the back of the single-sided box: %.3f",
+          double(ratio(inSingle)));
+    CHECK(ratio(inDouble) < 0.6f, "a double-sided box keeps its inside: %.3f", double(ratio(inDouble)));
+    CHECK(ratio(beside) < 0.95f, "its front still occludes the ground beside it: %.3f", double(ratio(beside)));
+    CHECK(std::abs(ratio(open) - 1.0f) < 0.03f, "open ground is not occluded: %.3f", double(ratio(open)));
+}
+
 // Screen-space ambient occlusion (GTAO) on every backend, from a depth prepass of its own: the ground darkens next to
 // a box standing on it, not far from it or on the box's top, as with the rays. With screenSpaceFallbacks it replaces
 // ray-traced occlusion where the device cannot trace; where it can, asked for with traced sun shadows, it writes

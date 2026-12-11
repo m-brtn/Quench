@@ -205,7 +205,9 @@ their streaks, in the same field a game's `Weather::windAt` gives. `FrameUniform
 `windTime` hold it for any shader (0 without a weather): `quench/Wind.hlsli` has `quenchWindAt(p)` and
 `quenchWindSway` / `quenchWindSwayAbout`, which bend a plant's vertices and normals downwind in a surface shader's
 `QUENCH_SURFACE_VERTEX` function (build `surface_shadow_vs` too, so that its shadows sway); the motion vectors, the
-acceleration structures and the rays see the plants unbent. `RenderSettings::lightning` (off by default, with
+acceleration structures and the rays see the plants unbent, and the rays pass the back of a single-sided plant
+(a trunk), whose lee side is drawn inside the trunk the rays meet ([Surface shaders](#surface-shaders)).
+`RenderSettings::lightning` (off by default, with
 clouds) lights the clouds around each of the weather's flashes within 30 km (`Weather::strikes`) and the scene's
 ambient light by their distance; no bolts are drawn, and the thunder is the game's (`audio::WeatherAudio::strike`).
 `RenderStats::lightning` and `lightningFlashes`. Tests `renderer_wind_sways_plants` and
@@ -1113,7 +1115,14 @@ scene.addMaterial({.surface = checker, .params = {...}});
   `QUENCH_SURFACE_NO_SNOW` keeps it bare the same way.
 - `QUENCH_SURFACE_VERTEX` names `void f(inout QuenchVertexIn v, InstanceData instance)`, run before the transform
   (wind, procedural motion). Build `surface_shadow_vs:vertex` too and pass it as `SurfaceDesc::shadowVertexShader`, so
-  the shadows move with it. The demo's checker ground (`examples/demo/shaders/checker.hlsl`) and the test shader
+  the shadows move with it. The ray tracing structures hold the mesh as it is, not as the function draws it, and the
+  rays of ambient occlusion, shadows and reflections start from where it is drawn: on one side of a closed mesh that
+  is inside the mesh the rays meet, and every such ray would end on the inside of its far wall (a swaying trunk had a
+  black band down its lee side under ray-traced occlusion). So a surface with a shadow vertex shader is taken as one
+  that moves, and the rays pass the back of its single-sided opaque and cut-out instances, as the rasterizer culls
+  it; their front still ends a ray where the mesh stands unmoved, and double-sided and translucent ones are as
+  before. Such an instance's hits are candidates the shaders decide (`RayInstanceData::maps.w`), which costs more
+  than an opaque instance's. Test `renderer_rays_pass_the_back_of_a_moved_surface`. The demo's checker ground (`examples/demo/shaders/checker.hlsl`) and the test shader
   `tests/render/shaders/custom.hlsl` are examples; the demo's plants (`examples/demo/shaders/plants.hlsl`) sway in
   the weather's wind with `quenchWindSway` from `quench/Wind.hlsli` ([Wind and lightning](#wind-and-lightning)).
 - A surface used by cut-out or translucent materials also builds `surface_shadow_fs:fragment` and

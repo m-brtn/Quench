@@ -475,10 +475,12 @@ quench::Result<void> addFurniture(Scene& scene, Renderer& renderer, const Finish
     for (const auto& cover : f.covers) {
         const auto mesh = scene.addMesh(cover.mesh.desc("Parasol cover"));
         if (!mesh) return quench::Error{mesh.error()};
-        scene.addInstance({.mesh = *mesh,
-                           .material = sailMaterial,
-                           .transform = cover.placement,
-                           .custom = {cover.radius, cover.folded ? 1.f : 0.f, 0.f, 0.f}});
+        scene.addInstance(
+            {.mesh = *mesh,
+             .material = sailMaterial,
+             .transform = cover.placement,
+             // The cloth shader's: the radius, folded or open, the pole's place (world x and z).
+             .custom = {cover.radius, cover.folded ? 1.f : 0.f, cover.placement[3].x, cover.placement[3].z}});
     }
     return {};
 }

@@ -156,10 +156,15 @@ RtHit rtTraceClosest(float3 origin, float3 direction, float tMax, uint mask, ino
     q.TraceRayInline(rtScene, RAY_FLAG_NONE, mask, ray);
     while (q.Proceed()) {
         const RayInstanceData d = rtInstances[q.CandidateInstanceID()];
-        const float4 c = rtCandidateColor(d, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics());
+        // The back of a single-sided instance whose surface moves its vertices: a ray from where it is drawn can
+        // start inside the mesh the rays meet.
+        if (d.maps.w > 0.5 && !q.CandidateTriangleFrontFace()) continue;
         const uint mode = uint(d.geometry.w);
-        if (mode == 1u && c.a < d.emissive.w) continue;
-        if (mode == 2u && rtRandom(seed) >= c.a) continue;
+        if (mode != 0u) {
+            const float4 c = rtCandidateColor(d, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics());
+            if (mode == 1u && c.a < d.emissive.w) continue;
+            if (mode == 2u && rtRandom(seed) >= c.a) continue;
+        }
         q.CommitNonOpaqueTriangleHit();
     }
     RtHit h;
@@ -187,8 +192,10 @@ float3 rtVisibility(float3 origin, float3 direction, float tMax) {
     while (q.Proceed()) {
         const uint id = q.CandidateInstanceID();
         const RayInstanceData d = rtInstances[id];
-        const float4 c = rtCandidateColor(d, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics());
+        if (d.maps.w > 0.5 && !q.CandidateTriangleFrontFace()) continue;
         const uint mode = uint(d.geometry.w);
+        float4 c = float4(1.0, 1.0, 1.0, 1.0);
+        if (mode != 0u) c = rtCandidateColor(d, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics());
         if (mode == 1u && c.a < d.emissive.w) continue;
         if (mode != 2u) {
             q.CommitNonOpaqueTriangleHit();
