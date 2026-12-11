@@ -681,8 +681,20 @@ between nothing and 10 ms more, `water_rays` 6.0 to 8.1 / 3.2 to 4.0 ms. Not mea
 A hit of these rays is shaded as one seen through the water (`rtShadeUnderWater`): it sends back no image of the
 sky. A glaze in water mirrors about a tenth of what it does in air, and what it would mirror is the basin; shaded as
 in air, a tiled wall seen steeply from above showed the sky's colour along its length, a pale band in the water by
-the wall at dusk. Where the scene stands in front of the place a pixel's line of sight meets the level (a wave over
-the level before a wall), the ray starts at the level right before what the pixel shows.
+the wall at dusk.
+
+The ray starts in open water. A pixel whose line of sight meets the level beyond the rectangle takes the edge's ray,
+and where the scene stands in front of that place (a far wall over the level that a wave covers, a ladder's rail, a
+float, the near coping), the start is chosen by what is over it: if the place is roofed within 0.5 m (inside a wall,
+or under the deck behind it) and the foot of what the pixel shows is over the water, the ray starts at the level
+right before that foot (the far wall's face); otherwise it starts where the line of sight meets the level, behind
+the rail or the float, or at the rectangle's near edge for a pixel of the near coping. A ray that starts inside a
+wall (a rectangle that reaches under the coping, as Serein Baths' does by 5 cm) passes the back of the closed mesh it
+is in, up to twice within 0.5 m. Until 0.23.4 every such pixel took the ray from the foot of what it shows: every
+pixel of a rail took the steel at its waterline, and the near coping's rays started under the deck behind the wall,
+whose back the pool's lamps light without shadows. The waves, which choose the pixel a fragment reads, moved those
+bright patches about in the water around a ladder beside a lamp. The roof is a heuristic: inside a solid taller
+than 0.5 m over the level (a pillar in the water) the ray still starts inside it.
 
 These hits are lit by every light of the frame (up to 64), not by the 16 nearest the camera that other rays' hits
 take: a basin's lamps are in the basin, behind the lamps of the deck the viewer stands on. With the nearest 16 a

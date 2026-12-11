@@ -188,28 +188,47 @@ float4 rt_water_fs(FullscreenOut vin) : SV_Target0 {
     if (max(outside.x, outside.y) > kWaterRayMargin) return float4(0.0, 0.0, 0.0, 0.0);
     P.xz = clamp(P.xz, rtHit.waterBounds.xy - rtHit.waterBounds.zw + kWaterRayInset,
                  rtHit.waterBounds.xy + rtHit.waterBounds.zw - kWaterRayInset);
-    // The same where the scene stands in front of that place: a wave over the level before a wall (or the rectangle
-    // reaching under the coping) put the ray's start inside the wall, and it brought back the light of the stone's
-    // far side, a pale band in the water along the wall. The ray starts at the level right before what the pixel
-    // shows.
+    // Where the scene stands in front of that place, the ray starts in open water all the same. Where the line of
+    // sight meets the level under a roof within kWaterRayClear (inside a wall or under the deck behind it: a wave
+    // over the level before the far wall, or the rectangle reaching under the coping), it starts at the level right
+    // before what the pixel shows, if that is over the water: from inside the wall it brought back the light of the
+    // stone's far side, a pale band in the water along the wall. Otherwise it starts where the line of sight meets
+    // the level: behind a rail or a float that stands in the water, and by the near wall for a pixel of the near
+    // coping. (A start at the foot of what the pixel shows gave every pixel of a ladder's rail the steel at its
+    // waterline, and put the rays of the near coping under the deck behind the wall, whose back the pool's lamps
+    // light without shadows: bright patches that the waves moved about in the water around the ladder.)
+    const float kWaterRayClear = 0.5;
+    uint seed = rtSeed(uint2(vin.position.xy), uint(quenchFrame.options.y), 0x51edu);
     const float d = rtDepth.Load(int3(vin.position.xy, 0));
     if (d > 0.0) {
         const float3 S = rtWorldAt(vin.position.xy, d);
         if (dot(S - eye, ray) < reach - 0.002 && S.y > level - 0.02) {
             if (S.y > level + 1.0) return float4(0.0, 0.0, 0.0, 0.0);
             const float2 back = normalize(ray.xz + float2(1e-6, 0.0)) * 0.01;
-            P = float3(S.x - back.x, level, S.z - back.y);
+            const float3 foot = float3(S.x - back.x, level, S.z - back.y);
+            const float2 past = abs(foot.xz - rtHit.waterBounds.xy) - rtHit.waterBounds.zw;
+            if (max(past.x, past.y) < 0.0 &&
+                rtTraceClosest(P, float3(0.0, 1.0, 0.0), kWaterRayClear, QUENCH_RT_MASK_VISIBLE, seed).hit)
+                P = foot;
         }
     }
     const float3 T = refract(ray, float3(0.0, 1.0, 0.0), rtHit.water.y);
-    uint seed = rtSeed(uint2(vin.position.xy), uint(quenchFrame.options.y), 0x51edu);
-    const RtHit hit = rtTraceClosest(P, T, rtHit.water.z, QUENCH_RT_MASK_VISIBLE, seed);
+    RtHit hit = rtTraceClosest(P, T, rtHit.water.z, QUENCH_RT_MASK_VISIBLE, seed);
+    // A start inside a wall (the rectangle reaches into the near wall under its coping) leaves the wall first: the
+    // back of a closed mesh within kWaterRayShell is passed.
+    const float kWaterRayShell = 0.5;
+    float walked = 0.0;
+    for (int k = 0; k < 2 && hit.hit && hit.t < kWaterRayShell && rtHitBack(hit, T); ++k) {
+        P += T * (hit.t + 0.002);
+        walked += hit.t + 0.002;
+        hit = rtTraceClosest(P, T, rtHit.water.z, QUENCH_RT_MASK_VISIBLE, seed);
+    }
     if (!hit.hit) return float4(0.0, 0.0, 0.0, 0.0);
     // As wide as the pixel where it lands: the hit's textures at the level that fits it.
     const float3 beside = normalize(rtWorldAt(vin.position.xy + float2(1.0, 0.0), 0.5) - eye);
-    rtHitFootprint = length(beside - ray) * (reach + hit.t);
+    rtHitFootprint = length(beside - ray) * (reach + walked + hit.t);
     const float3 radiance = rtShadeUnderWater(rtSurfaceAt(hit, P, T), -T);
-    return float4(rtClampRadiance(radiance), max(hit.t, 1e-3));
+    return float4(rtClampRadiance(radiance), max(walked + hit.t, 1e-3));
 }
 #endif
 

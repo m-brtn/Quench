@@ -176,6 +176,17 @@ RtHit rtTraceClosest(float3 origin, float3 direction, float tMax, uint mask, ino
     return h;
 }
 
+// Whether a ray met the back of a single-sided triangle, that is, started inside a closed mesh (RtSurface::back,
+// without the hit's surface).
+bool rtHitBack(RtHit h, float3 direction) {
+    const RayInstanceData d = rtInstances[h.instance];
+    uint v0, v1, v2;
+    rtTriangle(d, h.primitive, v0, v1, v2);
+    const float3 a0 = rtVertex(d, v0, 0u).xyz, a1 = rtVertex(d, v1, 0u).xyz, a2 = rtVertex(d, v2, 0u).xyz;
+    const float3x3 normalMatrix = float3x3(d.normal0.xyz, d.normal1.xyz, d.normal2.xyz);
+    return dot(mul(normalMatrix, cross(a1 - a0, a2 - a0)), direction) >= 0.0 && d.surface.w < 0.5;
+}
+
 // The light that passes along a shadow ray: 0 behind opaque geometry and cut-out texels, the product of the
 // transmittance of the translucent instances it crosses (each counted once), 1 otherwise.
 float3 rtVisibility(float3 origin, float3 direction, float tMax) {
