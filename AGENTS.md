@@ -21,7 +21,17 @@ which carry their own copy of an engine today:
 Both games are to build on the engine, and future games start from it. Long-term features (hardware ray tracing,
 skeletal animation, navigation, asset streaming) are listed in `docs/roadmap.md`.
 
-**Current release (2026-12-11): 0.23.1, a patch of 0.23.0 of the same day, fixes two defects the user found in
+**Current release (2026-12-11): 0.23.2, the second patch of 0.23.0 of the same day: the edge of a translucent
+caster's tinted shadow is no longer a staircase of the transmittance map's texels (`shadowTransmittance`), and
+Serein Baths has dirt at its court's joints, better cushions, stone side tables with real cups and a drink can that
+a squall blows off its table. See [the release notes](docs/releases/v0.23.2.md). Released without the gate at the
+maintainer's request: on its code before the version number changed `tools/check.sh quick render squall demo`
+passed (350 tests on the Mac's two Metal backends) and, after the cups, `quick squall` (3 tests); nothing of it ran
+on Vulkan through MoltenVK, in the Debug or sanitizer builds, under Node.js, in a browser or in the iOS Simulator.
+Open: the user saw the pool's water glow in a pale band along a wall at dusk in rain in the game's window; it did
+not show in offscreen frames of that view.**
+
+**Before it (2026-12-11): 0.23.1, a patch of 0.23.0 of the same day, fixes two defects the user found in
 Serein Baths' window: rays pass the back of the single-sided instances of a surface that moves its vertices (a
 swaying palm's lee side was black under ray-traced occlusion), and the hems of the game's parasols no longer take
 the sun on their inner face. See [the release notes](docs/releases/v0.23.1.md). Released without the gate at the
@@ -612,12 +622,12 @@ teeth of the shadow map's texels; a rule of the game's cloth shader), and rays p
 instances of a surface that moves its vertices (`SurfaceDesc::shadowVertexShader`; `docs/render.md`, "Surface
 shaders"): a swaying palm's lee side is drawn inside the trunk the rays meet and was black under ray-traced
 occlusion. Offscreen stills on the Mac's native Metal backend, the render, game and demo tests on the Mac's two
-Metal backends; not looked at in a window. After 0.23.1 (2026-12-11, not committed yet; the user's request for a few
+Metal backends; not looked at in a window. After 0.23.1 (2026-12-11, released as 0.23.2 the same day; the user's request for a few
 imperfections): dust and dirt where things stand on the court's paving, by a contact map baked at startup from the
 architecture's meshes (a thin broken line in most joints, a film in some stretches, soil, a green cast, splashes and a
 few runs by the planting beds and the palms' wells; `contactMap` in its `Architecture.cpp`, the stone's shader,
 `shaders/GardenBeds.h`), its chaises' cushions have a finer mesh, uneven folds and arms that clear them, its side tables and parasol bases are
-turned limestone, a nearly empty drink can stands on one table until a squall's gusts take it (the floats' physics
+turned limestone with two espresso cups on their saucers on some, a nearly empty drink can stands on one table until a squall's gusts take it (the floats' physics
 world, `can_adrift`), and the edge of a translucent caster's tinted shadow is no longer a staircase of texels
 (`shadowTransmittance`); offscreen
 stills on the Mac's native Metal backend and the game's checks, not looked at in a window.

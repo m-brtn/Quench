@@ -11,7 +11,7 @@ portability rules in [AGENTS.md](../AGENTS.md) keep them reachable.
 
 ## Status
 
-The 0.23.1 patch went out without a gate ([its notes](releases/v0.23.1.md) say what ran: the render, game and demo tests on the Mac's two Metal backends). For the runs on the Mac behind the 0.23.0 source release (its gate, with the iOS Simulator's tests run after the tag), see the [0.23.0 release notes](releases/v0.23.0.md); for 0.22.0, [its notes](releases/v0.22.0.md).
+The 0.23.2 patch went out without a gate ([its notes](releases/v0.23.2.md): the render, game and demo tests on the Mac's two Metal backends), as did 0.23.1 before it. The 0.23.1 patch went out without a gate ([its notes](releases/v0.23.1.md) say what ran: the render, game and demo tests on the Mac's two Metal backends). For the runs on the Mac behind the 0.23.0 source release (its gate, with the iOS Simulator's tests run after the tag), see the [0.23.0 release notes](releases/v0.23.0.md); for 0.22.0, [its notes](releases/v0.22.0.md).
 
 The engine (version 0.21.1, a patch of the water's wash and wake whose gate is in [its notes](releases/v0.21.1.md), after 0.21.0, whose gate is in [its notes](releases/v0.21.0.md); 0.20.0's four additions were released on the Mac only and without the full gate, [its notes](releases/v0.20.0.md)) builds and passes its tests on macOS (arm64; also under the address, undefined-behaviour
 and thread sanitizers); [the release notes](releases/v0.13.1.md) give the counts of passed and skipped cases (those
