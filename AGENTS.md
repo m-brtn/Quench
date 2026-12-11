@@ -28,7 +28,8 @@ full` step by step on the release's tree (Debug, ASan and TSan 957 tests each wi
 skipped on the Mac's three backends, Vulkan through MoltenVK, of which `demo_raytracing_screen_metal` failed once and
 passed alone; `wasm-node` 362 with 12 skipped under Node.js; the Xcode project; a new game) and `step web` in headless
 Chrome on the Mac (the demo's batch 1176 passed, 0 failed, 49 captures within the thresholds). The iOS Simulator's
-tests did not run: no simulator runtime is installed on the Mac (found on 2026-12-11; `ios-sim-release` builds).**
+tests ran twenty minutes after the tag, once a simulator runtime was installed again (the Mac had none on 2026-12-11):
+740 with 72 skipped, none failed.**
 
 **Before it (2026-12-08): 0.22.0 added Serein Baths, refractive rain impacts, bounded-water rendering improvements and camera white balance. See [the release notes](docs/releases/v0.22.0.md). The release gate was skipped at the maintainer’s request.**
 
