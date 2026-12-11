@@ -252,6 +252,54 @@ MeshData ringMesh() {
     return m;
 }
 
+// A 330 ml drink can, 66 mm across and 115 mm tall, about its middle: the stand ring and the dome under it, the wall,
+// the neck, the rim and the recessed lid. Its lacquer is in the vertices' colour over bare aluminium: a body colour
+// with a pale wave round it.
+constexpr float kCanRadius = 0.033f, kCanHalf = 0.0575f;
+MeshData canMesh() {
+    constexpr std::array<vec2, 13> outline{{{0.0005f, -0.0475f},
+                                            {0.020f, -0.0505f},
+                                            {0.0235f, -0.0575f},
+                                            {0.0255f, -0.0575f},
+                                            {0.0305f, -0.0500f},
+                                            {0.0330f, -0.0440f},
+                                            {0.0330f, 0.0400f},
+                                            {0.0318f, 0.0455f},
+                                            {0.0272f, 0.0540f},
+                                            {0.0272f, 0.0575f},
+                                            {0.0256f, 0.0575f},
+                                            {0.0250f, 0.0535f},
+                                            {0.0005f, 0.0535f}}};
+    // Each run of the outline is its own band of the mesh, with the normals of a turned part eased at the joints.
+    const auto along = [&](float t) {
+        const float at = std::clamp(t, 0.0f, 1.0f) * float(outline.size() - 1);
+        const std::size_t i = std::min(std::size_t(at), outline.size() - 2);
+        return glm::mix(outline[i], outline[i + 1], at - float(i));
+    };
+    constexpr vec3 aluminium(0.78f, 0.79f, 0.80f), body(0.80f, 0.24f, 0.015f), wave(0.86f, 0.80f, 0.66f);
+    MeshData m;
+    const int rows = int(outline.size() - 1) * 6;
+    grid(m, 48, rows, vec4(1.0f), [&](float u, float v) {
+        const float around = 2.0f * kPi * u, e = 0.25f / float(rows);
+        const vec2 p = along(v), d = along(v + e) - along(v - e);
+        const vec2 n = glm::normalize(vec2(-d.y, d.x)); // the outline runs up the outside: its left is outward
+        const vec3 out(std::cos(around), 0.0f, -std::sin(around));
+        return Point{p.x * out + vec3(0.0f, p.y, 0.0f), -n.x * out - vec3(0.0f, n.y, 0.0f)};
+    });
+    for (auto& v : m.vertices) {
+        const float y = v.position.y, r = glm::length(vec2(v.position.x, v.position.z));
+        vec3 colour = aluminium;
+        if (r > 0.0325f && y > -0.0445f && y < 0.0405f) {
+            const float around = std::atan2(v.position.z, v.position.x);
+            const float band =
+                std::abs(y - 0.004f - 0.011f * std::sin(2.0f * around) - 0.004f * std::sin(5.0f * around));
+            colour = glm::mix(wave, body, glm::smoothstep(0.007f, 0.009f, band));
+        }
+        v.color = vec4(colour, 1.0f);
+    }
+    return m;
+}
+
 JPH::Vec3 jolt(vec3 v) { return {v.x, v.y, v.z}; }
 template <class V>
 vec3 toGlm(const V& v) {
@@ -381,7 +429,12 @@ void PoolFloats::addCourt() {
 
     // The loungers in pairs with their side tables, the parasols' poles and their canopies, the daybeds.
     for (const LoungerGroup& g : kLoungerGroups) {
-        turned(g.center, g.yaw, {-1.2f, 0.0f, -0.94f}, {1.2f, 0.45f, 1.04f});
+        // Each chaise as a block and the side table between them, its top a disc on a stem.
+        for (float side : {-1.0f, 1.0f})
+            turned(g.center, g.yaw, {side * 0.8f - 0.42f, 0.0f, -0.94f}, {side * 0.8f + 0.42f, 0.45f, 1.04f});
+        const vec3 table = g.center + glm::angleAxis(g.yaw, vec3(0, 1, 0)) * vec3(0.02f, 0.0f, 0.38f);
+        post(table, 0.15f, 0.41f);
+        post(table + vec3(0.0f, 0.41f, 0.0f), 0.274f, 0.039f);
         const vec3 pole = g.center + glm::angleAxis(g.yaw, vec3(0, 1, 0)) * vec3(0.0f, 0.0f, -0.66f);
         post(pole, 0.04f, kParasolCrown);
         if (g.folded)
@@ -521,6 +574,38 @@ Result<void> PoolFloats::create(Scene& scene, Renderer& renderer, JobSystem& job
         f.instance = scene.addInstance({.mesh = kind.mesh, .material = kind.material});
         reset(f);
     }
+
+    // The can, a sip left in it (45 g), on the side table of the chaises south of the pool's round end. The wind takes
+    // it by its side (66 by 115 mm); it floats, if it gets into the pool.
+    const LoungerGroup& group = kLoungerGroups[4];
+    m_can.start = group.center + glm::angleAxis(group.yaw, vec3(0, 1, 0)) * vec3(0.10f, 0.0f, 0.33f) +
+                  vec3(0.0f, 0.449f + kCanHalf, 0.0f);
+    m_can.startYaw = 1.3f;
+    m_can.halfHeight = kCanHalf;
+    {
+        JPH::BodyCreationSettings settings(new JPH::CylinderShape(kCanHalf, kCanRadius, 0.004f),
+                                           JPH::RVec3(jolt(m_can.start)),
+                                           JPH::Quat::sRotation(JPH::Vec3::sAxisY(), m_can.startYaw),
+                                           JPH::EMotionType::Dynamic, PhysicsLayers::kMoving);
+        settings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+        settings.mMassPropertiesOverride.mMass = 0.045f;
+        settings.mLinearDamping = 0.05f;
+        settings.mAngularDamping = 0.25f;
+        settings.mFriction = 0.45f;
+        settings.mRestitution = 0.25f;
+        settings.mAllowSleeping = false;
+        settings.mMotionQuality = JPH::EMotionQuality::LinearCast;
+        m_can.body = bodies.CreateAndAddBody(settings, JPH::EActivation::Activate);
+        m_buoyancy.add(m_can.body, {.linearDrag = 0.6f, .angularDrag = 0.3f, .buoyancy = 6.0f});
+        m_drag.add(m_can.body, 4.0f * kCanRadius * kCanHalf, 1.0f);
+        const MeshData can = canMesh();
+        auto canId = scene.addMesh(can.desc("Drink can"));
+        if (!canId) return Error{canId.error()};
+        const MaterialId lacquered = scene.addMaterial(
+            {.roughness = 0.24f, .metallic = 1.0f, .name = "Lacquered aluminium", .wetness = 0.2f, .snow = 0.0f});
+        m_can.instance = scene.addInstance({.mesh = *canId, .material = lacquered});
+        reset(m_can);
+    }
     draw(scene, 1.0f);
     return {};
 }
@@ -538,6 +623,8 @@ void PoolFloats::setWater(const water::WaterDesc& water) {
         const vec3 p = toGlm(m_world->bodies().GetPosition(f.body));
         if (!inPool({p.x, p.z}, 0.0f)) reset(f);
     }
+    // Someone stands the can up again.
+    if (canAdrift() > 0.02f) reset(m_can);
 }
 
 float PoolFloats::waterHeight(vec2 xz) const {
@@ -545,7 +632,7 @@ float PoolFloats::waterHeight(vec2 xz) const {
 }
 
 void PoolFloats::reset(Float& f) {
-    const vec3 at(f.start.x, waterHeight({f.start.x, f.start.z}) + f.rest, f.start.z);
+    const vec3 at = &f == &m_can ? f.start : vec3(f.start.x, waterHeight({f.start.x, f.start.z}) + f.rest, f.start.z);
     JPH::BodyInterface& bodies = m_world->bodies();
     bodies.SetPositionAndRotation(f.body, JPH::RVec3(jolt(at)), JPH::Quat::sRotation(JPH::Vec3::sAxisY(), f.startYaw),
                                   JPH::EActivation::Activate);
@@ -570,7 +657,8 @@ void PoolFloats::read(Float& f, bool teleport) {
 }
 
 void PoolFloats::draw(Scene& scene, float alpha) {
-    for (Float& f : m_floats) {
+    for (Float* each : {&m_floats[0], &m_floats[1], &m_can}) {
+        Float& f = *each;
         if (!f.instance) continue;
         const float t = std::clamp(alpha, 0.0f, 1.0f);
         const glm::mat4 model = glm::translate(glm::mat4(1.0f), glm::mix(f.from, f.to, t)) *
@@ -691,6 +779,15 @@ void PoolFloats::update(const weather::Weather& weather, float dt) {
         }
         m_world->step(step);
     }
+    {
+        const vec3 p = toGlm(bodies.GetPosition(m_can.body));
+        const bool lost = p.x < kCourtLow.x - 1.0f || p.x > kCourtHigh.x + 1.0f || p.z < kCourtLow.y - 1.0f ||
+                          p.z > kCourtHigh.y + 1.0f || p.y < -2.6f || p.y > 40.0f;
+        if (lost)
+            reset(m_can);
+        else
+            read(m_can, false);
+    }
     for (Float& f : m_floats) {
         const vec3 p = toGlm(bodies.GetPosition(f.body));
         // Torn out of the water: a float that was in it, its lowest point now a third of a metre over what is under
@@ -716,6 +813,11 @@ float PoolFloats::mattressDrift() const {
     if (!m_world) return 0.0f;
     const vec3 p = toGlm(m_world->bodies().GetPosition(m_floats[0].body));
     return glm::length(vec2(p.x, p.z) - vec2(m_floats[0].start.x, m_floats[0].start.z));
+}
+
+float PoolFloats::canAdrift() const {
+    if (!m_world || m_can.body.IsInvalid()) return 0.0f;
+    return glm::distance(toGlm(m_world->bodies().GetPosition(m_can.body)), m_can.start);
 }
 
 int PoolFloats::afloat() const {

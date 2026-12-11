@@ -612,7 +612,15 @@ teeth of the shadow map's texels; a rule of the game's cloth shader), and rays p
 instances of a surface that moves its vertices (`SurfaceDesc::shadowVertexShader`; `docs/render.md`, "Surface
 shaders"): a swaying palm's lee side is drawn inside the trunk the rays meet and was black under ray-traced
 occlusion. Offscreen stills on the Mac's native Metal backend, the render, game and demo tests on the Mac's two
-Metal backends; not looked at in a window.
+Metal backends; not looked at in a window. After 0.23.1 (2026-12-11, not committed yet; the user's request for a few
+imperfections): dust and dirt where things stand on the court's paving, by a contact map baked at startup from the
+architecture's meshes (a thin broken line in most joints, a film in some stretches, soil, a green cast, splashes and a
+few runs by the planting beds and the palms' wells; `contactMap` in its `Architecture.cpp`, the stone's shader,
+`shaders/GardenBeds.h`), its chaises' cushions have a finer mesh, uneven folds and arms that clear them, its side tables and parasol bases are
+turned limestone, a nearly empty drink can stands on one table until a squall's gusts take it (the floats' physics
+world, `can_adrift`), and the edge of a translucent caster's tinted shadow is no longer a staircase of texels
+(`shadowTransmittance`); offscreen
+stills on the Mac's native Metal backend and the game's checks, not looked at in a window.
 
 ## Platforms
 

@@ -34,6 +34,6 @@ struct DaybedPlace {
 inline constexpr std::array<DaybedPlace, 2> kDaybeds{{{{-6.75f, 0, 12.2f}, -0.34f}, {{1.30f, 0, 13.3f}, 0.60f}}};
 
 quench::Result<void> addFurniture(quench::render::Scene& scene, quench::render::Renderer& renderer,
-                                  const FinishTextures& timber);
+                                  const FinishTextures& timber, const FinishTextures& stone);
 
 } // namespace squall

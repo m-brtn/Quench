@@ -116,8 +116,11 @@ public:
         if (!timber) return Error{timber.error()};
         const auto rainfall = m_weather.rainVelocity({0, 10, 0});
         const glm::vec2 rainDriftPerMetre = glm::vec2(rainfall.x, rainfall.z) / -rainfall.y;
-        if (auto result = addArchitecture(*m_scene, *m_renderer, *timber, rainDriftPerMetre); !result) return result;
-        if (auto result = addFurniture(*m_scene, *m_renderer, *timber); !result) return result;
+        auto stone = loadFinish(*m_scene, "limestone");
+        if (!stone) return Error{stone.error()};
+        if (auto result = addArchitecture(*m_scene, *m_renderer, *timber, *stone, rainDriftPerMetre); !result)
+            return result;
+        if (auto result = addFurniture(*m_scene, *m_renderer, *timber, *stone); !result) return result;
         if (auto result = m_festoon.create(*m_scene); !result) return result;
         if (auto result = m_vegetation.create(*m_renderer, *m_scene); !result) return result;
         if (auto result = m_litter.create(*m_scene); !result) return result;
@@ -315,6 +318,7 @@ public:
         if (name == "lightning") return m_renderer->settings().lightning ? 1.0 : 0.0;
         if (name == "flashes") return m_flashes;
         if (name == "float_drift") return m_floats.mattressDrift();
+        if (name == "can_adrift") return m_floats.canAdrift();
         if (name == "float_flights") return float(m_floats.flights());
         if (name == "floats_afloat") return m_floats.afloat();
         return std::nullopt;

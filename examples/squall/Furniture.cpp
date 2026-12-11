@@ -11,6 +11,7 @@
 
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <numbers>
 #include <utility>
 #include <vector>
@@ -29,7 +30,7 @@ constexpr vec3 kUp{0, 1, 0};
 
 mat4 pose(vec3 origin, float yaw = 0.0f) { return glm::rotate(glm::translate(mat4(1.0f), origin), yaw, kUp); }
 
-enum Finish { Timber, Hardware, Canvas, Sling, Stone, Count };
+enum Finish { Timber, Hardware, Canvas, Sling, Stone, Limestone, Count };
 
 // Each canopy retains its own hub transform for the wind field and its own radial sewing pattern.
 struct ParasolCover {
@@ -168,20 +169,49 @@ void ticking(Furniture& f, Position position, float length) {
     }
 }
 
+// Smooth noise along a line, 0..1, a different one for each seed.
+float foldNoise(float t, int seed) {
+    const auto at = [seed](int i) {
+        std::uint32_t n = static_cast<std::uint32_t>(i) * 0x9e3779b1u + static_cast<std::uint32_t>(seed) * 0x85ebca6bu;
+        n ^= n >> 15;
+        n *= 0x2c1b3c6du;
+        n ^= n >> 12;
+        return static_cast<float>(n & 0xffffu) / 65535.0f;
+    };
+    const float cell = std::floor(t), w = glm::smoothstep(0.0f, 1.0f, t - cell);
+    return std::lerp(at(int(cell)), at(int(cell) + 1), w);
+}
+
 // Round the foam and its sewn cover in metres. The broad face has a slight loft, compression at the
-// quilting lines and gathers where the cover is pulled around the corners.
+// quilting lines and gathers where the cover is pulled around the long edges. No two gathers are alike: each has
+// its own width, depth and reach, some stretches of an edge have none, and the two edges differ, as
+// do the pads (`seed`). The quilting lines run from edge to edge, wander a little and are sewn tighter in places.
 void upholsteredPad(Furniture& f, const mat4& pose, vec3 half, vec3 yarn) {
     constexpr float radius = 0.046f;
+    const mat4 placed = f.placement * pose;
+    const int seed = int(std::floor(placed[3].x * 13.0f + placed[3].z * 29.0f + placed[3].y * 53.0f));
     const auto surface = [=](vec3 p) {
         const vec3 core = glm::clamp(p, -half + radius, half - radius);
         vec3 q = core + radius * glm::normalize(p - core);
         const float x = q.x / half.x, z = q.z / half.z;
         const float loft = std::max(0.0f, (1 - x * x) * (1 - z * z));
         const float upper = glm::smoothstep(0.0f, half.y, q.y);
-        const float tuck = std::sin(2 * kPi * (z * 0.75f + 0.03f * std::sin(3.8f * x)));
+        // Each quilting line bows a little across the pad, its own way.
+        const float row = std::floor(z * 0.75f + 0.5f);
+        const float wander = 0.02f * std::sin(2.6f * x + 1.7f * row + float(seed % 7)) +
+                             0.018f * (foldNoise(q.x * 2.5f, seed + 5 + int(row)) - 0.5f);
+        const float tuck = std::sin(2 * kPi * (z * 0.75f + wander));
         const float seam = std::exp(-50.0f * tuck * tuck);
-        const float gather = 0.0045f * std::sin(50.0f * z + 10 * x * x) * std::pow(std::abs(x), 5.0f);
-        q.y += upper * (loft * (0.034f - 0.014f * seam) + gather);
+        const float pulled = 0.011f * (0.55f + 0.45f * (1 - x * x)) * (0.8f + 0.4f * foldNoise(q.x * 3.0f, seed + 9));
+        // The gathers of one long edge, by the distance along it (m): soft, and they stay by the edge.
+        const int edge = seed + (x < 0 ? 17 : 31);
+        const float along = q.z + 0.04f * (foldNoise(q.z * 3.0f, edge) - 0.5f);
+        const float phase = 2 * kPi * (along * 7.0f + 1.5f * foldNoise(along * 2.3f, edge + 1));
+        const float depth =
+            foldNoise(along * 3.7f, edge + 2) * glm::smoothstep(0.3f, 0.7f, foldNoise(along * 1.4f, edge + 3));
+        const float reach = std::pow(std::abs(x), std::lerp(7.0f, 14.0f, foldNoise(along * 2.9f, edge + 4)));
+        const float gather = 0.0045f * depth * std::sin(phase) * reach;
+        q.y += upper * (loft * 0.034f - pulled * seam + gather);
         return q;
     };
     auto face = [&](vec3 origin, vec3 u, vec3 v, int cols, int rows) {
@@ -193,45 +223,35 @@ void upholsteredPad(Furniture& f, const mat4& pose, vec3 half, vec3 yarn) {
         f.append(Sling, mesh, pose, yarn);
     };
     const vec3 x(half.x, 0, 0), y(0, half.y, 0), z(0, 0, half.z);
-    face(y, x, z, 32, 46);
+    // The gathers at the long edges are 16 waves along the pad and the quilting lines are a few centimetres wide:
+    // ten rows to a wave, or the folds come out as a few coarse dents.
+    face(y, x, z, 80, 168);
     face(-y, -x, z, 16, 24);
-    face(z, -x, y, 32, 8);
-    face(-z, x, y, 32, 8);
-    face(x, z, y, 46, 8);
-    face(-x, -z, y, 46, 8);
-    // The piping bends around each of the four corners in the same plane as the stitched side panel.
-    auto pipe = sheet(144, 8, [=](float u, float v) {
-        const float a = 2 * kPi * u, b = 2 * kPi * v;
-        const vec2 dir(std::cos(a), std::sin(a));
+    face(z, -x, y, 80, 12);
+    face(-z, x, y, 80, 12);
+    face(x, z, y, 168, 12);
+    face(-x, -z, y, 168, 12);
+    // The piping lies on the cover all the way round: along each side, then a quarter turn about the corner of the
+    // foam's core with the cover's radius, a third of each side's rows on the turn.
+    auto pipe = sheet(192, 8, [=](float u, float v) {
+        const float side = std::min(std::floor(u * 4.0f), 3.0f), w = u * 4.0f - side;
+        const float turn = 0.5f * kPi * side;
+        const vec2 out(std::cos(turn), std::sin(turn)), along(-out.y, out.x);
         const vec2 h = vec2(half.x, half.z) - radius;
-        const vec2 edge = dir / std::max(std::abs(dir.x) / h.x, std::abs(dir.y) / h.y);
-        const vec2 normal = glm::normalize(edge - glm::clamp(edge, -h + 0.04f, h - 0.04f));
-        const vec2 p = edge + normal * (radius - 0.002f + 0.0045f * std::cos(b));
+        const float reach = std::abs(glm::dot(out, h)), run = std::abs(glm::dot(along, h));
+        constexpr float straight = 0.68f;
+        vec2 core = out * reach + along * run, normal = out;
+        if (w < straight) {
+            core -= along * (2.0f * run * (1.0f - w / straight));
+        } else {
+            const float bend = 0.5f * kPi * (w - straight) / (1.0f - straight);
+            normal = out * std::cos(bend) + along * std::sin(bend);
+        }
+        const float b = 2 * kPi * v;
+        const vec2 p = core + normal * (radius - 0.002f + 0.0045f * std::cos(b));
         return vec3(p.x, half.y - radius + 0.009f + 0.0045f * std::sin(b), p.y);
     });
     f.append(Canvas, pipe, pose, yarn * 0.82f);
-}
-
-// An unevenly rolled bath sheet. Its exposed ends show the wound layers and its outer turn folds onto the seat.
-void bathSheet(Furniture& f, const mat4& placement) {
-    constexpr float turns = 2.6f;
-    const auto cloth = [](float across, float winding) {
-        const float a = 2.0f * kPi * turns * winding;
-        const float r = 0.018f + 0.073f * winding + 0.002f * std::sin(11.0f * across + 0.6f * a);
-        return vec3((across - 0.5f) * (0.57f + 0.010f * std::cos(a)), 0.085f + r * std::cos(a),
-                    r * std::sin(a) + 0.016f * std::sin(3.3f * across));
-    };
-    auto wrap = sheet(20, 112, cloth);
-    for (auto& v : wrap.vertices) v.uv *= vec2(3.6f, 8.0f);
-    f.append(Canvas, wrap, placement, {0.71f, 0.65f, 0.51f});
-    for (const float u : {0.0f, 1.0f}) {
-        auto layers = sheet(112, 4, [=](float a, float b) {
-            const float phase = 2.0f * kPi * turns * a;
-            return cloth(u, a) - (0.016f * b) * vec3(0, std::cos(phase), std::sin(phase));
-        });
-        for (auto& v : layers.vertices) v.color *= 0.71f + 0.29f * (1.0f - v.uv.y);
-        f.append(Canvas, layers, placement, kLinen);
-    }
 }
 
 // A single bent lamination widens into the hand rest. Its two ends turn down and seat in the chaise's side rail.
@@ -240,7 +260,8 @@ void chaiseArm(Furniture& f, float side) {
     auto rest = sheet(28, 16, [&](float t, float v) {
         const float s = 2.0f * t - 1.0f, arch = 1.0f - s * s * s * s;
         const float slope = -8.0f * s * s * s;
-        const vec3 centre(side * (0.365f + 0.062f * arch), 0.346f + lift * arch, 0.57f - run * t);
+        // The arm stands on the outer face of the side rail, clear of the cushion between the rails.
+        const vec3 centre(side * (0.402f + 0.058f * arch), 0.346f + lift * arch, 0.57f - run * t);
         const vec3 tangent = glm::normalize(vec3(side * 0.062f * slope, lift * slope, -run));
         const vec3 up = glm::normalize(glm::cross(tangent, vec3(-1, 0, 0)));
         const vec3 across = glm::cross(tangent, up);
@@ -254,7 +275,7 @@ void chaiseArm(Furniture& f, float side) {
     }
     f.append(Timber, rest, mat4(1), kTeak * 1.06f);
     for (float z : {0.57f, 0.57f - run}) {
-        f.rod(Hardware, {side * 0.386f, 0.346f, z}, {side * 0.394f, 0.346f, z}, 0.012f, kBronze);
+        f.rod(Hardware, {side * 0.418f, 0.346f, z}, {side * 0.426f, 0.346f, z}, 0.012f, kBronze);
     }
 }
 
@@ -290,11 +311,10 @@ void chaise(Furniture& f, float rise, bool padded, bool towel) {
     if (padded) {
         for (float side : {-1.0f, 1.0f}) chaiseArm(f, side);
         const vec3 yarn = towel ? vec3(0.50f, 0.53f, 0.43f) : vec3(0.73f, 0.67f, 0.54f);
-        upholsteredPad(f, pose({0, 0.464f, 0.453f}), {0.393f, 0.061f, 0.586f}, yarn);
+        upholsteredPad(f, pose({0, 0.464f, 0.453f}), {0.374f, 0.061f, 0.586f}, yarn);
         const vec3 hinge(0, 0.439f, -0.165f);
         const auto tilt = glm::rotate(pose(hinge), std::atan2(rise, backRun), vec3(1, 0, 0));
-        upholsteredPad(f, glm::translate(tilt, {0, 0.053f, -0.415f}), {0.393f, 0.061f, 0.413f}, yarn);
-        if (towel) bathSheet(f, pose({0.048f, 0.553f, 0.685f}, -0.14f));
+        upholsteredPad(f, glm::translate(tilt, {0, 0.053f, -0.415f}), {0.374f, 0.061f, 0.413f}, yarn);
         return;
     }
     ticking(f, seat, 1.17f);
@@ -309,9 +329,84 @@ void chaise(Furniture& f, float rise, bool padded, bool towel) {
     }
 }
 
+// A part turned about the y axis: `profile` gives the radius and the height along its outline from 0 to 1, going
+// outward over the top and down the outside. The scan lies flat over it: `centre` in the scan at the axis, one metre
+// to `scale` of the scan.
+template <class Profile>
+void turned(Furniture& f, Finish finish, int around, int along, Profile profile, vec3 tint, vec2 centre, float scale) {
+    auto mesh = sheet(around, along, [&](float u, float v) {
+        const vec2 p = profile(std::clamp(v, 0.0f, 1.0f));
+        const float a = -2.0f * kPi * u;
+        return vec3(p.x * std::cos(a), p.y, p.x * std::sin(a));
+    });
+    // Turned a little differently at each place, about `centre` in the scan.
+    const float turn = 1.7f * f.placement[3].x + 2.3f * f.placement[3].z;
+    const vec2 right(std::cos(turn), std::sin(turn)), ahead(-right.y, right.x);
+    for (auto& v : mesh.vertices) {
+        const vec2 p(v.position.x, v.position.z);
+        v.uv = centre + scale * (vec2(glm::dot(p, right), glm::dot(p, ahead)) + 0.5f * (v.position.y - profile(0).y));
+    }
+    f.append(finish, mesh, mat4(1), tint);
+}
+
+// The middle of the largest whole stone in the limestone scan (0.39 by 0.23 of it): a top of 0.55 m fits inside at
+// 0.38 of the scan to a metre, clear of the joints between the scanned stones.
+constexpr vec2 kWholeStone{0.262f, 0.327f};
+
+// A path of straight runs joined by quarter rounds, by its length: corners (radius, height) with the round's radius.
+struct Bend {
+    vec2 at;
+    float round;
+};
+template <std::size_t N>
+vec2 alongBends(const std::array<Bend, N>& bends, float t) {
+    // Each corner is cut back by its round on both runs; the arc is walked by its angle.
+    std::array<vec2, 2 * N> ends{};
+    std::array<float, 2 * N> lengths{};
+    float total = 0;
+    for (std::size_t i = 0; i < N; ++i) {
+        const vec2 in = i > 0 ? glm::normalize(bends[i].at - bends[i - 1].at) : vec2(0);
+        const vec2 out = i + 1 < N ? glm::normalize(bends[i + 1].at - bends[i].at) : vec2(0);
+        const float r = i > 0 && i + 1 < N ? bends[i].round : 0.0f;
+        ends[2 * i] = bends[i].at - in * r;
+        ends[2 * i + 1] = bends[i].at + out * r;
+        lengths[2 * i] = 0.5f * kPi * r;
+        if (i > 0) total += lengths[2 * i - 1] = glm::distance(ends[2 * i - 1], ends[2 * i]);
+        total += lengths[2 * i];
+    }
+    float left = std::clamp(t, 0.0f, 1.0f) * total;
+    for (std::size_t k = 0; k + 1 < 2 * N; ++k) {
+        if (left > lengths[k] && k + 2 < 2 * N) {
+            left -= lengths[k];
+            continue;
+        }
+        const float s = lengths[k] > 0 ? std::min(left / lengths[k], 1.0f) : 0.0f;
+        if (k % 2) return glm::mix(ends[k], ends[k + 1], s);
+        // A quarter round about the corner's inside: from the run in to the run out.
+        const vec2 corner = bends[k / 2].at, a = ends[k] - corner, b = ends[k + 1] - corner;
+        const float angle = 0.5f * kPi * s;
+        return corner + a + b - a * std::sin(angle) - b * std::cos(angle);
+    }
+    return ends.back();
+}
+
 void table(Furniture& f, bool tray) {
-    f.rod(Stone, {0, 0.415f, 0}, {0, 0.449f, 0}, 0.274f, {0.49f, 0.465f, 0.396f});
-    f.rod(Hardware, {0, 0.385f, 0}, {0, 0.414f, 0}, 0.226f, kBronze);
+    // A honed limestone top with an eased arris above and below, on a bronze ring let into its underside.
+    constexpr float radius = 0.274f, top = 0.449f, under = 0.415f;
+    constexpr std::array<Bend, 5> slab{{{{0.002f, top}, 0},
+                                        {{radius, top}, 0.007f},
+                                        {{radius, under}, 0.004f},
+                                        {{0.21f, under}, 0.0f},
+                                        {{0.21f, under + 0.002f}, 0}}};
+    turned(
+        f, Limestone, 72, 40, [&](float v) { return alongBends(slab, v); }, vec3(0.86f, 1.02f, 1.52f), kWholeStone,
+        0.38f);
+    constexpr std::array<Bend, 5> ring{{{{0.214f, 0.416f}, 0},
+                                        {{0.226f, 0.416f}, 0.003f},
+                                        {{0.226f, 0.385f}, 0.003f},
+                                        {{0.214f, 0.385f}, 0.003f},
+                                        {{0.214f, 0.416f}, 0}}};
+    turned(f, Hardware, 72, 24, [&](float v) { return alongBends(ring, v); }, kBronze, vec2(0), 1.0f);
     for (int i = 0; i < 3; ++i) {
         const float a = 2 * kPi * i / 3;
         const vec3 r{std::cos(a), 0, std::sin(a)};
@@ -330,7 +425,11 @@ void table(Furniture& f, bool tray) {
 void parasol(Furniture& f, float radius, bool banded, bool folded) {
     constexpr float crown = kParasolCrown;
     constexpr int wedges = 9;
-    f.rod(Stone, {0, 0, 0}, {0, 0.074f, 0}, 0.23f, vec3(0.37f, 0.37f, 0.33f));
+    constexpr std::array<Bend, 4> base{
+        {{{0.03f, 0.074f}, 0}, {{0.23f, 0.074f}, 0.012f}, {{0.23f, 0.0f}, 0}, {{0.229f, 0.0f}, 0}}};
+    turned(
+        f, Limestone, 64, 24, [&](float v) { return alongBends(base, v); }, vec3(0.50f, 0.60f, 0.86f), kWholeStone,
+        0.38f);
     f.rod(Hardware, {0, 0.07f, 0}, {0, 0.25f, 0}, 0.053f, kBronze);
     f.rod(Timber, {0, 0.18f, 0}, {0, crown, 0}, 0.029f, kTeak);
     f.rod(Hardware, {0, crown - 0.024f, 0}, {0, crown + 0.045f, 0}, 0.040f, kBronze);
@@ -427,7 +526,8 @@ void daybed(Furniture& f, vec3 centre, float angle) {
 
 } // namespace
 
-quench::Result<void> addFurniture(Scene& scene, Renderer& renderer, const FinishTextures& timber) {
+quench::Result<void> addFurniture(Scene& scene, Renderer& renderer, const FinishTextures& timber,
+                                  const FinishTextures& stone) {
     Furniture f;
     int index = 0;
     for (const LoungerGroup& group : kLoungerGroups) {
@@ -450,7 +550,8 @@ quench::Result<void> addFurniture(Scene& scene, Renderer& renderer, const Finish
          {.roughness = 0.33f, .metallic = 0.78f, .name = "Bronze fittings", .wetness = 0.45f},
          {.roughness = 0.91f, .doubleSided = true, .textures = *textile, .name = "Parasol sailcloth", .wetness = 0.42f},
          {.roughness = 0.76f, .doubleSided = true, .textures = *textile, .name = "Deckchair ticking", .wetness = 0.6f},
-         {.roughness = 0.47f, .name = "Ceramic and cast stone", .wetness = 0.65f}}};
+         {.roughness = 0.34f, .name = "Glazed ceramic", .wetness = 0.65f},
+         {.roughness = 0.62f, .textures = stone, .name = "Honed limestone", .wetness = 0.9f, .puddles = 0.2f}}};
     auto cloth = renderer.addSurface({.vertexShader = quench::shaders::squall_cloth.find("surface_vs"),
                                       .fragmentShader = quench::shaders::squall_cloth.find("surface_fs"),
                                       .basicFragmentShader = quench::shaders::squall_cloth.find("surface_basic_fs"),

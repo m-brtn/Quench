@@ -313,7 +313,7 @@ float quenchAreaShadow(Texture2DArray<float> maps, SamplerState s, LocalLight li
 
 // rgb: the part of the sun's light that reaches P through translucent casters (1: none in front of P). The map is
 // read bilinearly (four taps with the 4 and 12 tap filters); P is behind the casters when its depth is more than
-// FrameUniforms::transmittanceBias beyond the nearest caster of the four texels around it. A receiver between two
+// FrameUniforms::transmittanceBias beyond the nearest caster of the texels its taps read. A receiver between two
 // translucent casters gets the light of both (the map keeps one depth per texel).
 float3 shadowTransmittance(Texture2DArray<float4> tm, SamplerState s, float3 P, float3 N) {
     QuenchShadowCoord sc;
@@ -321,19 +321,29 @@ float3 shadowTransmittance(Texture2DArray<float4> tm, SamplerState s, float3 P, 
     const uint cascade = uint(sc.layer);
     if ((uint(quenchFrame.shadowTransmittance.x) & (1u << cascade)) == 0u) return float3(1.0, 1.0, 1.0);
     const float3 at = float3(sc.uv, sc.layer);
-    const float4 w = tm.GatherAlpha(s, at);
-    const float nearest = 1.0 - max(max(w.x, w.y), max(w.z, w.w));
     const float bias = quenchFrame.transmittanceBias[cascade];
-    const float behind = saturate((sc.z - nearest) / bias - 1.0);
     float3 t;
+    float nearest;
     if (int(quenchFrame.shadowParams.z) == 0) {
+        const float4 w = tm.GatherAlpha(s, at);
+        nearest = 1.0 - max(max(w.x, w.y), max(w.z, w.w));
         t = tm.SampleLevel(s, at, 0.0).rgb;
     } else {
+        // The nearest caster of every texel the four taps read: with that of the texels around P alone, P stopped
+        // being behind a caster while the taps still read it, and the shadow's edge was a staircase of texels.
         const float o = quenchFrame.shadowTransmittance.y * 0.5;
-        t = (tm.SampleLevel(s, at + float3(-o, -o, 0.0), 0.0).rgb + tm.SampleLevel(s, at + float3(o, -o, 0.0), 0.0).rgb +
-             tm.SampleLevel(s, at + float3(-o, o, 0.0), 0.0).rgb + tm.SampleLevel(s, at + float3(o, o, 0.0), 0.0).rgb) *
-            0.25;
+        float alpha = 0.0;
+        t = float3(0.0, 0.0, 0.0);
+        for (int i = 0; i < 4; ++i) {
+            const float3 tap = at + float3((i & 1) != 0 ? o : -o, (i & 2) != 0 ? o : -o, 0.0);
+            const float4 w = tm.GatherAlpha(s, tap);
+            alpha = max(alpha, max(max(w.x, w.y), max(w.z, w.w)));
+            t += tm.SampleLevel(s, tap, 0.0).rgb;
+        }
+        nearest = 1.0 - alpha;
+        t *= 0.25;
     }
+    const float behind = saturate((sc.z - nearest) / bias - 1.0);
     return lerp(float3(1.0, 1.0, 1.0), t, behind * (1.0 - sc.fade));
 }
 

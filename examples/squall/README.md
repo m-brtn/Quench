@@ -64,6 +64,16 @@ beside it; the globes glow brightly enough to bloom at night. At Ultra (ray trac
 column hides the lamps behind it from the floor before it; at High and below a streak has ambient occlusion only.
 In the pool the lamps show as a soft warm sheen over the chop, not as dots. The rain's film on the stone has one
 roughness on every slab (0.20) and levels most of the stone's relief.
+
+The court is not new. Where something stands on the paving (the bar's steps, the cabana, a planting bed, a palm's
+well) dust has gathered in the joint: mostly a thin, broken line, in some stretches a film beside it, and long
+stretches are nearly clean. By the beds and the wells it is soil washed out with the watering, the damp stone has a
+faint green cast, rain has splashed soil up the foot of the beds' walls, and here and there a dark run comes down
+from under their caps. The game bakes a map of those joints from its architecture when it starts.
+
+A nearly empty drink can stands on a side table south of the pool. A breeze and the rain leave it there; the
+squall's gusts knock it over and roll it away across the deck, and a change of the weather stands it up again.
+
 The pool is 12 m wide with a round south end, a half circle whose entry steps follow the curve: white render, each
 nose and each end wrapped in a row of cobalt tiles, as in Roman-end pools. The coping, its gutter grating and the deck's stones are
 cut to the curve. The water is about as clear as pure water, so the floor and the steps show across the pool (the

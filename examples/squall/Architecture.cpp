@@ -1,6 +1,7 @@
 #include "Architecture.h"
 #include "Finish.h"
 #include "RainShelter.h"
+#include "Vegetation.h"
 
 #include <quench/render/MeshBuilder.h>
 #include <quench/render/Renderer.h>
@@ -1248,10 +1249,70 @@ Result<TextureId> poolLensMap(Scene& scene) {
     return scene.addTexture({side, side, std::as_bytes(std::span(pixels)), false, true, "Pool lamp diffuser"});
 }
 
+// The contact map (shaders/GardenBeds.h): how far each place on the deck is from the nearest thing that stands on
+// it, for the dust and dirt that gather in those joints. Everything the fabric has at ankle height counts: each
+// triangle is cut by a plane just over the deck, and the cut's segment is written into the texels around it. The
+// plantings, where soil comes from, get a channel of their own.
+Result<TextureId> contactMap(Scene& scene, const Fabric& fabric) {
+    constexpr int side = 2048;
+    constexpr float cut = 0.06f, reach = SQUALL_CONTACT_REACH;
+    constexpr float texel = SQUALL_CONTACT_SIDE / side;
+    constexpr vec2 origin{SQUALL_CONTACT_ORIGIN};
+    std::vector<float> any(std::size_t(side) * side, reach), planting(any);
+    const auto write = [&](std::vector<float>& map, vec2 lo, vec2 hi, auto&& distance) {
+        const auto first = glm::max(glm::ivec2(glm::floor((lo - reach - origin) / texel)), glm::ivec2(0));
+        const auto last = glm::min(glm::ivec2(glm::ceil((hi + reach - origin) / texel)), glm::ivec2(side - 1));
+        for (int y = first.y; y <= last.y; ++y) {
+            for (int x = first.x; x <= last.x; ++x) {
+                float& d = map[std::size_t(y) * side + x];
+                d = std::min(d, distance(origin + (vec2(x, y) + 0.5f) * texel));
+            }
+        }
+    };
+    for (std::size_t i = 0; i < kCount; ++i) {
+        if (i == static_cast<std::size_t>(Finish::Litter)) continue;
+        const MeshData& mesh = fabric.meshes[i];
+        for (std::size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
+            std::array<vec2, 2> ends{};
+            int found = 0;
+            for (int k = 0; k < 3 && found < 2; ++k) {
+                const vec3 a = mesh.vertices[mesh.indices[t + k]].position;
+                const vec3 b = mesh.vertices[mesh.indices[t + (k + 1) % 3]].position;
+                if ((a.y < cut) == (b.y < cut)) continue;
+                const vec3 p = glm::mix(a, b, (cut - a.y) / (b.y - a.y));
+                ends[found++] = {p.x, p.z};
+            }
+            if (found < 2) continue;
+            const vec2 a = ends[0], ab = ends[1] - ends[0];
+            const float length2 = std::max(glm::dot(ab, ab), 1e-12f);
+            write(any, glm::min(ends[0], ends[1]), glm::max(ends[0], ends[1]), [&](vec2 p) {
+                return glm::distance(p, a + ab * std::clamp(glm::dot(p - a, ab) / length2, 0.0f, 1.0f));
+            });
+        }
+    }
+    for (const GardenBed& bed : kGardenBeds) {
+        const float r = bed.corner - SQUALL_BED_WALL_INSET;
+        const vec2 centre = 0.5f * (bed.low + bed.high), half = 0.5f * (bed.high - bed.low) - SQUALL_BED_WALL_INSET;
+        write(planting, bed.low, bed.high, [&](vec2 p) {
+            const vec2 q = glm::abs(p - centre) - half + r;
+            return std::abs(glm::length(glm::max(q, vec2(0))) + std::min(std::max(q.x, q.y), 0.0f) - r);
+        });
+    }
+    for (const vec3& well : kPalmWells) {
+        const vec2 centre(well.x, well.z);
+        write(planting, centre - 1.35f, centre + 1.35f,
+              [&](vec2 p) { return std::abs(glm::distance(p, centre) - 1.35f); });
+    }
+    std::vector<Pixel> pixels(any.size());
+    for (std::size_t i = 0; i < any.size(); ++i)
+        pixels[i] = {byte(std::min(any[i], planting[i]) / reach), byte(planting[i] / reach), 0, 255};
+    return scene.addTexture({side, side, std::as_bytes(std::span(pixels)), false, false, "Court contact map"});
+}
+
 } // namespace
 
 quench::Result<void> addArchitecture(Scene& scene, Renderer& renderer, const FinishTextures& timber,
-                                     vec2 rainDriftPerMetre) {
+                                     const FinishTextures& stoneScan, vec2 rainDriftPerMetre) {
     Fabric fabric;
     basin(fabric);
     for (const GardenBed& bed : kGardenBeds) gardenBed(fabric, bed.low, bed.high, bed.corner);
@@ -1324,10 +1385,12 @@ quench::Result<void> addArchitecture(Scene& scene, Renderer& renderer, const Fin
     if (!wetPaving) return Error{wetPaving.error()};
     materials[static_cast<std::size_t>(Finish::Paving)].surface = *wetPaving;
     materials[static_cast<std::size_t>(Finish::PoolRim)].surface = *wetPaving;
-    auto stone = loadFinish(scene, "limestone");
-    if (!stone) return Error{stone.error()};
+    const FinishTextures* stone = &stoneScan;
     materials[static_cast<std::size_t>(Finish::Paving)].textures = *stone;
     materials[static_cast<std::size_t>(Finish::PoolRim)].textures = *stone;
+    auto contact = contactMap(scene, fabric);
+    if (!contact) return Error{contact.error()};
+    materials[static_cast<std::size_t>(Finish::Paving)].textures[3] = *contact;
     auto mulch = loadFinish(scene, "mulch");
     if (!mulch) return Error{mulch.error()};
     materials[static_cast<std::size_t>(Finish::Soil)].textures = *mulch;

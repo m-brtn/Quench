@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Finish.h"
+#include "shaders/GardenBeds.h"
 
 #include <glm/vec2.hpp>
 
@@ -31,14 +32,15 @@ struct GardenBed {
     glm::vec2 low, high;
     float corner;
 };
-inline constexpr std::array<GardenBed, 2> kGardenBeds{
-    {{{-14.8f, 1.4f}, {-12.1f, 11.8f}, 0.92f}, {{-9.05f, -4.4f}, {-7.2f, 0.6f}, 0.61f}}};
+inline constexpr std::array<GardenBed, 2> kGardenBeds{{{{SQUALL_BED_0_LOW}, {SQUALL_BED_0_HIGH}, SQUALL_BED_0_CORNER},
+                                                       {{SQUALL_BED_1_LOW}, {SQUALL_BED_1_HIGH}, SQUALL_BED_1_CORNER}}};
 // The cabana's posts stand at its corners; its roof from 2.48 m up.
 inline constexpr glm::vec2 kCabanaLow{14.9f, -0.85f}, kCabanaHigh{18.25f, 3.85f};
 // The bar: three risers of 0.13 m from z = kBarFront southward, a rear wall at its back.
 inline constexpr float kBarWest = -8.25f, kBarEast = 7.25f, kBarFront = -15.92f, kBarBack = -24.4f;
 
 quench::Result<void> addArchitecture(quench::render::Scene& scene, quench::render::Renderer& renderer,
-                                     const FinishTextures& timber, glm::vec2 rainDriftPerMetre);
+                                     const FinishTextures& timber, const FinishTextures& stone,
+                                     glm::vec2 rainDriftPerMetre);
 
 } // namespace squall

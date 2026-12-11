@@ -24,7 +24,8 @@ namespace squall {
 // An air mattress and a swim ring adrift in the pool. They float on the pool's long waves (the basin's own, evaluated
 // on the CPU as the renderer draws them), the wind pushes them and, in strong gusts, lifts them off the water like
 // plates: they fly, land on the deck and slide on, stopped by the pool's walls, the furniture, the planting and the
-// court's edge.
+// court's edge. With them, a nearly empty drink can on a side table: it stands in a breeze, and a squall's gusts knock
+// it over and roll it away across the deck.
 class PoolFloats {
 public:
     quench::Result<void> create(quench::render::Scene& scene, quench::render::Renderer& renderer,
@@ -42,6 +43,8 @@ public:
     float mattressDrift() const;
     int afloat() const;
     int flights() const { return m_flights; }
+    // How far the drink can is from where it stands on its table (m).
+    float canAdrift() const;
 
 private:
     struct Float {
@@ -80,6 +83,7 @@ private:
     quench::water::Waves m_waves;
     quench::water::Surface m_surface;
     std::array<Float, 2> m_floats{};
+    Float m_can{};
     int m_flights = 0;
 };
 

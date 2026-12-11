@@ -2,6 +2,7 @@
 // Keep the instantaneous drop mask for the impacts. Wind-blown spray and runoff wet a broader patch of stone.
 #include "quench/Surface.hlsli"
 #include "ShelterVolume.h"
+#include "GardenBeds.h"
 
 #if defined(QUENCH_STAGE_FRAGMENT)
 // Rain depth is orthographic. A horizontal offset translates directly in all three map coordinates,
@@ -18,6 +19,78 @@ float openStoneAt(float3 m, bool now) {
 // image runs over the court as a streak, the same on every slab, and it levels most of the stone's own relief.
 static const float kFilmRoughness = 0.20;
 static const float kFilmLevels = 0.6;
+
+// The court is not new. Where something stands on the paving (a wall, a step, a column, a planting bed, a palm's
+// well) dust gathers in the joint: in most places a thin, broken line, in some stretches a film beside it too. By a
+// planting there is more of it and it is soil: silt and bark fines washed out with the watering, a faint green cast
+// on stone that stays damp, soil splashed up the foot of a bed's wall, a few runs down from under its cap. How much
+// lies where changes over metres, and long stretches are nearly clean. Everything is a function of the place in
+// the world (the contact map, GardenBeds.h), so the rays' hits shade it the same.
+
+// Three octaves of value noise, each turned against the last so that no rows of cells show.
+float grimeNoise(float2 p) {
+    const float2 q = float2(0.8 * p.x - 0.6 * p.y, 0.6 * p.x + 0.8 * p.y) * 2.03 + 17.0;
+    const float2 r = float2(0.28 * q.x - 0.96 * q.y, 0.96 * q.x + 0.28 * q.y) * 2.11 + 5.0;
+    return saturate((valueNoise(p) * 0.5 + valueNoise(q) * 0.3 + valueNoise(r) * 0.2 - 0.2) / 0.6);
+}
+
+static const float3 kSilt = float3(0.085, 0.066, 0.045);
+static const float3 kDriedSilt = float3(0.62, 0.50, 0.36); // tints, over the stone
+static const float3 kDust = float3(0.60, 0.57, 0.52);
+static const float3 kAlgae = float3(0.74, 0.80, 0.60);
+
+void courtGrime(inout QuenchSurface s, QuenchSurfaceInput i) {
+    if (i.world.y > SQUALL_BED_WALL_TOP + 0.02 || i.world.y < -0.01) return;
+    const float2 xz = i.world.xz;
+    const float2 uv = (xz - float2(SQUALL_CONTACT_ORIGIN)) / SQUALL_CONTACT_SIDE;
+    if (any(uv < 0.0) || any(uv > 1.0)) return;
+    const float2 contact = quenchTexture3.SampleLevel(quenchSampler3, uv, 0).rg * SQUALL_CONTACT_REACH;
+    const float d = contact.r;
+    if (d > 0.6) return;
+    const float soil = 1.0 - smoothstep(0.03, 0.5, contact.g);
+    // Where it gathers at all (tens of metres clean, then a stretch that is not), how much within such a stretch,
+    // the outline over decimetres, and the grains.
+    const float place = smoothstep(0.36, 0.72, valueNoise(xz * 0.23 + 31.0));
+    const float stretch = valueNoise(xz * 0.9 + 7.3);
+    const float edge = grimeNoise(xz * 4.0);
+    const float grainy = grimeNoise(xz * 38.0 + 3.1);
+    const float amount = smoothstep(0.3, 0.85, stretch) * lerp(place, max(place, 0.55), soil);
+    if (i.normal.y > 0.85) {
+        // The line in the joint: one to four centimetres, with gaps. (Between two texels of the map the distance
+        // does not come down to zero at the wall itself: about a centimetre is left.)
+        const float kept = smoothstep(0.25, 0.6, edge + 0.5 * amount + 0.25 * soil);
+        const float seam = (1.0 - smoothstep(0.016, 0.032 + 0.03 * amount, d + 0.016 * (edge - 0.5))) * kept;
+        // The film beside it, thinning outward, with loose grains on it by a planting.
+        const float width = lerp(0.04, 0.24, amount);
+        float film = (1.0 - smoothstep(0.0, width, d + 0.6 * width * (edge - 0.5))) * amount;
+        film *= film;
+        const float loose = soil * film * smoothstep(0.5, 0.85, grainy + 0.35 * film) * 0.7;
+        const float damp = soil * amount * (1.0 - smoothstep(0.0, lerp(0.1, 0.45, stretch), d)) * lerp(0.1, 0.5, edge);
+        const float3 tint = lerp(kDust, kDriedSilt, soil);
+        const float3 stained = s.albedo * lerp(float3(1, 1, 1), kAlgae, damp) *
+                               lerp(float3(1, 1, 1), tint, 0.75 * film * lerp(0.4, 0.9, grainy));
+        const float3 packed = lerp(s.albedo * kDust * 0.55, kSilt, soil) * (0.7 + 0.6 * grainy);
+        const float cover = saturate(max(seam * lerp(0.45, 0.85, max(amount, soil)), loose));
+        s.albedo = lerp(stained, packed, cover);
+        s.roughness = lerp(s.roughness, 0.96, max(cover, max(0.6 * film, 0.4 * damp)));
+    } else if (abs(i.normal.y) < 0.4 && contact.g < 0.05) {
+        const float h = i.world.y;
+        // Splashed soil: a stain at the foot and specks above it, as high as the rain throws them.
+        const float reach = lerp(0.06, 0.17, stretch);
+        const float foot = (1.0 - smoothstep(0.045, reach, h + 0.04 * (edge - 0.5))) * lerp(0.25, 1.0, amount);
+        const float specks = foot * smoothstep(0.5, 0.9, grainy + 0.4 * foot);
+        // Runs from under the cap, where it drips: one here and there, some centimetres wide, of its own length.
+        const float run = smoothstep(0.72, 0.9, valueNoise(xz * 14.0 + 11.0)) * amount;
+        const float longer = valueNoise(xz * 3.1 + 2.0);
+        const float fall = smoothstep(SQUALL_BED_WALL_TOP - lerp(0.05, 0.24, longer), SQUALL_BED_WALL_TOP, h);
+        const float stain = 0.3 * run * fall * (0.6 + 0.4 * grainy);
+        const float green = 0.3 * foot * edge + 0.3 * stain;
+        s.albedo = lerp(s.albedo * lerp(float3(1, 1, 1), kAlgae, green) * (1.0 - 0.4 * stain) *
+                            lerp(float3(1, 1, 1), kDriedSilt, 0.4 * foot),
+                        kSilt * (0.8 + 0.5 * grainy), 0.5 * specks);
+        s.roughness = lerp(s.roughness, 0.95, max(0.5 * specks, stain));
+    }
+}
 
 void ripplePuddle(inout QuenchSurface s, QuenchSurfaceInput i, float puddle, float rain) {
     if (rain <= .02 || puddle <= .01) return;
@@ -81,6 +154,9 @@ QuenchSurface pavilionFinish(QuenchSurface s, QuenchSurfaceInput i) {
 
 QuenchSurface wetStone(QuenchSurfaceInput i) {
     QuenchSurface s = quenchStandardSurface(i);
+    // The court's paving, of which the beds' walls are built too. Its fourth texture is the contact map (the other
+    // finishes of this surface have their rain coordinates there, or no puddles).
+    if (i.custom.x == 0.0 && quenchMaterial.weather.y > 0.0) courtGrime(s, i);
     if (quenchFrame.rain.x <= 0.0 || quenchFrame.rain.w <= 0.0) return s;
     if (i.custom.x < 0.0) return pavilionFinish(s, i);
     if (i.custom.x > 0.0) {
