@@ -7,7 +7,8 @@ quench_cook_assets(quench_squall_finishes SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}
     TEXTURES ${finish_colors} DATA_TEXTURES ${finish_data} FILES materials/CREDITS.md)
 quench_add_game(quench_squall NAME "Serein Baths" OUTPUT_NAME quench-squall BUNDLE_ID org.quench.squall
     COOKED_ASSETS quench_squall_weather quench_squall_finishes
-    SOURCES Squall.cpp Settings.cpp Architecture.cpp Furniture.cpp Vegetation.cpp LeafLitter.cpp Finish.cpp RainShelter.cpp Festoon.cpp Floats.cpp DonutPrint.cpp)
+    SOURCES Squall.cpp Settings.cpp Architecture.cpp Furniture.cpp Vegetation.cpp LeafLitter.cpp Finish.cpp RainShelter.cpp Festoon.cpp Floats.cpp DonutPrint.cpp
+            Court.cpp BarFit.cpp CourtProps.cpp TerraceSets.cpp)
 quench_configure_target(quench_squall)
 target_link_libraries(quench_squall PRIVATE quench_render quench_physics)
 quench_add_shaders(quench_squall NAME squall_palms SOURCE shaders/palms.hlsl

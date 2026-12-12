@@ -1,6 +1,7 @@
 # Serein Baths
 
-A tropical pool court in an evening squall. The free camera starts at eye level beside the west terrace.
+A tropical pool court in an evening squall. The free camera starts at eye level on the west side of the pool deck,
+looking across the pool to the bar pavilion.
 
 ```sh
 cmake --preset release
@@ -12,17 +13,35 @@ build/release/examples/squall/quench-squall
 | --- | --- |
 | W, A, S, D | Move the camera horizontally |
 | Drag with the left mouse button or one finger | Look around |
-| 1 | West terrace |
+| 1 | The pool deck's west side, toward the bar pavilion |
 | 2 | Across the pool toward the pavilion |
 | 3 | Palm crowns |
 | 4 | The waterline and overflow channel |
 | 5 | The planted bed on the west terrace |
-| 6 | A palm frond at crown height |
+| 6 | The bar from its terrace, past the high tables |
 | 7 | Underwater lamps seen through the waves from the south deck |
 | 8 | Limestone and bronze lettering under the pavilion eave |
 | Space | Next viewpoint |
 | Tab or the Settings button | Settings: graphics, the GPU backend, weather, time of day |
 | Esc | Quit |
+
+The court has three levels: the pool deck, the bar terrace 0.39 m above it at the south end and the north terrace
+0.65 m above it. The camera walks 1.7 m over the floor it stands on and changes level on the flights of steps; it
+stays inside the court's outline, out of the planters and in front of the bar's counter.
+
+The levels meet on flights of steps: three curved steps around the pool's round end up to the bar terrace, two
+straight flights to its west and east parts, and five steps up to the north terrace under a timber pergola, each
+flight's head marked by limestone piers with lanterns. Planters of white render with a limestone coping line the
+court and its levels (`Court.h` lays them out, `Architecture.cpp` builds them). Clipped hedges about 2 m high stand
+along the court's walls and lower ones behind the pergola and the terraces (`Vegetation.cpp`: modules of a painted
+hull with real leaves and shoots, the leaves fluttering in the wind); the planters and terracotta pots hold
+hibiscus in red, magenta and white, bananas, agapanthus and bromeliads. The bar has shelves of bottles, a rack of
+wine glasses, a tap tower and the bartender's tools, high tables with stools in front (`BarFit.cpp`); the bar
+terrace's west part has four café tables of limestone on bronze pedestals with teak armchairs and a hurricane candle
+each (`TerraceSets.cpp`); the pool has a handrail on its entry steps, skimmer lids, depth tiles, a lifebuoy and an
+outdoor shower, the bar terrace a towel shelf (`CourtProps.cpp`). The lanterns and the candles burn from dusk to
+dawn, as the pool's lamps do. The loungers, side tables, parasols and daybeds of the first court stand in groups on
+the new levels.
 
 The settings menu offers four graphics levels (Ultra, the desktop default, traces ambient occlusion, reflections and
 diffuse probes where the GPU can; High uses their screen-space versions; Medium, the phone default, also lowers the

@@ -1,9 +1,13 @@
 #include "Architecture.h"
+#include "BarFit.h"
+#include "Court.h"
+#include "CourtProps.h"
 #include "Festoon.h"
 #include "Floats.h"
 #include "Furniture.h"
 #include "LeafLitter.h"
 #include "Settings.h"
+#include "TerraceSets.h"
 #include "Vegetation.h"
 
 #include <quench/app/App.h>
@@ -39,17 +43,64 @@ struct Shot {
 };
 
 constexpr std::array<Shot, kShotCount> kShots{{
-    {{-11.55f, 1.68f, 13.65f}, {0.30f, 2.24f, -9.20f}, 52.0f},
+    {{-11.70f, 1.68f, 10.10f}, {2.20f, 2.10f, -9.20f}, 52.0f},
     {{7.85f, 1.57f, 10.4f}, {-1.85f, 2.10f, -13.7f}, 51.0f},
     {{-7.9f, 1.75f, 6.0f}, {9.0f, 8.0f, -12.0f}, 29.0f},
     {{-6.88f, 0.91f, 6.65f}, {-5.70f, -0.13f, 4.80f}, 47.0f},
     {{-11.78f, 1.24f, 9.98f}, {-13.30f, 0.58f, 7.36f}, 46.0f},
-    {{-9.25f, 5.68f, 12.40f}, {-12.55f, 6.43f, 8.62f}, 34.0f},
+    {{-7.6f, 2.09f, -13.6f}, {0.4f, 1.45f, -21.2f}, 50.0f},
     {{3.95f, 1.70f, 10.55f}, {4.75f, -1.05f, 5.10f}, 49.0f},
     {{-4.55f, 1.78f, -14.90f}, {-2.30f, 3.54f, -17.13f}, 33.0f},
 }};
 
+// The eye walks inside the court's outline, this far from its walls (m): clear of the planters along them. It stays
+// kEyeClear out of every planter, also of those between the court's levels, so it changes level only on a flight
+// of steps, and as far out of the bar behind its counter, the pavilion's screens and the columns of its front.
+constexpr float kEyeInset = 1.5f, kEyeClear = 0.3f;
+// A walking eye keeps its height over the floor under it; over a step it follows within about a quarter of a second
+// (this time constant, s: 95 % of a step in three of them).
+constexpr float kEyeSettle = 0.08f;
+// A view asked for higher than this over the deck (m) is a view from above: the eye stays where it is put.
+constexpr float kAloft = 8.0f;
+
 constexpr glm::vec2 kWindDirection{0.94f, 0.34f};
+
+// Where the eye may stand nearest to a place.
+glm::vec2 eyePlace(glm::vec2 place) {
+    // Out of a rectangle by its nearest side.
+    const auto outOf = [&](glm::vec2 low, glm::vec2 high) {
+        low -= kEyeClear, high += kEyeClear;
+        if (!(place.x > low.x && place.x < high.x && place.y > low.y && place.y < high.y)) return;
+        const float west = place.x - low.x, east = high.x - place.x;
+        const float south = place.y - low.y, north = high.y - place.y;
+        const float least = std::min({west, east, south, north});
+        if (least == west)
+            place.x = low.x;
+        else if (least == east)
+            place.x = high.x;
+        else if (least == south)
+            place.y = low.y;
+        else
+            place.y = high.y;
+    };
+    for (int pass = 0; pass < 2; ++pass) {
+        place = court::clampEye(place, kEyeInset);
+        for (const court::Planter& planter : court::kPlanters) {
+            outOf(planter.low, planter.high);
+            if (planter.bastion > 0.0f) {
+                const glm::vec2 from = place - planter.bastionCentre;
+                const float reach = planter.bastion + kEyeClear, distance = glm::length(from);
+                if (distance < reach) {
+                    // Out along the radius; from the very middle toward the pool.
+                    const glm::vec2 out = distance > 1e-3f ? from / distance : -glm::normalize(planter.bastionCentre);
+                    place = planter.bastionCentre + reach * out;
+                }
+            }
+        }
+        for (const BarKeepOut& keep : kBarKeepOut) outOf(keep.low, keep.high);
+    }
+    return place;
+}
 // Flashes farther than this are not heard: thunder seldom carries farther, and what flashes beyond is silent
 // lightning on the horizon.
 constexpr float kThunderRadius = 15000.0f;
@@ -128,6 +179,9 @@ public:
         if (!lamps) return Error{lamps.error()};
         m_poolLamps = std::move(*lamps);
         if (auto result = addFurniture(*m_scene, *m_renderer, *timber, *stone); !result) return result;
+        if (auto result = addBarFit(*m_scene, *m_renderer, *timber, *stone); !result) return result;
+        if (auto result = addCourtProps(*m_scene, *m_renderer, *timber, *stone); !result) return result;
+        if (auto result = addTerraceSets(*m_scene, *m_renderer, *timber, *stone); !result) return result;
         if (auto result = m_festoon.create(*m_scene); !result) return result;
         if (auto result = m_vegetation.create(*m_renderer, *m_scene); !result) return result;
         if (auto result = m_litter.create(*m_scene); !result) return result;
@@ -182,9 +236,16 @@ public:
         const glm::vec3 right(std::cos(m_yaw), 0.0f, std::sin(m_yaw));
         glm::vec3 move = forward * input.axis(m_back, m_forward) + right * input.axis(m_left, m_right);
         move /= std::max(1.0f, glm::length(move));
-        m_eye += move * float(dt) * 2.1f;
-        m_eye.x = std::clamp(m_eye.x, -17.0f, 17.0f);
-        m_eye.z = std::clamp(m_eye.z, -19.0f, 18.0f);
+        // A view from above stays where it was put until the eye walks; then it comes down into the court.
+        if (glm::length(move) > 0.0f) m_aloft = false;
+        if (!m_aloft) {
+            m_eye += move * float(dt) * 2.1f;
+            const glm::vec2 place = eyePlace({m_eye.x, m_eye.z});
+            m_eye.x = place.x;
+            m_eye.z = place.y;
+            // Up and down the steps between the court's levels, as high over the floor as the viewpoint was.
+            m_eye.y += (court::floorAt(place) + m_eyeAbove - m_eye.y) * -std::expm1(-float(dt) / kEyeSettle);
+        }
         m_vegetation.chooseDetail(*m_scene, m_eye, glm::radians(kShots[m_shot].fovDegrees),
                                   float(app.pixelHeight()) * m_graphics.renderScale, m_graphics.foliage());
         m_floats.draw(*m_scene, float(app.alpha()));
@@ -200,6 +261,7 @@ public:
     void ui(app::App& app) override {
         const app::WindowRect safe = app.safeArea();
         const float margin = ImGui::GetFontSize() * 0.75f;
+        if (m_uiHidden) return;
         ImGui::SetNextWindowPos(ImVec2(float(safe.x) + margin, float(safe.y) + margin), ImGuiCond_Always);
         if (!m_menu) {
             ImGui::SetNextWindowBgAlpha(0.35f);
@@ -287,6 +349,9 @@ public:
         if (name == "updated_probes") return stats.probes;
         if (name == "shot") return m_shot + 1;
         if (name == "eye_x") return m_eye.x;
+        if (name == "eye_y") return m_eye.y;
+        if (name == "eye_z") return m_eye.z;
+        if (name == "eye_floor") return court::floorAt({m_eye.x, m_eye.z});
         if (name == "rain") return stats.rainAtCamera;
         if (name == "streaks") return stats.rainStreaks;
         if (name == "wetness") return m_weather.wetness({m_eye.x, m_eye.z}).ground;
@@ -308,6 +373,8 @@ public:
         if (name == "foliage_lighter") return m_vegetation.detailCounts()[1];
         if (name == "foliage_lightest") return m_vegetation.detailCounts()[2];
         if (name == "foliage_triangles") return double(m_vegetation.triangles());
+        if (name == "wall_plants") return double(m_vegetation.wallPlants());
+        if (name == "wall_plant_triangles") return double(m_vegetation.wallTriangles());
         if (name.starts_with("graphics_")) {
             const auto& options = graphicsOptions();
             for (std::size_t o = 0; o < options.size(); ++o)
@@ -328,6 +395,24 @@ public:
         if (name == "can_adrift") return m_floats.canAdrift();
         if (name == "float_flights") return float(m_floats.flights());
         if (name == "floats_afloat") return m_floats.afloat();
+        // mattress_x, ring_clear, can_speed, ...: where each is, how high over what it would lie on, how fast.
+        constexpr std::array<std::string_view, 3> things{"mattress_", "ring_", "can_"};
+        for (std::size_t i = 0; i < things.size(); ++i) {
+            if (!name.starts_with(things[i])) continue;
+            const std::string_view what = name.substr(things[i].size());
+            const glm::vec3 p = m_floats.position(int(i));
+            if (what == "x") return p.x;
+            if (what == "y") return p.y;
+            if (what == "z") return p.z;
+            if (what == "clear") return m_floats.clearance(int(i));
+            if (what == "speed") return m_floats.speed(int(i));
+        }
+        if (name == "court_bodies") return m_floats.courtBodies();
+        if (name == "eye_in_body") return m_floats.bodiesAt(m_eye);
+        if (name == "litter_lowest") return m_litter.lowest();
+        if (name == "litter_x") return m_litter.lowestLeaf().x;
+        if (name == "litter_y") return m_litter.lowestLeaf().y;
+        if (name == "litter_z") return m_litter.lowestLeaf().z;
         return std::nullopt;
     }
 
@@ -370,8 +455,9 @@ public:
             applyTime(*found);
             return app::ScenarioExec::Done;
         }
-        if (command.op == "look") {
-            // look EX EY EZ TX TY TZ: the eye and a point it looks at (m)
+        if (command.op == "look" || command.op == "fly") {
+            // look EX EY EZ TX TY TZ: the eye and a point it looks at (m), a cut. fly: the same without a cut, so
+            // that the frame's history (anti-aliasing, the denoisers) carries on: one step of a moving camera.
             if (command.args.size() != 6) return app::ScenarioExec::Failed;
             std::array<float, 6> v{};
             for (std::size_t i = 0; i < v.size(); ++i) {
@@ -379,13 +465,15 @@ public:
                 if (!value) return app::ScenarioExec::Failed;
                 v[i] = float(*value);
             }
-            lookFrom({v[0], v[1], v[2]}, {v[3], v[4], v[5]});
+            lookFrom({v[0], v[1], v[2]}, {v[3], v[4], v[5]}, command.op == "look");
             return app::ScenarioExec::Done;
         }
         if (command.op == "menu") {
-            if (arg != "on" && arg != "off" && arg != "details") return app::ScenarioExec::Failed;
-            m_menu = arg != "off";
+            // menu on|off|details|hidden: hidden also takes the settings button away (frames for a clip)
+            if (arg != "on" && arg != "off" && arg != "details" && arg != "hidden") return app::ScenarioExec::Failed;
+            m_menu = arg == "on" || arg == "details";
             m_openDetails = arg == "details";
+            m_uiHidden = arg == "hidden";
             return app::ScenarioExec::Done;
         }
         if (command.op == "backend") {
@@ -511,7 +599,11 @@ private:
         m_scene->setLight(m_sun, light.sun);
         m_sunColor = light.sun.color * light.sun.intensity;
         // The pool's lamps are on from dusk to dawn (the sun under the horizon), as a resort's timer has them.
-        m_poolLamps.light(*m_scene, timePresets()[index].night || timePresets()[index].elevation < 0.0f);
+        // So are the court's lanterns and the candles on the café tables.
+        const bool dark = timePresets()[index].night || timePresets()[index].elevation < 0.0f;
+        m_poolLamps.light(*m_scene, dark);
+        lightCourtLanterns(*m_scene, dark);
+        lightTerraceCandles(*m_scene, dark);
     }
 
     // The flashes since the last frame, within earshot: their thunder follows when its sound arrives.
@@ -533,12 +625,19 @@ private:
         lookFrom(kShots[index].eye, kShots[index].target);
     }
 
-    void lookFrom(glm::vec3 eye, glm::vec3 target) {
-        m_eye = eye;
+    // A viewpoint: the eye where it may stand nearest to `eye`, at that height, looking at `target`. Walking on, it
+    // keeps the height it has here over the floor.
+    void lookFrom(glm::vec3 eye, glm::vec3 target, bool cut = true) {
+        const glm::vec2 place = eyePlace({eye.x, eye.z});
+        // Higher than kAloft over the deck (an aerial view in a scenario) the eye stands where it is asked to,
+        // over the garden too; no viewpoint is that high.
+        m_aloft = eye.y > court::kDeck + kAloft;
+        m_eye = m_aloft ? eye : glm::vec3(place.x, eye.y, place.y);
+        m_eyeAbove = m_aloft ? kShots[0].eye.y - court::kDeck : eye.y - court::floorAt(place);
         const auto direction = glm::normalize(target - m_eye);
         m_yaw = std::atan2(direction.x, -direction.z);
         m_pitch = std::asin(direction.y);
-        m_cut = true;
+        m_cut = m_cut || cut;
     }
 
     std::optional<render::Renderer> m_renderer;
@@ -567,9 +666,12 @@ private:
     bool m_openDetails = false;
     std::uint32_t m_pixelWidth = 0;
     glm::vec3 m_eye{};
+    float m_eyeAbove = 0.0f; // the eye's height over the court's floor under it (m)
     float m_yaw = 0.0f, m_pitch = 0.0f;
     std::size_t m_shot = 0;
     bool m_cut = true;
+    bool m_uiHidden = false; // `menu hidden` in a scenario: no settings button either
+    bool m_aloft = false;    // a scripted view from above, left where it was put (see lookFrom)
     app::ActionId m_forward{}, m_back{}, m_left{}, m_right{}, m_next{}, m_quit{}, m_menuKey{};
     std::array<app::ActionId, kShots.size()> m_shotKeys{};
 };

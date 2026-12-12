@@ -1,6 +1,7 @@
 #include "Floats.h"
 
 #include "Architecture.h"
+#include "Court.h"
 #include "DonutPrint.h"
 #include "Furniture.h"
 #include "Vegetation.h"
@@ -13,6 +14,9 @@
 #include <Jolt/Jolt.h>
 
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Collision/CollidePointResult.h>
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
+#include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CylinderShape.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
@@ -63,6 +67,18 @@ constexpr float kStepReach = 0.5f, kStepTop = 0.4f, kStepSlope = 0.6f;
 // not at all (40): one standing on its edge, or that leans on the coping, is not bobbing on the water.
 constexpr float kLevel = 0.94f;
 constexpr float kTipped = 0.766f;
+// The pool's water is the pool's: up to kWaterReach from the pool's edge the buoyancy reads the nearest water of the
+// pool (under the deck there, where it touches nothing), and farther out a surface that falls away from it with the
+// square of the distance (kWaterFall, 1/m), below every floor of the court and deep under the garden. It has no
+// cliff: the buoyancy lays a plane through the water around a float, and a step in it would tilt that plane up into
+// a float that lies beside it. That plane stays under the deck (at most 0.81 kWaterFall above the water's level
+// under an end of the mattress) and, past the court's walls, 0.7 m and more under the garden's soil.
+constexpr float kWaterReach = 1.5f, kWaterFall = 0.08f;
+// The garden's plants catch what the wind carries over the court's edge up to this height over the court's floor
+// (m): an invisible fence on the outline.
+constexpr float kFenceHeight = 2.5f, kFenceWidth = 0.3f;
+// A float or the can is lost this far outside the court's outline (m), or this far under the garden's soil.
+constexpr float kLostOutside = 1.0f, kLostUnder = 0.35f;
 
 // The mattress, 1.83 m by 0.69 m: a pillow across its head (-x) and five wide, flat tubes from it to its foot, the two
 // sheets welded deep between them and round a thin flat rim, its mid-plane at its body's middle. Its tubes stand
@@ -370,19 +386,23 @@ void PoolFloats::addCourt() {
         add(new JPH::BoxShape(jolt(0.5f * (high - low))), centre + middle, yaw, stone);
     };
 
-    // The pool's walls from its floor to the deck, and the deck round them over the court down to its edge. A float
-    // flies out over the coping only when the wind lifts it.
-    constexpr float wall = 0.25f, bottom = -2.0f, slab = 0.5f;
+    // The pool's walls from its floor to the deck, and the deck round them: the lowest of the court's three levels
+    // (the others and the steps to them are among the court's solids below). A float flies out over the coping only
+    // when the wind lifts it.
+    constexpr float wall = 0.25f, bottom = -2.0f;
+    const float slab = -court::kSolidFoot;
+    const court::Band& deck = court::kBands[1];
+    const court::Flight& bay = court::kFlights[0];
     for (float s : {-1.0f, 1.0f}) {
         block({s > 0.0f ? kPoolHalfWidth : -kPoolHalfWidth - 2.0f * wall, bottom, kRoundEnd.y - 0.05f},
               {s > 0.0f ? kPoolHalfWidth + 2.0f * wall : -kPoolHalfWidth, 0.0f, kPoolNorth + 0.05f}, tiles);
-        block({s > 0.0f ? kPoolHalfWidth + 2.0f * wall : kCourtLow.x, -slab, kCourtLow.y},
-              {s > 0.0f ? kCourtHigh.x : -kPoolHalfWidth - 2.0f * wall, 0.0f, kCourtHigh.y}, stone);
+        block({s > 0.0f ? kPoolHalfWidth + 2.0f * wall : deck.low.x, -slab, deck.low.y},
+              {s > 0.0f ? deck.high.x : -kPoolHalfWidth - 2.0f * wall, deck.floor, deck.high.y}, stone);
     }
     block({-kPoolHalfWidth - 2.0f * wall, bottom, kPoolNorth}, {kPoolHalfWidth + 2.0f * wall, 0.0f, kPoolNorth + 0.5f},
           tiles);
-    block({-kPoolHalfWidth - 2.0f * wall, -slab, kPoolNorth + 0.5f}, {kPoolHalfWidth + 2.0f * wall, 0.0f, kCourtHigh.y},
-          stone);
+    block({-kPoolHalfWidth - 2.0f * wall, -slab, kPoolNorth + 0.5f},
+          {kPoolHalfWidth + 2.0f * wall, deck.floor, deck.high.y}, stone);
     constexpr int pieces = 40;
     const float halfPiece = kPoolHalfWidth * std::tan(0.5f * kPi / pieces) + 0.03f;
     constexpr float outer = kPoolHalfWidth + 2.0f * wall + 4.0f;
@@ -393,41 +413,73 @@ void PoolFloats::addCourt() {
         const vec2 at = kRoundEnd + (kPoolHalfWidth + wall) * radial;
         add(new JPH::BoxShape({wall, 0.5f * (0.0f - bottom), halfPiece}), {at.x, 0.5f * bottom, at.y}, -a, tiles);
         const float from = kPoolHalfWidth + 2.0f * wall;
-        const vec2 deck = kRoundEnd + 0.5f * (from + outer) * radial;
-        add(new JPH::BoxShape({0.5f * (outer - from), 0.5f * slab, halfDeck}), {deck.x, -0.5f * slab, deck.y}, -a,
+        const vec2 around = kRoundEnd + 0.5f * (from + outer) * radial;
+        add(new JPH::BoxShape({0.5f * (outer - from), 0.5f * slab, halfDeck}), {around.x, -0.5f * slab, around.y}, -a,
             stone);
     }
-    block({-kPoolHalfWidth - 2.0f * wall, -slab, kCourtLow.y},
-          {kPoolHalfWidth + 2.0f * wall, 0.0f, kRoundEnd.y - kPoolHalfWidth - 2.0f * wall});
+    // The deck in the bay south of the round end, as far as the foot of its curved steps.
+    block({-kPoolHalfWidth - 2.0f * wall, -slab, bay.centre.y - bay.radius - 0.1f},
+          {kPoolHalfWidth + 2.0f * wall, deck.floor, kRoundEnd.y - kPoolHalfWidth - 2.0f * wall});
     // The ladders' wet steel rails, as smooth as the tiles.
     for (const PoolLadder& l : kPoolLadders) {
         const float x = l.side * (kPoolHalfWidth - 0.19f);
         block({x - 0.19f, bottom, l.z - 0.34f}, {x + 0.19f, 0.9f, l.z + 0.34f}, tiles);
     }
 
-    // Past the court's edge the gardens' palms and shrubs, rising from 2.25 m below, catch what the wind brings: an
-    // invisible fence, since their plants are not in the physics.
-    constexpr float fence = 0.15f, low = -2.3f, high = 2.5f;
-    for (float x : {kCourtLow.x - fence, kCourtHigh.x + fence})
-        block({x - fence, low, kCourtLow.y - 2.0f * fence}, {x + fence, high, kCourtHigh.y + 2.0f * fence});
-    for (float z : {kCourtLow.y - fence, kCourtHigh.y + fence})
-        block({kCourtLow.x - 2.0f * fence, low, z - fence}, {kCourtHigh.x + 2.0f * fence, high, z + fence});
+    // The court's own solids: the raised floors of the bar terrace and the north terrace, the treads of the flights
+    // between the levels, the planters, the piers and the posts, the hedges and what stands on the terraces.
+    for (const court::Solid& solid : court::solids()) {
+        // A thin solid's edges are rounded by less than Jolt's default.
+        const float thin = std::min({solid.half.x, solid.half.y, solid.half.z});
+        const float rounding = std::min(JPH::cDefaultConvexRadius, 0.5f * thin);
+        if (solid.shape == court::Solid::Shape::Cylinder)
+            add(new JPH::CylinderShape(solid.half.y, solid.half.x, rounding), solid.centre, 0.0f, solid.friction);
+        else
+            add(new JPH::BoxShape(jolt(solid.half), rounding), solid.centre, solid.yaw, solid.friction);
+    }
 
-    // The planting beds with their shrubs, the palms in their wells, the cabana, the bar.
-    for (const GardenBed& bed : kGardenBeds) block({bed.low.x, 0.0f, bed.low.y}, {bed.high.x, 0.75f, bed.high.y});
-    for (const vec3& well : kPalmWells) {
-        post(well, 1.35f, 0.27f);
-        post(well, 0.95f, 0.75f);
-        post(well, 0.16f, 7.0f);
+    // Past the court's walls the gardens' palms and trees, rising from 2.25 m below, catch what the wind brings: an
+    // invisible fence along the outline, since their plants are not in the physics. A box outside each wall, from
+    // the garden's soil to kFenceHeight over the floor behind the wall; at a corner that points outward the two
+    // boxes are a width longer and close the corner.
+    const auto& outline = court::kOutline;
+    const std::size_t corners = outline.size();
+    const auto convex = [&](std::size_t i) {
+        const vec2 before = outline[i] - outline[(i + corners - 1) % corners];
+        const vec2 after = outline[(i + 1) % corners] - outline[i];
+        return before.x * after.y - before.y * after.x > 0.0f; // a left turn of an outline that runs counter-clockwise
+    };
+    for (std::size_t i = 0; i < corners; ++i) {
+        const std::size_t next = (i + 1) % corners;
+        const vec2 a = outline[i], b = outline[next];
+        const vec2 along = glm::normalize(b - a), outward(along.y, -along.x);
+        const float from = convex(i) ? -kFenceWidth : 0.0f,
+                    to = glm::distance(a, b) + (convex(next) ? kFenceWidth : 0.0f);
+        const float low = court::kGarden - 0.05f;
+        const float high = court::floorAt(0.5f * (a + b) - 0.3f * outward) + kFenceHeight;
+        const vec2 middle = a + along * (0.5f * (from + to)) + outward * (0.5f * kFenceWidth);
+        // A box's own x lies along the wall when it is turned by the wall's angle about -y.
+        add(new JPH::BoxShape({0.5f * (to - from), 0.5f * (high - low), 0.5f * kFenceWidth}),
+            {middle.x, 0.5f * (low + high), middle.y}, -std::atan2(along.y, along.x), stone);
+    }
+
+    // The planting beds with their shrubs, the palms where they stand, the cabana, the bar's rear wall.
+    for (const GardenBed& bed : kGardenBeds)
+        block({bed.low.x, deck.floor, bed.low.y}, {bed.high.x, deck.floor + 0.75f, bed.high.y});
+    for (std::size_t i = 0; i < kPalmWells.size(); ++i) {
+        // A well's kerb, the shrubs at the palm's foot and its trunk; in a planter the planter's wall is the kerb.
+        const PalmStand stand = palmStand(i);
+        if (stand.kerb) post(stand.foot, kPalmWellRadius, kPalmWellKerb);
+        post(stand.foot, 0.95f, 0.75f);
+        post(stand.foot, 0.16f, 7.0f);
     }
     for (float x : {kCabanaLow.x, kCabanaHigh.x})
-        for (float z : {kCabanaLow.y, kCabanaHigh.y}) post({x, 0, z}, 0.1f, 2.7f);
+        for (float z : {kCabanaLow.y, kCabanaHigh.y}) post({x, deck.floor, z}, 0.1f, 2.7f);
     block({kCabanaLow.x - 0.1f, 2.48f, kCabanaLow.y - 0.28f}, {kCabanaHigh.x + 0.1f, 3.1f, kCabanaHigh.y + 0.28f});
-    for (int i = 0; i < 3; ++i)
-        block({kBarWest, -0.03f, kBarBack}, {kBarEast, 0.13f * float(i + 1), kBarFront - 0.36f * float(i)});
-    block({kBarWest, 0.38f, kBarBack}, {kBarEast, 3.65f, kBarBack + 0.5f});
+    block({kBarWest, court::kTerrace, kBarBack}, {kBarEast, 3.65f, kBarBack + 0.5f});
 
-    // The loungers in pairs with their side tables, the parasols' poles and their canopies, the daybeds.
+    // The loungers in pairs with their side tables, the parasols' poles and their canopies, the daybeds: each on the
+    // floor that its place names.
     for (const LoungerGroup& g : kLoungerGroups) {
         // Each chaise as a block and the side table between them, its top a disc on a stem.
         for (float side : {-1.0f, 1.0f})
@@ -443,6 +495,9 @@ void PoolFloats::addCourt() {
             post(pole + vec3(0.0f, kParasolCrown - 0.5f, 0.0f), g.radius, 0.45f);
     }
     for (const DaybedPlace& d : kDaybeds) turned(d.centre, d.angle, {-1.0f, 0.0f, -0.78f}, {1.0f, 0.45f, 0.78f});
+    m_courtBodies = static_cast<int>(m_world->system().GetNumBodies());
+    // Some hundred static bodies: their tree is built once, for the whole of them.
+    m_world->optimizeBroadPhase();
 }
 
 Result<void> PoolFloats::create(Scene& scene, Renderer& renderer, JobSystem& jobs) {
@@ -631,6 +686,41 @@ float PoolFloats::waterHeight(vec2 xz) const {
     return m_water.level + (m_surface.empty() ? 0.0f : m_surface.height(xz));
 }
 
+float PoolFloats::supportAt(vec2 xz) const { return inPool(xz, 0.0f) ? waterHeight(xz) : court::floorAt(xz); }
+
+bool PoolFloats::lost(vec3 p) const {
+    return !court::inside({p.x, p.z}, -kLostOutside) || p.y < court::kGarden - kLostUnder || p.y > 40.0f;
+}
+
+const PoolFloats::Float& PoolFloats::thing(int which) const {
+    return which == 2 ? m_can : m_floats[static_cast<std::size_t>(std::clamp(which, 0, 1))];
+}
+
+vec3 PoolFloats::position(int which) const {
+    if (!m_world || thing(which).body.IsInvalid()) return vec3(0.0f);
+    return toGlm(m_world->bodies().GetPosition(thing(which).body));
+}
+
+float PoolFloats::clearance(int which) const {
+    if (!m_world || thing(which).body.IsInvalid()) return 0.0f;
+    const JPH::BodyInterface& bodies = m_world->bodies();
+    const vec3 p = toGlm(bodies.GetPosition(thing(which).body));
+    return float(bodies.GetTransformedShape(thing(which).body).GetWorldSpaceBounds().mMin.GetY()) -
+           supportAt({p.x, p.z});
+}
+
+float PoolFloats::speed(int which) const {
+    if (!m_world || thing(which).body.IsInvalid()) return 0.0f;
+    return m_world->bodies().GetLinearVelocity(thing(which).body).Length();
+}
+
+int PoolFloats::bodiesAt(vec3 point) const {
+    if (!m_world) return 0;
+    JPH::AllHitCollisionCollector<JPH::CollidePointCollector> hits;
+    m_world->system().GetNarrowPhaseQuery().CollidePoint(JPH::RVec3(point.x, point.y, point.z), hits);
+    return static_cast<int>(hits.mHits.size());
+}
+
 void PoolFloats::reset(Float& f) {
     const vec3 at = &f == &m_can ? f.start : vec3(f.start.x, waterHeight({f.start.x, f.start.z}) + f.rest, f.start.z);
     JPH::BodyInterface& bodies = m_world->bodies();
@@ -671,16 +761,21 @@ void PoolFloats::draw(Scene& scene, float alpha) {
 void PoolFloats::update(const weather::Weather& weather, float dt) {
     if (!m_world) return;
     m_surface.evaluate(m_waves, weather.time(), 1, 32);
-    // The pool's water, its surface outside the pool that of the nearest water: under the deck it is under solid
-    // stone and touches nothing, and the buoyancy, which reads the water around a float up to its footprint from its
+    // The pool's water, its surface by the pool that of the nearest water: under the deck it is under solid stone
+    // and touches nothing, and the buoyancy, which reads the water around a float up to its footprint from its
     // middle, finds no cliff at the edge (a float against the wall that found no water on one side sank, and one on
-    // the coping met a steep wall of water).
+    // the coping met a steep wall of water). Farther from the pool it falls away under the court and the garden
+    // (kWaterReach): what the wind carries off the court falls, it does not float in the air.
     const auto water = [&](vec3 p) {
-        const vec2 xz = nearestInPool({p.x, p.z});
-        return Buoyancy::Water{.height = waterHeight(xz), .normal = m_surface.normal(xz)};
+        const vec2 place(p.x, p.z), xz = nearestInPool(place);
+        const float beyond = std::max(glm::distance(place, xz) - kWaterReach, 0.0f);
+        return Buoyancy::Water{.height = waterHeight(xz) - std::min(kWaterFall * beyond * beyond, 50.0f),
+                               .normal = m_surface.normal(xz)};
     };
     const auto wind = [&](vec3 p) {
-        vec3 w = weather.windAt({p.x, std::max(p.y, kWindHeight), p.z});
+        // Half a metre over the floor it lies on, on a terrace as on the deck.
+        const float ground = std::max(court::floorAt({p.x, p.z}), court::kDeck);
+        vec3 w = weather.windAt({p.x, std::max(p.y - ground, kWindHeight), p.z});
         w.y *= kWindRise;
         const Edge edge = poolEdge({p.x, p.z});
         if (edge.inside > -0.1f && edge.inside < kStepReach && p.y < kStepTop) {
@@ -690,8 +785,9 @@ void PoolFloats::update(const weather::Weather& weather, float dt) {
         }
         return w;
     };
-    // What a float lies on, or would: the water in the pool, the deck elsewhere.
-    const auto support = [&](vec2 xz) { return inPool(xz, 0.0f) ? waterHeight(xz) : 0.0f; };
+    // What a float lies on, or would: the water in the pool, the court's floor elsewhere (past its walls the
+    // garden's soil).
+    const auto support = [&](vec2 xz) { return supportAt(xz); };
     JPH::BodyInterface& bodies = m_world->bodies();
     // How fast the water under each float rises or falls this step: it damps the float's bobbing toward that.
     std::array<float, 2> rise{};
@@ -780,10 +876,8 @@ void PoolFloats::update(const weather::Weather& weather, float dt) {
         m_world->step(step);
     }
     {
-        const vec3 p = toGlm(bodies.GetPosition(m_can.body));
-        const bool lost = p.x < kCourtLow.x - 1.0f || p.x > kCourtHigh.x + 1.0f || p.z < kCourtLow.y - 1.0f ||
-                          p.z > kCourtHigh.y + 1.0f || p.y < -2.6f || p.y > 40.0f;
-        if (lost)
+        // The can goes back on its table when it has left the court: past the outline or under the garden.
+        if (lost(toGlm(bodies.GetPosition(m_can.body))))
             reset(m_can);
         else
             read(m_can, false);
@@ -799,10 +893,8 @@ void PoolFloats::update(const weather::Weather& weather, float dt) {
             f.wet = false;
             ++m_flights;
         }
-        // A float that got past the court's edge or through the deck goes back to where it was put in.
-        const bool lost = p.x < kCourtLow.x - 1.0f || p.x > kCourtHigh.x + 1.0f || p.z < kCourtLow.y - 1.0f ||
-                          p.z > kCourtHigh.y + 1.0f || p.y < -2.6f || p.y > 40.0f;
-        if (lost)
+        // A float that got past the court's outline or under the garden goes back to where it was put in.
+        if (lost(p))
             reset(f);
         else
             read(f, false);

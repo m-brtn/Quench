@@ -1,6 +1,7 @@
 #include "Furniture.h"
 
 #include "Finish.h"
+#include "MeshKit.h"
 
 #include <quench/render/MeshBuilder.h>
 #include <quench/render/Renderer.h>
@@ -12,7 +13,6 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <numbers>
 #include <utility>
 #include <vector>
 
@@ -23,12 +23,15 @@ using glm::mat4;
 using glm::vec2;
 using glm::vec3;
 using glm::vec4;
-constexpr float kPi = std::numbers::pi_v<float>;
+// The generic mesh helpers are MeshKit.h's.
+using kit::alongBends;
+using kit::Bend;
+using kit::kPi;
+using kit::pose;
+using kit::sheet;
 constexpr vec3 kTeak{1.75f, 1.47f, 1.05f}, kBronze{0.23f, 0.175f, 0.11f}, kLinen{0.79f, 0.75f, 0.64f},
     kSeaGlass{0.28f, 0.42f, 0.405f};
 constexpr vec3 kUp{0, 1, 0};
-
-mat4 pose(vec3 origin, float yaw = 0.0f) { return glm::rotate(glm::translate(mat4(1.0f), origin), yaw, kUp); }
 
 enum Finish { Timber, Hardware, Canvas, Sling, Stone, Limestone, Count };
 
@@ -53,106 +56,22 @@ struct ParasolCover {
 struct Furniture {
     std::vector<ParasolCover> covers;
     std::array<MeshData, Count> batches;
-    MeshData tube = cylinderMesh(1.0f, 0.5f, 16), cap = diskMesh(1.0f, 16);
+    kit::RodStock stock;
     mat4 placement{1.0f};
 
     void append(Finish finish, const MeshData& part, const mat4& local, vec3 tint) {
-        auto& batch = batches[finish];
-        auto first = static_cast<std::uint32_t>(batch.vertices.size());
-        const mat4 model = placement * local;
-        const glm::mat3 linear(model), normals = glm::transpose(glm::inverse(linear));
-        for (auto v : part.vertices) {
-            v.position = vec3(model * vec4(v.position, 1));
-            v.normal = glm::normalize(normals * v.normal);
-            v.tangent = vec4(glm::normalize(linear * vec3(v.tangent)), v.tangent.w);
-            v.color *= vec4(tint, 1);
-            batch.vertices.push_back(v);
-        }
-        for (auto index : part.indices) batch.indices.push_back(first + index);
+        kit::append(batches[finish], part, placement * local, tint);
     }
 
-    mat4 frame(vec3 a, vec3 b) const {
-        const vec3 axis = glm::normalize(b - a);
-        const vec3 across = std::abs(axis.x) > 0.97f ? vec3(0, 0, 1) : vec3(1, 0, 0);
-        const vec3 side = glm::normalize(glm::cross(across, axis));
-        return {vec4(glm::cross(axis, side), 0), vec4(axis, 0), vec4(side, 0), vec4((a + b) * 0.5f, 1)};
-    }
-
+    // Milled timber with eased corners, the grain along its length.
     void beam(vec3 a, vec3 b, float width, float depth, vec3 color) {
-        // Milled timber with eased corners. Keep the grain parallel to the length at the scale of the scan.
-        const float x = width * 0.5f, z = depth * 0.5f, bevel = 0.0035f, h = glm::length(b - a) * 0.5f;
-        const std::array<vec2, 8> rim{{{x - bevel, z},
-                                       {-x + bevel, z},
-                                       {-x, z - bevel},
-                                       {-x, -z + bevel},
-                                       {-x + bevel, -z},
-                                       {x - bevel, -z},
-                                       {x, -z + bevel},
-                                       {x, z - bevel}}};
-        MeshData mesh;
-        float perimeter = 0;
-        for (std::size_t j = 0; j < rim.size(); ++j) {
-            const auto p = rim[j], q = rim[(j + 1) % rim.size()], edge = q - p;
-            const vec3 n = glm::normalize(vec3(edge.y, 0, -edge.x));
-            const vec4 tangent(glm::normalize(vec3(edge.x, 0, edge.y)), -1);
-            const float next = perimeter + glm::length(edge);
-            const float offset = glm::dot(a, vec3(0.39f, 0.71f, 0.19f));
-            const auto first = static_cast<std::uint32_t>(mesh.vertices.size());
-            mesh.vertices.push_back(
-                {{p.x, -h, p.y}, n, {perimeter / 0.6f + offset, offset + h / 0.6f}, vec4(1), tangent});
-            mesh.vertices.push_back(
-                {{p.x, h, p.y}, n, {perimeter / 0.6f + offset, offset - h / 0.6f}, vec4(1), tangent});
-            mesh.vertices.push_back({{q.x, h, q.y}, n, {next / 0.6f + offset, offset - h / 0.6f}, vec4(1), tangent});
-            mesh.vertices.push_back({{q.x, -h, q.y}, n, {next / 0.6f + offset, offset + h / 0.6f}, vec4(1), tangent});
-            mesh.indices.insert(mesh.indices.end(), {first, first + 1, first + 2, first, first + 2, first + 3});
-            perimeter = next;
-        }
-        // Fan the ends of the stock separately to keep a crisp cut face.
-        for (const float side : {-1.0f, 1.0f}) {
-            const auto start = static_cast<std::uint32_t>(mesh.vertices.size());
-            for (auto p : rim)
-                mesh.vertices.push_back({{p.x, h * side, p.y}, {0, side, 0}, p / 0.6f, vec4(1), {1, 0, 0, side}});
-            for (std::uint32_t j = 2; j < rim.size(); ++j) {
-                if (side > 0)
-                    mesh.indices.insert(mesh.indices.end(), {start, start + j, start + j - 1});
-                else
-                    mesh.indices.insert(mesh.indices.end(), {start, start + j - 1, start + j});
-            }
-        }
-        append(Timber, mesh, frame(a, b), color);
+        append(Timber, kit::beam(a, b, width, depth), kit::spanFrame(a, b), color);
     }
 
     void rod(Finish finish, vec3 a, vec3 b, float radius, vec3 color) {
-        const mat4 model = glm::scale(frame(a, b), {radius, glm::length(b - a), radius});
-        append(finish, tube, model, color);
-        append(finish, cap, glm::translate(model, {0, 0.5f, 0}), color);
-        append(finish, cap, glm::rotate(glm::translate(model, {0, -0.5f, 0}), kPi, {1, 0, 0}), color);
+        kit::rod(batches[finish], stock, placement, a, b, radius, color);
     }
 };
-
-// Generate a smooth sheet from its sewing pattern. Each panel owns its edge normals so the tension seams stay visible.
-template <class Position>
-MeshData sheet(int columns, int rows, Position position) {
-    MeshData data;
-    for (int j = 0; j <= rows; ++j) {
-        for (int i = 0; i <= columns; ++i) {
-            const float u = float(i) / float(columns), v = float(j) / float(rows);
-            constexpr float e = 0.001f;
-            const vec3 along = position(u + e, v) - position(u - e, v), down = position(u, v + e) - position(u, v - e);
-            data.vertices.push_back({position(u, v),
-                                     glm::normalize(glm::cross(down, along)),
-                                     {u, v},
-                                     vec4(1),
-                                     vec4(glm::normalize(along), 1)});
-            if (i > 0 && j > 0) {
-                const auto d = static_cast<std::uint32_t>(data.vertices.size() - 1), c = d - 1, b = d - columns - 1,
-                           a = b - 1;
-                data.indices.insert(data.indices.end(), {a, c, b, b, c, d});
-            }
-        }
-    }
-    return data;
-}
 
 // The coloured bands follow the warp of the fabric through its folds. Geometry shares the same scan across seams.
 template <class Position>
@@ -329,67 +248,22 @@ void chaise(Furniture& f, float rise, bool padded, bool towel) {
     }
 }
 
-// A part turned about the y axis: `profile` gives the radius and the height along its outline from 0 to 1, going
-// outward over the top and down the outside. The scan lies flat over it: `centre` in the scan at the axis, one metre
-// to `scale` of the scan.
+// A turned part of the furniture, by kit::latheSheet: `profile` gives the radius and the height along its outline
+// from 0 to 1, going outward over the top and down the outside. The scan lies flat over it: `centre` in the scan at
+// the axis, one metre to `scale` of the scan.
 template <class Profile>
 void turned(Furniture& f, Finish finish, int around, int along, Profile profile, vec3 tint, vec2 centre, float scale,
             const mat4& local = mat4(1)) {
-    auto mesh = sheet(around, along, [&](float u, float v) {
-        const vec2 p = profile(std::clamp(v, 0.0f, 1.0f));
-        const float a = -2.0f * kPi * u;
-        return vec3(p.x * std::cos(a), p.y, p.x * std::sin(a));
-    });
+    auto mesh = kit::latheSheet(around, along, profile);
     // Turned a little differently at each place, about `centre` in the scan.
     const float turn = 1.7f * f.placement[3].x + 2.3f * f.placement[3].z;
-    const vec2 right(std::cos(turn), std::sin(turn)), ahead(-right.y, right.x);
-    for (auto& v : mesh.vertices) {
-        const vec2 p(v.position.x, v.position.z);
-        v.uv = centre + scale * (vec2(glm::dot(p, right), glm::dot(p, ahead)) + 0.5f * (v.position.y - profile(0).y));
-    }
+    kit::layScan(mesh, centre, scale, turn, profile(0).y);
     f.append(finish, mesh, local, tint);
 }
 
 // The middle of the largest whole stone in the limestone scan (0.39 by 0.23 of it): a top of 0.55 m fits inside at
 // 0.38 of the scan to a metre, clear of the joints between the scanned stones.
 constexpr vec2 kWholeStone{0.262f, 0.327f};
-
-// A path of straight runs joined by quarter rounds, by its length: corners (radius, height) with the round's radius.
-struct Bend {
-    vec2 at;
-    float round;
-};
-template <std::size_t N>
-vec2 alongBends(const std::array<Bend, N>& bends, float t) {
-    // Each corner is cut back by its round on both runs; the arc is walked by its angle.
-    std::array<vec2, 2 * N> ends{};
-    std::array<float, 2 * N> lengths{};
-    float total = 0;
-    for (std::size_t i = 0; i < N; ++i) {
-        const vec2 in = i > 0 ? glm::normalize(bends[i].at - bends[i - 1].at) : vec2(0);
-        const vec2 out = i + 1 < N ? glm::normalize(bends[i + 1].at - bends[i].at) : vec2(0);
-        const float r = i > 0 && i + 1 < N ? bends[i].round : 0.0f;
-        ends[2 * i] = bends[i].at - in * r;
-        ends[2 * i + 1] = bends[i].at + out * r;
-        lengths[2 * i] = 0.5f * kPi * r;
-        if (i > 0) total += lengths[2 * i - 1] = glm::distance(ends[2 * i - 1], ends[2 * i]);
-        total += lengths[2 * i];
-    }
-    float left = std::clamp(t, 0.0f, 1.0f) * total;
-    for (std::size_t k = 0; k + 1 < 2 * N; ++k) {
-        if (left > lengths[k] && k + 2 < 2 * N) {
-            left -= lengths[k];
-            continue;
-        }
-        const float s = lengths[k] > 0 ? std::min(left / lengths[k], 1.0f) : 0.0f;
-        if (k % 2) return glm::mix(ends[k], ends[k + 1], s);
-        // A quarter round about the corner's inside: from the run in to the run out.
-        const vec2 corner = bends[k / 2].at, a = ends[k] - corner, b = ends[k + 1] - corner;
-        const float angle = 0.5f * kPi * s;
-        return corner + a + b - a * std::sin(angle) - b * std::cos(angle);
-    }
-    return ends.back();
-}
 
 void table(Furniture& f, bool tray) {
     // A honed limestone top with an eased arris above and below, on a bronze ring let into its underside.

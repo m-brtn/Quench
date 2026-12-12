@@ -23,9 +23,9 @@ namespace squall {
 
 // An air mattress and a swim ring adrift in the pool. They float on the pool's long waves (the basin's own, evaluated
 // on the CPU as the renderer draws them), the wind pushes them and, in strong gusts, lifts them off the water like
-// plates: they fly, land on the deck and slide on, stopped by the pool's walls, the furniture, the planting and the
-// court's edge. With them, a nearly empty drink can on a side table: it stands in a breeze, and a squall's gusts knock
-// it over and roll it away across the deck.
+// plates: they fly, land on the court's floor (its deck, a step or a terrace) and slide on, stopped by the pool's
+// walls, the steps, the planters, the hedges, the furniture and the court's edge. With them, a nearly empty drink can
+// on a side table: it stands in a breeze, and a squall's gusts knock it over and roll it away across the floor.
 class PoolFloats {
 public:
     quench::Result<void> create(quench::render::Scene& scene, quench::render::Renderer& renderer,
@@ -45,6 +45,17 @@ public:
     int flights() const { return m_flights; }
     // How far the drink can is from where it stands on its table (m).
     float canAdrift() const;
+    // Of the mattress (0), the ring (1) or the can (2): where its body's middle is, how high its lowest point is over
+    // what it would lie on there (the pool's water, else the court's floor or the garden's soil; about 0 for one that
+    // lies on the floor, more for one on a planter, a chaise or in the air) and how fast it moves (m/s).
+    glm::vec3 position(int which) const;
+    float clearance(int which) const;
+    float speed(int which) const;
+    // The static bodies the court is in the floats' physics (the world holds 2048 at most).
+    int courtBodies() const { return m_courtBodies; }
+    // How many bodies of that physics a point lies inside: 0 for a place that is clear of the court's walls, planters
+    // and furniture.
+    int bodiesAt(glm::vec3 point) const;
 
 private:
     struct Float {
@@ -71,9 +82,14 @@ private:
     };
     void reset(Float& f);
     float waterHeight(glm::vec2 xz) const;
+    // What a float lies on at a place, or would: the water in the pool, the court's floor elsewhere.
+    float supportAt(glm::vec2 xz) const;
+    // Whether something at that place has left the court: past its outline or under the garden.
+    bool lost(glm::vec3 p) const;
+    const Float& thing(int which) const;
     // The body's pose as the latest step left it; teleport: the step before is the same.
     void read(Float& f, bool teleport);
-    // The pool's walls, the deck, the court's edge and what stands on the deck, as static bodies.
+    // The pool's walls, the court's floors, steps, planters and edge and what stands on them, as static bodies.
     void addCourt();
 
     std::unique_ptr<quench::PhysicsWorld> m_world;
@@ -85,6 +101,7 @@ private:
     std::array<Float, 2> m_floats{};
     Float m_can{};
     int m_flights = 0;
+    int m_courtBodies = 0;
 };
 
 } // namespace squall

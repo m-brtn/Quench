@@ -3,6 +3,7 @@
 #include "quench/Surface.hlsli"
 #include "ShelterVolume.h"
 #include "GardenBeds.h"
+#include "CourtLevels.h"
 
 #if defined(QUENCH_STAGE_FRAGMENT)
 // Rain depth is orthographic. A horizontal offset translates directly in all three map coordinates,
@@ -23,9 +24,10 @@ static const float kFilmLevels = 0.6;
 // The court is not new. Where something stands on the paving (a wall, a step, a column, a planting bed, a palm's
 // well) dust gathers in the joint: in most places a thin, broken line, in some stretches a film beside it too. By a
 // planting there is more of it and it is soil: silt and bark fines washed out with the watering, a faint green cast
-// on stone that stays damp, soil splashed up the foot of a bed's wall, a few runs down from under its cap. How much
-// lies where changes over metres, and long stretches are nearly clean. Everything is a function of the place in
-// the world (the contact map, GardenBeds.h), so the rays' hits shade it the same.
+// on stone that stays damp, soil splashed up the foot of a bed's or a planter's wall, a few runs down from under
+// its cap. How much lies where changes over metres, and long stretches are nearly clean. Everything is a function
+// of the place in the world (the contact map, GardenBeds.h) and of the height over the court's floor there
+// (CourtLevels.h), so the rays' hits shade it the same on every level.
 
 // Three octaves of value noise, each turned against the last so that no rows of cells show.
 float grimeNoise(float2 p) {
@@ -40,11 +42,23 @@ static const float3 kDust = float3(0.60, 0.57, 0.52);
 static const float3 kAlgae = float3(0.74, 0.80, 0.60);
 
 void courtGrime(inout QuenchSurface s, QuenchSurfaceInput i) {
-    if (i.world.y > SQUALL_BED_WALL_TOP + 0.02 || i.world.y < -0.01) return;
     const float2 xz = i.world.xz;
-    const float2 uv = (xz - float2(SQUALL_CONTACT_ORIGIN)) / SQUALL_CONTACT_SIDE;
-    if (any(uv < 0.0) || any(uv > 1.0)) return;
-    const float2 contact = quenchTexture3.SampleLevel(quenchSampler3, uv, 0).rg * SQUALL_CONTACT_REACH;
+    // The height over the floor: of a floor's stone over its own level, of a wall over the floor it stands on,
+    // which is the one in front of it.
+    const bool flat = i.normal.y > 0.85;
+    const float2 out2 = i.normal.xz / max(length(i.normal.xz), 1e-4);
+    const float ground = squallFloor(flat ? xz : xz + 0.06 * out2);
+    const float h = i.world.y - ground;
+    if (flat ? abs(h) > 0.02 : h < -0.02) return;
+    // A wall that looks out of the court stands in the garden's soil, which the contact map does not have: soil
+    // lies at its foot all along it.
+    const bool outer = !flat && ground == SQUALL_LEVEL_GARDEN;
+    float2 contact = float2(0.0, 0.0);
+    if (!outer) {
+        const float2 uv = (xz - float2(SQUALL_CONTACT_ORIGIN)) / SQUALL_CONTACT_SIDE;
+        if (any(uv < 0.0) || any(uv > 1.0)) return;
+        contact = quenchTexture3.SampleLevel(quenchSampler3, uv, 0).rg * SQUALL_CONTACT_REACH;
+    }
     const float d = contact.r;
     if (d > 0.6) return;
     const float soil = 1.0 - smoothstep(0.03, 0.5, contact.g);
@@ -55,7 +69,7 @@ void courtGrime(inout QuenchSurface s, QuenchSurfaceInput i) {
     const float edge = grimeNoise(xz * 4.0);
     const float grainy = grimeNoise(xz * 38.0 + 3.1);
     const float amount = smoothstep(0.3, 0.85, stretch) * lerp(place, max(place, 0.55), soil);
-    if (i.normal.y > 0.85) {
+    if (flat) {
         // The line in the joint: one to four centimetres, with gaps. (Between two texels of the map the distance
         // does not come down to zero at the wall itself: about a centimetre is left.)
         const float kept = smoothstep(0.25, 0.6, edge + 0.5 * amount + 0.25 * soil);
@@ -74,20 +88,34 @@ void courtGrime(inout QuenchSurface s, QuenchSurfaceInput i) {
         s.albedo = lerp(stained, packed, cover);
         s.roughness = lerp(s.roughness, 0.96, max(cover, max(0.6 * film, 0.4 * damp)));
     } else if (abs(i.normal.y) < 0.4 && contact.g < 0.05) {
-        const float h = i.world.y;
         // Splashed soil: a stain at the foot and specks above it, as high as the rain throws them.
+        const float gathered = quenchMaterial.params[0].z; // MaterialDesc::params[0].z, of the runs below
+        // The specks are grains on the wall's face, by the face's own coordinates (metres along it and under its
+        // cap), which also go round a curved wall. (Grains of the place alone are the same all the way up a wall,
+        // which rules its foot with fine upright lines; the beds' walls keep those.)
+        const float speck = lerp(grainy, grimeNoise(i.uv * (38.0 * quenchMaterial.params[0].x) + 3.1), gathered);
         const float reach = lerp(0.06, 0.17, stretch);
         const float foot = (1.0 - smoothstep(0.045, reach, h + 0.04 * (edge - 0.5))) * lerp(0.25, 1.0, amount);
-        const float specks = foot * smoothstep(0.5, 0.9, grainy + 0.4 * foot);
+        const float specks = foot * smoothstep(0.5, 0.9, speck + 0.4 * foot);
         // Runs from under the cap, where it drips: one here and there, some centimetres wide, of its own length.
-        const float run = smoothstep(0.72, 0.9, valueNoise(xz * 14.0 + 11.0)) * amount;
+        // Where the material asks for it (MaterialDesc::params[0].z: gathered) they come a few together with clean
+        // wall between the groups, and none stands a fixed step from the next: along a wall the cells of one noise
+        // would rule it like a barcode.
+        const float2 drift = float2(valueNoise(xz * 2.9 + 3.0), valueNoise(xz * 2.9 + 41.0)) - 0.5;
+        const float group = lerp(1.0, smoothstep(0.5, 0.72, valueNoise(xz * 1.7 + 23.0)), gathered);
+        const float run = smoothstep(0.72, 0.9, valueNoise(xz * 14.0 + 11.0 + 3.0 * gathered * drift)) * amount * group;
         const float longer = valueNoise(xz * 3.1 + 2.0);
-        const float fall = smoothstep(SQUALL_BED_WALL_TOP - lerp(0.05, 0.24, longer), SQUALL_BED_WALL_TOP, h);
+        // How far under the cap: the face's v gives it (MaterialDesc::params[0]: metres to a unit of v, and the
+        // depth at v = 0).
+        const float under = i.uv.y * quenchMaterial.params[0].x + quenchMaterial.params[0].y;
+        // A face lower than half a metre has fewer of them and one of a hand's height none (as gathered).
+        const float tall = lerp(1.0, smoothstep(0.25, 0.5, h + under), gathered);
+        const float fall = (1.0 - smoothstep(0.0, lerp(0.05, 0.24, longer), under)) * tall;
         const float stain = 0.3 * run * fall * (0.6 + 0.4 * grainy);
         const float green = 0.3 * foot * edge + 0.3 * stain;
         s.albedo = lerp(s.albedo * lerp(float3(1, 1, 1), kAlgae, green) * (1.0 - 0.4 * stain) *
                             lerp(float3(1, 1, 1), kDriedSilt, 0.4 * foot),
-                        kSilt * (0.8 + 0.5 * grainy), 0.5 * specks);
+                        kSilt * (0.8 + 0.5 * speck), 0.5 * specks);
         s.roughness = lerp(s.roughness, 0.95, max(0.5 * specks, stain));
     }
 }
@@ -154,8 +182,9 @@ QuenchSurface pavilionFinish(QuenchSurface s, QuenchSurfaceInput i) {
 
 QuenchSurface wetStone(QuenchSurfaceInput i) {
     QuenchSurface s = quenchStandardSurface(i);
-    // The court's paving, of which the beds' walls are built too. Its fourth texture is the contact map (the other
-    // finishes of this surface have their rain coordinates there, or no puddles).
+    // The court's paving, of which the beds' walls are built too, and the rendered walls of its planters. Their
+    // fourth texture is the contact map (the other finishes of this surface have their rain coordinates there, or
+    // no puddles).
     if (i.custom.x == 0.0 && quenchMaterial.weather.y > 0.0) courtGrime(s, i);
     if (quenchFrame.rain.x <= 0.0 || quenchFrame.rain.w <= 0.0) return s;
     if (i.custom.x < 0.0) return pavilionFinish(s, i);
@@ -173,7 +202,11 @@ QuenchSurface wetStone(QuenchSurfaceInput i) {
         return s;
     }
     if (i.normal.y < 0.85) {
+        const float finish = s.roughness;
         quenchApplyRain(s, i);
+        // Rain runs down a wall and soaks into its render: the wall darkens, and stays too rough to mirror what
+        // stands beside it. The film of water is for the faces that look up.
+        if (abs(i.normal.y) < 0.4) s.roughness = max(s.roughness, min(finish, 0.55));
         return s;
     }
     const float3 p = i.world + i.normal * 0.3;

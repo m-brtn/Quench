@@ -1,7 +1,9 @@
 #include "Vegetation.h"
 
+#include "Court.h"
 #include "Finish.h"
 
+#include <quench/core/Log.h>
 #include <quench/render/MeshBuilder.h>
 #include <quench/render/Renderer.h>
 
@@ -18,6 +20,8 @@
 #include <functional>
 #include <numbers>
 #include <span>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 namespace squall {
@@ -641,7 +645,7 @@ struct Tree {
     void wood(const std::array<vec3, 4>& curve, float from, float to, float lobes = 0, float flare = 0) {
         float length = 0;
         for (int i = 1; i <= 8; ++i) length += glm::distance(bezier(curve, (i - 1) / 8.0f), bezier(curve, i / 8.0f));
-        const int segments = std::clamp(static_cast<int>(length / .3f), 1, 12);
+        const int segments = std::clamp(static_cast<int>(length / .3f), minSegments, 12);
         std::vector<Ring> rings;
         for (int i = 0; i <= segments; ++i) {
             const float t = static_cast<float>(i) / segments;
@@ -650,7 +654,7 @@ struct Tree {
             // Old wood is grey and blotched with lichen; a young twig is still green-brown.
             const vec3 tint =
                 glm::mix(kTwig, bark, std::clamp(radius / .03f, 0.0f, 1.0f)) * random.between(.86f, 1.14f);
-            rings.push_back({p, radius, tint, {-2, sway(p)}});
+            rings.push_back({p, radius, tint, {-2, flex + sway(p)}});
         }
         const unsigned sides = from > .09f ? 11 : from > .035f ? 7 : from > .014f ? 5 : from > .008f ? 4 : 3;
         const auto first = static_cast<std::uint32_t>(mesh.vertices.size());
@@ -660,8 +664,8 @@ struct Tree {
 
     void leaf(vec3 base, vec3 forward, vec3 normal, float length, float wide, float fold, vec3 tint, vec3 shading) {
         const auto first = static_cast<std::uint32_t>(mesh.vertices.size());
-        printLeaf(mesh, anyPrint(random), base, forward, normal, length, wide, fold, tint * tone, sway(base) + .02f,
-                  shading);
+        printLeaf(mesh, anyPrint(random), base, forward, normal, length, wide, fold, tint * tone,
+                  flex + sway(base) + .02f, shading);
         leaves.push_back({first, static_cast<std::uint32_t>(mesh.vertices.size()) - first,
                           base + forward * (.5f * length), .22f * length * length * wide});
     }
@@ -908,6 +912,8 @@ struct Tree {
     vec3 bark{.2f};
     vec3 tone{1}; // multiplies the leaf scan: the species' green
     float twig = .025f;
+    float flex = 0.0f;   // kFlexible for the court's flowering shrubs (palms.hlsl)
+    int minSegments = 1; // the fewest rings a limb or twig is drawn with, less one
     vec3 middle{0}, extent{1};
     std::vector<Clump> clumps;
     std::vector<LeafSpan> leaves;
@@ -1124,19 +1130,23 @@ float footprintDistance(vec3 root, vec2 lo, vec2 hi) {
 }
 
 // `detail` 0..2: its leaves (scannedLeaf).
-MeshData bromeliads(std::uint32_t seed, int detail) {
+// `green`: the outer leaves green and only the hearts red, for the small groups among the flowers.
+MeshData bromeliads(std::uint32_t seed, int detail, bool green = false, int rosettes = 7, int leaves = 18) {
     Random random(seed);
     MeshData mesh;
-    for (int rosette = 0; rosette < 7; ++rosette) {
+    for (int rosette = 0; rosette < rosettes; ++rosette) {
         const vec3 origin = outward(random.between(0, 2 * kPi)) * random.between(0.06f, 0.84f);
         const float scale = random.between(.62f, 1.26f);
-        const vec3 outer = glm::mix(vec3(.68f, 1.07f, .76f), vec3(1.69f, .72f, .89f), random.between(0, 1));
-        for (int l = 0; l < 18; ++l) {
-            const float age = float(l) / 17;
+        const float mix = random.between(0, 1);
+        const vec3 outer = green ? glm::mix(vec3(.55f, 1.12f, .55f), vec3(.78f, 1.08f, .58f), mix)
+                                 : glm::mix(vec3(.68f, 1.07f, .76f), vec3(1.69f, .72f, .89f), mix);
+        for (int l = 0; l < leaves; ++l) {
+            const float age = float(l) / float(leaves - 1);
             const vec3 radial = outward(l * 2.39996f + rosette * .77f + random.between(-.12f, .12f));
             const vec3 offset =
                 scale * (radial * random.between(.35f, .65f) * (1 - .88f * age) + kUp * (.09f + .39f * age));
-            const vec3 tint = glm::mix(outer, vec3(2.16f, .63f, .73f), age * age);
+            const vec3 tint = green ? glm::mix(outer, vec3(1.9f, .55f, .62f), std::pow(age, 3.0f))
+                                    : glm::mix(outer, vec3(2.16f, .63f, .73f), age * age);
             scannedLeaf(mesh, random, origin, offset, tint * random.between(.81f, 1.15f), .73f, .16f + .13f * (1 - age),
                         -.65f, .10f + .31f * (1 - age), detail);
         }
@@ -1144,27 +1154,12 @@ MeshData bromeliads(std::uint32_t seed, int detail) {
     render::computeTangents(mesh);
     return mesh;
 }
-// A shallow limestone curb and its recessed root bed share a mesh. Variation in the coarse mulch is
-// geometry and vertex colour, so even the nearest planted island has an irregular soil surface.
+// The root bed of a palm's well, which lies inside the well's kerb (Architecture.cpp builds the kerb). Variation in
+// the coarse mulch is geometry and vertex colour, so even the nearest planted island has an irregular soil surface.
 MeshData treeWell() {
     MeshData mesh;
     constexpr int sides = 80;
-    constexpr vec3 stone{0.47f, 0.43f, 0.36f};
     constexpr vec3 soil{0.065f, 0.042f, 0.024f};
-    constexpr vec2 profile[] = {{1.35f, 0.0f},   {1.35f, 0.24f}, {1.33f, 0.265f},
-                                {1.22f, 0.265f}, {1.20f, 0.24f}, {1.20f, 0.17f}};
-    for (int j = 0; j + 1 < int(std::size(profile)); ++j) {
-        const auto first = static_cast<std::uint32_t>(mesh.vertices.size());
-        const vec2 d = glm::normalize(profile[j + 1] - profile[j]);
-        for (int i = 0; i < sides; ++i) {
-            const vec3 radial = outward(2 * kPi * i / sides);
-            const vec3 n = radial * d.y - kUp * d.x;
-            for (const auto edge : {profile[j], profile[j + 1]})
-                vertex(mesh, radial * edge.x + kUp * edge.y, n, stone, {});
-            const auto a = first + 2 * i, b = first + 2 * ((i + 1) % sides);
-            mesh.indices.insert(mesh.indices.end(), {a, a + 1, b + 1, a, b + 1, b});
-        }
-    }
     auto sheet = render::diskMesh(1.205f, sides);
     const auto first = static_cast<std::uint32_t>(mesh.vertices.size());
     for (auto v : sheet.vertices) {
@@ -1189,7 +1184,1303 @@ MeshData treeWell() {
     }
     return mesh;
 }
+
+// How far a plant reaches from its root's axis at each height: for bands of kReachBand from the root up, the
+// largest distance from the axis of any of its vertices in the band (at size 1; `root` is where the mesh has its
+// root). What stands beside a wall of the court is placed by it.
+constexpr float kReachBand = 0.25f;
+using Reach = std::array<float, 64>;
+void addReach(Reach& reach, const MeshData& mesh, vec3 root = vec3(0)) {
+    for (const auto& v : mesh.vertices) {
+        const vec3 p = v.position - root;
+        const auto band = std::min(static_cast<std::size_t>(std::max(p.y, 0.0f) / kReachBand), reach.size() - 1);
+        reach[band] = std::max(reach[band], glm::length(vec2(p.x, p.z)));
+    }
+}
+
+// The court's retaining wall nearest to a place in the garden: how far it is (m), the court's floor behind it and
+// the top of the hedge that stands on it there (y; the floor where no hedge does).
+struct Wall {
+    float distance = 1e9f;
+    float floor = 0.0f;
+    float hedgeTop = 0.0f;
+};
+float segmentDistance(vec2 p, vec2 a, vec2 b) {
+    const vec2 edge = b - a;
+    return glm::distance(p, a + edge * std::clamp(glm::dot(p - a, edge) / glm::dot(edge, edge), 0.0f, 1.0f));
+}
+Wall nearestWall(vec2 p) {
+    Wall wall;
+    const auto& outline = court::kOutline;
+    vec2 at(0);
+    for (std::size_t i = 0; i < outline.size(); ++i) {
+        const vec2 a = outline[i], edge = outline[(i + 1) % outline.size()] - a;
+        const vec2 q = a + edge * std::clamp(glm::dot(p - a, edge) / glm::dot(edge, edge), 0.0f, 1.0f);
+        if (const float d = glm::distance(p, q); d < wall.distance) {
+            // The outline runs counter-clockwise: the court lies on the left of each wall.
+            const vec2 inward = glm::normalize(vec2(-edge.y, edge.x));
+            wall.distance = d;
+            wall.floor = court::floorAt(q + .3f * inward);
+            at = q;
+        }
+    }
+    wall.hedgeTop = wall.floor;
+    for (const court::HedgeRun& run : court::kHedgeRuns)
+        if (segmentDistance(at, run.a, run.b) < 1.6f) wall.hedgeTop = std::max(wall.hedgeTop, run.top());
+    return wall;
+}
+
+// Whether a plant of that reach and size with its root in the garden's soil stands clear of the court beside that
+// wall: under the court's floor its leaves may press against the wall, from the floor to the hedge's top it reaches
+// into the hedge's outer half at most (no bough comes through a hedge), over the planters nothing hangs lower than a
+// person is tall, and higher up the crown is free to hang over the court's edge.
+bool clearOfCourt(const Reach& reach, float size, const Wall& wall) {
+    const float floor = wall.floor - court::kGarden, hedge = wall.hedgeTop - court::kGarden + .3f;
+    for (std::size_t band = 0; band < reach.size(); ++band) {
+        const float low = static_cast<float>(band) * kReachBand * size, high = low + kReachBand * size;
+        const float allowed = high < floor ? .5f : low < hedge ? .45f : low < floor + 2.4f ? 1.25f : 1e9f;
+        if (reach[band] * size > wall.distance + allowed) return false;
+    }
+    return true;
+}
+
+// A clipped hedge (a small-leaved evergreen kept as a wall of foliage, a ficus or a privet), built as modules that
+// stand end to end along a planter (court::kHedgeRuns). A module's frame: x along the run from 0 to `length`, y up
+// from the planter's soil, z across about the run's middle line, +z its left face (going from a to b).
+//
+// It is designed from its lightest detail up. A closed hull of the clipped shape (rounded arrises, a slight
+// undercut where the foliage overhangs the coping, lumps, dimples and an uneven clipped top) carries the look of a
+// hedge alone: palms.hlsl paints it with small overlapping leaves of the scanned leaf atlas, each with its own
+// slope, glints and shade, and a dark interior between them (its vertices are coded uv.x in [400, 500)). Over it a
+// shell of real leaves (printLeaf) breaks the surface and the silhouette: dense along the top's arrises and at eye
+// height, thinner elsewhere, none on a face that no camera sees. Young shoots stand out of the top and a few strays
+// out of the faces, a lighter, yellower green than the old leaves.
+//
+// The wind only flutters the leaves and shivers the shoots (palms.hlsl: a hedge leaf has its colour's alpha in
+// [2, 3), a hedge shoot its uv.y in [2, 3), 2 plus how freely it moves); the hull stands still, so the modules never
+// open a gap between them. Where a module meets the next one its surface follows a field shared by every module
+// (seamField), so any two variants join without a step, and a flat cap closes it inside the run.
+struct HedgeModule {
+    float length = 2.4f;
+    float width = .9f;
+    float height = 1.94f; // the clipped top over the soil
+    float coping = .14f;  // y of the planter's coping: the foliage overhangs it a little higher up
+    float floor = -.31f;  // y of the floor the faces look onto (where the eye stands)
+    // Half the width of its foot at the coping's top on its left and its right: it grows in the soil behind the
+    // coping, and further back where flowers grow at its foot.
+    float footLeft = .32f, footRight = .32f;
+    bool roundA = false, roundB = false; // the ends at x = 0 and x = length: free and rounded, or against a neighbour
+    bool left = true, right = true;      // whether the face toward +z (left) and toward -z (right) is seen
+    std::uint32_t seed = 1;
+};
+
+constexpr float kHedgeArris = .11f;           // the radius of the clipped arrises
+constexpr float kHedgeSkirt = .30f;           // how high over the coping's top the foliage reaches its full width
+constexpr vec2 kHedgeHullUv{400.228f, .195f}; // the hull's code; less 400 a point inside a leaf of the atlas (ray hits)
+
+float hedgeHash(glm::ivec3 c, std::uint32_t seed) {
+    std::uint32_t h = static_cast<std::uint32_t>(c.x) * 73856093u ^ static_cast<std::uint32_t>(c.y) * 19349663u ^
+                      static_cast<std::uint32_t>(c.z) * 83492791u ^ seed * 2654435761u;
+    h ^= h >> 13;
+    h *= 0x5bd1e995u;
+    h ^= h >> 15;
+    return static_cast<float>(h & 0xffffffu) / 16777216.0f;
+}
+
+// Smooth value noise in 3D, -1..1.
+float hedgeNoise(vec3 p, std::uint32_t seed) {
+    const vec3 f = glm::floor(p);
+    const glm::ivec3 i(f);
+    vec3 t = p - f;
+    t = t * t * (3.0f - 2.0f * t);
+    const auto at = [&](int x, int y, int z) { return hedgeHash(i + glm::ivec3(x, y, z), seed); };
+    const float x00 = glm::mix(at(0, 0, 0), at(1, 0, 0), t.x), x10 = glm::mix(at(0, 1, 0), at(1, 1, 0), t.x);
+    const float x01 = glm::mix(at(0, 0, 1), at(1, 0, 1), t.x), x11 = glm::mix(at(0, 1, 1), at(1, 1, 1), t.x);
+    return 2.0f * glm::mix(glm::mix(x00, x10, t.y), glm::mix(x01, x11, t.y), t.z) - 1.0f;
+}
+
+class HedgeShape {
+public:
+    explicit HedgeShape(const HedgeModule& m) : m_m(m) {
+        Random random(m.seed * 7919u + 17u);
+        // Dimples: where a shoot was cut back hard or a branch died, a hollow into the darker inside.
+        const int count = static_cast<int>(m.length * (m.left && m.right ? 2.2f : 1.6f));
+        for (int i = 0; i < count; ++i) {
+            const bool top = random.between(0, 1) < .25f;
+            const float side = random.between(0, 1) < .5f ? 1.0f : -1.0f;
+            const float half = .5f * m.width;
+            const vec3 c =
+                top ? vec3(random.between(.35f, m.length - .35f), m.height, random.between(-half + .15f, half - .15f))
+                    : vec3(random.between(.35f, m.length - .35f), random.between(m.coping + .3f, m.height - .25f),
+                           side * half);
+            m_dimples.push_back({c, random.between(.06f, .11f), random.between(.03f, .06f)});
+        }
+    }
+
+    // A point of the hull over a point `p` on the faces of its bounding box: the rounded, undercut, displaced shape,
+    // and how deep a dimple has sunk it (0..1, for its shade).
+    struct Point {
+        vec3 position, normal;
+        float hollow;
+    };
+    Point at(vec3 p, vec3 face) const {
+        const float r = kHedgeArris, half = .5f * m_m.width;
+        const vec3 c{std::clamp(p.x, m_m.roundA ? r : 0.0f, m_m.length - (m_m.roundB ? r : 0.0f)),
+                     std::min(p.y, m_m.height - r), std::clamp(p.z, -half + r, half - r)};
+        const vec3 d = p - c;
+        const float dl = glm::length(d);
+        const vec3 n = dl > 1e-5f ? d / dl : face;
+        vec3 q = dl > 1e-5f ? c + n * r : p;
+        // The foot is drawn in: the hedge grows out of the soil behind the coping, and its clipped faces overhang a
+        // dark hollow over the coping. A free end is drawn in as far.
+        const float drawn = 1.0f - glm::smoothstep(m_m.coping - .02f, m_m.coping + kHedgeSkirt, q.y);
+        const float skirt = std::max(0.0f, half - (q.z > 0.0f ? m_m.footLeft : m_m.footRight)) * drawn;
+        q.z *= 1.0f - skirt / half;
+        if (m_m.roundA) q.x += skirt * (1.0f - glm::smoothstep(0.0f, .4f, q.x));
+        if (m_m.roundB) q.x -= skirt * (1.0f - glm::smoothstep(0.0f, .4f, m_m.length - q.x));
+        float hollow = 0.0f;
+        const float shift = displacement(q, n, hollow);
+        return {q + n * shift, n, hollow};
+    }
+
+    // How much of the field shared by all modules a place takes: all of it at an end that meets another module.
+    float seam(float x) const {
+        const float a = m_m.roundA ? 0.0f : 1.0f - glm::smoothstep(0.0f, .45f, x);
+        const float b = m_m.roundB ? 0.0f : 1.0f - glm::smoothstep(0.0f, .45f, m_m.length - x);
+        return std::max(a, b);
+    }
+
+    const HedgeModule& module() const { return m_m; }
+
+private:
+    // Lumps of a few decimetres where the shears left more or less, and finer bumps, over a slow belly of the faces;
+    // a clipped top is flatter than the faces, rises and falls by a few centimetres along the run and is lumpier
+    // where the young growth stands up.
+    static float surface(vec3 q, vec3 n, std::uint32_t seed, float height) {
+        const float faces = .022f * hedgeNoise(vec3(q.x * .75f, q.y * .6f, q.z * .3f), seed + 5u) +
+                            .026f * hedgeNoise(q * 2.2f, seed) + .012f * hedgeNoise(q * 5.3f, seed + 1u) +
+                            .006f * hedgeNoise(q * 11.0f, seed + 2u);
+        const float top = .034f * hedgeNoise(vec3(q.x * 1.05f, 0.0f, q.z * .8f), seed + 3u) +
+                          .014f * hedgeNoise(vec3(q.x * 2.7f, 0.0f, q.z * 2.4f), seed + 6u) +
+                          .008f * hedgeNoise(q * 6.0f, seed + 4u);
+        // The top's edge is clipped a little rounder and lower than its middle.
+        const float up = glm::smoothstep(.45f, .9f, n.y) * glm::smoothstep(height - .3f, height, q.y);
+        return glm::mix(faces, top, up);
+    }
+    // The field at a module's joined end: a function of (y, z) only, the same for every module.
+    static float seamField(vec3 q, vec3 n, float height) { return surface(vec3(0.0f, q.y, q.z), n, 4441u, height); }
+
+    float displacement(vec3 q, vec3 n, float& hollow) const {
+        const float own = surface(q, n, m_m.seed, m_m.height);
+        float dimple = 0.0f;
+        for (const Dimple& d : m_dimples) {
+            const float k = std::exp(-glm::dot(q - d.centre, q - d.centre) / (d.radius * d.radius));
+            dimple = std::max(dimple, k * d.depth);
+        }
+        const float s = seam(q.x);
+        hollow = std::clamp(dimple / .045f, 0.0f, 1.0f) * (1.0f - s);
+        return glm::mix(own - dimple, seamField(q, n, m_m.height), s);
+    }
+
+    struct Dimple {
+        vec3 centre;
+        float radius, depth;
+    };
+    HedgeModule m_m;
+    std::vector<Dimple> m_dimples;
+};
+
+// Coordinates along one side of the hull's box from lo to hi, about `step` apart, with `arc` rows in a rounded
+// arris at either end and the rows in `extra` added (the undercut's).
+std::vector<float> hedgeSamples(float lo, float hi, bool roundLo, bool roundHi, float step, int arc,
+                                std::span<const float> extra = {}) {
+    std::vector<float> s;
+    const float r = kHedgeArris, a = roundLo ? lo + r : lo, b = roundHi ? hi - r : hi;
+    if (roundLo)
+        for (int k = 0; k < arc; ++k) s.push_back(lo + r * (1 - std::cos(.5f * kPi * float(k) / float(arc))));
+    const int n = std::max(1, static_cast<int>(std::round((b - a) / step)));
+    for (int k = 0; k <= n; ++k) s.push_back(a + (b - a) * float(k) / float(n));
+    if (roundHi)
+        for (int k = arc - 1; k >= 0; --k) s.push_back(hi - r * (1 - std::cos(.5f * kPi * float(k) / float(arc))));
+    for (const float e : extra)
+        if (e > lo && e < hi) s.push_back(e);
+    std::sort(s.begin(), s.end());
+    s.erase(std::unique(s.begin(), s.end(), [](float x, float y) { return std::abs(x - y) < .012f; }), s.end());
+    return s;
+}
+
+// The hull at one detail: rows about `step` apart. Its vertices carry the hull's code, a shade of the sky it sees
+// and of its hollows, and a lighter, yellower green at the top where the young growth is.
+MeshData hedgeHull(const HedgeShape& shape, float step, int arc) {
+    const HedgeModule& m = shape.module();
+    const float half = .5f * m.width, bottom = -.03f;
+    const std::array<float, 6> undercut{m.coping,        m.coping + .04f, m.coping + .09f,
+                                        m.coping + .15f, m.coping + .22f, m.coping + .30f};
+    const auto xs = hedgeSamples(0.0f, m.length, m.roundA, m.roundB, step, arc);
+    const auto ys = hedgeSamples(bottom, m.height, false, true, step, arc, undercut);
+    const auto zs = hedgeSamples(-half, half, true, true, step, arc);
+    MeshData mesh;
+    const auto add = [&](vec3 p, vec3 face) {
+        const HedgeShape::Point h = shape.at(p, face);
+        const auto index = vertex(mesh, h.position, vec3(0), vec3(1), kHedgeHullUv);
+        mesh.vertices[index].color.a = h.hollow; // its shade is set when the normals are known
+        return index;
+    };
+    // A grid over a face of the box: `at(i, j)` gives its point; it faces `face`.
+    const auto grid = [&](std::size_t nu, std::size_t nv, auto&& at, vec3 facing) {
+        const auto first = static_cast<std::uint32_t>(mesh.vertices.size());
+        for (std::size_t j = 0; j < nv; ++j)
+            for (std::size_t i = 0; i < nu; ++i) add(at(i, j), facing);
+        const auto id = [&](std::size_t i, std::size_t j) { return first + static_cast<std::uint32_t>(j * nu + i); };
+        // The winding that faces outward, judged on the box before it is shaped.
+        const vec3 e = glm::cross(at(1, 0) - at(0, 0), at(0, 1) - at(0, 0));
+        const bool flip = glm::dot(e, facing) < 0;
+        for (std::size_t j = 0; j + 1 < nv; ++j)
+            for (std::size_t i = 0; i + 1 < nu; ++i) {
+                const auto a = id(i, j), b = id(i + 1, j), c = id(i + 1, j + 1), d = id(i, j + 1);
+                if (flip) {
+                    face(mesh, a, c, b), face(mesh, a, d, c);
+                } else {
+                    face(mesh, a, b, c), face(mesh, a, c, d);
+                }
+            }
+    };
+    grid(xs.size(), ys.size(), [&](std::size_t i, std::size_t j) { return vec3(xs[i], ys[j], half); }, {0, 0, 1});
+    grid(xs.size(), ys.size(), [&](std::size_t i, std::size_t j) { return vec3(xs[i], ys[j], -half); }, {0, 0, -1});
+    grid(xs.size(), zs.size(), [&](std::size_t i, std::size_t j) { return vec3(xs[i], m.height, zs[j]); }, {0, 1, 0});
+    if (m.roundA)
+        grid(zs.size(), ys.size(), [&](std::size_t i, std::size_t j) { return vec3(0.0f, ys[j], zs[i]); }, {-1, 0, 0});
+    if (m.roundB)
+        grid(zs.size(), ys.size(), [&](std::size_t i, std::size_t j) { return vec3(m.length, ys[j], zs[i]); },
+             {1, 0, 0});
+    // The faces' normals meet where two faces of the box share an edge, so the arrises shade as one smooth surface.
+    std::vector<std::pair<glm::ivec3, std::uint32_t>> keys;
+    for (std::uint32_t i = 0; i < mesh.vertices.size(); ++i)
+        keys.push_back({glm::ivec3(glm::round(mesh.vertices[i].position * 1e4f)), i});
+    std::sort(keys.begin(), keys.end(), [](const auto& a, const auto& b) {
+        return a.first.x != b.first.x   ? a.first.x < b.first.x
+               : a.first.y != b.first.y ? a.first.y < b.first.y
+                                        : a.first.z < b.first.z;
+    });
+    for (std::size_t i = 0; i < keys.size();) {
+        std::size_t j = i;
+        vec3 sum(0);
+        while (j < keys.size() && keys[j].first == keys[i].first) sum += mesh.vertices[keys[j++].second].normal;
+        for (std::size_t k = i; k < j; ++k) mesh.vertices[keys[k].second].normal = sum;
+        i = j;
+    }
+    // A flat cap closes an end that meets another module, inside the run: a fan over its cross-section. Its normals
+    // are its own (it is not welded to the faces).
+    for (const bool atB : {false, true}) {
+        if (atB ? m.roundB : m.roundA) continue;
+        const float x = atB ? m.length : 0.0f;
+        std::vector<vec3> ring;
+        for (const float y : ys) ring.push_back({x, y, -half});
+        for (const float z : zs) ring.push_back({x, m.height, z});
+        for (auto y = ys.rbegin(); y != ys.rend(); ++y) ring.push_back({x, *y, half});
+        const vec3 capFacing(atB ? 1.0f : -1.0f, 0.0f, 0.0f);
+        const auto centre = vertex(mesh, {x, .5f * m.height, 0.0f}, vec3(0), vec3(1), kHedgeHullUv);
+        mesh.vertices[centre].color.a = 0.0f;
+        const auto first = static_cast<std::uint32_t>(mesh.vertices.size());
+        for (const vec3 p : ring) add(p, capFacing);
+        for (std::uint32_t k = 0; k + 1 < ring.size(); ++k)
+            atB ? face(mesh, centre, first + k, first + k + 1) : face(mesh, centre, first + k + 1, first + k);
+    }
+    for (auto& v : mesh.vertices) {
+        v.normal = glm::length(v.normal) > 1e-8f ? glm::normalize(v.normal) : kUp;
+        const vec3 t = glm::cross(kUp, v.normal);
+        v.tangent = glm::vec4(glm::length(t) > 1e-3f ? glm::normalize(t) : vec3(1, 0, 0), 1.0f);
+        // The sky it sees: less low down (the court's walls and furniture), less in a hollow, least in the dark
+        // undercut over the coping; the young growth on top is lighter and yellower.
+        const float y = v.position.y, hollow = v.color.a;
+        const float low = .68f + .32f * glm::smoothstep(m.floor, m.height, y);
+        const float sky = .80f + .20f * v.normal.y;
+        const float foot = .62f + .38f * glm::smoothstep(m.coping, m.coping + .2f, y);
+        const vec3 fresh = glm::mix(vec3(1), vec3(1.22f, 1.28f, .88f), glm::smoothstep(m.height - .2f, m.height, y));
+        v.color = glm::vec4(fresh * (low * sky * foot * (1.0f - .5f * hollow)), 1.0f);
+    }
+    return mesh;
+}
+
+// A leaf of the hedge's shell or of a shoot, kept for every detail.
+struct HedgeLeaf {
+    vec3 base, forward, normal, shading, tint;
+    float length, flutter;
+    int print;
+    float keep;        // its rank for the lighter details: the larger, the longer it is kept
+    bool rim;          // on the top's arrises, where it makes the silhouette
+    float carried = 0; // how freely the shoot it grows on moves where it sits (palms.hlsl), 0 on the shell
+};
+struct HedgeShoot {
+    std::array<vec3, 3> axis;
+    bool top;
+    std::vector<HedgeLeaf> leaves;
+};
+
+void hedgeLeaf(MeshData& mesh, const HedgeLeaf& leaf, float grow) {
+    const auto first = static_cast<std::uint32_t>(mesh.vertices.size());
+    printLeaf(mesh, kPrints[leaf.print], leaf.base, leaf.forward, leaf.normal, leaf.length * grow, 1.3f, .14f,
+              leaf.tint, 2.0f, leaf.shading);
+    for (auto i = first; i < mesh.vertices.size(); ++i) {
+        const float t = glm::dot(mesh.vertices[i].position - leaf.base, leaf.forward) / (leaf.length * grow);
+        mesh.vertices[i].color.a = 2.0f + std::min(.999f, leaf.carried + leaf.flutter * std::clamp(t, 0.0f, 1.0f));
+    }
+}
+
+// The whole module and two lighter ones. The lighter keeps a little under half of the shell's leaves (most of those
+// on the top's arrises and at eye height), a fifth longer, and its hull in coarser rows; the lightest keeps the
+// hull in rows about a third of a metre apart and a fringe of leaves along the top's arrises, half again as long.
+Details hedgeModule(const HedgeModule& m) {
+    const HedgeShape shape(m);
+    MeshData fine = hedgeHull(shape, .12f, 3);
+    Random random(m.seed * 104729u + 3u);
+    const float half = .5f * m.width;
+    // Where a leaf's base lies, by area: the shell's density in leaves a square metre on each part of the hull.
+    const auto density = [&](vec3 p, vec3 n) -> std::pair<float, bool> {
+        // The rim: the top's arrises and the face just under them, not the flat top.
+        const bool rim = p.y > m.height - .2f && glm::length(vec2(n.x, n.z)) > .3f;
+        const bool seen = n.z > .5f ? m.left : n.z < -.5f ? m.right : true;
+        if (rim) return {seen || n.y > .3f ? 225.0f : 0.0f, true};
+        if (!seen) return {0.0f, false};
+        if (n.y > .7f) return {110.0f, false};
+        if (n.y < -.3f || p.y < m.coping + .1f) return {22.0f, false};
+        const float above = p.y - m.floor;
+        const float eye = glm::smoothstep(.75f, 1.05f, above) * (1.0f - glm::smoothstep(1.75f, 2.1f, above));
+        return {120.0f * (1.0f + .5f * eye), false};
+    };
+    std::vector<HedgeLeaf> shell;
+    const auto leafAt = [&](vec3 p, vec3 n, bool rim, float keep) {
+        // Leaves stand out of a clipped face at all angles, most of them toward the light; the shoots they grow on
+        // point up and out.
+        const vec3 up = glm::normalize(kUp - n * glm::dot(kUp, n) + vec3(1e-4f, 0, 0));
+        const vec3 side = glm::normalize(glm::cross(n, up));
+        const float a = random.between(-kPi, kPi);
+        const vec3 along = glm::normalize(up * (std::cos(a) + .7f) + side * std::sin(a));
+        const vec3 forward = glm::normalize(along + n * random.between(.15f, .8f));
+        const vec3 normal = Tree::facing(forward, n + randomUnit(random) * .55f + kUp * .25f);
+        const float fresh = glm::smoothstep(m.height - .25f, m.height, p.y);
+        const vec3 tint =
+            glm::mix(vec3(.95f, 1.04f, .96f), vec3(1.42f, 1.48f, .92f), fresh * random.between(.4f, 1.0f)) *
+            random.between(.84f, 1.12f) * (.66f + .34f * glm::smoothstep(m.floor, m.height, p.y));
+        shell.push_back({p - n * .014f, forward, normal, glm::normalize(n * .75f + normal * .25f), tint,
+                         random.between(.068f, .10f), random.between(.18f, .34f),
+                         static_cast<int>(random.between(0, 3.999f)), keep, rim});
+    };
+    for (std::size_t i = 0; i + 2 < fine.indices.size(); i += 3) {
+        const auto& a = fine.vertices[fine.indices[i]];
+        const auto& b = fine.vertices[fine.indices[i + 1]];
+        const auto& c = fine.vertices[fine.indices[i + 2]];
+        const vec3 e = glm::cross(b.position - a.position, c.position - a.position);
+        const float area = .5f * glm::length(e);
+        if (area < 1e-7f) continue;
+        const vec3 centre = (a.position + b.position + c.position) / 3.0f;
+        const vec3 n = glm::normalize(a.normal + b.normal + c.normal);
+        if (std::abs(n.x) > .9f && (centre.x < .01f || centre.x > m.length - .01f) &&
+            !(centre.x < .01f ? m.roundA : m.roundB))
+            continue; // a cap inside the run
+        const auto [perSquare, rim] = density(centre, n);
+        // A whole number of leaves on average: the fraction is a draw.
+        const float expected = perSquare * area;
+        int count = static_cast<int>(expected);
+        if (random.between(0, 1) < expected - float(count)) ++count;
+        for (int k = 0; k < count; ++k) {
+            float u = random.between(0, 1), v = random.between(0, 1);
+            if (u + v > 1) u = 1 - u, v = 1 - v;
+            const vec3 p = a.position + (b.position - a.position) * u + (c.position - a.position) * v;
+            const vec3 nn = glm::normalize(a.normal * (1 - u - v) + b.normal * u + c.normal * v);
+            if (p.x < -.02f || p.x > m.length + .02f) continue;
+            leafAt(p, nn, rim, random.between(0, 1) * (rim ? 1.6f : 1.0f));
+        }
+    }
+    // Young shoots out of the top, and a few strays out of the seen faces, each with its leaves along it.
+    std::vector<HedgeShoot> shoots;
+    const auto shoot = [&](vec3 from, vec3 heading, float length, bool top) {
+        HedgeShoot s;
+        s.top = top;
+        const vec3 bend = randomUnit(random) * (.25f * length);
+        s.axis = {from, from + heading * (.55f * length) + bend * .5f,
+                  from + heading * length + bend + kUp * (.08f * length)};
+        const int leaves = static_cast<int>(random.between(4, 7.99f));
+        float turn = random.between(0, 2 * kPi);
+        for (int k = 0; k < leaves; ++k) {
+            const float t = .3f + .7f * float(k) / float(leaves - 1);
+            const vec3 node = bezier({s.axis[0], s.axis[1], s.axis[1], s.axis[2]}, t);
+            const vec3 dir = glm::normalize(s.axis[2] - s.axis[0]);
+            const vec3 a1 = glm::normalize(glm::cross(dir, std::abs(dir.y) < .9f ? kUp : vec3(1, 0, 0)));
+            const vec3 a2 = glm::cross(dir, a1);
+            const vec3 around = a1 * std::cos(turn) + a2 * std::sin(turn);
+            turn += 2.39996f;
+            const vec3 forward = k == leaves - 1 ? dir : glm::normalize(around * .8f + dir * .6f);
+            const vec3 normal = Tree::facing(forward, kUp * .8f + around * .3f + randomUnit(random) * .3f);
+            const vec3 tint =
+                glm::mix(vec3(1.05f, 1.12f, .98f), vec3(1.5f, 1.5f, .86f), t) * random.between(.88f, 1.1f);
+            // The shoot moves .9 t^1.3 at a node (its wood's code below); the leaf a little more toward its tip.
+            const float carried = .9f * std::pow(t, 1.3f);
+            s.leaves.push_back({node + around * .006f, forward, normal, glm::normalize(normal * .4f + kUp * .6f), tint,
+                                random.between(.055f, .085f) * (k == leaves - 1 ? .75f : 1.0f), .12f,
+                                static_cast<int>(random.between(0, 3.999f)), 1.0f, true, carried});
+        }
+        shoots.push_back(std::move(s));
+    };
+    const int topShoots = static_cast<int>(m.length * random.between(3.6f, 4.6f));
+    for (int i = 0; i < topShoots; ++i) {
+        const vec3 at{random.between(.1f, m.length - .1f), m.height - .05f, random.between(-half + .12f, half - .12f)};
+        shoot(at, glm::normalize(kUp + randomUnit(random) * .45f), random.between(.08f, .24f), true);
+    }
+    for (const bool leftFace : {true, false}) {
+        if (!(leftFace ? m.left : m.right)) continue;
+        const float side = leftFace ? 1.0f : -1.0f;
+        const int strays = static_cast<int>(random.between(3, 6.99f));
+        for (int i = 0; i < strays; ++i) {
+            const vec3 at{random.between(.2f, m.length - .2f), random.between(m.coping + .4f, m.height - .3f),
+                          side * (half - .06f)};
+            shoot(at, glm::normalize(vec3(0, 0, side) + kUp * .6f + randomUnit(random) * .3f),
+                  random.between(.12f, .28f), false);
+        }
+    }
+    const auto build = [&](MeshData hull, int level) {
+        MeshData leaves;
+        const float grow = std::array{1.0f, 1.2f, 1.5f}[level];
+        for (const HedgeLeaf& leaf : shell) {
+            const bool kept = level == 0   ? true
+                              : level == 1 ? leaf.keep > (leaf.rim ? .45f : .58f)
+                                           : leaf.rim && leaf.keep > 1.12f;
+            if (kept) hedgeLeaf(leaves, leaf, grow);
+        }
+        for (const HedgeShoot& s : shoots) {
+            if (level == 2 && !s.top) continue;
+            if (level < 2) {
+                const vec3 wood{.14f, .14f, .075f};
+                tube(leaves,
+                     {{s.axis[0], .0026f, wood * .8f, {-2, 2.0f}},
+                      {s.axis[1], .0019f, wood, {-2, 2.0f + .9f * std::pow(.55f, 1.3f)}},
+                      {s.axis[2], .0011f, wood * 1.3f, {-2, 2.9f}}},
+                     level == 0 ? 4u : 3u);
+            }
+            for (std::size_t k = 0; k < s.leaves.size(); ++k)
+                if (level == 0 || k % 2 == 1) hedgeLeaf(leaves, s.leaves[k], grow);
+        }
+        render::computeTangents(leaves);
+        const auto first = static_cast<std::uint32_t>(hull.vertices.size());
+        hull.vertices.insert(hull.vertices.end(), leaves.vertices.begin(), leaves.vertices.end());
+        for (const auto i : leaves.indices) hull.indices.push_back(first + i);
+        return hull;
+    };
+    return {build(std::move(fine), 0), build(hedgeHull(shape, .2f, 2), 1), build(hedgeHull(shape, .34f, 2), 2)};
+}
+
+// A module of hedge is this long (m) before it is stretched to fill its run, and the length of a typical leaf that
+// decides its detail: whole within about 7 m at Foliage High (1080p), the lighter within about 22 m.
+constexpr float kHedgeModule = 2.4f, kHedgeLeaf = .2f;
+// How far an end of a run that no camera sees reaches past the run's end: into the side of the run it meets at a
+// corner, so that no gap opens between them where the clipped faces wave.
+constexpr float kHedgeTuck = .06f;
+
+// Flowering plants of the court's planters. Their blossoms are a mesh and an instance of their own (Plant::bloom),
+// near white with a darker throat, so that one mesh serves every colour the instance's tint gives it; they are drawn
+// with the plain plant material, whose petal branch in palms.hlsl gives them a clean colour and a little of the light
+// through them. Their leaves are thin plain blades (uv.x = -3) or the scanned leaflets.
+constexpr float kPetal = -3.75f; // uv.x of a petal (palms.hlsl)
+constexpr float kBlade = -3.0f;  // uv.x of a thin plain blade
+constexpr float kStalk = -2.0f;  // uv.x of plain wood or a stalk
+// uv.x of a banana's lamina; its count of lateral veins from the leaf's base over 1000 is added (palms.hlsl).
+constexpr float kBananaLamina = -3.48f;
+// Added to the wind's weight of the court's flowering plants and banana clumps (uv.y, or a scanned leaf's colour
+// alpha): palms.hlsl lets their stalks whip, their twigs toss and their leaves flutter in the gusts.
+constexpr float kFlexible = 1.0f;
+
+// A frame across a direction: two unit vectors perpendicular to it and to each other.
+std::pair<vec3, vec3> across(vec3 f) {
+    const vec3 a = glm::normalize(glm::cross(f, std::abs(f.y) < .9f ? kUp : vec3(1, 0, 0)));
+    return {a, glm::cross(f, a)};
+}
+
+// A sheet of rows x columns vertices from `at(row, column)` (position, colour), its two triangles a quad wound so that
+// the side `up` points to is its front; the normals are summed from the faces and normalized by the caller.
+template <class At>
+void sheet(MeshData& mesh, int rows, int columns, vec2 code, At&& at) {
+    const auto first = static_cast<std::uint32_t>(mesh.vertices.size());
+    for (int r = 0; r < rows; ++r)
+        for (int c = 0; c < columns; ++c) {
+            const auto [p, color, weight] = at(r, c);
+            vertex(mesh, p, vec3(0), color, {code.x, weight});
+        }
+    const auto id = [&](int r, int c) { return first + static_cast<std::uint32_t>(r * columns + c); };
+    for (int r = 0; r + 1 < rows; ++r)
+        for (int c = 0; c + 1 < columns; ++c) {
+            face(mesh, id(r, c), id(r + 1, c), id(r + 1, c + 1));
+            face(mesh, id(r, c), id(r + 1, c + 1), id(r, c + 1));
+        }
+}
+
+void normalizeFrom(MeshData& mesh, std::size_t first) {
+    for (auto i = first; i < mesh.vertices.size(); ++i) {
+        auto& n = mesh.vertices[i].normal;
+        n = glm::length(n) > 1e-12f ? glm::normalize(n) : kUp;
+    }
+}
+
+// A petal's code (palms.hlsl): uv.x is kPetal plus a fifth of where across the petal a point lies (-1 to 1), and the
+// colour's alpha packs how open to the sky the flower is, in twelfths, with how far along its petal the point lies
+// (0 at the throat, 1 at the tip): (twelfths + 0.96 along) / 4.
+float petalCode(float sky, float along) {
+    return (std::round(std::clamp(sky, 0.0f, 1.0f) * 12.0f) + .96f * std::clamp(along, 0.0f, 1.0f)) / 4.0f;
+}
+void setAlpha(MeshData& mesh, std::size_t first, float alpha) {
+    for (auto i = first; i < mesh.vertices.size(); ++i) mesh.vertices[i].color.a = alpha;
+}
+
+// An open hibiscus blossom: five broad overlapping petals that rise out of the throat as a funnel, at about 60
+// degrees, open out beyond their middle and turn back a little at their ends, their margins waved and rolled back, a
+// dark throat, and the staminal column standing out of it with its anthers and the five stigmas at its end. `radius`
+// from its middle to a petal's tip in plan; it faces `f`; `sky` how open to the sky it is (the petal's light,
+// palms.hlsl). `detail` 0: each petal on seven rows of five; 1: four rows of four and a plain column; 2: each petal
+// two quads.
+struct Blossom {
+    vec3 at, f;
+    float radius, twist, weight, shade, sky;
+};
+void hibiscusBlossom(MeshData& mesh, const Blossom& b, int detail) {
+    const auto [u, v] = across(b.f);
+    const auto first = mesh.vertices.size();
+    const float R = b.radius;
+    const int rows = std::array{7, 4, 3}[detail], columns = std::array{5, 4, 2}[detail];
+    // The petal's profile in the plane of its middle line: out from the axis and up along it, by the angle over the
+    // plane across f, from about 50 degrees at the claw to a few degrees beyond the middle and -18 at the tip.
+    constexpr int kSteps = 24;
+    std::array<vec2, kSteps + 1> profile{}, normal{};
+    const float length = 1.12f * R;
+    for (int i = 0; i <= kSteps; ++i) {
+        const float s = float(i) / float(kSteps);
+        const float angle =
+            glm::radians(glm::mix(60.0f, 8.0f, glm::smoothstep(.2f, .66f, s)) - 26.0f * glm::smoothstep(.66f, 1.0f, s));
+        if (i > 0)
+            profile[static_cast<std::size_t>(i)] =
+                profile[static_cast<std::size_t>(i - 1)] + vec2(std::cos(angle), std::sin(angle)) * (length / kSteps);
+        normal[static_cast<std::size_t>(i)] = vec2(-std::sin(angle), std::cos(angle));
+    }
+    const auto sample = [&](const std::array<vec2, kSteps + 1>& table, float s) {
+        const float f = std::clamp(s, 0.0f, 1.0f) * kSteps;
+        const auto i = std::min(static_cast<std::size_t>(f), static_cast<std::size_t>(kSteps - 1));
+        return glm::mix(table[i], table[i + 1], f - float(i));
+    };
+    for (int k = 0; k < 5; ++k) {
+        // Each petal a little its own: its bearing, its length and how far it opens.
+        const float jitter = std::sin(12.9898f * float(k + 1) + 78.233f * b.twist);
+        const float a = b.twist + float(k) * 2 * kPi / 5 + .07f * jitter;
+        const float reach = 1.0f + .06f * std::sin(5.1f * float(k) + 3.7f * b.twist);
+        const vec3 radial = u * std::cos(a) + v * std::sin(a), side = -u * std::sin(a) + v * std::cos(a);
+        const float wave = 1.7f * float(k) + b.twist;
+        const auto petalFirst = mesh.vertices.size();
+        sheet(mesh, rows, columns, {kPetal, 0}, [&](int r, int c) {
+            const float s = .05f + .95f * float(r) / float(rows - 1);
+            const float x = 2.0f * float(c) / float(columns - 1) - 1.0f;
+            // Obovate: narrow at its claw, widest beyond the middle, broad and round at its end; the petals overlap.
+            const float e = (s - .66f) / (s < .66f ? .66f : .40f);
+            const float half = R * .60f * std::sqrt(std::max(0.0f, 1.0f - e * e)) * (.35f + .65f * s);
+            const vec2 at = sample(profile, s) * reach, n2 = sample(normal, s);
+            const vec3 up = radial * n2.x + b.f * n2.y; // the petal's inner side
+            // Cupped across near the claw; beyond the middle its margins roll back and wave, and one side lies over
+            // the next petal.
+            float lift = R * (.10f * x * x * (1.0f - s) - .09f * std::pow(std::abs(x), 2.5f) * s * s);
+            lift += R * .05f * std::sin(9.0f * s + 3.0f * x + wave) * x * x * s;
+            lift += R * .04f * std::max(x, 0.0f) * s;
+            lift -= R * .035f * (1.0f - x * x) * glm::smoothstep(.2f, .8f, s); // a shallow groove down its middle
+            const vec3 p = b.at + radial * at.x + b.f * at.y + side * (x * half) + up * lift;
+            const float throat = glm::smoothstep(.12f, .40f, s);
+            const vec3 color = glm::mix(vec3(.24f, .016f, .035f), vec3(1.0f), throat) * (b.shade * (.94f + .06f * s));
+            return std::tuple{p, color, b.weight};
+        });
+        for (int r = 0; r < rows; ++r)
+            for (int c = 0; c < columns; ++c) {
+                auto& at = mesh.vertices[petalFirst + static_cast<std::size_t>(r * columns + c)];
+                at.uv.x = kPetal + .2f * (2.0f * float(c) / float(columns - 1) - 1.0f);
+                at.color.a = petalCode(b.sky, .05f + .95f * float(r) / float(rows - 1));
+            }
+    }
+    if (detail < 2) {
+        // The column rises out of the funnel and bends a little down with its weight; the anthers stand on its last
+        // third.
+        const auto columnFirst = mesh.vertices.size();
+        const vec3 tip = b.at + b.f * (1.25f * R) - kUp * (.16f * R) + u * (.1f * R);
+        const vec3 mid = b.at + b.f * (.7f * R) - kUp * (.03f * R);
+        const vec3 pale = vec3(1.0f, .86f, .82f) * b.shade;
+        tube(mesh,
+             {{b.at + b.f * (.05f * R), .0042f, pale, {kPetal, b.weight}},
+              {mid, .0034f, pale, {kPetal, b.weight}},
+              {tip, .0026f, pale, {kPetal, b.weight}}},
+             detail == 0 ? 6u : 3u);
+        if (detail == 0) {
+            // Anthers: a loose sleeve of pollen yellow along the column's last third; the stigmas: five red pads.
+            const vec3 pollen{1.0f, .82f, .26f};
+            tube(mesh,
+                 {{glm::mix(mid, tip, .2f), .0035f, pollen, {kPetal, b.weight}},
+                  {glm::mix(mid, tip, .55f), .0072f, pollen * .92f, {kPetal, b.weight}},
+                  {glm::mix(mid, tip, .86f), .0048f, pollen, {kPetal, b.weight}}},
+                 7u);
+            const auto [tu, tv] = across(glm::normalize(tip - mid));
+            for (int k = 0; k < 5; ++k) {
+                const float a = float(k) * 2 * kPi / 5;
+                const vec3 out = tu * std::cos(a) + tv * std::sin(a);
+                const vec3 pad = tip + out * .006f + glm::normalize(tip - mid) * .004f;
+                tube(mesh,
+                     {{tip, .0012f, vec3(.5f, .05f, .05f), {kPetal, b.weight}},
+                      {pad, .0021f, vec3(.45f, .03f, .05f), {kPetal, b.weight}},
+                      {pad + out * .0015f, .0005f, vec3(.45f, .03f, .05f), {kPetal, b.weight}}},
+                     3u);
+            }
+        }
+        setAlpha(mesh, columnFirst, petalCode(b.sky, .5f));
+    }
+    normalizeFrom(mesh, first);
+}
+
+// The leaves and wood of a flowering plant from the whole to the lightest, and its blossoms at the same details.
+struct Flowering {
+    Details plant, blooms;
+};
+
+// The twigs of a hibiscus out of a clump: they fork off the branch that arrives at it, one after another along its
+// last part, and fan out forward and outward, each bending twice and tapering to about 3 mm. Each carries alternate
+// leaves along its outer 70 % and ends in a rosette of young leaves that hides its end; more leaves fill the clump's
+// inside, so that the bush is a dense rounded mass and no twig shows past its leaves.
+void hibiscusTwigs(Tree& t, const Clump& clump, vec3 heading, int count, vec2 length) {
+    auto& random = t.random;
+    const vec3 out = glm::normalize((clump.centre - t.middle) / t.extent + kUp * .25f);
+    for (int j = 0; j < count; ++j) {
+        vec3 axis = glm::normalize(out * .7f + heading * .5f + randomUnit(random) * .5f + kUp * .15f);
+        if (glm::dot(axis, heading) < .2f)
+            axis = glm::normalize(axis + heading * (.2f - glm::dot(axis, heading)) * 2.0f);
+        const float reach = clump.radius * random.between(.85f, 1.1f);
+        // Where it forks off: on the arriving branch, up to a third of the clump back.
+        const vec3 from = clump.centre - heading * (clump.radius * random.between(0.0f, .35f));
+        const vec3 tip = clump.centre + axis * reach;
+        const vec3 bendA = randomUnit(random) * (.10f * reach), bendB = randomUnit(random) * (.08f * reach);
+        const std::array<vec3, 4> curve{from, from + heading * (.3f * reach) + bendA,
+                                        glm::mix(from, tip, .7f) - bendB + kUp * (.05f * reach), tip};
+        t.wood(curve, .0055f, .0028f);
+        const int nodes = static_cast<int>(random.between(7, 10.99f));
+        float turn = random.between(0, 2 * kPi);
+        for (int n = 0; n < nodes; ++n) {
+            const float along = .3f + .7f * float(n) / float(nodes - 1);
+            const vec3 node = bezier(curve, along);
+            const vec3 dir = glm::normalize(bezier(curve, std::min(1.0f, along + .04f)) -
+                                            bezier(curve, std::max(0.0f, along - .04f)));
+            const auto [a1, a2] = across(dir);
+            // The last node is the rosette: three young leaves around the end, pointing on along the twig.
+            const bool end = n == nodes - 1;
+            for (int r = 0; r < (end ? 3 : 1); ++r) {
+                const vec3 around = a1 * std::cos(turn) + a2 * std::sin(turn);
+                turn += end ? 2 * kPi / 3 : 2.39996f;
+                const vec3 forward =
+                    end ? glm::normalize(dir + around * .5f) : glm::normalize(around * .75f + dir * .5f + kUp * .1f);
+                const vec3 normal = Tree::facing(forward, kUp * .7f + out * .5f + randomUnit(random) * .35f);
+                const float size = random.between(length.x, length.y) * (end ? .75f : 1.05f - .15f * along);
+                t.leaf(node + around * .005f, forward, normal, size, 1.4f, .12f, leafTint(random, along, 0),
+                       t.shading(normal, node, clump));
+            }
+        }
+    }
+    for (int j = 0; j < 6; ++j) {
+        const vec3 at = clump.centre + randomUnit(random) * (.55f * clump.radius);
+        const vec3 forward = glm::normalize(at - clump.centre + out * .4f + randomUnit(random) * .3f);
+        const vec3 normal = Tree::facing(forward, kUp * .6f + out * .6f);
+        t.leaf(at, forward, normal, random.between(length.x, length.y) * 1.1f, 1.4f, .12f, leafTint(random, .3f, 0),
+               t.shading(normal, at, clump));
+    }
+}
+
+// A hibiscus (Hibiscus rosa-sinensis), the flowering shrub of tropical gardens: a rounded bush of dark glossy leaves
+// on many thin curved stems, with large open blossoms seated in its surface on short stalks and a few buds. At size 1
+// it is about 1.5 m high and 1.1 m across; `potted`, about 0.9 m high and as far across, fuller and lower, its
+// leaves spilling over a pot's rim.
+Flowering hibiscus(std::uint32_t seed, bool potted) {
+    Tree plant(seed);
+    auto& random = plant.random;
+    plant.flex = kFlexible;
+    plant.minSegments = 4;
+    plant.height = potted ? random.between(.85f, .95f) : random.between(1.35f, 1.6f);
+    plant.spread = potted ? random.between(.42f, .48f) : random.between(.50f, .60f);
+    plant.bark = {.17f, .145f, .10f};
+    plant.tone = {.50f, .66f, .48f};
+    plant.twig = .0055f;
+    plant.middle = kUp * (plant.height * (potted ? .52f : .53f));
+    plant.extent = {plant.spread, plant.height * (potted ? .5f : .47f), plant.spread};
+    // A planter's bush is leafy down to its foot: its lowest clumps rest on the soil, so that no bare stems show.
+    if (potted)
+        plant.dome(18, plant.middle, plant.extent, {.15f, .20f}, .06f);
+    else
+        plant.dome(30, plant.middle, plant.extent, {.16f, .23f}, .10f);
+    plant.foliage = [potted](Tree& t, const Clump& clump, vec3 heading) {
+        hibiscusTwigs(t, clump, heading, static_cast<int>(t.random.between(potted ? 5 : 4, potted ? 6.99f : 5.99f)),
+                      potted ? vec2(.09f, .125f) : vec2(.10f, .14f));
+    };
+    plant.grow({0, -.1f, 0}, kUp, plant.all(), 0, static_cast<int>(random.between(3, 5.99f)));
+    // Blossoms on the crown's surface, most on its upper and outer clumps, each on a short stalk out of the clump;
+    // some clumps carry a bud instead, closed and green with the colour showing at its tip.
+    std::vector<Blossom> blossoms;
+    struct Bud {
+        vec3 at, f;
+        float weight, sky;
+    };
+    std::vector<Bud> closed;
+    for (const Clump& clump : plant.clumps) {
+        const vec3 out = glm::normalize((clump.centre - plant.middle) / plant.extent + kUp * .35f);
+        // How open to the sky a flower here is: least low on the bush's sides, most on its top.
+        const float height = (clump.centre.y - plant.middle.y) / plant.extent.y;
+        const float sky = .3f + .7f * glm::smoothstep(-.9f, .75f, .8f * height + .4f * out.y);
+        const int open = random.between(0, 1) < .62f ? 1 : 0;
+        const int buds = random.between(0, 1) < .35f ? 1 : 0;
+        for (int k = 0; k < open + buds; ++k) {
+            const vec3 dir = glm::normalize(out + randomUnit(random) * .45f + kUp * .2f);
+            // The stalk comes out of the leaves near the clump's surface: a short pedicel, bent up a little.
+            const vec3 from = clump.centre + dir * (clump.radius + random.between(.0f, .02f));
+            const vec3 at = clump.centre + dir * (clump.radius + random.between(.05f, .075f));
+            plant.wood({from, glm::mix(from, at, .4f), glm::mix(from, at, .75f) + kUp * .008f, at}, .0032f, .0026f);
+            const float weight = kFlexible + plant.sway(at) + .02f;
+            if (k < open) {
+                blossoms.push_back({at, glm::normalize(dir + kUp * .35f + randomUnit(random) * .2f),
+                                    random.between(.050f, .064f), random.between(0, 2 * kPi), weight,
+                                    random.between(.9f, 1.06f), sky});
+            } else {
+                closed.push_back({at, glm::normalize(dir + kUp * .5f), weight, sky});
+            }
+        }
+    }
+    Flowering out;
+    out.plant = plant.finish();
+    for (int d = 0; d < 3; ++d) {
+        for (const Blossom& b : blossoms) hibiscusBlossom(out.blooms[d], b, d);
+        // A bud: its calyx, pale green before the tint (darker in a red plant's), and the furled petals out of it in
+        // the blossoms' colour.
+        if (d < 2)
+            for (const Bud& b : closed) {
+                const vec3 calyx{.42f, .6f, .32f}, petals{.95f, .92f, .9f};
+                const vec2 code{kPetal, b.weight};
+                const auto budFirst = out.blooms[d].vertices.size();
+                tube(out.blooms[d],
+                     {{b.at, .0035f, calyx, code},
+                      {b.at + b.f * .010f, .0085f, calyx, code},
+                      {b.at + b.f * .022f, .0080f, glm::mix(calyx, petals, .6f), code},
+                      {b.at + b.f * .038f, .0058f, petals, code},
+                      {b.at + b.f * .055f, .0012f, petals, code}},
+                     d == 0 ? 8u : 5u);
+                setAlpha(out.blooms[d], budFirst, petalCode(b.sky, .5f));
+            }
+        render::computeTangents(out.blooms[d]);
+    }
+    return out;
+}
+
+// A path that bends under its own weight: from `base` along `dir` for `length`, falling by `droop` of its length by
+// its end (t from 0 to 1).
+vec3 arching(vec3 base, vec3 dir, float length, float droop, float t) {
+    return base + dir * (length * t) - kUp * (droop * length * t * t);
+}
+
+// A clump of agapanthus (lily of the Nile), the border plant of warm gardens: a mound of 20 to 36 arching, channelled
+// strap leaves 35 to 55 cm long in fans from the soil, and stiff stalks over them that carry round heads of trumpet
+// flowers on pedicels, each six tepals curving out of a short tube, the outer florets open and the inner still
+// buds. At size 1 the mound is about 0.4 m high and 0.8 m across and the stalks 0.7 to 0.95 m high. `stalks` is the
+// most stalks it has (two to it). `detail` 0: every leaf on ten rows and four vertices across, every floret six
+// tepals; 1: six rows, each floret a plain trumpet; 2: three rows and three across, a third of the leaves left out,
+// a floret a single triangle. The random draws are the same at every detail.
+Flowering agapanthus(std::uint32_t seed, int stalks) {
+    Flowering out;
+    for (int detail = 0; detail < 3; ++detail) {
+        Random random(seed);
+        MeshData& mesh = out.plant[detail];
+        MeshData& bloom = out.blooms[detail];
+        const int fans = static_cast<int>(random.between(5, 6.99f));
+        for (int fan = 0; fan < fans; ++fan) {
+            const float psi = float(fan) * 2.39996f + random.between(-.4f, .4f);
+            const vec3 fanDir = outward(psi), fanSide = outward(psi + .5f * kPi);
+            const vec3 base = fanDir * random.between(.02f, .12f) - kUp * .02f;
+            const int leaves = static_cast<int>(random.between(5, 6.99f));
+            for (int j = 0; j < leaves; ++j) {
+                const float spread = 2.0f * float(j) / float(leaves - 1) - 1.0f;
+                const float lean = spread * random.between(.6f, .85f) + random.between(-.12f, .12f);
+                const float length = random.between(.44f, .62f) * (1.0f - .12f * std::abs(spread));
+                const float width = random.between(.014f, .019f);
+                const float droop = .14f + .38f * std::abs(lean) + random.between(0, .12f);
+                const vec3 dir = glm::normalize(kUp * std::cos(lean) + fanSide * std::sin(lean) +
+                                                fanDir * random.between(.1f, .45f));
+                const vec3 color = vec3(.050f, .110f, .036f) * random.between(.85f, 1.15f);
+                if (detail == 2 && (j + fan) % 3 == 0) continue;
+                const int rows = std::array{8, 5, 3}[detail], columns = detail == 2 ? 3 : 4;
+                const auto first = mesh.vertices.size();
+                sheet(mesh, rows, columns, {kBlade, 0}, [&](int r, int c) {
+                    const float t = float(r) / float(rows - 1);
+                    const vec3 p = arching(base, dir, length, droop, t);
+                    const vec3 tangent = glm::normalize(arching(base, dir, length, droop, std::min(1.0f, t + .02f)) -
+                                                        arching(base, dir, length, droop, std::max(0.0f, t - .02f)));
+                    const vec3 side = glm::normalize(fanSide - tangent * glm::dot(fanSide, tangent));
+                    const vec3 normal = glm::normalize(glm::cross(side, tangent));
+                    const float x = 1.0f - 2.0f * float(c) / float(columns - 1); // the channel's inside in front
+                    // Strap shaped: as wide from its sheathing base nearly to the tip, which narrows to a point.
+                    const float w = width * std::sqrt(std::max(0.0f, 1.0f - std::pow(t, 5.0f))) *
+                                    (.55f + .45f * std::min(1.0f, 5.0f * t));
+                    const vec3 q = p + side * (x * w) + normal * (x * x * .55f * w);
+                    return std::tuple{q, color * (.85f + .3f * t), kFlexible + .06f + .45f * t};
+                });
+                normalizeFrom(mesh, first);
+            }
+        }
+        const int count = static_cast<int>(random.between(2, float(stalks) + .99f));
+        for (int s = 0; s < count; ++s) {
+            const vec3 foot = outward(random.between(0, 2 * kPi)) * random.between(.01f, .08f);
+            const float height = random.between(.70f, .95f);
+            const vec3 lean = outward(random.between(0, 2 * kPi)) * random.between(.04f, .14f);
+            const vec3 top = foot + kUp * height + lean;
+            const vec3 green{.13f, .22f, .065f};
+            const float topWeight = kFlexible + .75f;
+            tube(mesh,
+                 {{foot, .0062f, green, {kStalk, kFlexible + .03f}},
+                  {foot + kUp * (.5f * height) + lean * .25f, .0054f, green, {kStalk, kFlexible + .35f}},
+                  {top, .0044f, green * 1.1f, {kStalk, topWeight}}},
+                 std::array{6u, 4u, 3u}[detail]);
+            // The head: florets on pedicels from the stalk's end, spread over more than a half sphere.
+            const vec3 axis = glm::normalize(top - foot);
+            const auto [au, av] = across(axis);
+            const int florets = static_cast<int>(random.between(18, 23.99f));
+            const auto bfirst = bloom.vertices.size();
+            for (int k = 0; k < florets; ++k) {
+                const float z = 1.0f - 1.55f * (float(k) + .5f) / float(florets); // from up to beyond the side
+                const float r = std::sqrt(std::max(0.0f, 1.0f - z * z)), phi = float(k) * 2.39996f;
+                const vec3 d = glm::normalize(axis * z + (au * std::cos(phi) + av * std::sin(phi)) * r +
+                                              randomUnit(random) * .12f);
+                const float pedicel = random.between(.04f, .06f);
+                const vec3 at = top + d * pedicel;
+                const bool bud = z > .55f && random.between(0, 1) < .55f;
+                const float tepal = random.between(.028f, .034f) * (bud ? .7f : 1.0f);
+                const float shade = random.between(.88f, 1.06f);
+                const vec2 code{kPetal, topWeight};
+                const vec3 pale = vec3(.80f, .84f, .95f) * shade, full = vec3(1.0f) * shade;
+                if (detail == 2) {
+                    // Far off a third of the florets stand for all of them, each a triangle across its mouth.
+                    if (k % 3 != 0) continue;
+                    const auto [fu, fv] = across(d);
+                    const auto v0 = vertex(bloom, at, vec3(0), pale, code);
+                    const auto v1 = vertex(bloom, at + d * tepal + fu * (.5f * tepal), vec3(0), full, code);
+                    const auto v2 =
+                        vertex(bloom, at + d * tepal - fu * (.25f * tepal) + fv * (.43f * tepal), vec3(0), full, code);
+                    const auto v3 =
+                        vertex(bloom, at + d * tepal - fu * (.25f * tepal) - fv * (.43f * tepal), vec3(0), full, code);
+                    face(bloom, v1, v2, v3);
+                    face(bloom, v0, v1, v2);
+                    continue;
+                }
+                if (detail == 0) {
+                    // The pedicel: a thin green line.
+                    const vec3 pg{.28f, .38f, .18f};
+                    tube(bloom, {{top, .0011f, pg, code}, {at, .0009f, pg, code}}, 3u);
+                }
+                const auto [fu, fv] = across(d);
+                // The trumpet's radius along it: a narrow tube that flares, its tepals' ends turned out; a bud is a
+                // closed spindle.
+                const auto radius = [&](float a) {
+                    return bud ? .0024f + .0034f * std::sin(kPi * std::min(a, .98f))
+                               : .0028f + .005f * a + .013f * a * a * a;
+                };
+                const float spin = random.between(0, 2 * kPi);
+                const int parts = detail == 0 ? 6 : 1;
+                for (int e = 0; e < parts; ++e) {
+                    // Whole: each tepal a strip over a sixth of the trumpet, a little narrower, so they part at the
+                    // ends. Lighter: the trumpet as one cone of six faces.
+                    const float a0 = spin + float(e) * 2 * kPi / 6, half = detail == 0 ? .6f * kPi / 6 : kPi;
+                    const int cols = detail == 0 ? 2 : 7, rows = detail == 0 ? 3 : 2;
+                    const auto first = static_cast<std::uint32_t>(bloom.vertices.size());
+                    for (int r = 0; r < rows; ++r) {
+                        const float a = float(r) / float(rows - 1);
+                        const float narrow = detail == 0 ? 1.0f - .3f * a * a : 1.0f;
+                        for (int c = 0; c < cols; ++c) {
+                            const float ang =
+                                detail == 0 ? a0 + half * narrow * (c == 0 ? -1.0f : 1.0f) : a0 + float(c) * kPi / 3;
+                            const vec3 around = fu * std::cos(ang) + fv * std::sin(ang);
+                            vertex(bloom, at + d * (tepal * a) + around * radius(a), vec3(0), glm::mix(pale, full, a),
+                                   code);
+                        }
+                    }
+                    for (int r = 0; r + 1 < rows; ++r)
+                        for (int c = 0; c + 1 < cols; ++c) {
+                            const auto id = [&](int rr, int cc) {
+                                return first + static_cast<std::uint32_t>(rr * cols + cc);
+                            };
+                            face(bloom, id(r, c), id(r + 1, c), id(r + 1, c + 1));
+                            face(bloom, id(r, c), id(r + 1, c + 1), id(r, c + 1));
+                        }
+                }
+            }
+            normalizeFrom(bloom, bfirst);
+            setAlpha(bloom, bfirst, petalCode(.92f, .5f));
+        }
+        render::computeTangents(mesh);
+        render::computeTangents(bloom);
+    }
+    return out;
+}
+
+// The room a banana clump has before a hedge, in its own frame at size 1 (+x toward the walk, the hedge behind it at
+// -x): below kBananaHead (2.1 m over the deck at size 1) nothing reaches past kBananaFront toward the walk, and below
+// kBananaHedge (the hedge's top at size 0.85) nothing comes behind kBananaBack, 5 cm before the hedge's face.
+constexpr float kBananaHead = 1.82f, kBananaFront = .50f, kBananaHedge = 1.66f, kBananaBack = -.07f;
+
+// A tube whose upper side, toward `up`, is hollowed into a channel: a banana's petiole. Its normals are its faces'.
+void channelled(MeshData& mesh, const std::vector<Ring>& rings, vec3 up, unsigned sides) {
+    const auto first = static_cast<std::uint32_t>(mesh.vertices.size());
+    for (std::size_t i = 0; i < rings.size(); ++i) {
+        const Ring& ring = rings[i];
+        const vec3 direction =
+            glm::normalize(rings[std::min(i + 1, rings.size() - 1)].center - rings[i == 0 ? i : i - 1].center);
+        const vec3 b = glm::normalize(up - direction * glm::dot(up, direction));
+        const vec3 a = glm::cross(direction, b);
+        for (unsigned j = 0; j < sides; ++j) {
+            const float angle = (2 * kPi / static_cast<float>(sides)) * static_cast<float>(j);
+            const float lift = std::max(0.0f, std::sin(angle));
+            // The channel: its floor sinks toward the axis, its two edges stand as wings.
+            const float r = ring.radius * (1.0f - .75f * std::pow(lift, 3.0f) + .12f * lift);
+            vertex(mesh, ring.center + r * (a * std::cos(angle) + b * std::sin(angle)), vec3(0), ring.color, ring.bend);
+        }
+    }
+    for (std::size_t i = 1; i < rings.size(); ++i)
+        for (unsigned j = 0; j < sides; ++j) {
+            const auto base = first + static_cast<std::uint32_t>(i - 1) * sides;
+            const auto v = base + j, w = base + (j + 1) % sides;
+            face(mesh, v, v + sides, w + sides);
+            face(mesh, v, w + sides, w);
+        }
+    normalizeFrom(mesh, first);
+}
+
+// A clump of banana plants (Musa): a mother stem and one or two suckers, each a pseudostem of rolled leaf sheaths,
+// green with dark blotches and wrapped in dry brown sheaths at its foot, and a spiral of broad paddle leaves on thick
+// channelled petioles. A lamina is two halves along a pale midrib, in a shallow V, with a slow wave in its margin and
+// fine lateral veins that leave the midrib obliquely toward the tip (palms.hlsl, kBananaLamina). The old leaves droop,
+// the lowest is dead and brown, and the wind has torn their halves along those veins into strips 2 to 12 cm wide that
+// part and hang each on its own; the youngest leaf stands furled in the middle. The clump fits the room before a
+// hedge (kBananaFront and the rest): its old, drooping leaves spread along the hedge, and a leaf that would reach the
+// walk or the hedge turns, rolls or rises until it does not. At size 1 the mother is about 2.6 m to its leaves' tops.
+// `detail` 0: rows about 6 cm apart along a leaf and seven across a half; 1: 12 cm and four; 2: 30 cm and two, half
+// the tears. The random draws are the same at every detail.
+Details banana(std::uint32_t seed) {
+    constexpr float kVein = .012f; // the lateral veins' spacing along the midrib (m)
+    Details out;
+    for (int detail = 0; detail < 3; ++detail) {
+        Random random(seed);
+        MeshData& mesh = out[detail];
+        const int stems = random.between(0, 1) < .6f ? 3 : 2;
+        const float spiral = random.between(0, 1);
+        for (int s = 0; s < stems; ++s) {
+            const bool mother = s == 0;
+            // Suckers stand beside the mother along the hedge, a little toward the walk.
+            const float side = s == 1 ? 1.0f : -1.0f;
+            const vec3 foot =
+                mother ? vec3(0) : outward(side * (kPi / 2 - random.between(.15f, .55f))) * random.between(.26f, .36f);
+            const float height = mother ? random.between(1.6f, 1.85f) : random.between(.85f, 1.15f);
+            const float girth = mother ? random.between(.095f, .11f) : random.between(.055f, .068f);
+            const vec3 lean = outward(random.between(-1.2f, 1.2f)) * (random.between(.02f, .06f) * height) +
+                              (mother ? vec3(0) : glm::normalize(foot) * (.10f * height));
+            const vec3 top = foot + kUp * height + lean;
+            // The pseudostem.
+            {
+                const int rings = std::array{12, 6, 3}[detail];
+                std::vector<Ring> stem;
+                for (int i = 0; i <= rings; ++i) {
+                    const float t = float(i) / float(rings);
+                    const vec3 c = foot - kUp * .06f + (top - foot + kUp * .06f) * t;
+                    stem.push_back({c,
+                                    girth * (1.0f - .34f * t) * (1.0f + .16f * std::exp(-9.0f * t)),
+                                    vec3(1),
+                                    {kStalk, kFlexible + .03f + .2f * t}});
+                }
+                const auto first = mesh.vertices.size();
+                tube(mesh, stem, std::array{16u, 9u, 6u}[detail]);
+                for (auto i = first; i < mesh.vertices.size(); ++i) {
+                    auto& v = mesh.vertices[i];
+                    const float t = std::clamp((v.position.y - foot.y) / height, 0.0f, 1.0f);
+                    const vec3 r = v.position - (foot + (top - foot) * t);
+                    const float angle = std::atan2(r.z, r.x);
+                    const vec3 around(std::cos(angle) * 1.6f, t * 6.0f, std::sin(angle) * 1.6f);
+                    const float blotch = glm::smoothstep(
+                        .25f, .6f, hedgeNoise(around * 1.8f, seed + 7u + static_cast<std::uint32_t>(s)));
+                    vec3 color = glm::mix(vec3(.17f, .23f, .08f), vec3(.21f, .29f, .10f), t);
+                    color = glm::mix(color, vec3(.09f, .06f, .045f), .65f * blotch);
+                    // The dry sheaths at its foot, in streaks along it.
+                    const float dry = 1.0f - glm::smoothstep(.12f, .42f, t + .12f * hedgeNoise(around, seed + 9u));
+                    const float streak = .8f + .35f * hedgeNoise(vec3(angle * 5.0f, t * 1.5f, 0.0f), seed + 11u);
+                    color = glm::mix(color, vec3(.24f, .18f, .10f) * streak, dry);
+                    v.color = glm::vec4(color, 1);
+                }
+            }
+            const int leaves =
+                mother ? static_cast<int>(random.between(9, 10.99f)) : static_cast<int>(random.between(5, 6.99f));
+            for (int i = 0; i < leaves; ++i) {
+                const float age = float(i) / float(leaves - 1); // 0 the oldest, 1 the youngest
+                const bool dead = mother && i == 0;
+                // The old, drooping leaves spread along the hedge (toward local +z and -z); the young ones stand up
+                // and may lean toward the walk.
+                const float along = (i % 2 == 0 ? 1.0f : -1.0f) * (s == 2 ? -1.0f : 1.0f);
+                float phi =
+                    glm::mix(along * (kPi / 2 - .25f), 2.0f * (std::fmod(spiral + .382f * float(i), 1.0f) - .5f),
+                             glm::smoothstep(.45f, .9f, age)) +
+                    random.between(-.3f, .3f);
+                float elevation = glm::mix(-.15f, 1.2f, age) + random.between(-.12f, .12f);
+                if (dead) elevation = -1.2f;
+                const vec3 attach = top - kUp * (.18f * (1.0f - age));
+                const float petiole = random.between(.24f, .36f) * (mother ? 1.0f : .7f);
+                float length = random.between(1.45f, 1.75f) * (mother ? 1.0f : .62f) * (dead ? .7f : .85f + .15f * age);
+                const float width = .19f * length * random.between(.92f, 1.08f); // half the lamina's width
+                const float droop = dead ? .05f : glm::mix(.7f, .14f, age) + random.between(0, .12f);
+                const float dry = dead ? 1.0f : age < .2f ? random.between(.15f, .45f) : 0.0f;
+                const float fold = .16f + .1f * (1.0f - age);
+                const float wavePhase = random.between(0, 2 * kPi);
+                // The tears of each half: where they leave the margin (in the vein's coordinate s, from the base),
+                // how far in they run (the hinge, a share of the half's width), and how each strip beyond hangs.
+                struct Strip {
+                    float from, to, hinge, sag, part, twist, shade, reach, taper, notch, swing;
+                };
+                std::array<std::vector<Strip>, 2> halves;
+                for (int h = 0; h < 2; ++h) {
+                    // Walk along the margin from the base: a tear, then a strip 2 to 12 cm wide (most narrow), and now
+                    // and then a stretch that the wind has left whole; the old leaves are torn along about two thirds
+                    // of their margin, the middle-aged in a few places, the young hardly at all.
+                    const float untorn = dead ? .10f : age < .4f ? .14f : age < .75f ? .50f : .93f;
+                    std::vector<std::pair<float, float>> kept; // s, hinge
+                    float at = random.between(.03f, .10f) * length;
+                    while (at < .95f * length) {
+                        if (random.between(0, 1) < untorn) {
+                            // A whole stretch: its ends are boundaries that are not torn (a hinge of 1), so that the
+                            // strips on either side of it stay attached and do not hang as broad panels.
+                            kept.push_back({at / length, 1.0f});
+                            at += random.between(.10f, .28f);
+                            kept.push_back({std::min(at, .99f * length) / length, 1.0f});
+                            continue;
+                        }
+                        const float hinge = age < .4f ? .02f + .5f * random.between(0, 1) * random.between(0, 1)
+                                                      : random.between(.35f, .85f);
+                        kept.push_back({at / length, hinge});
+                        at += .02f + .10f * std::pow(random.between(0, 1), 1.6f);
+                    }
+                    float from = -.1f;
+                    for (std::size_t k = 0; k <= kept.size(); ++k) {
+                        const float to = k < kept.size() ? kept[k].first : 1.0f;
+                        const float hingeA = k > 0 ? kept[k - 1].second : 1.0f,
+                                    hingeB = k < kept.size() ? kept[k].second : 1.0f;
+                        const float sag = (random.between(.15f, .9f) * (1.2f - age) + .3f * dry) * (dead ? .3f : 1.0f);
+                        auto& strips = halves[static_cast<std::size_t>(h)];
+                        // Whole strips side by side are one.
+                        if (std::max(hingeA, hingeB) >= .999f && !strips.empty() && strips.back().hinge >= .999f) {
+                            strips.back().to = to;
+                            from = to;
+                            continue;
+                        }
+                        strips.push_back({from, to, std::max(hingeA, hingeB), sag, random.between(.1f, .35f),
+                                          random.between(-.9f, .9f), random.between(.9f, 1.08f),
+                                          random.between(.72f, 1.0f), random.between(.35f, .85f),
+                                          random.between(-.35f, .35f), random.between(-.4f, .4f)});
+                        from = to;
+                    }
+                }
+                // The leaf's frame along its midrib, rolled about it by `roll` (the half toward +lateral rises).
+                float roll = 0.0f;
+                const auto frameAt = [&](vec3 dir, float lengthNow, float t) {
+                    const vec3 blade = attach + dir * petiole;
+                    const vec3 p = arching(blade, dir, lengthNow, droop, t);
+                    const vec3 tangent =
+                        glm::normalize(arching(blade, dir, lengthNow, droop, std::min(1.0f, t + .01f)) -
+                                       arching(blade, dir, lengthNow, droop, std::max(0.0f, t - .01f)));
+                    vec3 lateral = glm::cross(kUp, tangent);
+                    lateral = glm::length(lateral) > 1e-3f ? glm::normalize(lateral)
+                                                           : glm::normalize(glm::cross(kUp, dir + vec3(1e-3f, 0, 0)));
+                    vec3 normal = glm::normalize(glm::cross(tangent, lateral));
+                    const vec3 l = lateral * std::cos(roll) + normal * std::sin(roll);
+                    normal = glm::normalize(glm::cross(tangent, l));
+                    return std::tuple{p, tangent, l, normal};
+                };
+                const auto halfWidth = [&](float t) {
+                    return width * std::pow(std::max(0.0f, std::sin(kPi * std::clamp(t, 0.0f, 1.0f))), .28f) *
+                           (1.0f - .14f * t);
+                };
+                // Fit the leaf to the room: try turning it along the hedge, rolling it and raising it, the least
+                // change first; a leaf that still does not fit is pressed into the room below.
+                const auto misfit = [&](vec3 dir, float lengthNow) {
+                    float worst = 0.0f;
+                    for (int k = 0; k <= 20; ++k) {
+                        const float t = float(k) / 20.0f;
+                        const auto [p, tangent, lateral, normal] = frameAt(dir, lengthNow, t);
+                        for (const float u : {-1.0f, -.5f, 0.0f, .5f, 1.0f}) {
+                            // Torn strips hang lower than the whole blade.
+                            const vec3 q = p + lateral * (u * halfWidth(t)) - kUp * (.12f * std::abs(u) * (1.0f - age));
+                            if (q.y < kBananaHead) worst += std::max(0.0f, q.x - kBananaFront);
+                            if (q.y < kBananaHedge) worst += std::max(0.0f, kBananaBack - q.x);
+                        }
+                    }
+                    return worst;
+                };
+                vec3 dir = outward(phi) * std::cos(elevation) + kUp * std::sin(elevation);
+                {
+                    const float target = std::abs(std::sin(phi)) > .2f ? (phi > 0 ? kPi / 2 : -kPi / 2) : phi;
+                    float best = 1e9f, bestPhi = phi, bestRoll = 0.0f, bestRise = 0.0f, bestLength = length;
+                    for (const float lengthScale : {1.0f, .9f, .8f})
+                        for (const float rise : {0.0f, .2f, .4f})
+                            for (int turn = 0; turn <= 4 && best > 0.0f; ++turn)
+                                for (const float r : {0.0f, .45f, -.45f, .9f, -.9f}) {
+                                    if (best <= 0.0f) break;
+                                    const float p = phi + (target - phi) * (float(turn) / 4.0f);
+                                    const float e = dead ? elevation : elevation + rise;
+                                    roll = r;
+                                    const float m =
+                                        misfit(outward(p) * std::cos(e) + kUp * std::sin(e), length * lengthScale);
+                                    if (m < best - 1e-4f)
+                                        best = m, bestPhi = p, bestRoll = r, bestRise = dead ? 0.0f : rise,
+                                        bestLength = length * lengthScale;
+                                }
+                    phi = bestPhi, roll = bestRoll, elevation += bestRise, length = bestLength;
+                    dir = outward(phi) * std::cos(elevation) + kUp * std::sin(elevation);
+                }
+                const auto firstOfLeaf = mesh.vertices.size();
+                const vec3 blade = attach + dir * petiole;
+                const float weightAt = kFlexible + .26f;
+                // The petiole: thick, channelled on top, a little paler at its foot where the sheath clasps.
+                {
+                    const auto [p0, t0, l0, n0] = frameAt(dir, length, 0.0f);
+                    const vec3 stalkColor = glm::mix(vec3(.13f, .19f, .065f), vec3(.27f, .2f, .10f), dry);
+                    std::vector<Ring> rings;
+                    const int n = std::array{6, 3, 2}[detail];
+                    for (int k = 0; k <= n; ++k) {
+                        const float t = float(k) / float(n);
+                        rings.push_back({glm::mix(attach - dir * .03f, blade, t) + kUp * (.025f * std::sin(kPi * t)),
+                                         glm::mix(.024f, .015f, t),
+                                         stalkColor * (1.0f + .2f * (1.0f - t)),
+                                         {kStalk, weightAt - .04f + .04f * t}});
+                    }
+                    channelled(mesh, rings, n0, std::array{9u, 6u, 4u}[detail]);
+                }
+                const int across = std::array{7, 4, 2}[detail];
+                const float rowStep = std::array{.06f, .12f, .30f}[detail];
+                const float slope = .466f * width / length; // the veins' slope in t (65 degrees from the midrib)
+                for (int h = 0; h < 2; ++h) {
+                    const float sideSign = h == 0 ? 1.0f : -1.0f;
+                    const auto& strips = halves[static_cast<std::size_t>(h)];
+                    for (std::size_t g = 0; g < strips.size(); ++g) {
+                        // Far off every other tear closes: two strips are drawn as one.
+                        if (detail == 2 && g % 2 == 1) continue;
+                        Strip strip = strips[g];
+                        if (detail == 2 && g + 1 < strips.size())
+                            strip.to = strips[g + 1].to, strip.hinge = std::max(strip.hinge, strips[g + 1].hinge);
+                        const float span = (strip.to - strip.from) * length;
+                        const int rows = std::max(2, static_cast<int>(std::ceil(span / rowStep)) + 1);
+                        const float middle = .5f * (strip.from + strip.to);
+                        const auto first = mesh.vertices.size();
+                        sheet(mesh, rows, across + 1, {kBananaLamina, 0}, [&](int r, int c) {
+                            // Across from the midrib to the margin on one half and back on the other, so that both
+                            // are wound with their upper side in front.
+                            const float u0 = float(c) / float(across);
+                            const float whole = h == 0 ? u0 : 1.0f - u0;
+                            // A torn strip ends short of the margin by its own share, so the ends are ragged.
+                            const float u = strip.hinge < .999f && whole > strip.hinge
+                                                ? strip.hinge + (whole - strip.hinge) * strip.reach
+                                                : whole;
+                            const float s0 = glm::mix(strip.from, strip.to, float(r) / float(rows - 1));
+                            const float torn = glm::smoothstep(strip.hinge, std::min(1.0f, strip.hinge + .3f), u) *
+                                               (strip.hinge < .999f ? 1.0f : 0.0f);
+                            // The strip parts from its neighbours toward its free end, which frays to a ragged point
+                            // off its middle (a narrow strip's end is all but a point).
+                            const float freeEnd =
+                                strip.hinge < .999f
+                                    ? std::clamp((whole - strip.hinge) / (1.0f - strip.hinge), 0.0f, 1.0f)
+                                    : 0.0f;
+                            const float taper = strip.taper * glm::smoothstep(.55f, 1.0f, freeEnd);
+                            const float sv = middle + (s0 - middle) * (1.0f - strip.part * torn) * (1.0f - taper) +
+                                             strip.notch * (strip.to - strip.from) * taper;
+                            const float t = std::clamp(sv + slope * u, 0.0f, 1.0f);
+                            const auto [p, tangent, lateral, normal] = frameAt(dir, length, t);
+                            const float w = halfWidth(t);
+                            const float wave =
+                                .045f * w * u * u * std::sin(t * length * 23.0f + wavePhase + 1.3f * float(h));
+                            vec3 q =
+                                p + lateral * (sideSign * u * w) - normal * (fold * u * w + .1f * u * u * w - wave);
+                            // A torn strip hangs from its hinge, swings a little along the leaf and twists about its
+                            // own length, each its own way, so that neighbours do not hang alike.
+                            const float loose = std::max(0.0f, u - strip.hinge) * w;
+                            const float acrossStrip = (sv - middle) * length;
+                            const float twist = strip.twist * freeEnd;
+                            q += (-kUp * (strip.sag * loose * 1.3f) + tangent * (strip.swing * loose) +
+                                  normal * (acrossStrip * std::sin(twist)) -
+                                  tangent * (acrossStrip * (1.0f - std::cos(twist)))) *
+                                 torn;
+                            // Olive green, the young a little fresher; a pale band along the midrib; the old leaves'
+                            // margins dry to brown.
+                            vec3 color =
+                                glm::mix(vec3(.060f, .105f, .026f), vec3(.072f, .128f, .030f), age) * strip.shade;
+                            color = glm::mix(color, vec3(.15f, .19f, .07f), std::exp(-28.0f * u));
+                            const float edgeDry =
+                                (1.0f - age) *
+                                glm::smoothstep(.55f, 1.0f, u + .25f * hedgeNoise(vec3(t * 9.0f, 0, 0), seed + 31u));
+                            color =
+                                glm::mix(color, vec3(.25f, .19f, .09f), std::max(dry, .65f * edgeDry * (1.0f - age)));
+                            return std::tuple{q, color, std::min(kFlexible + .99f, weightAt + .5f * t + .15f * u)};
+                        });
+                        // The vein's count goes in uv.x beside the lamina's code (sheet writes the code alone).
+                        for (int r = 0; r < rows; ++r)
+                            for (int c = 0; c <= across; ++c) {
+                                const float s0 = glm::mix(strip.from, strip.to, float(r) / float(rows - 1));
+                                auto& v = mesh.vertices[first + static_cast<std::size_t>(r * (across + 1) + c)];
+                                v.uv.x = kBananaLamina + (s0 + .3f) * length / kVein / 1000.0f;
+                            }
+                        normalizeFrom(mesh, first);
+                    }
+                }
+                if (detail < 2) {
+                    // The midrib under the lamina's fold, thick at the base and fine at the tip.
+                    std::vector<Ring> rib;
+                    const int n = detail == 0 ? 14 : 7;
+                    for (int j = 0; j <= n; ++j) {
+                        const float t = float(j) / float(n);
+                        const auto [p, tangent, lateral, normal] = frameAt(dir, length, t);
+                        rib.push_back({p - normal * .006f,
+                                       .014f * (1.0f - .8f * t) + .002f,
+                                       glm::mix(vec3(.20f, .24f, .09f), vec3(.30f, .23f, .11f), dry),
+                                       {kStalk, std::min(kFlexible + .99f, weightAt + .5f * t)}});
+                    }
+                    tube(mesh, rib, detail == 0 ? 6u : 4u);
+                }
+                // What still reaches out of the room is pressed into it (a leaf against the hedge or held back
+                // from the walk).
+                for (auto j = firstOfLeaf; j < mesh.vertices.size(); ++j) {
+                    vec3& q = mesh.vertices[j].position;
+                    if (q.y < kBananaHead && q.x > kBananaFront) q.x = kBananaFront + .08f * (q.x - kBananaFront);
+                    if (q.y < kBananaHedge && q.x < kBananaBack) q.x = kBananaBack - .15f * (kBananaBack - q.x);
+                }
+            }
+            if (mother) {
+                // The youngest leaf, still furled, stands out of the top.
+                const vec3 to = top + kUp * random.between(.5f, .68f) + lean * .25f;
+                tube(mesh,
+                     {{top - kUp * .05f, .032f, vec3(.15f, .26f, .07f), {kStalk, kFlexible + .23f}},
+                      {glm::mix(top, to, .5f), .022f, vec3(.17f, .29f, .08f), {kStalk, kFlexible + .32f}},
+                      {to, .004f, vec3(.19f, .31f, .09f), {kStalk, kFlexible + .42f}}},
+                     std::array{9u, 6u, 3u}[detail]);
+            }
+        }
+        render::computeTangents(mesh);
+    }
+    return out;
+}
+
 } // namespace
+
+PalmStand palmStand(std::size_t well) {
+    const vec3 at = kPalmWells[well];
+    const vec2 place(at.x, at.z);
+    for (const court::Planter& planter : court::kPlanters) {
+        const bool within = place.x >= planter.low.x && place.x <= planter.high.x && place.y >= planter.low.y &&
+                            place.y <= planter.high.y;
+        const bool inBastion = planter.bastion > 0 && glm::distance(place, planter.bastionCentre) <= planter.bastion;
+        if (within || inBastion) return {{at.x, planter.soil(), at.z}, false};
+    }
+    return {{at.x, court::floorAt(place), at.z}, true};
+}
 
 quench::Result<void> Vegetation::create(quench::render::Renderer& renderer, quench::render::Scene& scene) {
     using namespace quench;
@@ -1248,16 +2539,20 @@ quench::Result<void> Vegetation::create(quench::render::Renderer& renderer, quen
     };
     std::array<Meshes, 8> palms, stems;
     std::array<vec3, 8> palmBases;
+    std::array<Reach, 8> palmReaches{};
     std::array<Meshes, 2> shrubs;
     // Broadleaf trees and shrubs: every variant grows from its own seed and plan, so the garden has no two alike in
     // view, and their leaves take the same scan as the planting on the deck.
     struct Kind {
         std::vector<Meshes> meshes;
         std::vector<CanopyExtent> extents;
+        std::vector<Reach> reaches;
     };
     Kind almonds, laurels, grapeTrees, grapes;
     const auto grow = [&](Kind& kind, const Details& details, std::string_view name) -> Result<void> {
         kind.extents.push_back(windExtent(details[0]));
+        kind.reaches.emplace_back();
+        addReach(kind.reaches.back(), details[0]);
         const auto meshes = add(details, name, true, .3f);
         if (!meshes) return Error{meshes.error()};
         kind.meshes.push_back(*meshes);
@@ -1273,6 +2568,8 @@ quench::Result<void> Vegetation::create(quench::render::Renderer& renderer, quen
         if (!shaft) return Error{shaft.error()};
         palms[i] = *crown;
         stems[i] = *shaft;
+        addReach(palmReaches[i], fronds[0], palmBases[i]);
+        addReach(palmReaches[i], stipes[0], palmBases[i]);
     }
     for (std::size_t i = 0; i < shrubs.size(); ++i) {
         Details shrub;
@@ -1293,10 +2590,10 @@ quench::Result<void> Vegetation::create(quench::render::Renderer& renderer, quen
     const auto rosette = add(rosettes, "Bromeliads", true, .4f);
     if (!rosette) return Error{rosette.error()};
 
-    const auto well = scene.addMesh(treeWell().desc("Limestone tree well and mulch"));
+    const auto well = scene.addMesh(treeWell().desc("Mulch of a tree well"));
     if (!well) return Error{well.error()};
     const auto wellMaterial =
-        scene.addMaterial({.roughness = 0.70f, .name = "Limestone and bark chips", .wetness = 0.8f});
+        scene.addMaterial({.roughness = 0.70f, .name = "Bark chips of a tree well", .wetness = 0.8f});
 
     Random planting(591);
     const auto plant = [&](const Meshes& meshes, vec3 root, float size, float crownHeight, vec3 localBase = vec3(0),
@@ -1332,13 +2629,15 @@ quench::Result<void> Vegetation::create(quench::render::Renderer& renderer, quen
         const float yaw = toward > 50.0f ? toward : std::atan2(shaft.z, shaft.x) - toward;
         plant(palms[variant], p, size, kCrownHeight, palmBases[variant], &stems[variant], yaw, width);
     };
-    // The solitaire wells line the open ends of the deck. Bromeliads and money trees in the elongated
-    // beds frame the walk. The trunk's actual root sits in the soil even when its shaft is naturally curved.
-    const auto& islands = kPalmWells;
-    for (std::size_t i = 0; i < islands.size(); ++i) {
-        const vec3 center = islands[i];
-        scene.addInstance({.mesh = *well, .material = wellMaterial, .transform = glm::translate(glm::mat4(1), center)});
-        const vec3 soil = center + kUp * 0.194f;
+    // The solitaire wells line the open ends of the deck and stand on the bar terrace; two groups stand in planters
+    // of the court instead, in their soil and without a kerb of their own. Bromeliads and money trees in the
+    // elongated beds frame the walk. The trunk's actual root sits in the soil even when its shaft is naturally curved.
+    for (std::size_t i = 0; i < kPalmWells.size(); ++i) {
+        const PalmStand stand = palmStand(i);
+        if (stand.kerb)
+            scene.addInstance(
+                {.mesh = *well, .material = wellMaterial, .transform = glm::translate(glm::mat4(1), stand.foot)});
+        const vec3 soil = stand.soil();
         if (i == 1) {
             plantPalm(1, soil + vec3(-.48f, 0, .10f), 1.19f, .36f, .89f);
             plantPalm(3, soil + vec3(.54f, 0, -.29f), .78f, 2.83f, .77f);
@@ -1372,11 +2671,16 @@ quench::Result<void> Vegetation::create(quench::render::Renderer& renderer, quen
         return !(p.x > 18.5f && p.x < 49 && p.z > -43.5f && p.z < -24) &&
                !(std::abs(p.x) < 24.3f && p.z > -25.7f && p.z < 23.2f);
     };
+    std::vector<vec3> palmStands;
     for (int i = 0; i < 44; ++i) {
         const float angle = -kPi + (i + planting.between(-0.28f, 0.28f)) * (2 * kPi / 44);
         const vec3 p = outward(angle) * planting.between(32, 66) - 2.25f * kUp;
-        if (outsideBuildings(p)) plantPalm(4 + i % 4, p, planting.between(0.84f, 1.75f));
+        if (outsideBuildings(p)) {
+            plantPalm(4 + i % 4, p, planting.between(0.84f, 1.75f));
+            palmStands.push_back(p);
+        }
     }
+    int whole = 0, smaller = 0, leftOut = 0;
     const auto plantBroadleaf = [&](const Kind& kind, vec3 root, float size, bool low) {
         const auto variant =
             static_cast<std::size_t>(planting.between(0, static_cast<float>(kind.meshes.size()) - .01f));
@@ -1389,10 +2693,22 @@ quench::Result<void> Vegetation::create(quench::render::Renderer& renderer, quen
         if (footprintDistance(root, {-8.25f, -24.54f}, {7.25f, -15.92f}) < sweep ||
             footprintDistance(root, {22.44f, -39.0f}, {44.26f, -26.47f}) < sweep)
             return false;
-        plant(kind.meshes[variant], root, size, .6f * extent.height);
+        // The court's walls are younger than this garden. A tree or shrub whose boughs would come through a hedge of
+        // the court or hang into its walks under head height (clearOfCourt) grows smaller there, to four fifths or
+        // two thirds, or is left out. It keeps its draws and its stand, so that every other plant is where it was.
+        const Wall wall = nearestWall({root.x, root.z});
+        float fits = 0.0f;
+        for (const float part : {1.0f, .8f, .64f})
+            if (fits == 0.0f && clearOfCourt(kind.reaches[variant], part * size, wall)) fits = part * size;
+        if (fits > 0.0f)
+            plant(kind.meshes[variant], root, fits, .6f * extent.height);
+        else
+            (void)planting.between(0, 2 * kPi); // the bearing it would have drawn
+        ++(fits == size ? whole : fits > 0.0f ? smaller : leftOut);
         // Each tree's foliage has its own shade of green, as soil, age and salt give it.
-        m_plants.back().tint =
+        const glm::vec4 tint =
             glm::vec4(planting.between(.88f, 1.08f), planting.between(.92f, 1.06f), planting.between(.84f, 1.10f), 1);
+        if (fits > 0.0f) m_plants.back().tint = tint;
         return true;
     };
     // Trees stand in groves with clearings between them: a smooth field over the garden says where, and another
@@ -1435,6 +2751,528 @@ quench::Result<void> Vegetation::create(quench::render::Renderer& renderer, quen
         if (!outsideBuildings(p) || !clear(shrubStands, p, 1.7f) || !clear(stands, p, 1.1f)) continue;
         if (plantBroadleaf(grapes, p, planting.between(.85f, 1.3f), true)) shrubStands.push_back(p), ++planted;
     }
+
+    // The hedges: each run of court::kHedgeRuns in modules of kHedgeModule (stretched a little along the run so that
+    // a whole number fills it), every module its own plant, so that the wind and the detail are chosen per module.
+    // Three variants of each height and finish grow from their own seeds; the ends of a run are rounded where a
+    // camera sees them. Where two runs meet at a corner, one ends against the other's side (court::kHedgeRuns) and
+    // reaches kHedgeTuck into it.
+    std::vector<std::pair<HedgeModule, Meshes>> hedgeMeshes;
+    const auto hedgeMeshFor = [&](const HedgeModule& m) -> Result<Meshes> {
+        for (const auto& [key, meshes] : hedgeMeshes)
+            if (key.length == m.length && key.width == m.width && key.height == m.height && key.coping == m.coping &&
+                key.floor == m.floor && key.footLeft == m.footLeft && key.footRight == m.footRight &&
+                key.roundA == m.roundA && key.roundB == m.roundB && key.left == m.left && key.right == m.right &&
+                key.seed == m.seed)
+                return meshes;
+        const Details details = hedgeModule(m);
+        const auto meshes = add(details, "Clipped hedge", false, kHedgeLeaf);
+        if (!meshes) return Error{meshes.error()};
+        log::info("squall", "A hedge module {:.2f} m high, seed {}: {} / {} / {} triangles", m.height, m.seed,
+                  meshes->triangles[0], meshes->triangles[1], meshes->triangles[2]);
+        hedgeMeshes.push_back({m, *meshes});
+        return *meshes;
+    };
+    int hedgeModules = 0;
+    std::uint64_t hedgeTriangles = 0;
+    const auto plantHedge = [&](const court::HedgeRun& run) -> Result<void> {
+        const vec2 dir = glm::normalize(run.b - run.a);
+        const std::string_view in = run.in().id;
+        // TW's and TE's medium runs are clipped narrower on the deck's side, so that a strip of soil before them
+        // holds flowers in front of their face, not under it.
+        const bool strip = (in == "TW" || in == "TE") && run.kind == court::Hedge::Medium;
+        const float width = strip ? .62f : run.width();
+        const vec2 shift = strip ? vec2(0, -.09f) : vec2(0);
+        // A seen end keeps 1.2 m and more from a lantern's flame before it, so that the candle does not light its
+        // end face (TW's and TE's medium runs end beside the piers of F2 and F3); the soil it leaves has flowers.
+        const auto clearOfLantern = [&](vec2 end, vec2 out) {
+            float pull = 0.0f;
+            for (const vec3 lantern : court::kLanterns) {
+                const vec2 l(lantern.x, lantern.z);
+                const float ahead = glm::dot(l - end, out), aside = std::abs(glm::dot(l - end, vec2(-out.y, out.x)));
+                if (ahead > -.1f && ahead < 1.2f && aside < .5f * width + .3f) pull = std::max(pull, 1.2f - ahead);
+            }
+            return pull;
+        };
+        // ED's runs end at its bastion, whose back a curve of hedge closes behind the palms (below): those ends meet
+        // the curve and are not rounded.
+        const bool bastionA = in == "ED" && run.a.y > -3.0f, bastionB = in == "ED" && run.b.y < -4.0f;
+        const bool endA = run.endA && !bastionA, endB = run.endB && !bastionB;
+        const float pullA = endA ? clearOfLantern(run.a, -dir) : 0.0f;
+        const float pullB = endB ? clearOfLantern(run.b, dir) : 0.0f;
+        if (pullA > 0.0f || pullB > 0.0f)
+            log::info("squall", "A hedge run in {} ends {:.2f} m / {:.2f} m short of its line, away from a lantern", in,
+                      pullA, pullB);
+        const vec2 from = run.a + shift - dir * (endA ? -pullA : kHedgeTuck),
+                   to = run.b + shift + dir * (endB ? -pullB : kHedgeTuck);
+        const float length = glm::distance(from, to);
+        const int count = std::max(1, static_cast<int>(std::round(length / kHedgeModule)));
+        const float stretch = length / (static_cast<float>(count) * kHedgeModule);
+        const float base = run.base();
+        for (int i = 0; i < count; ++i) {
+            HedgeModule m;
+            m.length = kHedgeModule;
+            m.width = width;
+            m.height = run.top() - base;
+            m.coping = run.in().wallTop - base;
+            m.floor = run.in().floor - base;
+            // The foot is drawn in 5 cm under a seen face (it grows in the soil behind the coping), more under one
+            // that no camera sees.
+            m.footLeft = .5f * width - (run.left ? .05f : .13f);
+            m.footRight = .5f * width - (run.right ? .05f : .13f);
+            m.roundA = i == 0 && endA;
+            m.roundB = i == count - 1 && endB;
+            m.left = run.left;
+            m.right = run.right;
+            m.seed = (run.kind == court::Hedge::Tall ? 1u : 11u) + static_cast<std::uint32_t>(i % 3);
+            const auto meshes = hedgeMeshFor(m);
+            if (!meshes) return Error{meshes.error()};
+            const vec2 start = from + dir * (static_cast<float>(i) * kHedgeModule * stretch);
+            auto world = glm::translate(glm::mat4(1), vec3(start.x, base, start.y));
+            world = glm::rotate(world, std::atan2(-dir.y, dir.x), kUp);
+            world = glm::scale(world, vec3(stretch, 1, 1));
+            Plant p;
+            for (std::size_t d = 0; d < meshes->id.size(); ++d) {
+                p.instance[d] = scene.addInstance(
+                    {.mesh = meshes->id[d], .material = leaves, .transform = world, .visible = d == 0});
+                p.triangles[d] = meshes->triangles[d];
+            }
+            p.crown = vec3(world * glm::vec4(.5f * kHedgeModule, .6f * m.height, 0, 1));
+            p.leaf = meshes->leaf;
+            m_plants.push_back(p);
+            ++hedgeModules, hedgeTriangles += p.triangles[0];
+        }
+        return {};
+    };
+    for (const court::HedgeRun& run : court::kHedgeRuns)
+        if (const auto r = plantHedge(run); !r) return r;
+    // The back of ED's bastion: between the ends of its two runs (z -5.2 and -2.0) a curve of the same medium hedge,
+    // a little narrower, so that from the deck the palms stand before a green wall and not before the garden 2.25 m
+    // below. Four straight modules on its chords, each reaching kHedgeTuck into the next; their outer faces look out
+    // of the court.
+    {
+        const court::HedgeRun& south = court::kHedgeRuns[11];
+        // An arc from one run's end to the other's that stands 1.3 m behind the well's middle, in the planter's
+        // curve: its centre 1.03 m in from the well's toward the deck, its radius 2.33 m, 21 degrees a chord.
+        const vec2 well = court::kPlanters[8].bastionCentre;
+        const vec2 centre(well.x - 1.03f, well.y);
+        std::array<vec2, 5> points;
+        for (std::size_t k = 0; k < points.size(); ++k) {
+            const float a = glm::radians(-42.0f + 21.0f * float(k));
+            points[k] = centre + 2.33f * vec2(std::cos(a), std::sin(a));
+        }
+        const float base = south.base();
+        for (std::size_t k = 0; k + 1 < points.size(); ++k) {
+            const vec2 dir = glm::normalize(points[k + 1] - points[k]);
+            const vec2 from = points[k] - dir * kHedgeTuck;
+            HedgeModule m;
+            m.length = glm::distance(points[k], points[k + 1]) + 2 * kHedgeTuck;
+            m.width = .58f;
+            m.height = south.top() - base;
+            m.coping = south.in().wallTop - base;
+            m.floor = south.in().floor - base;
+            // Going north, the left face looks into the bastion, toward the palms and the deck.
+            m.footLeft = .5f * m.width - .05f;
+            m.footRight = .5f * m.width - .13f;
+            m.left = true;
+            m.right = false;
+            m.seed = 21u + static_cast<std::uint32_t>(k);
+            const auto meshes = hedgeMeshFor(m);
+            if (!meshes) return Error{meshes.error()};
+            auto world = glm::translate(glm::mat4(1), vec3(from.x, base, from.y));
+            world = glm::rotate(world, std::atan2(-dir.y, dir.x), kUp);
+            Plant p;
+            for (std::size_t d = 0; d < meshes->id.size(); ++d) {
+                p.instance[d] = scene.addInstance(
+                    {.mesh = meshes->id[d], .material = leaves, .transform = world, .visible = d == 0});
+                p.triangles[d] = meshes->triangles[d];
+            }
+            p.crown = vec3(world * glm::vec4(.5f * m.length, .6f * m.height, 0, 1));
+            p.leaf = meshes->leaf;
+            m_plants.push_back(p);
+            ++hedgeModules, hedgeTriangles += p.triangles[0];
+        }
+    }
+    log::info("squall", "The hedges: {} modules of {} meshes, {} triangles whole", hedgeModules, hedgeMeshes.size(),
+              hedgeTriangles);
+
+    // The planters' flowers and the pots' plants: hibiscus, agapanthus and banana plants, with bromeliads and small
+    // sea grapes between them, in groups and drifts that cover most of the soil. Three variants of hibiscus and of
+    // agapanthus, two fuller, lower hibiscus for the pots and two banana clumps grow from their own seeds; the
+    // blossoms take their colour from their instance. Their places and draws have a random sequence of their own.
+    std::array<Meshes, 3> hibiscusMeshes, hibiscusBlooms, lilyMeshes, lilyBlooms;
+    std::array<Meshes, 2> pottedMeshes, pottedBlooms, bananaMeshes;
+    for (std::uint32_t i = 0; i < 3; ++i) {
+        const Flowering shrub = hibiscus(3301u + 41u * i, false);
+        const auto leavesOf = add(shrub.plant, "Hibiscus", true, .2f);
+        if (!leavesOf) return Error{leavesOf.error()};
+        const auto bloomsOf = add(shrub.blooms, "Hibiscus blossoms", false, .2f);
+        if (!bloomsOf) return Error{bloomsOf.error()};
+        hibiscusMeshes[i] = *leavesOf, hibiscusBlooms[i] = *bloomsOf;
+        const Flowering lily = agapanthus(5503u + 37u * i, 4);
+        const auto lilyOf = add(lily.plant, "Agapanthus", false, .15f);
+        if (!lilyOf) return Error{lilyOf.error()};
+        const auto headsOf = add(lily.blooms, "Agapanthus flowers", false, .15f);
+        if (!headsOf) return Error{headsOf.error()};
+        lilyMeshes[i] = *lilyOf, lilyBlooms[i] = *headsOf;
+        log::info("squall",
+                  "Hibiscus {}: {} / {} / {} triangles and blossoms {} / {} / {}; agapanthus {}: {} / {} / {} and "
+                  "flowers {} / {} / {}",
+                  i, leavesOf->triangles[0], leavesOf->triangles[1], leavesOf->triangles[2], bloomsOf->triangles[0],
+                  bloomsOf->triangles[1], bloomsOf->triangles[2], i, lilyOf->triangles[0], lilyOf->triangles[1],
+                  lilyOf->triangles[2], headsOf->triangles[0], headsOf->triangles[1], headsOf->triangles[2]);
+        if (i < 2) {
+            const Flowering potted = hibiscus(3421u + 43u * i, true);
+            const auto pottedOf = add(potted.plant, "Potted hibiscus", true, .2f);
+            if (!pottedOf) return Error{pottedOf.error()};
+            const auto pottedBloomsOf = add(potted.blooms, "Potted hibiscus blossoms", false, .2f);
+            if (!pottedBloomsOf) return Error{pottedBloomsOf.error()};
+            pottedMeshes[i] = *pottedOf, pottedBlooms[i] = *pottedBloomsOf;
+            const auto clump = add(banana(7717u + 59u * i), "Banana", false, .3f);
+            if (!clump) return Error{clump.error()};
+            bananaMeshes[i] = *clump;
+            log::info("squall",
+                      "Potted hibiscus {}: {} / {} / {} and blossoms {} / {} / {}; banana clump {}: {} / {} / {}", i,
+                      pottedOf->triangles[0], pottedOf->triangles[1], pottedOf->triangles[2],
+                      pottedBloomsOf->triangles[0], pottedBloomsOf->triangles[1], pottedBloomsOf->triangles[2], i,
+                      clump->triangles[0], clump->triangles[1], clump->triangles[2]);
+        }
+    }
+    // The small groups of bromeliads among the flowers take the bed's cluster at its lighter details, greener, with
+    // red hearts: at their size its whole one has more leaf than shows.
+    Details smallRosettes;
+    for (int d = 0; d < 3; ++d) smallRosettes[d] = bromeliads(7143, std::min(d + 1, 2), true);
+    const auto smallRosette = add(smallRosettes, "Small bromeliads", true, .4f);
+    if (!smallRosette) return Error{smallRosette.error()};
+    // Those that close the gaps between the flowers are thinner: four rosettes of fourteen leaves.
+    Details fillerRosettes;
+    for (int d = 0; d < 3; ++d) fillerRosettes[d] = bromeliads(7151, std::min(d + 1, 2), true, 4, 14);
+    const auto fillerRosette = add(fillerRosettes, "Bromeliads between the flowers", true, .4f);
+    if (!fillerRosette) return Error{fillerRosette.error()};
+    log::info("squall", "Small bromeliads: {} / {} / {} triangles; between the flowers: {} / {} / {}",
+              smallRosette->triangles[0], smallRosette->triangles[1], smallRosette->triangles[2],
+              fillerRosette->triangles[0], fillerRosette->triangles[1], fillerRosette->triangles[2]);
+    Random garden(6151);
+    int flowering = 0;
+    std::uint64_t floweringTriangles = 0;
+    // Plants and their triangles whole by kind: hibiscus, agapanthus, bromeliads, sea grapes, bananas.
+    std::array<std::pair<int, std::uint64_t>, 5> byKind{};
+    std::vector<vec3> placed; // every flowering plant's root, for the bromeliads that close the gaps between them
+    const auto place = [&](int kind, const Meshes& meshes, render::MaterialId look, const Meshes* bloom, vec3 root,
+                           float size, float yaw, float crown, glm::vec4 bloomTint) {
+        placed.push_back(root);
+        auto world = glm::translate(glm::mat4(1), root);
+        world = glm::rotate(world, yaw, kUp);
+        world = glm::scale(world, vec3(size));
+        Plant p;
+        // The blossoms cast no shadow (theirs are too small to matter), nor does a plant at its lightest detail.
+        for (std::size_t d = 0; d < meshes.id.size(); ++d) {
+            p.instance[d] = scene.addInstance(
+                {.mesh = meshes.id[d], .material = look, .transform = world, .visible = d == 0, .castsShadows = d < 2});
+            p.triangles[d] = meshes.triangles[d];
+            if (bloom) {
+                p.bloom[d] = scene.addInstance({.mesh = bloom->id[d],
+                                                .material = material,
+                                                .transform = world,
+                                                .visible = d == 0,
+                                                .castsShadows = false});
+                p.triangles[d] += bloom->triangles[d];
+            }
+        }
+        p.crown = vec3(world * glm::vec4(0, crown, 0, 1));
+        p.leaf = meshes.leaf * size;
+        p.tint = glm::vec4(garden.between(.93f, 1.05f), garden.between(.95f, 1.05f), garden.between(.92f, 1.06f), 1);
+        p.bloomTint = bloomTint;
+        m_plants.push_back(p);
+        ++flowering, floweringTriangles += p.triangles[0];
+        ++byKind[static_cast<std::size_t>(kind)].first, byKind[static_cast<std::size_t>(kind)].second += p.triangles[0];
+    };
+    constexpr glm::vec4 kRed{.62f, .022f, .03f, 1}, kMagenta{.58f, .03f, .25f, 1}, kWhite{.80f, .78f, .74f, 1};
+    constexpr glm::vec4 kBlue{.15f, .21f, .70f, 1}, kPale{.78f, .80f, .84f, 1};
+    // A place in a planter's soil, moved a few centimetres at random.
+    const auto soil = [&](int planter, float x, float z, float jitter = .06f) {
+        return vec3(x + garden.between(-jitter, jitter), court::kPlanters[static_cast<std::size_t>(planter)].soil(),
+                    z + garden.between(-jitter, jitter));
+    };
+    const auto anyYaw = [&] { return garden.between(0, 2 * kPi); };
+    const auto shrub = [&](vec3 at, float size, glm::vec4 colour) {
+        const auto v = static_cast<std::size_t>(garden.between(0, 2.999f));
+        place(0, hibiscusMeshes[v], leaves, &hibiscusBlooms[v], at, size, anyYaw(), .9f, colour);
+    };
+    const auto pottedShrub = [&](vec3 at, glm::vec4 colour) {
+        const auto v = static_cast<std::size_t>(garden.between(0, 1.999f));
+        place(0, pottedMeshes[v], leaves, &pottedBlooms[v], at, 1.0f, anyYaw(), .5f, colour);
+    };
+    const auto lily = [&](vec3 at, float size, glm::vec4 colour) {
+        const auto v = static_cast<std::size_t>(garden.between(0, 2.999f));
+        place(1, lilyMeshes[v], material, &lilyBlooms[v], at, size, anyYaw(), .45f, colour);
+    };
+    const auto bromeliad = [&](vec3 at, float size) {
+        place(2, *smallRosette, leaves, nullptr, at, size, anyYaw(), .54f, {});
+    };
+    const auto filler = [&](vec3 at, float size) {
+        place(2, *fillerRosette, leaves, nullptr, at, size, anyYaw(), .54f, {});
+    };
+    const auto seaGrapeShrub = [&](vec3 at, float size) {
+        const auto v = static_cast<std::size_t>(garden.between(0, 3.999f));
+        place(3, grapes.meshes[v], leaves, nullptr, at, size, anyYaw(), .6f * grapes.extents[v].height, {});
+    };
+    // A banana clump's mesh is fitted to the room before a hedge in its own frame (kBananaFront and the rest): its
+    // local +x turns toward `facing` (rad, the direction in the plan from +x toward -z), the walk.
+    const auto bananaClump = [&](vec3 at, float size, int variant, float facing) {
+        place(4, bananaMeshes[static_cast<std::size_t>(variant)], material, nullptr, at, size, facing, 2.0f, {});
+    };
+    constexpr int kPW = 0, kPE = 1, kTW = 2, kTE = 3, kED = 8, kWD = 9, kNFW = 12, kNFE = 13;
+    // PW and PE, beside the bay's steps: hibiscus at the back, by the festoon's masts; agapanthus across the middle in
+    // staggered rows about 0.7 m apart, their mounds touching, in patches of blue and of white; bromeliads in a low
+    // band along the front coping, toward the pool, so that the bar stays in view over them, and down the sides.
+    // Mirrored, PE keeps clear of its palms (well 1, which has its own underplanting) and its mast.
+    for (const float side : {-1.0f, 1.0f}) {
+        const int planter = side < 0 ? kPW : kPE;
+        const auto at = [&](float x, float z, float jitter = .06f) { return soil(planter, side * x, z, jitter); };
+        if (side < 0) {
+            shrub(at(10.15f, -14.30f), 1.0f, kRed);
+            shrub(at(7.55f, -14.35f), .95f, kWhite);
+            shrub(at(9.45f, -13.45f), .85f, kMagenta);
+            seaGrapeShrub(at(6.85f, -13.45f), .42f);
+        } else {
+            shrub(at(10.20f, -14.35f), 1.0f, kMagenta);
+            shrub(at(6.95f, -13.75f), .9f, kRed);
+            shrub(at(8.70f, -14.45f), .85f, kWhite);
+        }
+        const vec2 palms(9.3f, -12.8f), mast(side < 0 ? 8.85f : 7.62f, side < 0 ? -14.25f : -14.45f);
+        for (int row = 0; row < 3; ++row) {
+            const float z = -11.65f - .62f * float(row);
+            for (int k = 0; k < 6; ++k) {
+                const float x = 7.0f + .68f * float(k) + (row % 2 == 1 ? .34f : 0.0f);
+                if (x > 10.5f) continue;
+                const vec2 p(x, z);
+                if (side > 0 && glm::distance(p, palms) < 1.05f) continue;
+                if (glm::distance(p, mast) < .6f) continue;
+                if (side < 0 && glm::distance(p, vec2(9.45f, -13.45f)) < .55f) continue;
+                // White in a patch toward the steps' side, blue elsewhere.
+                const bool white = glm::distance(p, vec2(side < 0 ? 7.6f : 10.0f, -12.1f)) < .8f;
+                lily(at(x, z, .1f), garden.between(1.1f, 1.3f), white ? kPale : kBlue);
+            }
+        }
+        // The front band along the pool's side and short runs down the sides, leaves over the copings.
+        for (int k = 0; k < 8; ++k) bromeliad(at(6.62f + .55f * float(k), -10.98f, .04f), garden.between(.30f, .36f));
+        for (int k = 0; k < 3; ++k) bromeliad(at(6.6f, -11.55f - .55f * float(k), .04f), garden.between(.28f, .34f));
+        for (int k = 0; k < 3; ++k) bromeliad(at(10.6f, -11.55f - .55f * float(k), .04f), garden.between(.28f, .34f));
+        bromeliad(at(8.0f, -14.75f, .04f), .34f);
+        // Bromeliads close the gaps between the agapanthus and before the hibiscus, wherever 0.4 m are free.
+        for (float z = -11.35f; z > -14.95f; z -= .34f)
+            for (float x = 6.75f + (static_cast<int>(-z / .34f) % 2 == 0 ? .0f : .24f); x < 10.65f; x += .48f) {
+                const vec2 p(x, z);
+                if (side > 0 && glm::distance(p, palms) < .95f) continue;
+                if (glm::distance(p, mast) < .35f) continue;
+                const vec3 root = at(x, z, .05f);
+                if (std::any_of(placed.begin(), placed.end(),
+                                [&](vec3 q) { return glm::distance(vec2(q.x, q.z), vec2(root.x, root.z)) < .40f; }))
+                    continue;
+                filler(root, garden.between(.28f, .35f));
+            }
+    }
+    // At the foot of TW's and TE's medium hedge on the deck's side: small agapanthus and bromeliads in the strip it
+    // leaves, their leaves spilling over the coping.
+    bromeliad(soil(kTW, -16.85f, -12.82f, .03f), .36f);
+    lily(soil(kTW, -16.35f, -12.82f, .03f), .62f, kBlue);
+    bromeliad(soil(kTW, -15.95f, -12.82f, .03f), .34f);
+    lily(soil(kTW, -17.4f, -12.82f, .03f), .58f, kBlue);
+    lily(soil(kTE, 17.45f, -12.82f, .03f), .62f, kBlue);
+    bromeliad(soil(kTE, 17.95f, -12.82f, .03f), .36f);
+    lily(soil(kTE, 18.45f, -12.82f, .03f), .58f, kPale);
+    bromeliad(soil(kTE, 18.95f, -12.82f, .03f), .34f);
+    lily(soil(kTE, 19.45f, -12.82f, .03f), .6f, kBlue);
+    bromeliad(soil(kTE, 19.95f, -12.82f, .03f), .36f);
+    // Where the medium runs stop short of the piers' lanterns: a low clump of agapanthus and a bromeliad on each side.
+    lily(soil(kTW, -15.95f, -13.30f, .03f), .72f, kPale);
+    bromeliad(soil(kTW, -16.30f, -13.45f, .03f), .32f);
+    lily(soil(kTE, 17.45f, -13.30f, .03f), .72f, kBlue);
+    bromeliad(soil(kTE, 17.10f, -13.42f, .03f), .32f);
+    // WD's front row before its hedge: banana clumps against the hedge's foot, their leaves along it, hibiscus,
+    // agapanthus and bromeliads in groups along the deck.
+    constexpr float kFront = -16.92f, kBananaRoot = -16.88f;
+    const auto front = [&](float z) { return soil(kWD, kFront, z, .04f); };
+    const auto bananaAt = [&](float z) { return vec3(kBananaRoot, court::kPlanters[kWD].soil(), z); };
+    shrub(front(-11.7f), .78f, kRed);
+    lily(front(-10.85f), .9f, kBlue);
+    lily(front(-10.4f), .95f, kBlue);
+    bananaClump(bananaAt(-9.0f), .95f, 0, 0.0f);
+    bromeliad(front(-7.6f), .40f);
+    shrub(front(-6.7f), .75f, kWhite);
+    lily(front(-5.85f), .9f, kPale);
+    lily(front(-5.4f), .95f, kPale);
+    seaGrapeShrub(front(-4.2f), .45f);
+    bananaClump(bananaAt(-2.6f), .9f, 1, 0.0f);
+    lily(front(-1.1f), .95f, kBlue);
+    bromeliad(front(-.5f), .40f);
+    shrub(front(.45f), .8f, kMagenta);
+    lily(front(1.65f), .95f, kBlue);
+    lily(front(2.1f), .9f, kBlue);
+    bromeliad(front(3.0f), .38f);
+    bananaClump(bananaAt(4.6f), .95f, 0, 0.0f);
+    shrub(front(6.2f), .78f, kRed);
+    lily(front(7.0f), .9f, kPale);
+    lily(front(7.45f), .95f, kPale);
+    lily(front(7.9f), .85f, kPale);
+    shrub(front(9.4f), .75f, kWhite);
+    lily(front(10.5f), .95f, kBlue);
+    lily(front(10.95f), .9f, kBlue);
+    bananaClump(bananaAt(12.4f), .85f, 1, 0.0f);
+    lily(front(13.6f), .85f, kBlue);
+    // A low layer before the row, near the coping: bromeliads and a second agapanthus fan beside each hibiscus,
+    // staggered, so that the row is layered and little soil shows between the clumps.
+    for (const float z : {-11.25f, -8.1f, -6.25f, -3.4f, -.05f, 1.0f, 3.5f, 5.7f, 8.6f, 9.95f, 13.1f, 14.0f})
+        filler(soil(kWD, -16.76f + garden.between(-.03f, .03f), z, .05f), garden.between(.30f, .36f));
+    for (const float z : {-12.1f, -7.05f, .9f, 6.65f, 9.0f})
+        lily(soil(kWD, -16.8f, z + garden.between(-.1f, .1f), .04f), garden.between(.72f, .82f),
+             z > 0.0f && z < 7.0f ? kBlue : kPale);
+    // ED's bastion: a banana clump behind the palms, its walk to the west, agapanthus and bromeliads low around them
+    // toward the deck.
+    const vec2 bastion = court::kPlanters[kED].bastionCentre;
+    bananaClump(soil(kED, bastion.x + .52f, bastion.y + .82f, .0f), .88f, 1, kPi);
+    for (const float degrees : {145.0f, 178.0f, 212.0f, 245.0f}) {
+        const float a = glm::radians(degrees);
+        lily(soil(kED, bastion.x + .95f * std::cos(a), bastion.y + .95f * std::sin(a), .04f), .9f,
+             degrees == 178.0f ? kPale : kBlue);
+    }
+    bromeliad(soil(kED, bastion.x - .45f, bastion.y + .75f, .03f), .40f);
+    bromeliad(soil(kED, bastion.x + .55f, bastion.y - 1.0f, .03f), .38f);
+    // A front band of bromeliads and two more agapanthus inside the coping's curve, toward the deck.
+    for (const float degrees : {128.0f, 160.0f, 196.0f, 229.0f, 262.0f}) {
+        const float a = glm::radians(degrees + garden.between(-6.0f, 6.0f));
+        filler(soil(kED, bastion.x + 1.28f * std::cos(a), bastion.y + 1.28f * std::sin(a), .03f),
+               garden.between(.32f, .38f));
+    }
+    lily(soil(kED, bastion.x + .30f * std::cos(2.4f), bastion.y + .30f * std::sin(2.4f) + .9f, .04f), .85f, kBlue);
+    lily(soil(kED, bastion.x - .2f, bastion.y - 1.25f, .04f), .8f, kPale);
+    // NFW and NFE, before the north terrace: agapanthus in drifts of two to four clumps of one colour, mostly blue,
+    // at uneven spacing and depth and of uneven height, with a small hibiscus or a pair of bromeliads between the
+    // drifts, the front clumps' leaves arching over the deck's coping.
+    for (const float side : {-1.0f, 1.0f}) {
+        const int planter = side < 0 ? kNFW : kNFE;
+        const auto at = [&](float x, float z) { return soil(planter, side * x, z, .03f); };
+        float x = 4.0f + garden.between(0, .2f);
+        bool pale = false;
+        for (int drift = 0; x < 12.6f; ++drift) {
+            pale = !pale && garden.between(0, 1) < .38f;
+            const int clumps = static_cast<int>(garden.between(2, 4.99f));
+            for (int k = 0; k < clumps && x < 12.6f; ++k) {
+                // A clump at the back and, mostly, one before it a little along, at uneven depths.
+                lily(at(x, 15.2f + garden.between(-.16f, .14f)), garden.between(.92f, 1.18f), pale ? kPale : kBlue);
+                if (garden.between(0, 1) < .75f)
+                    lily(at(x + garden.between(.18f, .36f), 14.86f + garden.between(-.06f, .12f)),
+                         garden.between(.82f, 1.05f), pale ? kPale : kBlue);
+                x += .62f * garden.between(.65f, 1.35f);
+            }
+            if (x > 12.3f) break;
+            if (drift % 2 == 0 && x > 5.0f && x < 11.8f) {
+                shrub(at(x + .1f, 15.15f), garden.between(.6f, .7f), drift % 4 == 0 ? kWhite : kRed);
+                x += garden.between(.62f, .78f);
+            } else {
+                bromeliad(at(x, 14.86f), garden.between(.33f, .40f));
+                bromeliad(at(x + .22f, 15.28f), garden.between(.30f, .36f));
+                x += garden.between(.42f, .55f);
+            }
+        }
+    }
+    // The pots (court::kPots, which the props turn): a fuller, lower hibiscus in a large one, two agapanthus in a
+    // medium one, so that its stalks stand above a rim full of leaves, and bromeliads in a small one, rooted in the
+    // pot's soil.
+    int potted = 0;
+    for (const court::Pot& pot : court::kPots) {
+        const vec3 at{pot.base.x, pot.soil(), pot.base.z};
+        const std::array colours{kRed, kMagenta, kWhite};
+        switch (pot.size) {
+        case court::PotSize::Large: pottedShrub(at, colours[static_cast<std::size_t>(potted % 3)]); break;
+        case court::PotSize::Medium: {
+            const vec3 offset = outward(garden.between(0, 2 * kPi)) * .07f;
+            lily(at + offset, .74f, potted % 2 == 0 ? kBlue : kPale);
+            lily(at - offset, .68f, potted % 2 == 0 ? kBlue : kPale);
+            break;
+        }
+        case court::PotSize::Small: bromeliad(at, .26f); break;
+        }
+        ++potted;
+    }
+    log::info(
+        "squall",
+        "The planters' flowers and the pots: {} plants, {} triangles whole: {} hibiscus ({}), {} agapanthus ({}), "
+        "{} bromeliads ({}), {} sea grapes ({}), {} bananas ({}); {} pots",
+        flowering, floweringTriangles, byKind[0].first, byKind[0].second, byKind[1].first, byKind[1].second,
+        byKind[2].first, byKind[2].second, byKind[3].first, byKind[3].second, byKind[4].first, byKind[4].second,
+        potted);
+
+    // The garden comes up to the court's walls. Where the court's outline steps in from the rectangle it once was
+    // (beside the pool deck and the north terrace) and in the ground next to those corners it has trees, a lower
+    // tier of sea grape and a few young palms of the same kinds, as dense as the garden behind them, and small sea
+    // grapes at the walls' feet. They have a random sequence of their own (the one above is used up, and what it
+    // planted stays as it was). Roots keep 0.9 m and more from a wall; a crown may hang over the court's edge
+    // (clearOfCourt).
+    Random infill(2917);
+    vec2 boundsLow = court::kOutline.front(), boundsHigh = boundsLow;
+    for (const vec2 corner : court::kOutline)
+        boundsLow = glm::min(boundsLow, corner), boundsHigh = glm::max(boundsHigh, corner);
+    const auto candidate = [&] {
+        return vec3(infill.between(-33.5f, 33.5f), court::kGarden, infill.between(-14.0f, 33.5f));
+    };
+    // A place in the garden `fromWall` and more from the court's walls, in a returned corner (inside the outline's
+    // bounds) or up to `beside` out of one.
+    const auto free = [&](vec3 p, float fromWall, float beside) {
+        const vec2 place(p.x, p.z), corner = glm::clamp(place, boundsLow, boundsHigh);
+        return !court::inside(place, -fromWall) && !court::inside(corner, -.3f) &&
+               glm::distance(place, corner) <= beside;
+    };
+    const auto plantInfill = [&](const Kind& kind, vec3 root, float size) {
+        const auto variant = static_cast<std::size_t>(infill.between(0, static_cast<float>(kind.meshes.size()) - .01f));
+        if (!clearOfCourt(kind.reaches[variant], size, nearestWall({root.x, root.z}))) return false;
+        plant(kind.meshes[variant], root, size, .6f * kind.extents[variant].height, vec3(0), nullptr,
+              infill.between(0, 2 * kPi));
+        m_plants.back().tint =
+            glm::vec4(infill.between(.88f, 1.08f), infill.between(.92f, 1.06f), infill.between(.84f, 1.10f), 1);
+        return true;
+    };
+    m_wallPlantsFrom = m_plants.size();
+    int trees = 0, bushes = 0, young = 0;
+    // Young coconut palms first, in the corners.
+    for (int attempt = 0; attempt < 900 && young < 3; ++attempt) {
+        const vec3 p = candidate();
+        const auto variant = static_cast<std::size_t>(4 + (attempt + young) % 4);
+        const float size = infill.between(.60f, .82f);
+        if (!free(p, 2.2f, 0.0f) || !clear(palmStands, p, 6.5f) || !clear(stands, p, 3.2f) ||
+            !clearOfCourt(palmReaches[variant], size, nearestWall({p.x, p.z})))
+            continue;
+        plantPalm(static_cast<int>(variant), p, size, infill.between(0, 2 * kPi));
+        palmStands.push_back(p), ++young;
+    }
+    // The trees: mature ones, whose crowns show over the court's hedges, then young ones in the gaps between them.
+    for (const bool mature : {true, false}) {
+        for (int attempt = 0, planted = 0; attempt < 6000 && planted < (mature ? 18 : 6); ++attempt) {
+            const vec3 p = candidate();
+            const float size = mature ? infill.between(.95f, 1.36f) : infill.between(.62f, .8f);
+            if (!free(p, 1.0f, 5.5f) || !clear(stands, p, 2.2f + 2.4f * size) || !clear(palmStands, p, 2.6f)) continue;
+            if (plantInfill(kindAt(p), p, size)) stands.push_back(p), ++planted, ++trees;
+        }
+    }
+    // The sea grapes: grown ones, then small ones in what is left open within a few metres of a wall.
+    for (const bool grown : {true, false}) {
+        for (int attempt = 0, planted = 0; attempt < 8000 && planted < (grown ? 40 : 14); ++attempt) {
+            const vec3 p = candidate();
+            if (!free(p, .9f, 3.0f) || !clear(shrubStands, p, grown ? 1.7f : 1.25f) || !clear(stands, p, 1.1f) ||
+                !clear(palmStands, p, 1.3f))
+                continue;
+            if (!grown && nearestWall({p.x, p.z}).distance > 3.2f) continue;
+            const float size = grown ? infill.between(.85f, 1.3f) : infill.between(.5f, .8f);
+            if (plantInfill(grapes, p, size)) shrubStands.push_back(p), ++planted, ++bushes;
+        }
+    }
+    std::uint64_t added = 0;
+    for (std::size_t i = m_wallPlantsFrom; i < m_plants.size(); ++i) added += m_plants[i].triangles[0];
+    log::info("squall", "The garden by the court's walls: {} trees, {} sea grapes, {} young palms, {} triangles whole",
+              trees, bushes, young, added);
+    log::info("squall", "The garden around it: {} trees and shrubs as they grew, {} smaller beside a wall, {} left out",
+              whole, smaller, leftOut);
     return {};
 }
 
@@ -1451,6 +3289,7 @@ void Vegetation::update(quench::render::Scene& scene, const quench::weather::Wea
         for (std::size_t d = 0; d < plant.instance.size(); ++d) {
             if (plant.instance[d]) scene.setInstanceColor(plant.instance[d], plant.tint, windData);
             if (plant.stem[d]) scene.setInstanceColor(plant.stem[d], plant.tint, windData);
+            if (plant.bloom[d]) scene.setInstanceColor(plant.bloom[d], plant.bloomTint, windData);
         }
     }
     m_firstUpdate = false;
@@ -1477,6 +3316,10 @@ void Vegetation::chooseDetail(quench::render::Scene& scene, glm::vec3 eye, float
             scene.setVisible(plant.stem[plant.detail], false);
             scene.setVisible(plant.stem[want], true);
         }
+        if (plant.bloom[0]) {
+            scene.setVisible(plant.bloom[plant.detail], false);
+            scene.setVisible(plant.bloom[want], true);
+        }
         plant.detail = want;
     }
 }
@@ -1491,6 +3334,12 @@ std::array<int, 3> Vegetation::detailCounts() const {
 std::uint64_t Vegetation::triangles() const {
     std::uint64_t sum = 0;
     for (const auto& plant : m_plants) sum += plant.triangles[plant.detail];
+    return sum;
+}
+
+std::uint64_t Vegetation::wallTriangles() const {
+    std::uint64_t sum = 0;
+    for (std::size_t i = m_wallPlantsFrom; i < m_plants.size(); ++i) sum += m_plants[i].triangles[m_plants[i].detail];
     return sum;
 }
 

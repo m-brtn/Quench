@@ -682,6 +682,15 @@ stills and clips on the Mac's native Metal backend beside the user's recording, 
 demo tests on the Mac's two Metal backends (381, none failed), the headless tests under Node.js (363, 12 skipped);
 its cost not measured; the user looked at the game's window afterwards ("seems fine"). The squall's water is
 still paler than the reference's (its sky and haze are), which was not changed.
+After 0.23.6 (2026-12-12, not released; the user's request with reference screenshots of real hotels' pool
+courts): the court is no longer a square on one level (`examples/squall/Court.h`: the outline, a bar terrace 0.39 m
+and a north terrace 0.65 m over the deck, flights of steps, 17 rendered planters, piers, a pergola), with clipped
+hedges on 16 runs, hibiscus, bananas, agapanthus and bromeliads in the planters and 14 pots, a fitted-out bar
+(`BarFit.cpp`), café tables with hurricane candles (`TerraceSets.cpp`), pool fittings, a shower and 10 lanterns
+(`CourtProps.cpp`); the old loungers, tables, parasols and daybeds placed again. Built by staged agent workflows with
+an independent critic per module; offscreen stills and two clips on the Mac's native Metal backend, `ctest -L
+squall`; not looked at in a window. Its frame costs about 6 ms more at High and Ultra in the court's views at 1080p
+than before (`devlog/2026-12-12.md`), over its plan's +3 ms.
 
 ## Platforms
 

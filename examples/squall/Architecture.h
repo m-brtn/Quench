@@ -27,8 +27,7 @@ struct PoolLadder {
 };
 inline constexpr std::array<PoolLadder, 2> kPoolLadders{{{-1.0f, 3.7f}, {1.0f, 0.9f}}};
 
-// The court's deck at y = 0 within these bounds (x, z), where a retaining wall drops 2.25 m to the gardens.
-inline constexpr glm::vec2 kCourtLow{-22.94f, -24.94f}, kCourtHigh{22.94f, 21.94f};
+// The court's outline, its levels and what stands on them are Court.h's.
 // Raised planting beds on the deck (their caps 0.32 m high, shrubs above), from low to high corner in x and z.
 struct GardenBed {
     glm::vec2 low, high;
@@ -38,8 +37,25 @@ inline constexpr std::array<GardenBed, 2> kGardenBeds{{{{SQUALL_BED_0_LOW}, {SQU
                                                        {{SQUALL_BED_1_LOW}, {SQUALL_BED_1_HIGH}, SQUALL_BED_1_CORNER}}};
 // The cabana's posts stand at its corners; its roof from 2.48 m up.
 inline constexpr glm::vec2 kCabanaLow{14.9f, -0.85f}, kCabanaHigh{18.25f, 3.85f};
-// The bar: three risers of 0.13 m from z = kBarFront southward, a rear wall at its back.
+// The bar's pavilion on the terrace: its floor, level with the terrace (court::kTerrace), lies between x = kBarWest
+// and kBarEast from z = kBarBack, where its rear wall stands, to its front edge at z = kBarFloorFront; around it lies
+// a limestone threshold (0.30 m deep in front, 0.33 m at the sides) with a slot drain outside. Its roof ends 0.28 m
+// behind the floor's front edge. kBarFront is where the forecourt in front of it begins.
 inline constexpr float kBarWest = -8.25f, kBarEast = 7.25f, kBarFront = -15.92f, kBarBack = -24.4f;
+inline constexpr float kBarFloorFront = kBarFront - 0.72f;
+// What the walking eye stays out of in the pavilion (x and z, from a low to a high corner): the bar from the front
+// edge of its counter's top (z = -20.70) back past the rear wall, across the pavilion and the thresholds at its
+// sides; the timber screens at its sides together with the outer columns of its front; and the two middle columns
+// of the front.
+struct BarKeepOut {
+    glm::vec2 low, high;
+};
+inline constexpr std::array<BarKeepOut, 5> kBarKeepOut{
+    {{{kBarWest - 0.33f, kBarBack - 6.0f}, {kBarEast + 0.33f, -20.70f}},
+     {{-8.15f, -20.70f}, {-7.85f, -17.48f}},
+     {{6.85f, -20.70f}, {7.15f, -17.48f}},
+     {{-3.15f, -17.96f}, {-2.85f, -17.48f}},
+     {{1.85f, -17.96f}, {2.15f, -17.48f}}}};
 
 // The pool's four wall lamps: their lights and the lens's glow, which the court switches on at dusk.
 struct PoolLamps {
