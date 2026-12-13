@@ -23,6 +23,7 @@
 #include "KeeperHouse.h"
 #include "LightStation.h"
 #include "OutKeys.h"
+#include "Reef.h"
 
 #include <quench/assets/AssetManager.h>
 #include <quench/physics/Buoyancy.h>
@@ -45,6 +46,7 @@
 #include <cmath>
 #include <cstddef>
 #include <format>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -384,6 +386,13 @@ Ground groundAt(glm::vec2 p) {
         h += reach * glm::smoothstep(-1.7f, -0.46f, h) * (1.f - glm::smoothstep(3.f, 7.f, h)) *
              (bar * (0.39f + 0.69f * ridges + steep * toe) + scour * (0.15f + 0.32f * ridges));
     }
+    // On the southern rim small colonies encrust the exposed limestone. Leave
+    // the navigation channel, beach runnels and rock-free sand open.
+    if (p.y < 120.f && h < -0.8f && h > -7.f && g.rock > 0.f) {
+        const float hard = g.rock * glm::smoothstep(0.8f, 1.7f, -h) * (1.f - glm::smoothstep(4.f, 7.f, -h));
+        const float cover = glm::smoothstep(0.4f, 0.69f, fbm(p / 18.f + glm::vec2(4, 11), 3));
+        g.coral = std::max(g.coral, hard * cover * (1.f - glm::smoothstep(65.f, 120.f, p.y)));
+    }
     g.height = h;
     return g;
 }
@@ -423,9 +432,11 @@ glm::vec4 groundColor(glm::vec2 p, const Ground& g, bool baked) {
         std::max(std::max(eelgrass, shoal), glm::smoothstep(0.52f, 0.6f, fbm(p / 52.0f + glm::vec2(41.0f, 13.0f), 3)) *
                                                 glm::smoothstep(1.2f, 2.0f, -g.height) * (0.75f + 0.25f * fine));
     const glm::vec3 grass = glm::mix(glm::vec3(0.02f, 0.05f, 0.02f), glm::vec3(0.05f, 0.1f, 0.04f), mottle);
-    const glm::vec3 color = glm::mix(glm::mix(bed, glm::vec3(0.745f, 0.755f, 0.65f) * (0.86f + 0.19f * mottle), coral),
-                                     grass, meadow * 0.92f * (1.f - coral * 0.93f));
-    return {glm::mix(color, rock, g.rock), 0.0f};
+    const auto bare = glm::mix(bed, glm::vec3(0.745f, 0.755f, 0.65f) * (0.86f + 0.19f * mottle), coral);
+    const float growth = meadow * (1.f - g.rock) * (1.f - 0.81f * coral);
+    const auto base = glm::mix(bare, rock, g.rock);
+    if (!baked) return {base, growth};
+    return {glm::mix(base, grass, growth * 0.92f * (1.f - g.coral)), 0.f};
 }
 
 // The ground's grid: cells of kFineCell out to kFine of them from the middle, then kCoarse growing ones out to
@@ -520,7 +531,8 @@ MeshData groundMesh(const std::array<island::Bluff, 2>& bluffs) {
         for (int j = 0; j <= nz; ++j)
             for (int i = 0; i <= nx; ++i) {
                 const glm::vec2 p{x0 + i * cell, -150.f + j * cell};
-                float h = groundAt(p).height;
+                const Ground sample = groundAt(p);
+                float h = sample.height;
                 if (i == 0 || i == nx || j == 0 || j == nz) {
                     const glm::vec2 a = glm::floor(p / kFineCell) * kFineCell;
                     const auto delta = (p - a) / kFineCell;
@@ -529,7 +541,8 @@ MeshData groundMesh(const std::array<island::Bluff, 2>& bluffs) {
                 }
                 const glm::vec3 pos{p.x, h, p.y};
                 mesh.vertices.push_back({pos, island::up, p / kTextureSpan + 0.5f,
-                                         glm::vec4(glm::vec3(bluff.light(pos)), 1.f), glm::vec4(1, 0, 0, 1)});
+                                         glm::vec4(glm::vec3(bluff.light(pos)), 1.f - sample.coral),
+                                         glm::vec4(1, 0, 0, 1)});
             }
         const auto stride = std::uint32_t(nx + 1);
         for (int j = 0; j <= nz; ++j)
@@ -567,6 +580,43 @@ std::vector<std::byte> groundTexture(bool baked) {
             out[3] = std::byte(std::uint8_t(std::lround(std::clamp(color.a, 0.0f, 1.0f) * 255.0f)));
         }
     return pixels;
+}
+
+// Coarse colour and elevation seen in the cruiser glazing. Each texel covers two metres.
+// Alpha holds height above sea level in eighths of a metre.
+Result<TextureId> coastReflection(Scene& scene, const island::Waterfront& town) {
+    using glm::vec2;
+    using glm::vec3;
+    constexpr int width = 320, height = 683;
+    constexpr vec2 origin(-192, -152);
+    std::vector<std::byte> pixels(width * height * 4);
+    const auto write = [&](int x, int z, float top, const vec3& tint) {
+        auto* pixel = pixels.data() + (z * width + x) * 4;
+        const auto level = std::byte(int(std::clamp(top * 8.f, 0.f, 255.f)));
+        if (level <= pixel[3]) return;
+        for (int k = 0; k < 3; ++k) pixel[k] = std::byte(int(255 * glm::clamp(tint[k], 0.f, 1.f)));
+        pixel[3] = level;
+    };
+    for (int z = 0; z < height; ++z)
+        for (int x = 0; x < width; ++x) {
+            const float h = groundAt(origin + vec2(2 * x + 1, 2 * z + 1)).height;
+            if (h > 0) write(x, z, h, h < 1.3f ? vec3(0.66f, 0.56f, 0.39f) : vec3(0.15f, 0.19f, 0.065f));
+        }
+    const auto stamp = [&](vec2 at, vec2 half, float top, vec3 tint, bool crown) {
+        const vec2 lo = (at - half - origin) * 0.5f, hi = (at + half - origin) * 0.5f;
+        for (int z = std::max(0, int(lo.y)); z < height && z < hi.y; ++z)
+            for (int x = std::max(0, int(lo.x)); x < width && x < hi.x; ++x) {
+                const auto d = (origin + vec2(2 * x + 1, 2 * z + 1) - at) / half;
+                const float f = crown ? 1.f - glm::dot(d, d) : 1.f;
+                if (f > 0) write(x, z, top * (0.72f + 0.28f * f), tint * (0.62f + 0.38f * f));
+            }
+    };
+    for (const auto& b : town.footprints) stamp(b.at, b.half, b.top, b.tint, false);
+    for (const auto& g : town.gardens)
+        stamp(g.at, vec2(g.scale * (g.palm ? 3.2f : 4.3f)), g.h + g.scale * (g.palm ? 12.f : 8.f),
+              g.palm ? vec3(0.14f, 0.19f, 0.06f) : vec3(0.057f, 0.118f, 0.046f), true);
+    return scene.addTexture(
+        {.width = width, .height = height, .pixels = pixels, .srgb = false, .name = "coastal skyline"});
 }
 
 // ---- things made of parts
@@ -860,6 +910,42 @@ MeshData buoyMesh() {
     return mesh;
 }
 
+// Upload each spatial cell independently so the camera and every shadow cascade can
+// reject it. A triangle belongs to one cell. Its complete vertices define the bounds,
+// even where a long roof, road or wire crosses the nominal cell boundary.
+Result<void> addBlocks(Scene& scene, const MeshData& source, MaterialDesc material, float extent,
+                       std::vector<InstanceId>& instances) {
+    std::map<std::pair<int, int>, std::vector<std::uint32_t>> cells;
+    for (std::size_t k = 0; k < source.indices.size(); k += 3) {
+        const auto a = source.indices[k], b = source.indices[k + 1], c = source.indices[k + 2];
+        const auto centre =
+            (source.vertices[a].position + source.vertices[b].position + source.vertices[c].position) / (3.f * extent);
+        auto& cell = cells[{int(std::floor(centre.x)), int(std::floor(centre.z))}];
+        cell.insert(cell.end(), {a, b, c});
+    }
+    const auto finish = scene.addMaterial(material);
+    const auto unused = std::uint32_t(-1);
+    std::vector<std::uint32_t> remap(source.vertices.size(), unused);
+    MeshData block;
+    for (const auto& [cell, indices] : cells) {
+        block.vertices.clear();
+        block.indices.clear();
+        block.indices.reserve(indices.size());
+        for (auto k : indices) {
+            if (remap[k] == unused) {
+                remap[k] = std::uint32_t(block.vertices.size());
+                block.vertices.push_back(source.vertices[k]);
+            }
+            block.indices.push_back(remap[k]);
+        }
+        for (auto k : indices) remap[k] = unused;
+        const auto mesh = scene.addMesh(block.desc(material.name));
+        if (!mesh) return Error{mesh.error()};
+        instances.push_back(scene.addInstance({.mesh = *mesh, .material = finish}));
+    }
+    return {};
+}
+
 class WaterSection final : public Section {
 public:
     WaterSection() {
@@ -903,11 +989,15 @@ public:
         std::array<island::Bluff, 2> bluffs{island::Bluff(-187), island::Bluff(86)};
         bluffs[0].build(true, strandHeight);
         bluffs[1].build(false, strandHeight);
-        const Result<MeshId> ground = addMesh(s, groundMesh(bluffs));
+        auto bed = groundMesh(bluffs);
+        const Result<MeshId> ground = addMesh(s, bed);
+        if (!ground) return Error{ground.error()};
+        if (auto result = plantReef(s, c.sand, bed); !result) return result;
+        bed = {};
         const Result<MeshId> pier = addMesh(s, pierMesh());
         const Result<MeshId> buoy = addMesh(s, buoyMesh());
         const Result<MeshId> bulb = addMesh(s, sphereMesh(1.0f, 10, 16));
-        for (const Result<MeshId>* m : {&ground, &pier, &buoy, &bulb})
+        for (const Result<MeshId>* m : {&pier, &buoy, &bulb})
             if (!*m) return Error{m->error()};
         std::array<MeshId, 6> rocks, rubble;
         for (std::size_t i = 0; i < rocks.size(); ++i) {
@@ -1142,11 +1232,20 @@ public:
                              {.roughness = 0.082f, .metallic = 0.54f, .doubleSided = true, .name = "smoked glass"});
             !r)
             return r;
-        if (auto r = addPart(cruiser.panes, {.baseColor = {1, 1, 1, 0.645f},
+        TextureId skyline{};
+        if (c.sand) {
+            auto map = coastReflection(s, town);
+            if (!map) return Error{map.error()};
+            skyline = *map;
+        }
+        if (auto r = addPart(cruiser.panes, {.surface = c.sand,
+                                             .baseColor = {1, 1, 1, 0.645f},
                                              .roughness = 0.072f,
                                              .metallic = 0.15f,
                                              .blend = BlendMode::AlphaBlend,
                                              .doubleSided = true,
+                                             .textures = {TextureId{}, TextureId{}, TextureId{}, skyline},
+                                             .params = {glm::vec4(0), glm::vec4(-4, 0, 0, 0)},
                                              .name = "panoramic screen"});
             !r)
             return r;
@@ -1442,6 +1541,7 @@ public:
         if (!mist) return Error{mist.error()};
         m_mist = *mist;
         s.setParticlesVisible(m_mist, false);
+        groupPalms();
         m_sun = s.addLight({.type = LightType::Directional});
         applySea();
         applySun();
@@ -1605,7 +1705,8 @@ public:
         settings.cloudSteps = tempest() && !high ? (low ? 32 : 52) : 64;
         settings.cloudShadows = !tempest();
         settings.skyCubeSize = tempest() && !low ? 128 : 64;
-        settings.skyCubeFacesPerFrame = tempest() ? 1 : 6;
+        // Clouds redraw all six faces on camera cuts and changes of sky mode.
+        settings.skyCubeFacesPerFrame = tempest() ? 1 : marineSky() ? 2 : 6;
         settings.rainShafts = !tempest();
         const SkyPreset& sky = kSkies[std::size_t(m_sky)];
         const int level = std::max(int(settings.water), 1);
@@ -1624,6 +1725,7 @@ public:
         else if (m_follow)
             camera.target = glm::vec3(m_boat.position.x, m_desc.level + m_boat.height + (m_cruiser ? 1.58f : 1.0f),
                                       m_boat.position.y);
+        updateReefDetail();
         updateTreeDetail();
         updatePalmWind(m_freeze ? 0.f : float(std::min(frameDt, 0.1)));
     }
@@ -1776,10 +1878,15 @@ public:
         if (name == "fan_palms") return double(m_fanPalms);
         if (name == "turnarounds") return double(m_turnarounds);
         if (name == "street_run") return m_streetRun;
+        if (name == "reef_patches")
+            return double(std::count_if(m_reefPatches.begin(), m_reefPatches.end(),
+                                        [](const auto& patch) { return patch.visible; }));
+        if (name == "town_batches") return double(m_district.size());
         if (name == "inland_buildings") return double(m_blocks);
         if (name == "beacon_x") return m_beaconAxis.x;
         if (name == "spit_height") return strandHeight({138, -121});
         if (name == "passage_depth") return -groundAt({island::axisAt(340) - 219, 340}).height;
+        if (name == "coral_colonies") return double(m_colonies);
         if (name == "reef_cover") {
             float sum = 0;
             for (int i = 0; i < 16; ++i)
@@ -1899,6 +2006,7 @@ public:
             m_clock = sectionTime = double(*number);
             m_weather.setTime(kWeatherStart + m_clock);
             for (auto& palm : m_palmWind) palm.first = true;
+            for (auto& grove : m_groves) grove.next = -1;
         } else if (name == "sun_elevation" && number) {
             m_elevation = *number;
         } else if (name == "sun_azimuth" && number) {
@@ -1936,15 +2044,19 @@ public:
     }
 
     std::string perfDetails() const override {
-        return std::format("water={} compute={} modes={} rings={} triangles={} hs={:.2f}", int(m_stats.water),
-                           int(m_stats.waterCompute), m_stats.waterModes, m_stats.waterRings, m_stats.waterTriangles,
-                           m_waves.significantHeight());
+        return std::format("water={} compute={} modes={} rings={} triangles={} hs={:.2f} town_batches={} culled={} "
+                           "coral={} cube_faces={}",
+                           int(m_stats.water), int(m_stats.waterCompute), m_stats.waterModes, m_stats.waterRings,
+                           m_stats.waterTriangles, m_waves.significantHeight(), m_district.size(), m_stats.culled,
+                           m_colonies, m_stats.skyCubeFaces);
     }
 
     void shutdown(Context& c) override {
         (void)c;
         m_tenders.clear();
         m_cruiserParts.clear();
+        m_district.clear();
+        m_reefPatches.clear();
         m_fans.clear();
         m_buoys.clear();
         m_lamps.clear();
@@ -1952,6 +2064,7 @@ public:
         m_buoyancy.clear();
         m_world.reset();
         m_palmWind.clear();
+        m_groves.clear();
         m_trees.clear();
         m_maps.clear();
         m_scans.reset();
@@ -2024,6 +2137,51 @@ private:
 
     bool tempest() const { return m_sky == skyIndex("tempest"); }
     bool marineSky() const { return m_sky == skyIndex("trades") || m_sky == skyIndex("mist"); }
+
+    struct ReefPatch {
+        InstanceId id;
+        glm::vec3 centre;
+        bool visible = false;
+    };
+    int m_colonies = 0;
+    std::vector<ReefPatch> m_reefPatches;
+
+    Result<void> plantReef(Scene& scene, SurfaceId shore, const MeshData& bed) {
+        island::Reef reef;
+        reef.grow(bed);
+        m_colonies = reef.colonies;
+        const auto coral = scene.addMaterial({.surface = shore,
+                                              .roughness = 0.81f,
+                                              .params = {glm::vec4(0), glm::vec4(-5, 0, 0, 0)},
+                                              .name = "reef colonies"});
+        for (const auto& [cell, mesh] : reef.patches) {
+            const auto part = addMesh(scene, mesh);
+            if (!part) return Error{part.error()};
+            const auto id =
+                scene.addInstance({.mesh = *part, .material = coral, .visible = false, .castsShadows = false});
+            const glm::vec3 centre((cell.first + 0.5f) * island::Reef::cellSize, -3.f,
+                                   (cell.second + 0.5f) * island::Reef::cellSize);
+            m_reefPatches.push_back({id, centre});
+        }
+        return {};
+    }
+
+    void updateReefDetail() {
+        const auto eye = camera.eye();
+        const float range =
+            74.f * std::sqrt(glm::clamp(settings.renderScale, 0.25f, 1.5f)) / std::tan(0.5f * camera.fovY);
+        for (auto& patch : m_reefPatches) {
+            const auto delta =
+                glm::max(glm::abs(eye - patch.centre) -
+                             glm::vec3(island::Reef::cellSize * 0.5f + 2.f, 4.f, island::Reef::cellSize * 0.5f + 2.f),
+                         glm::vec3(0));
+            const float distance = range * (patch.visible ? 1.15f : 1.f);
+            const bool show = glm::dot(delta, delta) < distance * distance;
+            if (show == patch.visible) continue;
+            patch.visible = show;
+            m_scene->setVisible(patch.id, show);
+        }
+    }
 
     Result<void> plantIsland(Scene& scene, SurfaceId plants, SurfaceId shore, const std::array<MeshId, 6>& rubble,
                              MaterialId stone, island::Waterfront& town, TextureId shelter, TextureId turf,
@@ -2179,31 +2337,33 @@ private:
         m_turnarounds = town.courts;
         m_streetRun = town.longestRun;
         m_sconces = town.sconces;
-        const auto blocks = addMesh(scene, town.facades);
-        if (!blocks) return Error{blocks.error()};
-        m_apartments = scene.addInstance(
-            {.mesh = *blocks,
-             .material = scene.addMaterial({.surface = shore,
-                                            .roughness = 0.78f,
-                                            .textures = {TextureId{}, TextureId{}, TextureId{}, shelter},
-                                            .params = {glm::vec4(0), glm::vec4(0, 5, 0, 0)},
-                                            .name = "inland facades"})});
-        const auto walls = addMesh(scene, town.walls), glass = addMesh(scene, town.glass);
-        if (!walls) return Error{walls.error()};
-        if (!glass) return Error{glass.error()};
-        m_masonry =
-            scene.addInstance({.mesh = *walls,
-                               .material = scene.addMaterial({.surface = shore,
-                                                              .roughness = 0.76f,
-                                                              .textures = {TextureId{}, turf, TextureId{}, shelter},
-                                                              .params = {glm::vec4(0), glm::vec4(0, 1, 0, 0)},
-                                                              .name = "coastal town"})});
-        m_windows = scene.addInstance({.mesh = *glass,
-                                       .material = scene.addMaterial({.surface = shore,
-                                                                      .roughness = 0.14f,
-                                                                      .metallic = 0.09f,
-                                                                      .params = {glm::vec4(0), glm::vec4(0, 2, 0, 0)},
-                                                                      .name = "windows"})});
+        if (auto r = addBlocks(scene, town.facades,
+                               {.surface = shore,
+                                .roughness = 0.78f,
+                                .textures = {TextureId{}, TextureId{}, TextureId{}, shelter},
+                                .params = {glm::vec4(0), glm::vec4(0, 5, 0, 0)},
+                                .name = "inland facades"},
+                               192.f, m_district);
+            !r)
+            return r;
+        if (auto r = addBlocks(scene, town.walls,
+                               {.surface = shore,
+                                .roughness = 0.76f,
+                                .textures = {TextureId{}, turf, TextureId{}, shelter},
+                                .params = {glm::vec4(0), glm::vec4(0, 1, 0, 0)},
+                                .name = "coastal town"},
+                               112.f, m_district);
+            !r)
+            return r;
+        if (auto r = addBlocks(scene, town.glass,
+                               {.surface = shore,
+                                .roughness = 0.14f,
+                                .metallic = 0.09f,
+                                .params = {glm::vec4(0), glm::vec4(0, 2, 0, 0)},
+                                .name = "windows"},
+                               192.f, m_district);
+            !r)
+            return r;
         auto fit = [&](const MeshData& mesh, MaterialDesc material) -> Result<void> {
             const auto id = addMesh(scene, mesh);
             if (!id) return Error{id.error()};
@@ -2237,11 +2397,12 @@ private:
                                         .transform = placed(m_poolAnchor)});
         const auto pools = addMesh(scene, town.pools);
         if (!pools) return Error{pools.error()};
-        m_pools = scene.addInstance({.mesh = *pools,
-                                     .material = scene.addMaterial({.surface = shore,
-                                                                    .roughness = 0.13f,
-                                                                    .params = {glm::vec4(0), glm::vec4(0, 0, 1, 0)},
-                                                                    .name = "pool surface"})});
+        m_district.push_back(
+            scene.addInstance({.mesh = *pools,
+                               .material = scene.addMaterial({.surface = shore,
+                                                              .roughness = 0.13f,
+                                                              .params = {glm::vec4(0), glm::vec4(0, 0, 1, 0)},
+                                                              .name = "pool surface"})}));
         for (auto pos : town.berths) m_tenders.push_back(bowrider(scene, pos, 1.570796f));
         // Group the little chips by stretch of shoreline. A separate
         // instance per chip put hundreds of transforms into every cascade.
@@ -3053,6 +3214,7 @@ private:
         w.wind.direction = m_desc.sea.windDirection;
         w.wind.speed = m_desc.sea.windSpeed / quench::shader::quenchWindProfile(10.f, w.cloudBase);
         m_weather.setSettings(w);
+        for (auto& grove : m_groves) grove.next = -1;
     }
 
     void applySea() {
@@ -3289,7 +3451,7 @@ private:
     void setLamps(bool on) {
         m_lampsOn = on;
         m_scene->setInstanceColor(m_house, glm::vec4(1), glm::vec4(m_houseBase, on ? 1.f : 0.f));
-        for (const auto id : {m_windows, m_apartments, m_pools, m_masonry})
+        for (const auto id : m_district)
             m_scene->setInstanceColor(id, glm::vec4(1), glm::vec4(on ? 1.f : 0.f, 0, 0, 0));
         m_scene->setVisible(m_strips, on && m_cruiser);
         for (const Lamp& l : m_lamps) placeLamp(l);
@@ -3435,9 +3597,7 @@ private:
             const float depth = m_desc.level + waterAt({stem.x, stem.z}) - stem.y;
             bowContact = glm::smoothstep(-0.02f, 0.56f, depth);
         }
-        m_scene->setWakeWithBowContact(m_cruiser ? m_cruiserWake : m_wake,
-                                       glm::vec3(m_boat.position.x, m_desc.level, m_boat.position.y), heading,
-                                       m_boatSpeed, bowContact);
+        const glm::vec3 wakeAt(m_boat.position.x, m_desc.level, m_boat.position.y);
         if (m_cruiser) {
             for (auto part : m_cruiserParts) m_scene->setTransform(part, m_boat.transform);
             m_scene->setTransform(m_strips, m_boat.transform);
@@ -3462,11 +3622,23 @@ private:
             const float run =
                 settings.waterWakes && settings.water != Water::Off ? glm::smoothstep(1.8f, 8.6f, m_boatSpeed) : 0.f;
             const glm::vec2 right(-heading.y, heading.x);
+            // Signed lateral acceleration from the actual change of course, including scripted turns.
+            // A turn to starboard loads the outside (port) spray fan.
+            const float dt = jumped || passed <= 1e-5 ? 0.f : std::min(float(passed), 0.1f);
+            if (jumped) {
+                m_trailHeading = heading;
+                m_turnLoad = 0.f;
+            } else if (dt > 0) {
+                const float yawRate = -glm::dot(m_trailHeading, right) / float(passed);
+                const float lateral = glm::clamp(yawRate * m_boatSpeed / 7.f, -1.f, 1.f);
+                m_turnLoad = glm::mix(m_turnLoad, lateral, -std::expm1(-6.f * dt));
+                m_trailHeading = heading;
+            }
+            glm::vec2 loads(1.f);
             m_activeBreakers = 0;
             for (std::size_t j = 0; j < m_fans.size(); ++j) {
                 const float side = j == 0 ? -1.f : 1.f;
                 auto& state = m_chines[j];
-                const float dt = jumped ? 0.f : glm::clamp(float(passed), 0.f, 0.1f);
                 const auto sheet = m_breakers[j];
                 const glm::vec3 chine(model * glm::vec4(side * 1.35f, 0, -3.85f, 1));
                 const float rise = m_desc.level + waterAt({chine.x, chine.z}) - chine.y;
@@ -3482,7 +3654,9 @@ private:
                     state.rise = rise;
                 }
                 const float wet = glm::smoothstep(-0.77f, -0.30f, rise);
-                const float force = run * wet;
+                const float pressure = 0.91f + 0.27f * state.impact - 0.32f * side * m_turnLoad;
+                loads[int(j)] = wet * pressure;
+                const float force = run * wet * glm::clamp(0.55f + pressure * 0.5f, 0.78f, 1.18f);
                 const bool on = force > 0.004f;
                 if (sheet) m_scene->setVisible(sheet, on);
                 if (!on) continue;
@@ -3513,8 +3687,10 @@ private:
                 const auto lip = root + out * (0.24f + 0.82f * breadth) - heading * (2.18f * length);
                 if (dt > 0.f) shedSpray(j, heading, out, lip, breadth, lift, force, hit, dt);
             }
+            m_scene->setWakeWithLoads(m_cruiserWake, wakeAt, heading, m_boatSpeed, bowContact, loads);
             return;
         }
+        m_scene->setWake(m_wake, wakeAt, heading, m_boatSpeed);
         // The spray leaves the bow's waterline, more of it the faster the boat goes, none below a walk.
         m_scene->setParticleTransform(m_spray, m_boat.transform * placed({0.0f, 0.08f, -2.2f}), jumped);
         m_scene->setParticlesEmitting(m_spray, m_boatSpeed > 2.2f);
@@ -3843,21 +4019,52 @@ private:
         glm::vec3 at, tint;
         glm::vec4 sway;
         bool first = true;
+        std::size_t grove = 0;
     };
     std::vector<PalmWind> m_palmWind;
+    struct Grove {
+        glm::vec3 at;
+        double next = -1;
+        float speed = 0;
+    };
+    std::vector<Grove> m_groves;
+    void groupPalms() {
+        std::map<std::pair<int, int>, std::size_t> indices;
+        for (auto& palm : m_palmWind) {
+            const auto key = std::pair{int(std::floor(palm.at.x / 24.f)), int(std::floor(palm.at.z / 24.f))};
+            const auto [it, added] = indices.try_emplace(key, m_groves.size());
+            if (added) m_groves.push_back({palm.at});
+            palm.grove = it->second;
+        }
+    }
+    // Only distant palms share a gust. Retain the individual response filters
+    // and vertex phases between samples and on the approach to a grove.
+    float palmSpeed(const PalmWind& palm, bool distant) {
+        const auto speedAt = [&](glm::vec3 at) {
+            const auto v = m_weather.windAt(at);
+            return glm::length(glm::vec2(v.x, v.z));
+        };
+        if (!distant) return speedAt(palm.at);
+        auto& grove = m_groves[palm.grove];
+        const double now = m_weather.time();
+        if (now >= grove.next) {
+            grove.speed = speedAt(grove.at);
+            grove.next = now + 0.095 + 0.007 * double(palm.grove % 7);
+        }
+        return grove.speed;
+    }
     // Serein Baths' two response times, applied to the load at each crown.
     // The shader takes the heading from the same wind field as the sea.
     void updatePalmWind(float dt) {
         const float trunk = -std::expm1(-1.25f * dt), leaf = -std::expm1(-6.7f * dt);
         for (auto& palm : m_palmWind) {
-            const auto v = m_weather.windAt(palm.at);
-            const float speed = glm::length(glm::vec2(v.x, v.z));
+            const auto& tree = m_trees[palm.tree];
+            const float speed = palmSpeed(palm, tree.distant);
             auto& sway = palm.sway;
             const bool snap = palm.first || speed == 0.f;
             sway.y = glm::mix(sway.y, speed, snap ? 1.f : trunk);
             sway.z = glm::mix(sway.z, speed, snap ? 1.f : leaf);
             palm.first = false;
-            const auto& tree = m_trees[palm.tree];
             const auto parts = tree.distant ? tree.reduced : tree.full;
             auto filtered = sway;
             if (tree.distant) filtered.z *= 0.44f;
@@ -3877,7 +4084,8 @@ private:
     RenderStats m_stats{};
     glm::vec3 m_poolAnchor{};
     InstanceId m_poolRing, m_island;
-    InstanceId m_windows, m_apartments, m_pools, m_lens, m_beam, m_house, m_masonry;
+    InstanceId m_lens, m_beam, m_house;
+    std::vector<InstanceId> m_district;
     LightId m_beacon;
     glm::vec3 m_lightBase{}, m_houseBase{}, m_beaconAxis{};
     std::vector<glm::vec3> m_sconces;
@@ -3945,6 +4153,8 @@ private:
     float m_boatSpeed = 0.0f;  // m/s through the water, along its heading
     double m_trailTime = -1.0; // the section's clock when the wake last moved, and where the boat was then
     glm::vec2 m_trailFrom{0.0f};
+    glm::vec2 m_trailHeading{0.f, -1.f};
+    float m_turnLoad = 0.f;
     JobSystem* m_jobs = nullptr;
     std::unique_ptr<PhysicsWorld> m_world;
     Buoyancy m_buoyancy;

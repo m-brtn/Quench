@@ -210,7 +210,6 @@ struct Waterfront {
 
     void home(V p, float w, float d, int floors, int style, bool close) {
         ++homes;
-        footprints.emplace_back(p.x, p.z, w, d + 0.75f);
         constexpr V colors[] = {{0.62f, 0.59f, 0.52f},
                                 {0.54f, 0.49f, 0.32f},
                                 {0.37f, 0.424f, 0.412f},
@@ -226,6 +225,7 @@ struct Waterfront {
         const bool cottage = waterfrontHome && style == 1;
         const bool gable = cottage && p.x < 0.f;
         if (gable) stucco = {0.51f, 0.483f, 0.282f};
+        footprints.push_back({{p.x, p.z}, {w, d + 0.75f}, p.y + 3.2f * floors + 0.8f, stucco});
         V roof = roofs[rng.next() % 5];
         if (waterfrontHome && style == 2) roof = V(0.065f, 0.186f, 0.34f);
         if (gable) roof = V(0.16f, 0.113f, 0.088f);
@@ -619,8 +619,8 @@ struct Waterfront {
     // Stepped villa with an offset stair core and a shaded courtyard.
     void villa(V p) {
         ++homes;
-        footprints.emplace_back(p.x, p.z, 9.8f, 5.6f);
         constexpr V lime{0.7f, 0.667f, 0.59f}, cedar{0.205f, 0.107f, 0.055f};
+        footprints.push_back({{p.x, p.z}, {9.8f, 5.6f}, p.y + 9.9f, lime});
         for (int j = 0; j < 3; ++j) {
             const float w = j == 0 ? 9.8f : j == 1 ? 8.1f : 4.15f;
             const V floor = p + V(j == 0 ? 0.f : j == 1 ? 0.76f : 3.64f, 3.37f * j, j == 2 ? 1.88f : 0.f);
@@ -1064,12 +1064,16 @@ struct Waterfront {
         // footprint. It follows the actual fixtures, including missing ones.
         for (const auto& lamp : streetLights) shade(lamp, P(0.64f), 8.56f, 0.97f, 3);
         for (const auto& step : beachPaths) shade(step, P(0.26f), 1.66f, 0.73f, 3);
-        for (const auto& footprint : footprints)
-            shade({footprint.x, footprint.y}, {footprint.z, footprint.w}, 2.6f, 0.73f);
+        for (const auto& footprint : footprints) shade(footprint.at, footprint.half, 2.6f, 0.73f);
         return scene.addTexture(
             {.width = width, .height = height, .pixels = texels, .srgb = false, .name = "terrace shade"});
     }
-    std::vector<glm::vec4> footprints;
+    struct Footprint {
+        P at, half;
+        float top;
+        V tint;
+    };
+    std::vector<Footprint> footprints;
     std::vector<P> beachPaths, beachGates;
 
     // Keep windows in the facade shading at these distances. Balconies, roofs, setbacks and the lift
@@ -1084,7 +1088,7 @@ struct Waterfront {
         for (auto k = first; k < facades.vertices.size(); ++k) facades.vertices[k].uv = {0, -2};
     }
     void wing(V p, float w, float d, int floors, V tint, int style) {
-        footprints.emplace_back(p.x, p.z, w, d);
+        footprints.push_back({{p.x, p.z}, {w, d}, p.y + 3.18f * floors, tint});
         const float h = floors * 3.18f;
         const auto first = facades.vertices.size();
         part(facades, p + up * (0.5f * h - 0.29f), {w, 0.5f * h + 0.29f, d}, tint);

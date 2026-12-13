@@ -380,6 +380,14 @@ foam and outward current. The last argument of `Scene::setWakeWithBowContact`, `
 full contact. The cruiser samples immersion 5.55 m
 ahead and 0.65 m down from its design waterline. The effect requires forward motion.
 
+Use `Scene::setWakeWithLoads(wake, position, forward, speed, bowContact, {port, starboard})`
+to vary the two sides independently. Each load is clamped to 0..1.5. Starboard is
+`(-forward.y, forward.x)` in the horizontal plane. The other setters reset both loads to 1.
+The loads change the spread and strength of newly deposited planing foam. They leave the
+displacement, stern wash and earlier track alone. In the demo the cruiser filters lateral
+acceleration from heading changes and speed. Each chine also responds to immersion and
+wave impact on its own side.
+
 Two sheets of foam spread out from the chines. The centre wash spreads more slowly. The wake map
 carries both foam and entrained air outward and dilutes them as the sheets stretch. The track remains in the
 water through turns. Fresh foam raises the rendered surface by up to 17 cm, scaled by the square of
@@ -1000,6 +1008,15 @@ averages the growth mask over 256 samples off the west shore. The `flat_depth`
 and `passage_depth` queries measure depth in metres at equal offsets from the
 island's axis.
 
+On the submerged flats, depth and slope limit the seagrass. Large beds break into clumps
+and thin out on hard ground. Below 20 cm the shader skips the dry shore and street detail.
+Below 14 m it uses the base material alone. `Reef.h` plants fluted mounds and broad plates
+on the rendered triangles of the hard patches. These are visual detail without separate
+collision bodies or shadow casters. `coral_colonies` counts the main heads, excluding their
+smaller neighbours. `reef_patches` counts active 96 m cells. Their range scales with field
+of view and render scale, with a 15% margin before they switch off. The bed colour and
+ridges remain at every distance.
+
 **Eastern sound** (`set view sound`) looks between the channel marks toward a rising
 sixteen-span crossing. `OutKeys.h` builds 26 islands on local grids with submerged
 skirts. Their profiles feed the water bed and the boat's grounding and wave queries.
@@ -1032,7 +1049,10 @@ streaks follow their projected velocities and narrow as the droplets fall.
 **Island town** looks across the seawall toward the residential streets. Use `set view island` to
 move just the camera or `set sky trades` for the [marine cloud profile](weather.md#marine-clouds) alone.
 `Waterfront.h` generates the lots, terraces, jetties and distant blocks. The curved seawalls,
-their gardens and the rubble at their feet follow the same contour. A plan of buildings and
+their gardens and the rubble at their feet follow the same contour. The camera and each shadow
+cascade can cull blocks of masonry (112 m), facades and windows (192 m) separately. Each
+triangle stays whole, with bounds taken from its vertices. `town_batches` counts these groups
+and the pool surfaces before culling. A plan of buildings and
 crowns attenuates ambient light at three heights. In `StreetPlan.h` a through street meets
 the quay road behind the villas. A loop and short lanes with turning heads split the longer
 blocks. Straight runs meet at rounded bends. The outer contour of the combined pavement sets
@@ -1111,7 +1131,8 @@ distance, field of view, specimen size and render scale. At 50 degrees and full 
 nominal distance for a unit tree is 167 m. Each threshold varies by up to 9% and the
 return threshold is 12% closer. The switch is discrete. Both meshes stay resident.
 Distant palms keep the trunk motion and 44% of the filtered frond load. Distant broadleaf
-trees retain the main wind bend without twig flutter. Low rosettes keep one mesh pair.
+trees keep one straight branch to each cluster and a single wider leaf spray per tip.
+They retain the main wind bend without twig flutter. Low rosettes keep one mesh pair.
 
 The demo cooks seven [Serein Baths maps](../examples/squall/materials/CREDITS.md)
 for this section. The palm trunks read colour, roughness, occlusion and normals along
@@ -1126,10 +1147,14 @@ two headlands also have windblown blades rooted on the triangles of the beach
 (`slope_blades`). On the east dune, `dune_shoots` counts the tufts spreading over
 the sand. Small pieces of wrack lie in broken bands across the wash.
 
-The trunk and fronds use the same local wind sample at crown height. Each palm
+Nearby trunks and fronds share the wind sampled at their crown. Distant palms share a
+speed sample per 24 m grove, staggered at intervals of 95 to 137 ms of weather time.
+Between 80 and 140 m from the camera the shader blends the heading toward the mean wind
+and the broadleaf motion toward a travelling gust. Beyond that it skips the local eddies.
+The same blend applies to the shadow passes. Each palm
 filters horizontal speed with the two response rates from Serein Baths (1.25 per second
-for the trunk and 6.7 for the fronds). The shader takes the current heading from the wind
-field, bends the stem, rolls each rib and flutters its tips. The scenario values
+for the trunk and 6.7 for the fronds). The shader bends the stem, rolls each rib and
+flutters its tips. The scenario values
 `stem_load` and `leaf_load` report the first palm's two filtered speeds in m/s. Set `wind` to zero for still air or try 4 and 17 m/s from the same view.
 The scenario value `crown_wind` samples the wind magnitude at 13 m above sea level over the
 waterfront. The demo converts the sea's ten-metre speed to the speed at cloud base with
@@ -1168,6 +1193,13 @@ magnitude, throttle magnitude, pitch and roll. The teak has cut planks, dark cau
 The cruiser uses two variants of the demo surface for wood grain and gelcoat. Both shade small convex beads
 in local UVs with more coverage under way and in bad weather. They fade below pixel size. At Medium and High
 the demo adds screen-space ambient occlusion.
+The panoramic glazing becomes more reflective at grazing angles. A 320 by 683 map of the
+static shore stores colour and height every two metres. The glass samples it along the
+reflected direction to approximate nearby buildings and tree crowns without a second
+camera pass. It omits moving objects and fine gaps. Under Trade winds and the mist sky,
+two faces of the cloud reflection cube refresh per frame. A camera cut or sky change
+refreshes all six.
+
 Its buoyancy and collisions use an 11.02 by 3.40 by 1.24 m box at 19,970 kg, excluding the overhangs.
 Five transverse pairs of surface heights follow the heading. The waterplane fit weights them by local width,
 so the narrow bow contributes less than the broad stern. At speed the hull responds less to the fitted slope.

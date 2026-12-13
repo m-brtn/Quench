@@ -531,9 +531,15 @@ struct Plant {
                 glm::mix(fork, centre, 0.46f) + axis * 0.53f + glm::cross(up, axis) * (0.52f * std::sin(j * 3.79f));
             const V root = fork * rng.uniform(0.48f, 1.f);
             const V knee = glm::mix(root, elbow, 0.53f) + glm::cross(up, axis) * rng.uniform(-0.41f, 0.41f);
-            branch(root, knee, 0.125f, 0.08f, wood, 5);
-            branch(knee, elbow, 0.08f, 0.054f, wood, 5);
-            branch(elbow, centre, 0.063f, 0.022f, wood, 4);
+            if (distant) {
+                // Keep both attachment points. The two bends are below the
+                // width of a leaf cluster by the time this mesh takes over.
+                branch(root, centre, 0.125f, 0.025f, wood, 3);
+            } else {
+                branch(root, knee, 0.125f, 0.08f, wood, 5);
+                branch(knee, elbow, 0.08f, 0.054f, wood, 5);
+                branch(elbow, centre, 0.063f, 0.022f, wood, 4);
+            }
             const int twigs = 4 + int(rng.next() % 3);
             for (int k = 0; k < twigs; ++k) {
                 const V d = radial(float(k) * 2.4f + float(j) + phase);
@@ -576,7 +582,9 @@ struct Plant {
                 // Fold two sprays about each twig with different inclinations.
                 for (float side : {-1.f, 1.f}) {
                     const V normal = glm::normalize(d + up * rng.uniform(0.25f, 1.75f) + side * across * 1.09f);
-                    if (distant && side < 0 && (k + j) % 2 == 0) continue;
+                    // Preserve one spray per tip. Alternate its inclination
+                    // and widen it slightly to retain projected coverage.
+                    if (distant && side != ((k + j) % 2 ? -1.f : 1.f)) continue;
                     const V right = glm::normalize(glm::cross(up, normal));
                     const V vertical = glm::cross(normal, right);
                     const auto first = std::uint32_t(leaves.vertices.size());
@@ -587,7 +595,7 @@ struct Plant {
                         for (float u : {-1.f, 0.f, 1.f}) {
                             if (distant && u == 0.f) continue;
                             const V p = tip + (right * u + vertical * v * 0.91f - normal * (curl * u * u)) * extent *
-                                                  (distant ? 1.09f : 1.f);
+                                                  (distant ? 1.24f : 1.f);
                             const float sun = glm::smoothstep(2.4f, form == 3 ? 5.2f : form == 1 ? 7.3f : 8.9f, p.y);
                             const V light = glm::mix(V(0.53f, 0.61f, 0.74f), V(1.34f, 1.29f, 1.15f), sun);
                             const V n = glm::normalize(normal + right * u * (2.f * curl) + vertical * v * 0.59f);

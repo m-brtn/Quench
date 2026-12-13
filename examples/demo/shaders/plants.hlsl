@@ -49,16 +49,40 @@ void plantSway(inout QuenchVertexIn v, InstanceData instance) {
             v.position.y += h*(lean*0.41 + 0.24*sin(p.x*1.4+p.z+seed*9.1));
         }
     }
+    if (quenchFrame.windSpeed.x <= 0.0) return;
+    // Keep the expensive eddies near the viewer. Use the same distance at
+    // the foot of the stem for the crown, branches and all their shadows.
+    const float3 base = mul(instance.model, float4(root,1)).xyz;
+    const float height = instance.custom.x;
+    const float3 eye = base - quenchFrame.cameraPos.xyz;
+    const float farWind = instance.custom.w < -0.5 ? smoothstep(6400.0,19600.0,dot(eye,eye)) : 0.0;
+    float2 wind = quenchFrame.windAir.zw;
     if (!palm) {
-        quenchWindSwayAbout(v.position, v.normal, instance, root, instance.custom.x, instance.custom.y, instance.custom.z);
+        const float3 rest = v.position;
+        const float3 normal = v.normal;
+        [branch] if (farWind < 1.0)
+            quenchWindSwayAbout(v.position, v.normal, instance, root, height, instance.custom.y, instance.custom.z);
+        [branch] if (farWind > 0.0) {
+            // A broad gust travels with the same air as the near field.
+            const float gust = sin(dot(base.xz - 0.6*quenchFrame.windAir.xy,wind)*0.079);
+            const float speed = quenchFrame.windSpeed.x * quenchWindProfile(base.y+height,quenchFrame.windSpeed.y);
+            const float lean = min(0.47,0.08*speed*(1.0+0.29*gust*quenchFrame.windSpeed.z)/max(0.1,instance.custom.y));
+            float3 p = mul((float3x3)instance.model,rest);
+            const float angle = lean*saturate(p.y/max(height,0.01));
+            const float along = dot(p.xz,wind);
+            p.xz += wind*(p.y*angle-0.5*angle*angle*along);
+            p.y -= angle*(along+0.5*angle*p.y);
+            v.position = lerp(v.position,mul(p,(float3x3)instance.normalMatrix),farWind);
+            v.normal = lerp(v.normal,normal,farWind);
+        }
         return;
     }
-    if (quenchFrame.windSpeed.x <= 0.0) return;
-    const float3 base = mul(instance.model, float4(0,0,0,1)).xyz;
-    const float height = instance.custom.x;
-    const QuenchWind air = quenchWindAt(base + float3(0,height,0));
-    const float2 flow = air.mean.xz + air.gust.xz;
-    const float2 wind = flow / max(0.001,length(flow));
+    [branch] if (farWind < 1.0) {
+        const QuenchWind air = quenchWindAt(base + float3(0,height,0));
+        const float2 flow = air.mean.xz + air.gust.xz;
+        wind = lerp(flow/max(0.001,length(flow)),wind,farWind);
+        wind /= max(0.001,length(wind));
+    }
     const float2 crossWind = float2(-wind.y,wind.x);
     float3 offset = mul((float3x3)instance.model,v.position);
     float3 n = mul((float3x3)instance.normalMatrix,v.normal);

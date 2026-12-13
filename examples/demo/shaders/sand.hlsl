@@ -522,8 +522,79 @@ QuenchSurface marineFinish(QuenchSurface s, QuenchSurfaceInput i, bool teak, flo
     return relief(s,i.world,bump+0.017*drops.x);
 }
 
+// Short path for submerged terrain. Use the existing cover channels for the
+// lagoon and the shelf, keeping the soft meadow out of the hard reef.
+QuenchSurface seaBed(QuenchSurface s, QuenchSurfaceInput i, float depth, float w, float grass) {
+    const float2 xz = i.world.xz;
+    const float shelf = smoothstep(68.0,148.0,xz.y);
+    const float warp = valueNoise(xz*0.19)-0.5;
+    const float2 q = xz+float2(2.2,-1.7)*warp;
+    const float head = valueNoise(q*0.68);
+    const float lace = valueNoise(q*0.27)+0.33*(head-0.5);
+    const float hard = 1.0-i.color.a;
+    const float reef = smoothstep(0.055,0.54,hard*(0.62+0.78*lace)+0.24*(head-0.5))*smoothstep(0.01,0.11,hard);
+    const float3 sandBed = float3(0.65,0.57,0.42)*(0.82+0.29*lace+0.09*head);
+    const float3 polyps = lerp(float3(0.048,0.073,0.046),float3(0.29,0.164,0.089),smoothstep(0.38,0.88,head));
+    const float flat = smoothstep(0.93,0.996,i.normal.y);
+    const float band = smoothstep(0.41,1.22,depth)*(1.0-smoothstep(4.4,8.0,depth));
+    const float meadow = lerp(grass,smoothstep(0.49,0.71,valueNoise(q*0.037+11.7)+0.3*warp),shelf);
+    const float clump = meadow*(0.75+0.45*lace)+0.39*(head-0.5);
+    const float growth = flat*band*(1.0-smoothstep(0.01,0.18,hard))*smoothstep(0.12,0.83,clump);
+    const float blade = (valueNoise(q*float2(12.0,4.0)+head)-0.5)*sandShows(0.24,w);
+    const float3 leaf = lerp(float3(0.021,0.056,0.039),float3(0.12,0.151,0.054),lace)*(1.0+0.8*blade);
+    const float3 floorTint = lerp(lerp(s.albedo,sandBed,shelf),polyps,reef);
+    s.albedo = lerp(s.albedo,lerp(floorTint,leaf,0.94*growth),smoothstep(0.2,0.56,depth));
+    s.occlusion *= 1.0-0.28*reef-0.22*growth;
+    return s;
+}
+
+QuenchSurface coralHead(QuenchSurface s, float3 p) {
+    const float w = max(length(ddx(p)),length(ddy(p)));
+    const float folds = stoneNoise(p*float3(7.7,3.8,7.7));
+    const float maze = 1.0-smoothstep(0.025,0.155,abs(folds-0.52));
+    const float pores = (stoneNoise(p*52.0)-0.5)*sandShows(0.059,w);
+    const float groove = maze*sandShows(0.25,w);
+    s.albedo *= 0.84+0.39*folds-0.38*groove+0.42*pores;
+    s.occlusion *= 0.71+0.29*saturate(s.normal.y);
+    return relief(s,p,0.017*folds-0.006*groove+0.002*pores);
+}
+
+// Reflected positions follow the curved glazing in world space. Keep the sky
+// reflection for open water. Soften distant silhouettes with the map's mips.
+QuenchSurface cruiserGlass(QuenchSurface s, QuenchSurfaceInput i) {
+    const float grazing = 1.0-saturate(abs(dot(i.view,s.normal)));
+    const float fresnel = 0.043+0.957*pow(grazing,5.0);
+    s.opacity = lerp(s.opacity,0.985,saturate(fresnel+0.23*grazing*grazing));
+    const float3 ray = reflect(-i.view,s.normal);
+    float cover = 0.0;
+    float3 coast = 0.0;
+    float t = 3.0;
+    [loop] for (int k=0; k<16; ++k) {
+        const float3 p = i.world + t*ray;
+        if (p.y < 0.0 || p.y > 32.0 || cover > 0.985) break;
+        const float2 uv = (p.xz+float2(192,152))/float2(640,1366);
+        if (all(uv>0.0) && all(uv<1.0)) {
+            const float4 land = quenchTexture3.SampleLevel(quenchSampler3,uv,clamp(t*0.015-0.42,0.0,2.4));
+            const float top = land.a*31.875;
+            const float softness = 0.34+0.013*t;
+            const float hit = smoothstep(-softness,softness,top-p.y)*saturate(top*2.0);
+            const float weight = hit*(1.0-cover)*(1.0-smoothstep(95.0,215.0,t));
+            coast += land.rgb*weight;
+            cover += weight;
+        }
+        t = t*1.19+2.2;
+    }
+    const float3 daylight = quenchFrame.skyAmbient.rgb +
+        quenchFrame.sunColor.rgb*(0.29*saturate(quenchFrame.sunDir.y)*quenchFrame.sunDir.w/QUENCH_PI);
+    s.occlusion *= 1.0-0.88*cover;
+    s.emissive += coast*daylight*fresnel*float3(0.81,0.94,1.0);
+    return s;
+}
+
 QuenchSurface sand(QuenchSurfaceInput i) {
     QuenchSurface s = quenchStandardSurface(i);
+    if (quenchMaterial.params[1].x < -4.5) return coralHead(s,i.world);
+    if (quenchMaterial.params[1].x < -3.5) return cruiserGlass(s,i);
     if (quenchMaterial.params[1].x < -0.5) {
         const float3 colour = sqrt(max(i.custom.rgb,0.0));
         const float height = i.world.y - i.custom.w;
@@ -590,6 +661,10 @@ QuenchSurface sand(QuenchSurfaceInput i) {
     const float h = i.world.y - quenchMaterial.params[0].w;
     const float w = length(max(abs(ddx(xz)), abs(ddy(xz)))) + 1e-5;
 
+    // Past the lit shelf the water extinguishes fine detail. Skip both
+    // shoreline and colony work on the deep floor.
+    [branch] if (h < -14.0) return s;
+
     // Sand: mottle, grain, a few shells and pebbles.
     float3 albedo = s.albedo * (1.0 + 0.1 * (valueNoise(xz * 0.37 + 3.0) - 0.5) +
                                 0.12 * (valueNoise(xz * 1.9 + 11.0) - 0.5) * sandShows(1.0, w) +
@@ -612,6 +687,13 @@ QuenchSurface sand(QuenchSurfaceInput i) {
         const float2 slope = float2(sandRipples(xz + float2(e, 0.0)) - here, sandRipples(xz + float2(0.0, e)) - here) / e;
         normal = normalize(normal - 0.02 * marked * float3(slope.x, 0.0, slope.y));
         albedo *= 1.0 + 0.16 * marked * (here - 0.5) * saturate(-h * 4.0 + 0.3);
+    }
+
+    // Below the swash, skip all dry beach, turf, street and bluff shading.
+    [branch] if (h < -0.2) {
+        s.albedo = albedo;
+        s.normal = normal;
+        return seaBed(s,i,-h,w,grassy);
     }
 
     // What the tide left damp: darker and smoother up to a ragged line, bits of wrack along it.
@@ -693,19 +775,6 @@ QuenchSurface sand(QuenchSurfaceInput i) {
     const float cut = smoothstep(0.22,0.47,-rock-0.41*flake);
     s.albedo = lerp(s.albedo, float3(0.235,0.196,0.142) * i.color.rgb *
                     max(0.16,0.24+0.67*ledge+0.43*tuft+0.83*rock-0.41*cut+0.52*fibre+0.39*grit), scar);
-    // On the long key vertex alpha carries the fraction of sand left
-    // between coral heads. Refraction, caustics and extinction apply later.
-    const float shelf = smoothstep(68.0,148.0,xz.y)*smoothstep(0.06,0.56,-h);
-    [branch] if(shelf>0.0){
-        const float2 q = xz+float2(2.2,-1.7)*warp+float2(0.45,0.94)*flake;
-        const float head = valueNoise(q*0.68)+0.4*flake;
-        const float lace = valueNoise(q*0.27)+0.33*(head-0.5);
-        const float reef = smoothstep(0.09,0.56,1.0-i.color.a+0.5*(lace-0.5)+0.23*(head-0.5));
-        const float3 sandBed = float3(0.65,0.57,0.42)*(0.82+0.29*lace+0.09*head);
-        const float3 polyps = lerp(float3(0.042,0.074,0.045),float3(0.245,0.168,0.083),smoothstep(0.45,0.93,head));
-        s.albedo=lerp(s.albedo,lerp(sandBed,polyps,reef),shelf);
-        s.occlusion*=1.0-0.41*shelf*reef;
-    }
     const float2 yard = (xz - quenchMaterial.params[2].xy).yx;
     if (dot(yard,yard)<48.0) {
         const float worn=abs(yard.y+0.38*sin(yard.x*0.9)+0.4*tuft);
