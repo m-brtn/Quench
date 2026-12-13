@@ -1132,7 +1132,10 @@ throw short velocity-aligned drops. The cruiser lifts a low wash and seven overl
 The demo samples the height at the two chines separately. A rising bow shifts the root aft and the
 spray fades out as contact falls away. Each landing follows the sampled slope to the side and astern.
 In `breaker.hlsl` the crests and their opacity use the same moving coordinates. The drops break off near
-the lip. Independently the planing wake feeds two bands of foam into the map below, a dense root and a
+the lip in world space. A fast entry raises a short pulse on that side, with a 37 ms rise and
+125 ms decay. Drops take 17% of forward speed up to 16 m/s, plus an outward throw and random scatter.
+Motion of the contact point itself contributes no velocity. A jump resets both sides.
+Independently the planing wake feeds two bands of foam into the map below, a dense root and a
 broken falling edge. This approximates the throw visually. The drops do not feed a fluid solver.
 `bow_sheets` counts the visible sheets (0 to 2). Disabling wakes or water stops new cruiser spray.
 

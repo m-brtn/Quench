@@ -1389,19 +1389,16 @@ public:
             const auto fan = s.addParticles({.maxParticles = 4096,
                                              .seed = side > 0 ? 53u : 37u,
                                              .rate = 0,
-                                             .ratePerMeter = 365,
-                                             .shape = particles::Shape::Box,
-                                             .extent = {0.34f, 0.145f, 1.12f},
-                                             .lifetime = {0.16f, 0.46f},
-                                             .speed = {3.2f, 6.2f},
-                                             .direction = {side * 0.85f, 0.49f, 0.18f},
-                                             .spread = 0.31f,
-                                             .inherit = 0.28f,
+                                             // World-space parcels supply the bulk velocity. Scatter only.
+                                             .lifetime = {0.14f, 0.39f},
+                                             .speed = {0.17f, 0.96f},
+                                             .direction = {0, 1, 0},
+                                             .spread = 1.86f,
                                              .size = {0.008f, 0.038f},
                                              .gravity = {0, -9.81f, 0},
-                                             .drag = 0.65f,
-                                             .noise = 0.73f,
-                                             .wind = 0.16f,
+                                             .drag = 1.42f,
+                                             .noise = 0.45f,
+                                             .wind = 0.055f,
                                              .color = {1.25f, 1.38f, 1.45f},
                                              .opacity = 0.54f,
                                              .sizeOverLife = {{0, 1.32f}, {0.5f, 0.92f}, {1, 0.33f}},
@@ -3277,6 +3274,37 @@ private:
     }
     float waterAt(glm::vec2 p) const { return m_surface.height(p, shoalsAt(p)); }
 
+    // The lip moves along the hull as waves pass. Differentiating that point would launch
+    // drops at the speed of the moving contact patch, especially on re-entry after a dry spell.
+    // Instead shed short packets from across the crest, with a bounded share of forward speed.
+    void shedSpray(std::size_t j, glm::vec2 heading, glm::vec2 out, glm::vec2 lip, float breadth, float lift,
+                   float force, float hit, float dt) {
+        auto& state = m_chines[j];
+        const float pressure = force * (0.53f + 0.27f * hit + 0.20f * state.impact);
+        const float speed = glm::clamp(m_boatSpeed, 0.f, 16.f);
+        state.remainder +=
+            dt * glm::clamp(settings.particleDensity, 0.f, 2.f) * pressure * (230.f * speed + 1700.f * state.impact);
+        const int count = int(state.remainder);
+        state.remainder -= count;
+        if (!count) return;
+        const float level = m_desc.level + waterAt(lip);
+        auto& rng = state.sample;
+        std::array<glm::vec3, 24> points;
+        for (int first = 0; first < count; first += int(points.size())) {
+            const int n = std::min(int(points.size()), count - first);
+            const float aft = rng.uniform(-0.88f, 0.94f);
+            const float energy = std::sqrt(pressure) * rng.uniform(0.58f, 1.f);
+            const glm::vec2 centre = lip - heading * aft + out * (0.26f * aft * breadth);
+            const glm::vec2 launch = out * (0.55f + 3.37f * energy) + heading * (0.17f * speed);
+            for (int k = 0; k < n; ++k) {
+                const float f = rng.uniform(-0.18f, 0.18f);
+                const auto p = centre + out * (f * breadth) - heading * rng.uniform(-0.19f, 0.19f);
+                points[k] = {p.x, level + lift * (0.27f + 0.6f * f + rng.uniform(-0.08f, 0.08f)), p.y};
+            }
+            m_scene->emitParticles(m_fans[j], std::span(points).first(n), {launch.x, 0.24f + 2.45f * energy, launch.y});
+        }
+    }
+
     // Sample a disc upwind of the lens in small batches. Only high, convex ridges shed
     // drops. The scene's wind carries them away, including when the boat turns.
     void spindrift(double dt) {
@@ -3408,15 +3436,26 @@ private:
             m_activeBreakers = 0;
             for (std::size_t j = 0; j < m_fans.size(); ++j) {
                 const float side = j == 0 ? -1.f : 1.f;
-                const auto fan = m_fans[j];
+                auto& state = m_chines[j];
+                const float dt = jumped ? 0.f : glm::clamp(float(passed), 0.f, 0.1f);
                 const auto sheet = m_breakers[j];
                 const glm::vec3 chine(model * glm::vec4(side * 1.35f, 0, -3.85f, 1));
                 const float rise = m_desc.level + waterAt({chine.x, chine.z}) - chine.y;
+                if (jumped) {
+                    state = {.rise = rise, .sample = Random{j == 0 ? 7189u : 4927u}};
+                    m_scene->restartParticles(m_fans[j]);
+                }
+                // Follow both chines even while dry. Only closing speed adds a pulse of spray.
+                if (dt > 0.f) {
+                    const float entry = glm::smoothstep(0.16f, 2.7f, (rise - state.rise) / float(passed));
+                    state.impact =
+                        glm::mix(state.impact, entry, -std::expm1(-(entry > state.impact ? 27.f : 8.f) * dt));
+                    state.rise = rise;
+                }
                 const float wet = glm::smoothstep(-0.77f, -0.30f, rise);
                 const float force = run * wet;
                 const bool on = force > 0.004f;
                 if (sheet) m_scene->setVisible(sheet, on);
-                m_scene->setParticlesEmitting(fan, on);
                 if (!on) continue;
                 const float hit = glm::smoothstep(-0.25f, 0.44f, rise);
                 const float retreat = glm::clamp(-rise * 1.75f, -0.45f, 1.3f);
@@ -3424,7 +3463,7 @@ private:
                 const auto root = m_boat.position + heading * (4.48f - retreat) + out * (0.94f + retreat * 0.25f);
                 const float y = m_desc.level + waterAt(root);
                 const float breadth = 0.49f + force * (0.72f + hit * 0.32f);
-                const float lift = 0.16f + force * (0.55f + hit * 0.55f);
+                const float lift = 0.12f + force * (0.41f + hit * 0.25f + 0.47f * state.impact);
                 const float length = 0.57f + 0.48f * run;
                 if (sheet) {
                     ++m_activeBreakers;
@@ -3437,16 +3476,13 @@ private:
                     pose[2].y = glm::clamp(fall, -0.84f, 0.84f) / 5.f;
                     pose[0].y = glm::clamp(slope, -0.55f, 0.55f) / 2.5f;
                     m_scene->setTransform(sheet, pose, jumped);
-                    m_scene->setInstanceColor(
-                        sheet, glm::vec4(1),
-                        {float(sectionTime), glm::smoothstep(0.f, 0.37f, force), side * 13.8f, 2.1f});
+                    m_scene->setInstanceColor(sheet, glm::vec4(1),
+                                              {float(sectionTime),
+                                               glm::smoothstep(0.f, 0.48f, force) * (0.81f + 0.19f * state.impact),
+                                               side * 13.8f, 2.1f});
                 }
                 const auto lip = root + out * (0.24f + 0.82f * breadth) - heading * (2.18f * length);
-                const auto sprayPose =
-                    placed({lip.x, m_desc.level + waterAt(lip) + 0.46f * lift, lip.y}, glm::vec3(1), m_boat.yaw);
-                m_scene->setParticleTransform(fan, sprayPose, jumped);
-                if (!jumped && passed > 0 && hit > 0)
-                    m_scene->burstParticles(fan, std::uint32_t(hit * force * float(passed) * 1850.f));
+                if (dt > 0.f) shedSpray(j, heading, out, lip, breadth, lift, force, hit, dt);
             }
             return;
         }
@@ -3812,6 +3848,11 @@ private:
     std::array<InstanceId, 2> m_breakers{};
     int m_activeBreakers = 0;
     std::vector<ParticleSystemId> m_fans;
+    struct Chine {
+        float rise = 0.f, impact = 0.f, remainder = 0.f;
+        Random sample;
+    };
+    std::array<Chine, 2> m_chines{};
     InstanceId m_strips;
     WakeId m_cruiserWake;
     float m_elevation = 40.0f;
