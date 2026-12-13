@@ -970,7 +970,9 @@ that renders), so a sea state that changes every frame costs that every frame.
 Run `build/release/examples/demo/quench-demo --helm` for a daylight start just off the town with the cruiser
 at rest. This skips saved settings and hides the demo panels (H shows them again). In **Water**, **Drive cruiser**
 or `set helm 1` starts the same ride. Hold W for power or S for reverse, steer with A and D. Release to coast.
-The chase camera lags behind the turn, looks ahead into the bend and widens the view as speed builds.
+The FPS counter beside the pause button shows the average over the last half-second of play.
+Scripted captures hide it. The chase camera lags behind the turn, looks ahead into the bend
+and widens the view as speed builds.
 Drag to look around, scroll to zoom or press C to return behind the stern. Under way the camera returns
 automatically after 1.6 seconds without orbit input. At rest it holds the chosen angle.
 R restarts the current ride. F starts the next one (day, morning mist, storm offshore, night beside the yachts). **Release helm** or

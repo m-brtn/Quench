@@ -1641,6 +1641,18 @@ public:
         const HelmPads pads(c.app.safeArea());
         auto* draw = ImGui::GetForegroundDrawList();
 
+        // App stats average the actual frame intervals over half a second.
+        if (!c.app.deterministic() && c.app.stats().fps > 0.0) {
+            const auto label = std::format("{:.0f} FPS", c.app.stats().fps);
+            const auto size = ImGui::CalcTextSize(label.c_str());
+            const auto pause = pads.centres[Pause];
+            const float x = pause.x + pads.radius + 12.f;
+            const float y = pause.y - size.y * 0.5f;
+            draw->AddRectFilled({x - 8.f, y - 4.f}, {x + size.x + 8.f, y + size.y + 4.f}, IM_COL32(6, 24, 36, 152),
+                                7.f);
+            draw->AddText({x, y}, IM_COL32(242, 250, 255, 235), label.c_str());
+        }
+
         for (std::size_t i = 0; i < Count; ++i) {
             if (!c.app.mobile() && i != Pause) continue;
             const auto white = IM_COL32(242, 250, 255, m_pressedPads[i] ? 202 : 119);
