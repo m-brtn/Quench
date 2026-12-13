@@ -6,7 +6,11 @@ people who want to make games: what the engine does and where it runs; verificat
 
 ## Project overview
 
-**Current release (2026-12-13) · [0.24.3](docs/releases/v0.24.3.md).** The Water demo adds an anchored fleet,
+**Current release (2026-12-13) · [0.24.4](docs/releases/v0.24.4.md).** Distant rain moves with the wind.
+The wake follows a single planing hull and fades towards the edges of its simulation area.
+The maintainer requested builds and publication checks only.
+
+**Previous release (2026-12-13) · [0.24.3](docs/releases/v0.24.3.md).** The Water demo adds an anchored fleet,
 night lighting and a coastal grade. The maintainer requested builds and publication checks only.
 Custom raster materials can request an open-water slope
 band with `MaterialDesc::waterSlopes` (see `docs/water.md`). `RenderSettings::localShadowMapsOnly`

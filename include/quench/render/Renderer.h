@@ -306,7 +306,7 @@ struct RenderSettings {
     WaterRefraction waterRefraction = WaterRefraction::Screen;
     // The sun's light gathered by the waves into bright lines on what lies under the water (Medium and High).
     bool waterCaustics = true;
-    // The wakes of the bodies a game adds (Scene::addWake): their waves and foam, simulated around the camera.
+    // The wakes of the bodies a game adds (Scene::addWake): their waves and foam in a shared local map.
     bool waterWakes = true;
     ToneCurve toneCurve = ToneCurve::Aces;
     float vignette = 0.28f;

@@ -49,7 +49,7 @@ constexpr float kWakeRest = 0.05f;
 // The grid's triangles as the rasterizer sees them from under the water (SV_IsFrontFace there).
 constexpr bool kUndersideIsFront = false;
 constexpr int kWakeMaxSteps = 3;
-// The map's centre lies this share of its side ahead of the camera.
+// By default the map's centre lies this share of its side ahead of the camera.
 constexpr float kWakeAhead = 0.25f;
 constexpr int kCascades = water::kMaxCascades;
 // Rings around the camera, each with cells twice the size of the one inside it; the skirt goes on to the horizon.
@@ -596,7 +596,24 @@ bool WaterRenderer::simulateWakes(gpu::CommandBuffer& commands, const WakeFrame&
     if (!m_wakePipeline || m_wakeFailed) return false;
     const auto n = std::uint32_t(detailOf(frame.quality).wake);
     const float texel = kWakeSide / float(n);
-    const glm::vec2 wanted = glm::vec2(frame.camera.x, frame.camera.z) + frame.ahead * (kWakeAhead * kWakeSide);
+    const glm::vec2 eye(frame.camera.x, frame.camera.z);
+    glm::vec2 wanted = eye + frame.ahead * (kWakeAhead * kWakeSide);
+    // Keep a lone planing hull and its trailing fan in the map through camera orbits and fly-ins.
+    // In traffic the camera still decides which wakes share the map.
+    const WakeStamp* moving = nullptr;
+    for (const WakeStamp& s : stamps) {
+        if (std::abs(s.speed) < kWakeRest) continue;
+        if (moving) {
+            moving = nullptr;
+            break;
+        }
+        moving = &s;
+    }
+    if (moving && moving->planing > 0.f && glm::length(moving->forward) > 1e-4f) {
+        const float follow = glm::smoothstep(1.f, 4.f, moving->speed) *
+                             (1.f - glm::smoothstep(200.f, 320.f, glm::distance(eye, moving->position)));
+        wanted = glm::mix(wanted, moving->position - 18.f * glm::normalize(moving->forward), follow);
+    }
     const glm::vec2 centre = glm::round(wanted / texel) * texel;
     // The bodies that move through the water inside the map: one at rest leaves the water alone, one outside the
     // map is too far to see its wake.

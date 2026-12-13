@@ -756,17 +756,34 @@ float3 stormSky(float3 dir, float4 bank, float shafts) {
     // either clear air or the thick core. The thickness is the march's optical depth.
     const float lining = 4.0 * bank.a * (1.0 - bank.a);
     col += cloud.sun.rgb * (shafts + 0.24 * lining * lining * exp(-angle * 26.0) * smoothstep(0.55, 0.9, veil));
-    // Rain over distant water. Project onto a vertical curtain at sea level so
-    // the same swath of rain crosses the horizon and its reflection in the cube.
-    const float2 curtain = dir.xz * (11.0 / max(0.5, length(dir.xz))) +
-                           (quenchFrame.cameraPos.xz - cloud.air.xy) * 0.001;
-    const float2 drift = curtain + h * float2(3.2, -2.6);
-    const float rain = smoothstep(0.28, 0.83, 0.69 * valueNoise(drift * 0.61) +
-                                              0.23 * valueNoise(drift * 2.8) + 0.08 * valueNoise(drift * 11.0));
-    const float haze = exp(-h * lerp(9.2, 4.9, rain * (1.0 - smoothstep(0.13, 0.46, h))));
+    // Two rain curtains in wind space, shared by the sky and its reflection.
+    // The distant mass travels with the bank. Beneath it the lower ends of
+    // the nearer streaks trail downwind and cross the view more quickly.
+    float rain = 0.0;
+    [branch] if (h < 0.46) {
+        const float horizontal = max(0.5, length(dir.xz));
+        const float2 bearing = dir.xz / horizontal;
+        const float2 air = (quenchFrame.cameraPos.xz - cloud.air.xy) * 0.001;
+        const float2 distant = 11.0 * bearing + air + cloud.air.zw * (h * 2.6);
+        const float mass = valueNoise(distant * 0.61);
+        const float altitude = quenchFrame.cameraPos.y * 0.001 + 2.8 * h / horizontal;
+        // Evolution advances one unit per 600 s at the default rate. Sample
+        // the falling density envelope at 8 m/s, even in still air.
+        const float fall = altitude + 4.8 * cloud.shape.z;
+        const float2 nearAir = 2.8 * bearing + air + cloud.air.zw * (0.32 * altitude);
+        const float gust = valueNoise(nearAir * 3.7 + float2(1.3, -2.4) * fall);
+        const float2 streak = nearAir + (gust - 0.5) * float2(0.052, -0.035);
+        const float sheets = valueNoise(streak * 8.5);
+        const float threads = valueNoise(streak * 22.0 + float2(-3.1, 1.7) * fall);
+        const float density = 0.38 * mass + 0.19 * gust + 0.27 * sheets + 0.16 * threads;
+        rain = smoothstep(0.30, 0.72, density) * (1.0 - smoothstep(0.14, 0.46, h));
+    }
+    const float haze = exp(-h * lerp(9.2, 4.3, rain));
     const float glow = exp(-angle * 8.0);
-    const float3 mist = quenchFrame.skyHorizon.rgb * (0.80 + 0.20 * rain) +
-                        cloud.sun.rgb * (glow * (0.024 + 0.064 * rain));
+    // Let moonlight pick out the falling sheets against the darker cloud base.
+    // Keep the sea/sky seam in the scene fog, independent of the gusts.
+    const float3 mist = quenchFrame.skyHorizon.rgb * (0.68 + 0.56 * rain) +
+                        cloud.sun.rgb * (glow * (0.014 + 0.092 * rain));
     const float seaFog = saturate(quenchFrame.fogParams.x * 1000.0) * quenchFrame.fogColor.w *
                          (1.0 - smoothstep(0.0, 0.058, h));
     col = lerp(col, lerp(mist, hazeColor(dir), seaFog), haze);

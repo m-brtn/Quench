@@ -233,8 +233,10 @@ past the camera. The light direction affects scattering and leaves the shape of 
 The renderer marches through a low bank around the weather's cloud base. It samples two 3D noise textures at
 several scales and integrates the light reaching each sample through the bank. Thin edges transmit more light.
 A higher veil shows through the gaps. The sky cube takes a cheaper march through the same field. The sky
-and cube both show distant rain as a curtain of varying opacity that moves with the wind and blends into
-the scene's fog near the horizon. This is a visual approximation independent of the local rain rate.
+and cube share two layers of distant rain. Broad banks drift with the air at an apparent distance of
+11 km. At 2.8 km, narrower streaks lean downwind and cross the view faster. Density changes descend
+through the streaks at about 8 m/s at the default weather evolution rate. Both layers blend into the
+scene's fog near the horizon. This is a visual approximation independent of the local rain rate.
 The storm deck preserves the scene's fog colour even when the weather map shows complete cover,
 so moonlit mist keeps its cool tint across the horizon.
 
@@ -410,12 +412,13 @@ off with a line; the path tracer's frame has no rain (a line). Every backend has
    from 20 m to the scene, the cloud base or 30 km, in steps that grow with the square of their number; a ray that
    misses the scene below the horizon ends on the weather's ground (y = 0), as the sky draws ground there, so the
    veil past the scene's far edge grows on from the edge's instead of jumping to 30 km. Each step reads the
-   precipitation of the clouds' weather map at a mip as long as the step (a far step does not miss a shaft), denser
-   in fall streaks (value noise at 220 and 70 m, each fading to its mean on steps longer than half its scale:
-   sampled at points, a far step would pick a streak at random from pixel to pixel), thinning in the 150 m below the
-   cloud base; an extinction of 0.0012 per metre at precipitation 1 (a visibility of about 2.5 km); single
-   scattering of the sky's and the ground's light (the sky's ambient light, which under a closed cover is the
-   light of the clouds' bases, `FrameUniforms::overcast`; dimmed where more cloud is above the step than above the
+   precipitation of the clouds' weather map at a mip as long as the step (a far step does not miss a shaft).
+   Within the shower, wind carries the rain bands and finer streaks fall with the weather's evolution.
+   The snow density keeps its own broad pattern. Rain uses value noise at 220 and 70 m. Each
+   scale fades to its mean on long steps to avoid pixel noise in the distance. The veil thins
+   in the 150 m below the cloud base. At precipitation 1, extinction is 0.0012 per metre
+   (visibility about 2.5 km). The renderer computes single scattering of the sky's and the ground's light
+   (the sky's ambient light, which under a closed cover is the light of the clouds' bases, `FrameUniforms::overcast`; dimmed where more cloud is above the step than above the
    camera; a march that stops as opaque gives its last half percent the light of its last step, since 2026-11-10:
    left open it drew faint level lines across an even veil) and of the sun's through the cloud shadow on steps up to 300 m, fading to the share the weather's cover
    lets through by 1200 m (a long step catches a sunlit gap in one pixel and misses it in the next: dotted rays) and

@@ -33,7 +33,7 @@
 // water_bed_fs: sampler 0 the depth of the bed instances seen from above.
 // water_wake_fs: uniform slot 1 WaterWakeUniforms, sampler 0 the wake map before the step.
 //
-// Wakes (the wake map: water_wake_fs): a square around the camera in which the water that bodies push aside spreads
+// Wakes (the wake map: water_wake_fs): a local square in which the water that bodies push aside spreads
 // as waves (the wave equation on a grid: one speed for every wave, so a wake is a V whose angle follows the body's
 // speed, not a ship's real pattern) and the foam they churn up fades. The surface adds the map's height, its slope
 // and its foam to the sea's.
@@ -325,7 +325,7 @@ float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
             const float age = (0.85 - q.x) * ww.shape[k].x / max(ww.wash[k].z, 1.0);
             const float split = across - age * 0.55;
             const float side = smoothstep(0.67, 1.54, split);
-            const float flow = plane * (1.0 - smoothstep(1.2, 4.0, age)) *
+            const float flow = plane * (1.0 - smoothstep(0.8, 5.4, age)) *
                                (1.0 - smoothstep(4.0, 6.0, across - age * 2.0));
             const float v = ww.wash[k].y * flow * lerp(0.23 * saturate(across * 2.0), 1.0, side);
             const float2 velocity = float2(-heading.y, heading.x) * (sign(q.y) * v);
@@ -335,6 +335,10 @@ float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
                 // instead of duplicating a full texel into every texel the moving front passes.
                 const float spread = 4.0 * side * (1.0 - side) + 0.23 * (1.0 - smoothstep(0.0, 0.52, across));
                 dilution = flow * spread * ww.wash[k].y * ww.place.z * texel / ww.shape[k].y;
+                // Thin the outer sheets in patches as their outward current slows. Integrate
+                // the loss here so the remaining foam stays behind when the boat turns.
+                const float thinning = side * smoothstep(0.45, 2.7, age);
+                dilution += flow * thinning * (0.18 + 0.56 * (1.0 - uneven));
             }
             // The fan lands farther out and farther aft than its root. The root
             // stays aerated while the falling lip breaks into patchy streaks.
@@ -392,6 +396,12 @@ float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
 cbuffer WaterDrawBlock : QUENCH_UNIFORM(1) {
     WaterDrawUniforms wd;
 };
+
+// Ease out the entire wake over the last 24 m, including the longer-lived aerated water.
+float wakeEnvelope(float2 uv) {
+    const float2 rim = min(uv, 1.0 - uv);
+    return smoothstep(0.0, 0.1875, min(rim.x, rim.y));
+}
 
 // How much of each cascade's waves a gust leaves on a basin. Its young chop grows and fades with the wind within
 // seconds (a fetch-limited sea's height goes with the wind's speed), so a gust crosses the water as a rougher patch
@@ -863,11 +873,11 @@ WaterVaryings water_vs(uint vid : SV_VertexID) {
         // The wakes' waves, where the grid is fine enough to show them.
         [branch] if (wd.wake.z > 0.0 && spacing < 4.0 * wd.wake.w) {
             const float2 uv = (xz - wd.wake.xy) * wd.wake.z + 0.5;
-            const float2 rim = min(uv, 1.0 - uv);
-            [branch] if (min(rim.x, rim.y) > 0.0) {
+            const float envelope = wakeEnvelope(uv);
+            [branch] if (envelope > 0.0) {
                 const float4 localWake = vertexWakeTex.SampleLevel(vertexWakeSampler, uv, 0.0);
                 // Aeration lifts fresh, dense froth above the free surface.
-                moved.y += (localWake.r + 0.17 * localWake.b * localWake.b) *
+                moved.y += envelope * (localWake.r + 0.17 * localWake.b * localWake.b) *
                            saturate(2.0 - spacing / (2.0 * wd.wake.w));
             }
         }
@@ -1482,8 +1492,8 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
     float wakeAir = 0.0;
     [branch] if (wd.wake.z > 0.0) {
         const float2 at = (i.world.xz - wd.wake.xy) * wd.wake.z + 0.5;
-        const float2 rim = min(at, 1.0 - at);
-        [branch] if (min(rim.x, rim.y) > 0.0) {
+        const float envelope = wakeEnvelope(at);
+        [branch] if (envelope > 0.0) {
             const float texel = wd.wake.w * wd.wake.z; // uv
             const float2 e = float2(texel, 0.0);
             const float4 left = wakeTex.SampleLevel(wakeSampler, at - e.xy, 0.0);
@@ -1491,11 +1501,11 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
             const float4 down = wakeTex.SampleLevel(wakeSampler, at - e.yx, 0.0);
             const float4 up = wakeTex.SampleLevel(wakeSampler, at + e.yx, 0.0);
             // Waves finer than the pixel leave the reflection alone (they would flicker).
-            const float shown = saturate(1.5 - longSide / (2.0 * wd.wake.w));
+            const float shown = envelope * saturate(1.5 - longSide / (2.0 * wd.wake.w));
             const float2 slope = float2(right.r - left.r, up.r - down.r);
             const float2 froth = float2(right.b * right.b - left.b * left.b, up.b * up.b - down.b * down.b);
             steep += (slope + 0.17 * froth) * (0.5 / wd.wake.w) * shown;
-            const float2 churned = wakeTex.SampleLevel(wakeSampler, at, 0.0).ba;
+            const float2 churned = envelope * wakeTex.SampleLevel(wakeSampler, at, 0.0).ba;
             wakeFoam = churned.x;
             wakeAir = churned.y;
             variance *= 1.0 - 0.5 * saturate(wakeAir);

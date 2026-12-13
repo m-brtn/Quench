@@ -630,19 +630,26 @@ float4 rain_shafts_fs(FullscreenOut vin) : SV_Target0 {
             weatherTex.SampleLevel(weatherSampler, uv, max(log2(max(dt * rain.weatherMap.w, 1.0)) - 1.0, 0.0));
         float p = weather.b;
         if (p <= 0.01) continue;
-        // Fall streaks: the rain is denser in curtains a few hundred metres apart, the same at every height; snow in
-        // wider, smoother ones. A step longer than a curtain crosses several and sees their mean (a point would
+        // The weather map sets the extent of the shower. Move the variation within
+        // it with the air. A step longer than a curtain crosses several and sees their mean (a point would
         // pick one at random from step to step and pixel to pixel: noise in the distance).
         const float largeMean = saturate(dt * (1.0 / 330.0) - (1.0 / 3.0));
-        float large = 0.5;
-        [branch] if (largeMean < 1.0) large = lerp(valueNoise(P.xz / 220.0), 0.5, largeMean);
         float snow = 0.0;
         [branch] if (snowy) snow = shaftSnow(P);
-        float density = lerp(3.0, 5.0, large);
+        // Keep the wider snow field intact. Rain leans downwind. The finer
+        // variation falls through the broad shafts as the weather evolves.
+        float density = 4.0;
+        [branch] if (snow > 0.0 && largeMean < 1.0)
+            density = lerp(3.0, 5.0, lerp(valueNoise(P.xz / 220.0), 0.5, largeMean));
         [branch] if (snow < 1.0) {
+            const float2 column = P.xz - field.air.xy + field.air.zw * (P.y * 0.21);
+            float large = 0.5;
+            [branch] if (largeMean < 1.0) large = lerp(valueNoise(column / 220.0), 0.5, largeMean);
             const float fineMean = saturate(dt * (1.0 / 105.0) - (1.0 / 3.0));
             float fine = 0.5;
-            [branch] if (fineMean < 1.0) fine = lerp(valueNoise(P.xz / 70.0 + 7.3), 0.5, fineMean);
+            const float fall = P.y + 4800.0 * field.shape.y;
+            [branch] if (fineMean < 1.0)
+                fine = lerp(valueNoise(column / 70.0 + 7.3 + float2(0.003, -0.005) * fall), 0.5, fineMean);
             const float streaks = large * 0.65 + fine * 0.35;
             density = lerp(lerp(0.25, 1.75, streaks), density, snow);
         }

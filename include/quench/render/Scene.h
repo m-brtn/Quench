@@ -334,8 +334,9 @@ public:
     void setWater(const water::WaterDesc& water);
     void clearWater();
     const water::WaterDesc* water() const; // null: none
-    // Bodies that leave wakes in the scene's water: waves and foam in a map the renderer simulates around the
-    // camera (a square of 128 m that lies 32 m ahead of it; outside it, and at RenderSettings::waterWakes off, none).
+    // Bodies share a 128 m square of waves and foam centred 32 m ahead of the camera by default.
+    // For one moving planing hull nearby, the centre shifts up to 18 m astern of the hull.
+    // No wake outside the square or with RenderSettings::waterWakes off.
     // A game moves a wake every frame to where its body is: the middle of the body's part in the water (y is not
     // used), its heading (world xz; normalized where used) and its speed through the water (m/s; the foam follows
     // it). The renderer takes the 16 nearest the camera. A body at rest (slower than 0.05 m/s) leaves the water

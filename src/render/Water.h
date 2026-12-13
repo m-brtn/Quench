@@ -133,7 +133,7 @@ public:
         glm::vec2 ahead{0.0f}; // the way the camera looks (world xz, unit or zero)
         double time = 0.0;     // View::time
     };
-    // Outside passes: the wake map moved to the camera and stepped to the frame's time with the frame's bodies (at
+    // Outside passes: the wake map repositioned and stepped to the frame's time with the frame's bodies (at
     // most QUENCH_WATER_WAKES). Without bodies the map runs on until its waves have died down, then the surface
     // leaves it out. False when its textures could not be made (logged once): no wakes.
     bool simulateWakes(gpu::CommandBuffer& commands, const WakeFrame& frame, std::span<const WakeStamp> stamps,

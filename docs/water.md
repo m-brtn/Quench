@@ -404,8 +404,10 @@ acceleration from heading changes and speed. Each chine also responds to immersi
 wave impact on its own side.
 
 Two sheets of foam spread out from the chines. The centre wash spreads more slowly. The wake map
-carries both foam and entrained air outward and dilutes them as the sheets stretch. The track remains in the
-water through turns. Fresh foam raises the rendered surface by up to 17 cm, scaled by the square of
+carries both foam and entrained air outward and dilutes them as the sheets stretch. As the current
+slows, the outer bands thin in patches. Their age is estimated from distance behind the bow and
+forward speed. The loss accumulates in the map so the track remains in the water through turns.
+Fresh foam raises the rendered surface by up to 17 cm, scaled by the square of
 its cover and fading out on coarser rings. The shading normal includes the same slope. Two scales of
 noise break the froth into filaments with openings onto the aerated water. This is a surface effect. It applies no lift to a physics body. Set
 `WaterLook::whitecaps` (default 1) to tune crest foam independently of wakes and surf. The overall foam
@@ -414,9 +416,12 @@ control still scales all three.
 A game names the bodies that move through the water: `Scene::addWake(WakeDesc)` (the part in the water as an ellipse
 along the heading: `halfLength`, `halfWidth`, `draft`, and `foam`, a scale for what it churns up) and every frame
 `Scene::setWake(wake, position, forward, speed)`. The renderer simulates their waves and foam in the **wake map** (the
-timed range `water_wakes`): a square of 128 m around a point 32 m ahead of the camera (256, 512 or 1024 texels a
-side), two 16-bit float targets that take turns, stepped at 60 Hz (three steps a frame at most) by the wave equation
-with waves of 1.6 m/s, which fade by 14% a second and are absorbed at the rim. A hull pushes the water aside at its
+timed range `water_wakes`): a square of 128 m (256, 512 or 1024 texels a side). By default its centre lies
+32 m ahead of the camera. For a single moving hull with planing enabled, the centre shifts toward a
+point 18 m astern between 1 and 4 m/s forward speed. This keeps the wake in view on a fly-in.
+The map returns to camera tracking between 200 and 320 m horizontal distance from the hull.
+Two 16-bit float targets take turns at 60 Hz (three steps a frame at most). Waves travel at
+1.6 m/s, fade by 14% a second and are absorbed at the rim. A hull pushes the water aside at its
 bow and lets it back at its stern, by its draught times its speed: a body at rest (slower than 0.05 m/s) writes
 nothing. Behind its stern, in an ellipse 1.25 times as wide as the hull, a body churns up foam and beats air into the
 water from 0.6 m/s on (all of it from 3 m/s), at a rate that goes with its speed over its length, so the stern leaves
@@ -434,10 +439,10 @@ inside its reach and released 30 s after the last one did (`RenderStats::waterWa
 `RenderSettings::waterWakes` off: none).
 
 The map's waves all travel at one speed, so a wake is a wedge like a ship's at a boat's speeds but not Kelvin's
-pattern, and they do not lift what floats (the physics does not read the map). A wake outside the map's square (32 m
-behind the camera, 64 m to its sides, 96 m ahead) is not drawn, and what a body left behind is lost when the map moves
-on from it, or half a minute after nothing moves in it. Spray is a game's particles (the demo: a system that spawns by
-distance moved at the bow, above 2.2 m/s).
+pattern, and they do not lift what floats (the physics does not read the map). Displacement, surface slope,
+foam and aeration fade together over the last 24 m at each map edge. The renderer discards the track
+outside the square and releases the whole map after half a minute without motion. The demo uses its own
+particles for spray and emits them by distance moved at the bow above 2.2 m/s.
 
 ## Buoyancy
 
@@ -1524,7 +1529,7 @@ Not built (the rest of part 4 of the [Roadmap](roadmap.md), and what the parts l
 - **Caustics are an estimate from the surface's curvature**, not traced light: no caustic shadows of what stands in
   the water, none from local lights. The water pass only lights submerged surfaces.
   Above water a custom material can use the [wave slopes](#wave-slopes-for-custom-materials).
-- **Wakes**: one wave speed (no Kelvin pattern), 128 m around the camera, lost when the camera leaves; they do not
+- **Wakes**: one wave speed (no Kelvin pattern), one shared 128 m square with finite history; they do not
   move what floats, and there is no splash when a body falls into the water or leaves it. Spray is a game's
   particles.
 - **Buoyancy**: the surface under a body is a plane and the whole shape displaces water: no swamping, no planing, no
