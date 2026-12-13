@@ -21,7 +21,11 @@ which carry their own copy of an engine today:
 Both games are to build on the engine, and future games start from it. Long-term features (hardware ray tracing,
 skeletal animation, navigation, asset streaming) are listed in `docs/roadmap.md`.
 
-**Current release (2026-12-11): 0.23.6, the sixth patch of 0.23.0 of the same day, the look of a basin's water in a
+**Current release (2026-12-13): 0.24.0 adds marine clouds and a storm sky with lightning, planing wakes,
+surface lighting hooks and the Water demo's island town and playable cruiser. The maintainer requested a release
+without testing. See [the release notes](docs/releases/v0.24.0.md) for scope and limits.**
+
+**Before it (2026-12-11): 0.23.6, the sixth patch of 0.23.0 of the same day, the look of a basin's water in a
 storm, after the user's screen recording of another game's pool: a basin's chop can be built up
 (`WaterDesc::buildUp`), cat's paws cross a basin with `WaterDesc::gustiness`, the rain's rings on a bounded water
 are wider and fewer, a water with an end mirrors the scene only where it is smooth enough to be a mirror, and

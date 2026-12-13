@@ -6,27 +6,30 @@
 
 <p align="center">
   A game engine designed for making games entirely with AI coding agents.<br>
-  Version 0.23.6 · macOS and iOS · MIT
+  Version 0.24.0 · macOS and iOS · MIT
 </p>
 
 <p align="center">
   <a href="https://m-brtn.github.io/Quench/"><b>Try the demo in your browser</b></a> ·
+  <a href="https://m-brtn.github.io/Quench/?--helm"><b>Drive the cruiser</b></a> ·
   <a href="https://m-brtn.github.io/Quench/games/outpost/"><b>Play Outpost, a micro game made on it</b></a><br>
   Experimental: needs WebGPU; run in Chrome and Safari on a Mac so far.
 </p>
 
 <p align="center">
-  <img src="docs/images/water_sunset.jpg" alt="The engine demo's sea at sunset: waves glittering under a low sun, clouds and an island on the horizon" width="100%">
+  <img src="docs/images/cruiser_bridge.jpg" alt="Behind the cruiser in the sun, heading for the bridge between the islands" width="100%">
 </p>
 
 <p align="center">
-  <img src="docs/images/water_beach.jpg" alt="The engine demo's beach: turquoise surf with foam running up the sand, a pier and fair-weather clouds" width="100%">
+  <img src="docs/images/cruiser_storm.jpg" alt="The cruiser in a night storm at sea" width="100%">
 </p>
 
 <p align="center">
-  Frames of the engine's demo, rendered on a Mac.
-  <a href="https://github.com/m-brtn/Quench/releases/download/v0.21.1/quench-water-0.21.1.mp4"><b>Watch the water in motion</b></a>
-  (a video of captured frames, 1080p).
+  <img src="docs/images/cruiser_coast.jpg" alt="Aerial view of the cruiser and its wake along the island waterfront" width="100%">
+</p>
+
+<p align="center">
+  Captured in the Water demo on a Mac. <a href="docs/water.md#demo-and-tests">Controls and camera views</a>
 </p>
 
 ## Make your game with AI agents

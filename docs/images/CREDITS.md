@@ -1,5 +1,20 @@
 # README screenshots
 
+The three frames come from the Water section of Quench 0.24.0 during development on 13 December 2026.
+The demo rendered them on native Metal at 2560 by 1440 with High water and the interface hidden.
+The JPEGs are 1600 by 900, resized with Lanczos filtering. No compositing or colour retouching.
+
+| Image | Scene | Camera (yaw, pitch, distance) |
+| --- | --- | --- |
+| cruiser_bridge.jpg | Day cruise heading toward the crossing, sun azimuth 67 degrees | -83, 5, 15.6 |
+| cruiser_storm.jpg | Storm cruise with lightning on the horizon | 19, 6, 17 |
+| cruiser_coast.jpg | Day cruise passing the town | -132, 20, 34 |
+
+The geometry and shaders are part of the MIT-licensed demo. The foliage uses
+[CC0 scans credited in Serein Baths](../../examples/squall/materials/CREDITS.md).
+
+## Earlier screenshots
+
 | File | Source | Rights |
 | --- | --- | --- |
 | `water_sunset.jpg` | The engine demo's Water section: a fresh sea with the sun low over it and the island on the horizon; captured by the demo itself on 2026-12-03 | The engine's own procedural scene and shaders, MIT like the engine |
