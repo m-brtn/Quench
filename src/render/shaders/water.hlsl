@@ -297,6 +297,9 @@ float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
         // The hull advances through this texel between wake steps. Inject
         // only the change in displacement so a crest cannot stack up here.
         // Leave the released wave in the map to propagate after a turn.
+        // Scale the source only. A change of heel must not re-shape the track
+        // already left behind, or change the volume displaced by the bow.
+        const float chine = q.y < 0.0 ? ww.chines[k].x : ww.chines[k].y;
         const float bow = plane * ww.wash[k].w;
         [branch] if (bow > 0.0 && q.x > -0.5 && q.x < 1.10 && abs(q.y) < 2.5) {
             const float advance = min(0.60, dt * ww.wash[k].z / ww.shape[k].x);
@@ -309,7 +312,7 @@ float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
             // Small aerated patches peel away from the rising face and join
             // the existing spray at the chines. The centreline stays dark.
             const float breaker = here.y * smoothstep(0.03, 0.28, abs(q.y));
-            spray += load * ww.shape[k].w * breaker * (0.32 + uneven);
+            spray += load * lerp(1.0, chine, smoothstep(0.30, 0.92, abs(q.y))) * ww.shape[k].w * breaker * (0.32 + uneven);
             const float outward = breaker * load * ww.wash[k].y;
             const float2 front = float2(-heading.y, heading.x) * (sign(q.y) * outward);
             if (dot(front, front) > dot(drift, drift)) {
@@ -338,12 +341,12 @@ float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
             const float reach = saturate(ww.wash[k].z * 0.093);
             const float along = saturate((0.79 - q.x) / 1.22);
             const float start = 0.64 + 0.46 * smoothstep(0.0, 0.63, along);
-            const float span = 0.18 + reach * (0.25 + 0.92 * along);
+            const float span = 0.18 + reach * (0.25 + 0.92 * along) * (0.64 + 0.36 * chine);
             const float radial = (across - start) / span;
             const float contact = smoothstep(0.0, 0.20, along) * (1.0 - smoothstep(0.55, 1.0, along));
             const float sheet = saturate(1.0 - abs(radial - 0.29) * 1.45);
             const float lip = saturate(1.0 - abs(radial - 0.85) * 3.3);
-            spray += plane * ww.shape[k].w * contact *
+            spray += plane * chine * ww.shape[k].w * contact *
                      (sheet * (1.22 + uneven) + lip * 1.65 * uneven);
         }
     }

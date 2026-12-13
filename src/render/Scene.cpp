@@ -628,8 +628,14 @@ void Scene::setWake(WakeId wake, const glm::vec3& position, const glm::vec2& for
 
 void Scene::setWakeWithBowContact(WakeId wake, const glm::vec3& position, const glm::vec2& forward, float speed,
                                   float bowContact) {
+    setWakeWithLoads(wake, position, forward, speed, bowContact, glm::vec2(1.0f));
+}
+
+void Scene::setWakeWithLoads(WakeId wake, const glm::vec3& position, const glm::vec2& forward, float speed,
+                             float bowContact, glm::vec2 chineLoads) {
     detail::WakeEntry* entry = lookup(m_impl->wakes, wake, "setWake: stale or null wake");
     if (!entry) return;
+    entry->chineLoads = glm::clamp(chineLoads, 0.0f, 1.5f);
     entry->position = glm::vec2(position.x, position.z);
     const float length = glm::length(forward);
     if (length > 1e-6f) entry->forward = forward / length;

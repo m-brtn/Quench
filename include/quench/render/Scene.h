@@ -340,6 +340,9 @@ public:
     // Scale a planing hull's bow wave from 0 (clear of the water) to 1 (full contact, as in setWake).
     void setWakeWithBowContact(WakeId wake, const glm::vec3& position, const glm::vec2& forward, float speed,
                                float bowContact);
+    // Port and starboard loads scale the fresh foam at each chine (0 dry, 1 nominal, up to 1.5 on impact).
+    void setWakeWithLoads(WakeId wake, const glm::vec3& position, const glm::vec2& forward, float speed,
+                          float bowContact, glm::vec2 chineLoads);
     void removeWake(WakeId wake);
 
     // Particle systems (docs/particles.md). A system spawns at its emitter's place (transform: the emitter's space to

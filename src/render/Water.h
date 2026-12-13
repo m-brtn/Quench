@@ -119,6 +119,7 @@ public:
         float foam = 0.0f;  // cover per second
         float planing = 0.0f;
         float bowContact = 1.0f;
+        glm::vec2 chineLoads{1.0f};
     };
     struct WakeFrame {
         Water quality = Water::Medium;

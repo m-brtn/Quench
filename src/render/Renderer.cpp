@@ -2902,7 +2902,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                  .foam = 3.2f * churn * std::max(wake->desc.foam, 0.0f) * std::abs(wake->speed) /
                          std::max(wake->desc.halfLength, 0.1f),
                  .planing = std::clamp(wake->desc.planing, 0.0f, 1.0f) * glm::smoothstep(1.0f, 5.0f, wake->speed),
-                 .bowContact = wake->bowContact});
+                 .bowContact = wake->bowContact,
+                 .chineLoads = wake->chineLoads});
         }
         const glm::vec2 eye(cameraPos.x, cameraPos.z);
         if (wakeStamps.size() > std::size_t(WaterRenderer::kMaxWakes)) {

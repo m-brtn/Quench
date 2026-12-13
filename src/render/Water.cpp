@@ -577,6 +577,7 @@ bool WaterRenderer::simulateWakes(gpu::CommandBuffer& commands, const WakeFrame&
         const float reach = 0.5f * kWakeSide + std::max(s.halfLength, s.halfWidth);
         if (std::abs(s.speed) < kWakeRest || from.x > reach || from.y > reach) continue;
         const float length = glm::length(s.forward);
+        ww.chines[count] = glm::vec4(s.chineLoads, 0.0f, 0.0f);
         ww.from[count] = glm::vec4(s.position, length > 1e-4f ? s.forward / length : glm::vec2(0.0f, -1.0f));
         ww.shape[count] =
             glm::vec4(std::max(s.halfLength, texel), std::max(s.halfWidth, texel), s.draft * s.speed, s.foam);
