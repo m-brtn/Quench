@@ -11,6 +11,9 @@ portability rules in [AGENTS.md](../AGENTS.md) keep them reachable.
 
 ## Status
 
+[0.24.1](releases/v0.24.1.md) updates planing wakes and the island demo. The Mac Release
+demo linked. Tests were skipped at the maintainer's request. The iPhone installation remains on 0.24.0.
+
 [0.24.0](releases/v0.24.0.md) ships without release tests at the maintainer's request. The standalone
 Cruiser target was built and installed on the user's iPhone.
 

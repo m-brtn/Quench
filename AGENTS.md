@@ -21,7 +21,11 @@ which carry their own copy of an engine today:
 Both games are to build on the engine, and future games start from it. Long-term features (hardware ray tracing,
 skeletal animation, navigation, asset streaming) are listed in `docs/roadmap.md`.
 
-**Current release (2026-12-13): 0.24.0 adds marine clouds and a storm sky with lightning, planing wakes,
+**Current release (2026-12-13): 0.24.1 fixes the missing bow wave and stray spray in the cruiser demo,
+replaces placeholder channel marks and reduces repeated palm shapes and distant tree geometry. The Mac
+Release demo linked. The maintainer requested no tests. See [the release notes](docs/releases/v0.24.1.md).**
+
+**Before it (2026-12-13): 0.24.0 adds marine clouds and a storm sky with lightning, planing wakes,
 surface lighting hooks and the Water demo's island town and playable cruiser. The maintainer requested a release
 without testing. See [the release notes](docs/releases/v0.24.0.md) for scope and limits.**
 
