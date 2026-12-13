@@ -17,6 +17,7 @@
 #include "quench/Bindings.hlsli"
 #include "quench/Common.hlsli"
 #include "quench/Cube.hlsli"
+#include "quench/Fog.hlsli"
 #include "quench/Frame.hlsli"
 #include "quench/Fullscreen.hlsli"
 #include "quench/SceneUniforms.h"
@@ -160,7 +161,7 @@ float cloudPhase(float mu, float k) {
 // Fades distant clouds into the sky behind them (aerial perspective; grey under a closing cover) and returns the
 // premultiplied result.
 float4 cloudAerial(float3 L, float T, float distance, float3 dir) {
-    const float haze = 1.0 - exp(-distance / 45000.0);
+    const float haze = 1.0 - exp(-distance / (cloud.march.w > 0.5 ? 16700.0 : 45000.0));
     const float3 sky = lerp(skyRadiance(dir), quenchFrame.overcast.rgb, quenchFrame.overcast.w);
     return float4(lerp(L, sky * (1.0 - T), haze * 0.85), T);
 }
@@ -239,8 +240,25 @@ float cloudDensity(float2 xz, float alt, bool detail, float detailFade, float ed
     const float tau = cloud.shape.z;
     float3 pa = float3(xz.x - cloud.air.x, alt, xz.y - cloud.air.y);
     pa.xz += cloud.air.zw * min(alt - base, 3000.0) * 0.15;
+    // Wind shear stretches the low banks. Warp their outline at two smaller
+    // scales before thresholding, also on the sun and shadow rays.
+    const bool marine = cloud.march.w > 0.5;
+    if (marine) {
+        pa.xz -= cloud.air.zw * dot(pa.xz, cloud.air.zw) * 0.33;
+        pa.xz += cloud.air.zw * (alt - base) * 0.25;
+        // Leave stretches of open water between kilometre-scale cloud streets.
+        const float bank = shapeTex.SampleLevel(shapeSampler, float3(pa.xz * 0.000035, 0.51), 0.0).r;
+        coverage *= smoothstep(0.18, 0.68, bank) * 1.63;
+        if (coverage <= 0.002) return 0.0;
+        const float3 curl = detailTex.SampleLevel(detailSampler, pa * 0.00093, 0.0).rgb - 0.48;
+        pa += curl * float3(261.0, 103.0, 261.0);
+    }
     float shape =
         shapeTex.SampleLevel(shapeSampler, (pa + float3(0.0, tau * 1500.0, 0.0)) * cloud.shape.x, 0.0).r;
+    if (marine) {
+        const float fibre = shapeTex.SampleLevel(shapeSampler, pa * cloud.shape.x * float3(3.1, 5.2, 3.1), 0.0).r;
+        shape += (fibre - 0.5) * 0.233;
+    }
     const float threshold = 1.0 - coverage - 0.12 * smoothstep(0.8, 1.0, coverage);
     const float billow = QUENCH_CLOUD_BILLOW * detailFade * smoothstep(0.02, 0.25, w.x);
     if (detail && shape > threshold - 0.2 * billow) {
@@ -253,6 +271,11 @@ float cloudDensity(float2 xz, float alt, bool detail, float detailFade, float ed
         shape -= lerp(d, -d, saturate(ht * 4.0)) * billow;
     }
     // `edge` under QUENCH_CLOUD_EDGE widens the edge about its middle: the cloud as from afar, blurred.
+    if (marine) {
+        // Fade the torn veils gradually at low optical depth.
+        const float veil = saturate(0.5 + (shape - threshold - 0.058) * edge * 0.96);
+        return veil * veil * 0.76;
+    }
     return saturate(0.5 + (shape - threshold - 0.5 / QUENCH_CLOUD_EDGE) * edge);
 }
 
@@ -353,6 +376,11 @@ float3 cloudScatter(float2 xz, float alt, float density, float ht, float thickne
         // Powder: the edges facing away from the sun are darker (light has not yet scattered toward the camera).
         const float powder = 1.0 - exp(-2.0 * (od + density * 30.0 * cloud.shape.w));
         S += cloud.sun.rgb * (ms * way.y * lerp(powder, 1.0, saturate(mu * 0.5 + 0.5)) * QUENCH_CLOUD_SUN);
+    }
+    if (cloud.march.w > 0.5) {
+        // At the shaded base the skylight from the open horizon is blue.
+        const float exposed = exp(-0.49 * od) * 0.62 + 0.38 * saturate(ht);
+        S *= lerp(float3(0.085, 0.141, 0.24), float3(0.98, 0.98, 1.0), exposed);
     }
     return S;
 }
@@ -577,6 +605,189 @@ float4 cloud_shadow_fs(FullscreenOut vin) : SV_Target0 { return cloudShadowTexel
 float4 cloud_shadow_layer_fs(FullscreenOut vin) : SV_Target0 { return cloudShadowTexel(vin.uv); }
 #endif
 
+#if defined(QUENCH_ENTRY_cloud_march_fs) || defined(QUENCH_ENTRY_sky_cube_fs)
+// Wind-space coordinates in km, y measured from the base. A shallow ragged deck,
+// eroded below by updrafts, with deeper banks where the larger masses overlap.
+// There is no light direction in the density function.
+float stormDensity(float3 p, bool fine) {
+    const float mass = shapeTex.SampleLevel(shapeSampler, p * float3(0.093, 0.145, 0.093), 0.0).r;
+    const float3 folds = detailTex.SampleLevel(detailSampler, p * 0.52, 0.0).rgb;
+    float billows = dot(folds - 0.48, float3(0.83, 0.42, 0.19));
+    if (fine) {
+        const float3 small = detailTex.SampleLevel(detailSampler, p * 2.71, 0.0).rgb;
+        billows += (detailTex.SampleLevel(detailSampler, p * 9.1, 0.0).r - 0.48) * 0.145;
+        billows += dot(small - 0.48, float3(0.31, 0.16, 0.09));
+    }
+    const float edge = abs(p.y - 0.43) * 1.1;
+    return saturate((mass + billows - edge - 0.45) * 4.5);
+}
+
+float4 marchStorm(float3 dir, float jitter, int steps, bool fine, out float3 where) {
+    const float3 sun = quenchFrame.sunDir.xyz;
+    const float base = (cloud.layer.x - quenchFrame.cameraPos.y) * 0.001;
+    const float2 wind = (quenchFrame.cameraPos.xz - cloud.air.xy) * 0.001;
+    const float3 start = float3(wind.x, -base, wind.y);
+    const float h = max(0.001, dir.y);
+    const float nearT = max(0.0, (base - 0.32) / h);
+    const float farT = min(23.0, (base + 1.25) / h);
+    float T = 1.0;
+    float3 L = 0.0;
+    float distance = 0.0;
+    const float dt = max(0.0, (farT - nearT) / float(steps));
+    const float angle = max(0.0, 1.0 - dot(dir, sun));
+    const float forward = exp(-angle * 8.0);
+    const float silver = exp(-angle * 31.0);
+    const float3 dark = quenchFrame.skyZenith.rgb;
+    const float3 light = cloud.sun.rgb;
+    [branch] if (dt > 0.0) {
+        for (int n = 0; n < steps; ++n) {
+            const float t = nearT + dt * (float(n) + jitter);
+            const float3 p = start + dir * t;
+            const float d = stormDensity(p, fine);
+            if (d < 0.001) continue;
+            // Optical depth along the light, with shorter steps close to the visible surface.
+            float od = d * 0.012;
+            float ds = 0.036;
+            float s = ds * 0.61;
+            for (int k = 0; k < (fine ? 6 : 3); ++k) {
+                od += stormDensity(p + sun * s, false) * ds;
+                ds *= 1.91;
+                s += ds;
+            }
+            const float edge = exp(-od * 11.0);
+            const float diffuse = exp(-od * 1.65);
+            const float source = (0.009 + forward * 0.059) * diffuse +
+                                 (0.009 + forward * 0.085 + silver * 0.62) * edge;
+            const float3 lit = dark * (0.54 + 0.26 * d) + light * (source + forward * 0.046 * smoothstep(5.0, 13.0, t));
+            const float absorbed = T * (1.0 - exp(-d * dt * 9.0 * (1.0 - smoothstep(13.0, 23.0, t))));
+            L += lit * absorbed;
+            distance += t * absorbed;
+            T -= absorbed;
+            if (T < 0.004) break;
+        }
+    }
+    const float mean = distance / max(1.0 - T, 0.0001);
+    where = float3(T < 0.999 ? mean : 24.0, 0.15, 1.0 - T);
+    return float4(L, T);
+}
+#endif
+
+#if defined(QUENCH_ENTRY_sky_clouds_fs)
+// Stagger the bends between channels. The seed belongs to the strike, so
+// return strokes retrace the same paths even when the camera turns.
+float channelBend(float y, float seed) {
+    float x = 0.0;
+    const float2 phase = hash22(float2(seed, 19.5));
+    float scale = 3.2 + 1.8 * phase.x;
+    float amplitude = 0.13;
+    for (int i = 0; i < 6; ++i) {
+        const float t = y * scale + phase.y * (i + 1);
+        const float2 a = float2(floor(t), seed + i);
+        x += (lerp(hash12(a), hash12(a + float2(1, 0)), frac(t)) - 0.5) * amplitude;
+        scale *= 2.67;
+        amplitude *= 0.44;
+    }
+    return x;
+}
+
+// Tangent plane of the flash. Heights and lateral offsets in units of its
+// height above the horizon. Close forks are bright, failed leaders taper off.
+float stormBolt(float3 dir, float transmission) {
+    const float3 flash = quenchFrame.lightning.xyz;
+    const float width = length(flash.xz);
+    if (dir.y < 0.0 || width < 0.01 || dot(dir.xz, flash.xz) <= 0.0) return 0.0;
+    const float2 axis = flash.xz / width;
+    const float x = dot(dir.xz, float2(-axis.y, axis.x));
+    const float y = dir.y / max(0.01, flash.y);
+    if (abs(x) > 0.65 * flash.y || y > 1.15) return 0.0;
+    const float seed = quenchFrame.lightningColor.w;
+    // A subpixel core filtered by the pixel footprint. Keep scattered light
+    // separate so that increasing flash energy barely widens the white line.
+    const float footprint = quenchFrame.screen.w * 0.41;
+    const float sigma = sqrt(footprint * footprint + 0.00019 * 0.00019);
+    const float multi = hash12(float2(seed, 8.0));
+    float glow = 0.0;
+    for (int k = 0; k < 3; ++k) {
+        if ((k == 1 && multi < 0.35) || (k == 2 && multi < 0.69)) break;
+        const float key = seed + float(k) * 67.0;
+        const float2 shape = hash22(float2(key, 0.27));
+        const float offset = (k == 0 ? 0.0 : (k == 1 ? 1.0 : -1.0)) * (0.13 + 0.16 * shape.x);
+        const float lean = (shape.y - 0.5) * 0.24;
+        const float bend = channelBend(y, key);
+        const float lateral = x - (offset + lean * y) * flash.y;
+        const float d = abs(lateral - bend * flash.y);
+        const float r = d / sigma;
+        float stroke = exp(-0.5 * r * r) + 0.024 * exp(-d * 285.0) + 0.0026 * exp(-d * 57.0);
+        for (int j = 0; j < 6; ++j) {
+            const float2 split = hash22(float2(key, float(j) + 0.43));
+            const float root = 0.085 + (float(j) + split.x) * 0.126;
+            const float t = root - y;
+            const float reach = 0.055 + 0.17 * split.y;
+            if (t <= 0.0 || t >= reach) continue;
+            const float slope = (j % 2 == 0 ? 1.0 : -1.0) * (0.27 + split.x * 1.12);
+            const float twig = channelBend(root, key) + t * slope +
+                               channelBend(t * 3.7, key + 41.0 + j) * (0.38 * saturate(t * 70.0));
+            const float dist = (lateral - twig * flash.y) / sigma;
+            const float taper = 1.0 - t / reach;
+            stroke += (0.082 * exp(-0.82 * dist * dist) + 0.004 * exp(-0.38 * abs(dist))) * taper * taper;
+        }
+        glow += stroke * (k == 0 ? 1.0 : (k == 1 ? 0.58 : 0.34));
+    }
+    // A low shelf in front hides the channel. Below the base the cloud
+    // image belongs to the storm *behind* the stroke.
+    const float visible = lerp(1.0, transmission * transmission, smoothstep(0.29, 0.58, y));
+    return glow * visible * (1.0 - smoothstep(0.76, 1.15, y));
+}
+#endif
+
+// The high cloud and mist seen through and under the lower bank. Integrate the
+// illumination along the direction to the light, through the actual gaps in the
+// accumulated cloud image. The sky cube gets the same deck without screen effects.
+float3 stormSky(float3 dir, float4 bank, float shafts) {
+    const float3 sun = quenchFrame.sunDir.xyz;
+    const float angle = max(0.0, 1.0 - dot(dir, sun));
+    const float h = saturate(dir.y);
+    const float2 high = (dir.xz * (7.5 / (h + 0.12)) + (quenchFrame.cameraPos.xz - cloud.air.xy) * 0.001);
+    const float veil = 0.55 + 0.25 * valueNoise(high * 0.46) + 0.2 * valueNoise(high * 1.55);
+    const float3 beyond = quenchFrame.skyZenith.rgb * 1.3 +
+                          cloud.sun.rgb * (0.046 * exp(-angle * 6.0) + 0.88 * veil * exp(-angle * 23.0));
+    float3 col = bank.rgb + bank.a * beyond;
+    // A grazing ray through the thin edge picks up much more forward scatter than
+    // either clear air or the thick core. The thickness is the march's optical depth.
+    const float lining = 4.0 * bank.a * (1.0 - bank.a);
+    col += cloud.sun.rgb * (shafts + 0.24 * lining * lining * exp(-angle * 26.0) * smoothstep(0.55, 0.9, veil));
+    // Rain over distant water. Project onto a vertical curtain at sea level so
+    // the same swath of rain crosses the horizon and its reflection in the cube.
+    const float2 curtain = dir.xz * (11.0 / max(0.5, length(dir.xz))) +
+                           (quenchFrame.cameraPos.xz - cloud.air.xy) * 0.001;
+    const float2 drift = curtain + h * float2(3.2, -2.6);
+    const float rain = smoothstep(0.28, 0.83, 0.69 * valueNoise(drift * 0.61) +
+                                              0.23 * valueNoise(drift * 2.8) + 0.08 * valueNoise(drift * 11.0));
+    const float haze = exp(-h * lerp(9.2, 4.9, rain * (1.0 - smoothstep(0.13, 0.46, h))));
+    const float glow = exp(-angle * 8.0);
+    const float3 mist = quenchFrame.skyHorizon.rgb * (0.80 + 0.20 * rain) +
+                        cloud.sun.rgb * (glow * (0.024 + 0.064 * rain));
+    const float seaFog = saturate(quenchFrame.fogParams.x * 1000.0) * quenchFrame.fogColor.w *
+                         (1.0 - smoothstep(0.0, 0.058, h));
+    col = lerp(col, lerp(mist, hazeColor(dir), seaFog), haze);
+#if defined(QUENCH_ENTRY_sky_clouds_fs)
+    // Add the transient light after cloud accumulation. No stroke in a cached
+    // cube face or lingering in the density history on the next frame.
+    [branch] if (quenchFrame.lightning.w > 0.0) {
+        const float3 flash = quenchFrame.lightning.xyz;
+        const float strength = quenchFrame.lightning.w;
+        const float separation = max(0.0, 1.0 - dot(dir, flash));
+        const float around = exp(-separation * 16.0);
+        const float inside = exp(-separation * 54.0) * (0.045 + 1.55 * bank.a + 0.86 * lining);
+        const float column = length(dir.xz - flash.xz);
+        const float air = exp(-column * 9.0 - h * 3.0) * (0.38 + 0.62 * bank.a);
+        col += quenchFrame.lightningColor.rgb * strength *
+               (0.032 + around * (0.26 + bank.a) + 3.2 * inside + 3.0 * air);
+        col += float3(1.0, 0.92, 0.97) * (stormBolt(dir, bank.a) * strength * 52.0);
+    }
+#endif
+    return col;
+}
 // ---------------------------------------------------------------- the march, its accumulation and the sky
 
 // A view ray without the TAA jitter through a uv of the target (top left 0, 0), read at depth 0 as quenchViewRay is.
@@ -607,7 +818,9 @@ CloudMarchOut cloud_march_fs(FullscreenOut vin) {
     const float lightJitter = frac(hash12(vin.position.xy) + cloud.temporal.z / 256.0);
     float3 where;
     CloudMarchOut o;
-    o.color = marchClouds(dir, jitter, lightJitter, int(cloud.march.x), int(cloud.march.y), true, where);
+    [branch] if (cloud.ambientTop.w > 0.5)
+        o.color = marchStorm(dir, jitter, int(cloud.march.x), true, where);
+    else o.color = marchClouds(dir, jitter, lightJitter, int(cloud.march.x), int(cloud.march.y), true, where);
     o.where = float4(where.x * where.z, where.y * where.z, where.z, where.x);
     return o;
 }
@@ -690,6 +903,22 @@ CloudTemporalOut cloud_temporal_fs(FullscreenOut vin) {
 }
 #endif
 
+// In a shallow marine fog bank the sea can vanish well before the first
+// cloud. Continue the same height integral into the sky and reflection cube.
+float cloudHaze(float3 dir) {
+    float haze = pow(1.0 - saturate(abs(dir.y)), 6.0) * 0.6;
+    const float3 fog = quenchFrame.fogParams.xyz;
+    // Reserve this integral for fog confined below the deck. Deep haze
+    // already contributes all the way through the cloud march.
+    const float shallow = smoothstep(3.0, 5.0, fog.y * (cloud.layer.x - fog.z));
+    if (cloud.march.w > 0.5 && shallow > 0.0) {
+        const float3 camera = float3(0, quenchFrame.cameraPos.y - fog.z, 0);
+        const float depth = fogLayer(fog.x, fog.y, camera, float3(0, max(0.0, dir.y), 0), 5000.0);
+        haze = max(haze, shallow * (1.0 - exp(-depth)));
+    }
+    return haze * quenchFrame.fogColor.w;
+}
+
 // The sky behind the clouds, as sky_fs draws it (quench/Sky.hlsli), with the clouds over it and the horizon haze
 // after them, so that distant clouds meet the fog. Within a few degrees of the horizon, beyond the clouds of the
 // weather map, the sky turns toward the cloud bases' grey as the cover closes (the clouds go on past the map): all of
@@ -709,8 +938,7 @@ float3 cloudySkyColor(float3 dir, float4 clouds, bool sunDisc) {
         col += quenchFrame.lightningColor.rgb * (quenchFrame.lightning.w * (around * (1.0 - clouds.a) + 0.1));
     }
     if (quenchFrame.fogParams.x > 0.0) {
-        const float haze = pow(1.0 - saturate(abs(dir.y)), 6.0) * 0.6 * quenchFrame.fogColor.w;
-        col = lerp(col, hazeColor(dir), haze);
+        col = lerp(col, hazeColor(dir), cloudHaze(dir));
     }
     return col;
 }
@@ -722,6 +950,41 @@ SamplerState cloudSampler : QUENCH_SAMPLER(2);
 // The sky pass with the volumetric clouds: their accumulated march, upsampled, with the cirrus behind them.
 float4 sky_clouds_fs(FullscreenOut vin) : SV_Target0 {
     const float3 dir = quenchViewRay(vin.uv);
+    [branch] if (cloud.ambientTop.w > 0.5) {
+        const float4 bank = cloudTex.SampleLevel(cloudSampler, vin.uv, 0.0);
+        const float3 sun = quenchFrame.sunDir.xyz;
+        float rays = 0.0;
+        // Walk the mist under the bank. For each point follow the same parallel
+        // light direction back to the cloud base. In units of the base height,
+        // the intersection is t * dir + (1 - t * dir.y) * sun / sun.y.
+        // Project the endpoints once and interpolate in homogeneous coordinates.
+        const float facing = dot(dir, sun);
+        const float below = sun.y * facing - dir.y;
+        const float side = dir.x * sun.z - dir.z * sun.x;
+        const float falloff = smoothstep(0.0, 0.105, below - 0.37 * abs(side));
+        [branch] if (falloff > 0.0 && sun.y > 0.0 && dir.y > 0.0 && facing > 0.66) {
+            const float4 start = mul(quenchFrame.viewProjStable, float4(sun, 0.0));
+            const float4 end = mul(quenchFrame.viewProjStable, float4(dir, 0.0));
+            const float range = min(7.0, 1.0 / dir.y);
+            const float base = (cloud.layer.x - quenchFrame.cameraPos.y) * 0.001;
+            const float2 wind = (quenchFrame.cameraPos.xz - cloud.air.xy) * 0.001;
+            const float2 light = sun.xz / sun.y;
+            const float2 origin = wind + base * light;
+            const float2 stepXZ = base * (dir.xz - dir.y * light);
+            for (int k = 0; k < 18; ++k) {
+                const float t = range * ((float(k) + 0.5) / 18.0);
+                const float4 hit = start * (1.0 - t * dir.y) + end * (t * sun.y);
+                const float2 at = hit.xy / max(hit.w, 0.001) * float2(0.5, -0.5) + 0.5;
+                const float2 edge = min(at, 1.0 - at);
+                const float gap = saturate(cloudTex.SampleLevel(cloudSampler, at, 0.0).a * 1.6);
+                const float filaments = smoothstep(0.18, 0.81, valueNoise((origin + t * stepXZ) * 2.4));
+                rays += gap * smoothstep(0.0, 0.06, min(edge.x, edge.y)) * exp(-0.21 * t) * (0.18 + filaments);
+            }
+            const float forward = smoothstep(0.66, 0.8, facing) * exp((facing - 1.0) * 12.0);
+            rays *= (0.43 / 18.0) * range * falloff * smoothstep(0.0, 0.065, dir.y) * forward;
+        }
+        return float4(stormSky(dir, bank, rays), 1.0);
+    }
     const float4 clouds = cloudOver(cloudTex.SampleLevel(cloudSampler, vin.uv, 0.0), cloudCirrus(dir));
     return float4(cloudySkyColor(dir, clouds, true), 1.0);
 }
@@ -751,8 +1014,7 @@ float4 cloudsOverScene(float4 c, float front, float3 dir) {
     const float taken = (1.0 - c.a) * front;
     float3 L = c.rgb * front;
     if (quenchFrame.fogParams.x > 0.0) {
-        const float haze = pow(1.0 - saturate(abs(dir.y)), 6.0) * 0.6 * quenchFrame.fogColor.w;
-        L = lerp(L, hazeColor(dir) * taken, haze);
+        L = lerp(L, hazeColor(dir) * taken, cloudHaze(dir));
     }
     return float4(L, 1.0 - taken);
 }
@@ -814,6 +1076,10 @@ float4 sky_layer_fs(FullscreenOut vin) : SV_Target0 {
 float4 sky_cube_fs(FullscreenOut vin) : SV_Target0 {
     const float3 dir = quenchCubeDirection(int(cloud.params.y), vin.uv);
     float3 where;
+    [branch] if (cloud.ambientTop.w > 0.5) {
+        const float4 bank = marchStorm(dir, 0.5, int(cloud.march.x), false, where);
+        return float4(stormSky(dir, bank, 0.0), 1.0);
+    }
     const float4 clouds = marchClouds(dir, 0.5, 0.5, int(cloud.march.x), int(cloud.march.y), false, where);
     return float4(cloudySkyColor(dir, cloudOver(clouds, cloudCirrus(dir)), false), 1.0);
 }

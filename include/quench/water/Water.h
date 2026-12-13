@@ -89,6 +89,7 @@ struct WaterLook {
     float foam = 1.0f;      // how much foam the breaking crests leave (0: none)
     float foamDecay = 0.5f; // 1/s: how fast it fades
     glm::vec3 foamColor{0.92f, 0.95f, 0.96f};
+    float whitecaps = 1.0f; // scales crest foam independently of wakes and surf
     bool operator==(const WaterLook&) const = default;
 };
 

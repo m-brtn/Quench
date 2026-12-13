@@ -116,7 +116,9 @@ Link what the game uses beside `quench_add_game()`:
   tracing. Own shading: surface shaders
   (`Renderer::addSurface`, `docs/render.md`, "Surface shaders"; in ray hits too with `quench_add_ray_hits()` and
   `SurfaceDesc::rayHitShaders`, [reference.md](reference.md), "Own surface shading") and game passes
-  (`Renderer::addPass`).
+  (`Renderer::addPass`). Define `QUENCH_SURFACE_BACKLIGHT` for direct light through leaves or
+  `QUENCH_SURFACE_SUN_FILTER` to filter cascaded visibility on a receiver before including
+  `quench/Surface.hlsli` (see `docs/render.md`, "Surface shaders").
 - **Assets.** Sources are cooked at build time by `quench_cook_assets()` (`cmake/QuenchCook.cmake`: `TEXTURES`,
   `DATA_TEXTURES`, `MODELS`, `SOUNDS`, `SKELETONS`, `ANIMATIONS`, `NAVMESHES`, `FILES`) and merged into the game's
   assets by `quench_add_game(... COOKED_ASSETS <name>)`; `ASSETS <dir>` copies files as they are;
@@ -132,7 +134,9 @@ Link what the game uses beside `quench_add_game()`:
   `quench_render`): `Settings` (coverage, cloud type, wind, evolution, precipitation, cirrus), `Cell`s a game places
   (a single raining cloud), `update(dt)` in `Game::update`, then `scene.setWeather(weather)` every frame (a copy).
   Clouds are off by default: `RenderSettings::clouds = render::Clouds::Volumetric` (or `Layer`, the cheap 2D layer
-  and the fallback), with `cloudResolution`, `cloudSteps`, `cloudShadows` and the sky cube for reflections. The game
+  and the fallback), with `cloudResolution`, `cloudSteps`, `cloudShadows` and the sky cube for reflections.
+  For a low view under a storm deck use volumetric clouds with `RenderSettings::stormSky`. The wind moves the
+  deck, the directional light shines through gaps and the sky cube shows the same clouds on the water. The game
   asks the weather what is above a point: `precipitation`, `distanceToPrecipitation`, `cover` (`coverAbove`: only the
   clouds above it), `windAt`. A world above the clouds (a sea of clouds below the camera): cloud bases are at y >= 0,
   so put the ground higher (bases at 700 m, the ground at 2.2 km), and set `cloudShadowHeight` to the ground's
@@ -170,7 +174,8 @@ Link what the game uses beside `quench_add_game()`:
   evaluates its waves at `View::time` (by compute, or on the CPU) and draws it to the horizon, coloured by the
   depth of what is under it: give the seabed a mesh. The scene's point and spot lights light it (a glint, the
   foam), and one under the water makes the water around it glow in its own colour: a lamp on a seabed or under a
-  hull needs nothing else. `RenderSettings::water` is `Off`, `Low`, `Medium` or `High`.
+  hull needs nothing else. `RenderSettings::water` is `Off`, `Low`, `Medium` or `High`. `WaterLook::whitecaps`
+  tunes crest foam separately from the wake. Set `WakeDesc::planing` to 1 for a fast boat's spreading wash.
   A shore: mark the ground under the water (`InstanceDesc{.waterBed = true}`: a seabed, an island, rocks; not a pier
   or a boat) and the waves fade over the shallows and surf washes up the beach. At `Medium` and `High` the water
   mirrors what stands over it and the sun's caustics lie on the bed (`RenderSettings::waterReflections`,

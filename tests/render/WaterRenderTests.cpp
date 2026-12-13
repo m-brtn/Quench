@@ -1197,6 +1197,35 @@ QUENCH_TEST(renderer_water_keeps_a_wake_behind_a_body) {
     CHECK(glm::distance(meanAround(off, column(-3.0f), middle, 3), before) < 4.0f, "and no foam in the picture");
     scene.removeWake(wake);
     CHECK(!scene.contains(wake), "the wake is gone");
+
+    // A planing hull throws two arms of foam clear of the stern wash, even with
+    // whitecaps suppressed. Compare the same trip at the same speed.
+    plain.waterWakes = true;
+    renderer->setSettings(plain);
+    desc.look.whitecaps = 0.0f;
+    scene.setWater(desc);
+    const auto trip = [&](float planing) {
+        const auto id =
+            scene.addWake({.halfLength = 2.4f, .halfWidth = 1.0f, .draft = 0.2f, .foam = 2.0f, .planing = planing});
+        view.time += 2.0;
+        std::vector<Rgba8> image;
+        for (int frame = 0; frame <= 60; ++frame) {
+            view.time += tick;
+            scene.setWake(id, {-10.0f + float(frame) * 0.25f, 0, 0}, {1, 0}, 7.5f);
+            image = renderOnce(device, *renderer, scene, view, *target);
+        }
+        scene.removeWake(id);
+        return image;
+    };
+    const auto idle = trip(0), fast = trip(1);
+    REQUIRE(idle.size() == kSize * kSize && fast.size() == idle.size(), "wake captures");
+    for (int side : {-1, 1}) {
+        int added = 0;
+        for (int x = column(-5); x < column(3); ++x)
+            for (int y = 10; y < 23; ++y)
+                added += int(at(fast, x, middle + side * y).r) > int(at(idle, x, middle + side * y).r) + 20;
+        CHECK(added > 20, "planing hull, side %d: %d extra pixels of foam", side, added);
+    }
 }
 
 // From two metres under still water, looking straight up with a wide lens: the sky stands in Snell's window, a disc

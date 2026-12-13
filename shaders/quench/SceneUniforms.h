@@ -143,7 +143,8 @@ struct QUENCH_ALIGN16 FrameUniforms {
     float4 windSpeed;
     float4 windTime;
     // The lightning (render::RenderSettings::lightning): xyz: the unit direction from the camera toward the brightest
-    // flash now (in its cloud), w: its glow there (0: none); rgb: the glow's radiance at 1, w: unused.
+    // flash now (in its cloud), w: its glow there (0: none); rgb: the glow's radiance at 1, w: storm channel seed (0:
+    // no channel).
     float4 lightning;
     float4 lightningColor;
 };

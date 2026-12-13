@@ -410,16 +410,24 @@ void CloudRenderer::render(gpu::CommandBuffer& commands, const RenderSettings& s
     const glm::vec3 groundLight = sunColor * (sinSun * (1.0f - cover)) + ambient;
     groundAmbient = glm::mix(groundAmbient, groundLight * kSnowAlbedo, snowCover);
     fu.groundAmbient = glm::vec4(groundAmbient, fu.groundAmbient.w);
-    const glm::vec3 fog(fu.fogColor);
-    fu.fogColor = glm::vec4(glm::mix(fog, glm::vec3(luminance(fog) * 0.85f), cover * 0.8f), fu.fogColor.w);
+    const bool stormSky = settings.stormSky && cam.y < wu.layer.x;
+    // The storm bank has its own gaps and lighting. Its weather map can be
+    // completely overcast even in moonlight. Preserve the scene's mist tint
+    // there so the sky and the sea converge to the same coloured haze.
+    if (!stormSky || mode != Clouds::Volumetric) {
+        const glm::vec3 fog(fu.fogColor);
+        fu.fogColor = glm::vec4(glm::mix(fog, glm::vec3(luminance(fog) * 0.85f), cover * 0.8f), fu.fogColor.w);
+    }
 
     shader::CloudUniforms& u = m_uniforms;
+    const bool marine = settings.marineClouds && !stormSky && mode == Clouds::Volumetric;
+    const bool changeSky = stormSky != (u.ambientTop.w > 0.5f) || marine != (u.march.w > 0.5f);
     u = {};
     u.invViewProjStable = glm::inverse(frame.viewProjStable);
     u.prevViewProjStable = frame.prevViewProjStable;
     // The weather and shadow maps change slowly: each is drawn every other frame, in turns, and at once when it has
     // moved with the camera, after a cut or a change of mode, or when it is not there yet.
-    const bool fresh = frame.cut || mode != m_lastMode;
+    const bool fresh = frame.cut || changeSky || mode != m_lastMode;
     const bool turn = (m_frame++ & 1u) == 0;
     const glm::vec2 mapOrigin = snapped(camXz, kWeatherExtent, kWeatherMapSize);
     const bool drawWeather = !m_weatherValid || fresh || turn || mapOrigin != m_weatherOrigin;
@@ -448,12 +456,12 @@ void CloudRenderer::render(gpu::CommandBuffer& commands, const RenderSettings& s
     // the sun where the clouds let it through.
     const float skyLuminance = luminance(skyAmbient);
     const glm::vec3 dome = glm::vec3(0.80f, 0.93f, 1.16f) * skyLuminance;
-    u.ambientTop = glm::vec4(glm::mix(skyAmbient, dome, kDomeShare), 0.0f);
+    u.ambientTop = glm::vec4(glm::mix(skyAmbient, dome, kDomeShare), stormSky ? 1.0f : 0.0f);
     u.sunDeep = glm::vec4(glm::mix(glm::vec3(luminance(sunColor)), sunColor, kDeepHue) * sinSun, 0.0f);
     u.ambientBottom = glm::vec4(groundLight * glm::mix(kGroundAlbedo, kSnowAlbedo, snowCover), 0.0f);
     const int steps = std::clamp(settings.cloudSteps, 8, 256);
     const int lightSteps = steps >= 64 ? 6 : 4;
-    u.march = glm::vec4(float(steps), float(lightSteps), kLongestPath, 0.0f);
+    u.march = glm::vec4(float(steps), float(lightSteps), kLongestPath, marine ? 1.0f : 0.0f);
     // The march's noise from a place of its own in every frame (an R2 sequence of whole pixels).
     const double n = double(frame.sequence);
     u.temporal = glm::vec4(1.0f, 0.0f, std::floor(float(std::fmod(n * 0.7548776662, 1.0) * 256.0)),
@@ -488,9 +496,10 @@ void CloudRenderer::render(gpu::CommandBuffer& commands, const RenderSettings& s
             pass.setScissor({0, 0, int(kShadowMapSize), int(kShadowMapSize)});
             const bool volume = mode == Clouds::Volumetric;
             const gpu::TextureSamplerBinding second{volume ? m_shapeNoise : m_layerNoise, m_noiseSampler};
-            const gpu::TextureSamplerBinding bindings[] = {weatherBinding, second};
+            // The marine profile bends the low banks with the detail volume on shadow rays too.
+            const gpu::TextureSamplerBinding bindings[] = {weatherBinding, second, {m_detailNoise, m_noiseSampler}};
             pass.bindPipeline(volume ? m_shadowPipeline : m_shadowLayerPipeline);
-            pass.bindSamplers(kFragment, 0, bindings);
+            pass.bindSamplers(kFragment, 0, std::span(bindings).first(volume ? 3 : 2));
             pass.pushUniforms(kFragment, 1, u);
             pass.draw(3);
             pass.end();
@@ -525,7 +534,7 @@ void CloudRenderer::render(gpu::CommandBuffer& commands, const RenderSettings& s
                 pass.end();
             }
             if (settings.cloudTemporal) {
-                const bool valid = m_historyValid && !frame.cut && m_lastMode == Clouds::Volumetric;
+                const bool valid = m_historyValid && !changeSky && !frame.cut && m_lastMode == Clouds::Volumetric;
                 u.temporal.x = kCurrentWeight;
                 u.temporal.y = valid ? 1.0f : 0.0f;
                 const int next = m_historyIndex ^ 1;
@@ -560,11 +569,12 @@ void CloudRenderer::render(gpu::CommandBuffer& commands, const RenderSettings& s
     // ---- The sky cube: the sky and its clouds for the surfaces' reflections, a few faces per frame
     std::uint32_t faces = 0;
     if (frame.cube && ensureCube(std::clamp(settings.skyCubeSize, 16u, 512u))) {
-        const bool redraw = m_cubeFacesDrawn < 6 || mode != m_lastMode || frame.cut;
+        const bool redraw = m_cubeFacesDrawn < 6 || changeSky || mode != m_lastMode || frame.cut;
         faces = redraw ? 6u : std::uint32_t(std::clamp(settings.skyCubeFacesPerFrame, 1, 6));
         commands.beginTiming("sky_cube");
         shader::CloudUniforms cu = u;
-        cu.march = glm::vec4(float(kCubeSteps), float(kCubeLightSteps), kLongestPath, 0.0f);
+        cu.march.x = float(kCubeSteps);
+        cu.march.y = float(kCubeLightSteps);
         cu.params = glm::vec4(0.0f, 0.0f, float(m_cubeSize), u.params.w);
         const bool volume = mode == Clouds::Volumetric;
         for (std::uint32_t i = 0; i < faces; ++i) {
@@ -612,7 +622,7 @@ void CloudRenderer::render(gpu::CommandBuffer& commands, const RenderSettings& s
     if (settings.lightning) {
         const double now = weather.time();
         weather.strikes(camXz, kLightningRadius, now - weather::Weather::kFlashLength, now, m_strikes);
-        float light = 0.0f, brightest = 0.0f;
+        float light = 0.0f, brightest = 0.0f, channel = 0.0f;
         glm::vec3 toward(0.0f, 1.0f, 0.0f);
         for (const weather::Strike& s : m_strikes) {
             const float flash = weather::Weather::flash(s, now);
@@ -623,6 +633,7 @@ void CloudRenderer::render(gpu::CommandBuffer& commands, const RenderSettings& s
             const float glow = flash / (1.0f + distance * distance / (kGlowNear * kGlowNear));
             if (glow > brightest) {
                 brightest = glow;
+                if (stormSky && mode == Clouds::Volumetric) channel = 4097.0f + float(std::fmod(s.time, 4096.0));
                 toward = glm::normalize(glm::vec3(s.position.x, wu.layer.x + kFlashAboveBase, s.position.y) - cam);
             }
         }
@@ -631,7 +642,7 @@ void CloudRenderer::render(gpu::CommandBuffer& commands, const RenderSettings& s
             fu.skyAmbient += glm::vec4(irradiance, 0.0f);
             fu.groundAmbient += glm::vec4(irradiance * 0.3f, 0.0f);
             fu.lightning = glm::vec4(toward, brightest);
-            fu.lightningColor = glm::vec4(kLightningColor * (kGlowRadiance + 3.0f * luminance(overcastLight)), 0.0f);
+            fu.lightningColor = glm::vec4(kLightningColor * (kGlowRadiance + 3.0f * luminance(overcastLight)), channel);
         }
         stats.lightning = light;
     }

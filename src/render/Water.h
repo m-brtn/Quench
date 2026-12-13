@@ -117,6 +117,7 @@ public:
         float halfLength = 1.0f, halfWidth = 0.5f;
         float draft = 0.0f; // m
         float foam = 0.0f;  // cover per second
+        float planing = 0.0f;
     };
     struct WakeFrame {
         Water quality = Water::Medium;

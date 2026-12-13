@@ -2890,16 +2890,18 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             if (!wake || !wake->placed) continue;
             // The foam a body churns up grows with its speed through the water, from a slow walk on.
             const float churn = std::clamp((std::abs(wake->speed) - 0.6f) / 2.4f, 0.0f, 1.0f);
-            wakeStamps.push_back({.position = wake->position,
-                                  .forward = wake->forward,
-                                  .speed = wake->speed,
-                                  .halfLength = wake->desc.halfLength,
-                                  .halfWidth = wake->desc.halfWidth,
-                                  .draft = std::max(wake->desc.draft, 0.0f),
-                                  // By its speed over its length: a place is as long under the stern as that,
-                                  // so the cover the stern leaves is the same at every speed.
-                                  .foam = 3.2f * churn * std::max(wake->desc.foam, 0.0f) * std::abs(wake->speed) /
-                                          std::max(wake->desc.halfLength, 0.1f)});
+            wakeStamps.push_back(
+                {.position = wake->position,
+                 .forward = wake->forward,
+                 .speed = wake->speed,
+                 .halfLength = wake->desc.halfLength,
+                 .halfWidth = wake->desc.halfWidth,
+                 .draft = std::max(wake->desc.draft, 0.0f),
+                 // By its speed over its length: a place is as long under the stern as that,
+                 // so the cover the stern leaves is the same at every speed.
+                 .foam = 3.2f * churn * std::max(wake->desc.foam, 0.0f) * std::abs(wake->speed) /
+                         std::max(wake->desc.halfLength, 0.1f),
+                 .planing = std::clamp(wake->desc.planing, 0.0f, 1.0f) * glm::smoothstep(1.0f, 5.0f, wake->speed)});
         }
         const glm::vec2 eye(cameraPos.x, cameraPos.z);
         if (wakeStamps.size() > std::size_t(WaterRenderer::kMaxWakes)) {

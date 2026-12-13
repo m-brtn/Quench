@@ -580,6 +580,7 @@ bool WaterRenderer::simulateWakes(gpu::CommandBuffer& commands, const WakeFrame&
         ww.from[count] = glm::vec4(s.position, length > 1e-4f ? s.forward / length : glm::vec2(0.0f, -1.0f));
         ww.shape[count] =
             glm::vec4(std::max(s.halfLength, texel), std::max(s.halfWidth, texel), s.draft * s.speed, s.foam);
+        ww.wash[count] = glm::vec4(s.planing, std::min(s.speed * 0.29f, 3.6f) / texel, s.speed, 0.0f);
         ++count;
     }
     // Nothing in the water and nothing left of the last wakes: no map.
@@ -773,7 +774,7 @@ void WaterRenderer::draw(gpu::RenderPass& pass, const water::WaterDesc& desc, co
     for (int c = 0; c < kCascades; ++c) wd.patches[c] = 1.0f / m_waves.patchLength(c);
     wd.lens = glm::vec4(0.5f * draw.proj[0][0], 0.5f * draw.proj[1][1], draw.nearPlane, 0.0f);
     wd.absorption = glm::vec4(glm::max(desc.look.absorption, glm::vec3(0.0f)), 0.0f);
-    wd.scattering = glm::vec4(glm::max(desc.look.scattering, glm::vec3(0.0f)), 0.0f);
+    wd.scattering = glm::vec4(glm::max(desc.look.scattering, glm::vec3(0.0f)), std::max(desc.look.whitecaps, 0.0f));
     wd.foam = glm::vec4(desc.look.foamColor, std::max(desc.look.foam, 0.0f));
     // The share of the sea that breaking waves whiten for a wind (Monahan and O'Muircheartaigh 1980).
     const float whitecaps =

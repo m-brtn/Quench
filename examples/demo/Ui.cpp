@@ -96,6 +96,7 @@ bool DemoGame::compact() const {
 
 void DemoGame::ui(App& app) {
     m_points.clear();
+    if (currentReady()) current().playControls(*m_context);
     if (!m_showUi) {
         m_bottomTop = 1.0e9f;
         m_bottomLeft = m_bottomRight = 0.0f;

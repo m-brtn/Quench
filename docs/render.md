@@ -1113,6 +1113,16 @@ scene.addMaterial({.surface = checker, .params = {...}});
   function and defines it. With snow (since 2026-11-08, [Snow](#snow)) they then call `quenchApplySnow(s, i)`: the
   material's snow (`MaterialDesc::snow`) lays the weather's snow cover on faces looking up where the snow reaches;
   `QUENCH_SURFACE_NO_SNOW` keeps it bare the same way.
+- Define `QUENCH_SURFACE_BACKLIGHT` before including `quench/Surface.hlsli` to let a thin surface
+  transmit some of the direct light incident on its back. It is a scalar expression clamped to 0..1.
+  The transmitted lobe uses the surface albedo, peaks looking into the light and takes the same
+  shadowed irradiance as the front. It applies to the sun, point and spot lights in
+  `quenchDirectLight`. Area lights and path-traced hits keep their usual shading.
+- Define `QUENCH_SURFACE_SUN_FILTER` before that include to name a function
+  `float f(QuenchSurfaceInput i, float visibility)`. It receives the cascaded map's sun visibility
+  and returns a replacement clamped to 0..1, before the translucent shadow tint. It runs only in the
+  forward shadow-map path. The Water section uses it on submerged sand. Guard the function with
+  `#if defined(QUENCH_STAGE_FRAGMENT) && !QUENCH_SURFACE_HIT` if it reads the shadow map.
 - `QUENCH_SURFACE_VERTEX` names `void f(inout QuenchVertexIn v, InstanceData instance)`, run before the transform
   (wind, procedural motion). Build `surface_shadow_vs:vertex` too and pass it as `SurfaceDesc::shadowVertexShader`, so
   the shadows move with it. The ray tracing structures hold the mesh as it is, not as the function draws it, and the

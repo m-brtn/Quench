@@ -140,6 +140,8 @@ sample costs about 0.2 µs with 16 cells (M4 Pro, Release).
 | Setting | |
 |---|---|
 | `clouds` | `Off`, `Layer` (a 2D layer at the cloud base: the fallback and the cheap setting), `Volumetric` (raymarched) |
+| `marineClouds` | Wind-sheared banks with blue light at the shaded base and stronger aerial perspective (volumetric only, off by default) |
+| `stormSky` | A wind-driven storm deck seen from below with volumetric clouds (off by default) |
 | `cloudResolution` | Volumetric: the march's share of the render size per side, 0.25 to 1 (0.5 by default) |
 | `cloudTemporal` | Volumetric: each frame's march blended into the previous ones', reprojected (on by default) |
 | `cloudSteps` | Volumetric: steps along a view ray through the layer, 8 to 256 (64) |
@@ -203,6 +205,56 @@ today (SDL GPU's Metal and Vulkan through MoltenVK, the native Metal backend, th
    layer drawn per pixel), the cirrus behind it (drawn per pixel in this pass since 0.14.0, no longer a part of the
    march's result), haze toward the horizon.
 6. **Over the scene's surfaces** when the camera or the scene reaches the clouds: the next section.
+
+### Marine clouds
+
+Set `RenderSettings::marineClouds` with `Clouds::Volumetric` for broken banks over warm water.
+The weather map still supplies the coverage and cloud type. A broad noise field breaks the cover into
+streets. The wind stretches them and shears their tops. The march, the sky cube and the ground shadow map
+all use the same deformation. The shaded undersides take a cooler tint with increasing optical depth.
+Switching profiles refreshes the maps, discards the previous march and redraws all six cube faces.
+The storm deck takes precedence below cloud base. The 2D fallback keeps its regular profile.
+
+Try `set sky trades` in the [Water demo](water.md#demo-and-tests). Its cloud base is 910 m and its
+upper limit 3800 m. The weather model still controls precipitation and wind independently.
+
+With shallow height fog the visible sky and the reflection cube integrate the fog along each view
+direction out to 5 km. This brings the sky down to the same haze as distant water. The contribution
+fades in as the cloud base rises from three to five fog scale heights above the fog base.
+Try `set sky mist` for small, sparse clouds with a 2850 m base and no cirrus over low sea mist.
+
+### Storms seen from below
+
+For a low camera looking across open water, set `RenderSettings::clouds = Clouds::Volumetric` and
+`stormSky = true`. The scene needs weather and a directional light. For moonlight, give the light a cool colour
+and a low elevation. The [Water demo](water.md#demo-and-tests) uses 16 degrees. The wind moves the cloud field
+past the camera. The light direction affects scattering and leaves the shape of the gaps alone.
+
+The renderer marches through a low bank around the weather's cloud base. It samples two 3D noise textures at
+several scales and integrates the light reaching each sample through the bank. Thin edges transmit more light.
+A higher veil shows through the gaps. The sky cube takes a cheaper march through the same field. The sky
+and cube both show distant rain as a curtain of varying opacity that moves with the wind and blends into
+the scene's fog near the horizon. This is a visual approximation independent of the local rain rate.
+The storm deck preserves the scene's fog colour even when the weather map shows complete cover,
+so moonlit mist keeps its cool tint across the horizon.
+
+On screen, 18 points along the view ray sample the mist below the cloud base. Each projects onto the base
+along the same directional light. The accumulated cloud transmittance there estimates how much light reaches
+that point. The weight falls with distance and fades at the edges of the view. Gaps outside the image cannot
+contribute shafts. Switching decks clears the march history and refreshes all six faces of the cube.
+
+This is a continuous storm front with its own density. The weather map still controls precipitation, ambient
+light, lightning and cloud shadows. Those shadows can disagree with the gaps, so the demo turns them off here.
+Use the ordinary clouds for a flight through the cloud base. At or above it, or with the two-dimensional
+fallback, the ordinary clouds take over.
+
+With `lightning` enabled, the brightest active weather strike lights the bank and the air under it. A seed from
+its time gives one to three channels with independent slants, bends and tapering branches. Return strokes
+follow the same paths. The white core is filtered at the render resolution. Two wider falloffs model the
+light scattered near it. An opaque shelf can hide part of a discharge below the lit cloud top. The channels
+project down to the horizon with approximate occlusion by the cloud layer. They are sky shading, with no
+ground intersection. The water reflects a broadened column in the direction of the flash. Both evaluate the
+flash each frame outside the clouds' history and the sky cube.
 
 ### Clouds in front of the scene
 
@@ -605,8 +657,8 @@ occlusion map's direction) carry the mean wind, not the gusts.
   within 15 km.
 - **The lightning's light** (`RenderSettings::lightning`, off by default, with clouds): the flashes within 30 km
   light the scene's ambient light from the sky (and a third of it from the ground), halving at 2 km, and glow in
-  the clouds around the brightest of them, halving at 6 km, 800 m above the cloud base. No bolts are drawn; the sky
-  cube's faces, drawn in turns, do not flash. `RenderStats::lightning` (the light at the camera, about 1.3 at the
+  the clouds around the brightest of them, halving at 6 km, 800 m above the cloud base. Only [the storm deck](#storms-seen-from-below)
+  draws channels. The sky cube's faces, drawn in turns, do not flash. `RenderStats::lightning` (the light at the camera, about 1.3 at the
   peak of a bright flash within a kilometre) and `lightningFlashes`. Measured
   (`render.renderer_lightning_lights_the_storm`, a flash 985 m away): the ground from 0.024 to 0.313, a cloud
   overhead from 0.146 to 1.331.
@@ -866,7 +918,7 @@ without missed intervals with the thermal reaction on.
   afar a snow shower's shaft still reads as a band with a flat top (its column has vertical sides and ends at the
   flat cloud base), and in a dark storm the streaks are hard to see, as real rain is.
 - The wind: the plants sway in their vertex shader only (motion vectors, acceleration structures and rays see them
-  upright); no slowdowns behind terrain or buildings; no bolts are drawn and the sky cube does not flash; thunder is
+  upright); no slowdowns behind terrain or buildings; bolts only under the storm deck, no flash in the sky cube; thunder is
   one sound per flash, not echoes from the terrain; `WindDrag` has no torque, lift or shelter.
 - The traced effects see an overcast amount, not the clouds (above); the probe grid does not pick up single clouds.
 - Cloud shadows are a 24 km map on one plane (`cloudShadowHeight`, 0 by default): a surface far above or below it

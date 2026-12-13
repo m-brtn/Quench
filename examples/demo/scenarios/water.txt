@@ -199,4 +199,210 @@ expect water_under == 1
 set view lagoon
 wait 0.2
 expect water_under == 0
+
+# The island from the channel, with wind-driven vegetation and the waterfront district.
+set view island
+wait 0.2
+expect view == 7
+expect homes >= 35
+expect inland_buildings == 238
+# The quay road and approach have long straight runs, side lanes have turning heads.
+expect turnarounds == 3
+expect street_run > 70
+expect fan_palms > 10
+expect plant_maps == 7
+expect waterfront_specimens > 20
+expect bank_rocks > 500
+expect slope_blades > 10000
+expect shore_lamps >= 20
+expect palms > 40
+expect thickets > 300
+expect water_bed_layers == 2
+
+set cruise town
+wait 0.2
+expect view == 7
+expect cruiser == 1
+expect sail == 0
+expect wind == 3
+expect marine_clouds == 1
+# The sandy ridge and the scoured channel behind it straddle sea level.
+set view spit
+wait 0.2
+expect view == 9
+expect spit_height > 0.1
+expect inlet_depth > 1
+expect water_bed_instances >= 15
+# The western passage is deeper than the eastern flat at equal offsets.
+# The patch reef must leave open sand between the colonies.
+set view cay
+expect view == 10
+expect dune_shoots > 1000
+set view keys
+expect view == 11
+expect passage_depth > 4
+expect flat_depth > 1
+expect flat_depth < 4
+set view reef
+wait 0.2
+expect view == 12
+expect reef_cover > 0.04
+expect reef_cover < 0.85
+set view sound
+wait 0.1
+expect view == 13
+expect mangroves > 500
+expect sound_depth > 2
+expect key_height > 1
+set view street
+wait 0.1
+expect view == 14
+set view island
+# Keep the entire strand in view for the renderer's visible light count.
+camera 180 9 250 0 7 -85
+set lamps 1
+wait 0.15
+expect lights >= 30
+set view lighthouse
+set night 1
+set freeze 1
+set clock 0
+wait 0.1
+expect view == 8
+expect beacon_x > 0.99
+set clock 6
+wait 0.1
+expect beacon_x < -0.99
+set freeze 0
+set night 0
+set cruise town
+set lamps 0
+wait 0.15
+expect lights == 0
+# The palms sample the weather at crown height, including in calm air.
+expect wind_error < 0.0001
+expect crown_wind > 0
+set wind 0
+wait 0.1
+expect crown_wind == 0
+expect stem_load == 0
+expect leaf_load == 0
+expect wind_error < 0.0001
+set wind 17
+wait 0.1
+expect crown_wind > 4
+expect stem_load > 0
+expect leaf_load > 0
+expect wind_error < 0.0001
+set wind_from 133
+set sky mist
+wait 0.1
+expect wind_error < 0.0001
+set cruise bow
+wait 0.2
+expect cruiser == 0
+expect sail == 0
+expect boat_x == 17.1
+expect boat_z == -164
+
+# Open water first, then the sport cruiser under the same sky and in daylight.
+set storm sea
+wait 0.1
+expect night == 1
+expect sail == 0
+expect wind == 19
+expect wind_error < 0.0001
+until spindrift > 0 3
+expect storm_sky == 1
+expect marine_clouds == 0
+# The low viewpoint (2.26 m) is inside the crest envelope. The underwater pass
+# must be ready even if no wave covers the lens on this particular frame.
+expect water_under == 1
+set storm boat
+until boat_speed > 3 6
+expect cruiser == 1
+expect water_wakes == 1
+expect lamps == 1
+set cruise morning
+until boat_speed > 3 6
+expect sea_mist == 1
+expect coverage > 0
+expect coverage < 0.01
+expect marine_clouds == 1
+expect storm_sky == 0
+expect wind == 3
+expect night == 0
+expect lamps == 1
+expect cruiser == 1
+expect water_wakes == 1
+set cruise day
+until boat_speed > 4 6
+until spray > 40 4
+until bow_sheets == 2 3
+expect sea_mist == 0
+expect coverage > 0.1
+expect night == 0
+expect lamps == 0
+expect water_wakes == 1
+expect storm_sky == 0
+# The deck is clear and trim is bounded in this daylight run.
+expect stern_clearance > 0.08
+expect boat_pitch > -5
+expect boat_pitch < 5
+expect boat_roll > -4
+expect boat_roll < 4
+# Change displacement while under way. Keep motion, steering and the wake source.
+set view stern
+set cruiser 0
+wait 0.15
+expect sail == 1
+expect cruiser == 0
+expect bow_sheets == 0
+expect boat_speed > 2
+expect water_wakes == 1
+set cruiser 1
+wait 0.3
+expect sail == 1
+expect boat_speed > 2
+expect boat_submerged > 0.05
+expect water_wakes == 1
+expect imgui_id_conflicts == 0
+set sail 0
+set cruiser 0
+expect cruiser == 0
+
+# At the helm the camera follows the turn. Returning to the launch cancels the throttle.
+set helm 1
+expect helm == 1
+down W
+until boat_speed > 3 5
+down D
+wait 1.8
+up D
+up W
+expect boat_yaw < -112
+expect camera_yaw < -112
+tap R
+wait 0.2
+expect boat_x < -118
+expect boat_speed < 1
+set helm 0
+expect helm == 0
+set sail 0
+set cruiser 0
+
+
+# The radar follows the scene clock including a frozen frame and a quarter turn.
+set cruise day
+set freeze 1
+set clock 5
+wait 0.1
+expect radar_angle < 0.01
+set clock 5.625
+wait 0.1
+expect radar_angle > 89.99
+expect radar_angle < 90.01
+set freeze 0
+set sail 0
+set cruiser 0
 quit

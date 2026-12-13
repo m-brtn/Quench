@@ -33,11 +33,11 @@ struct QUENCH_ALIGN16 CloudUniforms {
     float4 layer;      // x: cloud base (m), y: top of the tallest clouds (m), z: cirrus height (m), w: planet radius
     float4 air;        // xy: how far the air has moved (world xz, m), zw: unit wind direction
     float4 shape;      // x: shape noise scale (1/m), y: detail noise scale (1/m), z: evolution time, w: density
-    float4 march;      // x: steps, y: light steps, z: longest path through the layer (m), w: unused
+    float4 march;      // x: steps, y: light steps, z: longest path through the layer (m), w: marine clouds
     float4 target;     // xy: size of the target drawn (pixels), zw: 1 / it
     // The lights are in the scene's units: what a white surface facing them sends back.
     float4 sun;           // rgb: the sun's light at the clouds, w: 1 when there is a sun
-    float4 ambientTop;    // rgb: the clear sky's light on the clouds from above, w: unused
+    float4 ambientTop;    // rgb: the clear sky's light from above, w: storm deck from below
     float4 ambientBottom; // rgb: what the ground under the clouds sends up to their bases, w: unused
     float4 sunDeep;       // rgb: the sun's light on a level top, as it goes deep into a cloud (whitened), w: unused
     float4 temporal;      // x: weight of the new frame (1: no history), y: 1 when the history is valid, zw: where

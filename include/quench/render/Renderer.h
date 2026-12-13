@@ -257,6 +257,12 @@ struct RenderSettings {
     int cloudSteps = 64; // Volumetric: steps along a view ray through the cloud layer, 8..256
     // The clouds shade the sun's light on surfaces (a map 24 km across around the camera; farther away its edge).
     bool cloudShadows = true;
+    // Clouds::Volumetric seen from below: a wind-driven storm deck with shafts through its gaps.
+    // The sky and its reflection only. The weather map still controls precipitation and cloud shadows.
+    bool stormSky = false;
+    // Volumetric clouds in bands sheared by the wind, with a humid marine boundary layer.
+    // The storm deck takes precedence when both are enabled.
+    bool marineClouds = false;
     // The height (m) of the ground the clouds' shadow falls on: the map holds the light the clouds above this height
     // let through, and a surface reads it where its line toward the sun meets that height. Surfaces near it are shaded
     // right (one far above it also takes the shadow of the clouds below it, one far below misses those above it). A
@@ -267,8 +273,8 @@ struct RenderSettings {
     std::uint32_t skyCubeSize = 64;
     int skyCubeFacesPerFrame = 6;
     // With clouds: the weather's lightning (weather::Weather::strikes within 30 km) lights the clouds around each
-    // flash and, the nearer it is, the scene's ambient light, as it flickers (weather::Weather::flash). No bolts are
-    // drawn; the thunder is the game's (audio::WeatherAudio::strike). Off by default.
+    // flash and, the nearer it is, the scene's ambient light, as it flickers (weather::Weather::flash). The storm sky
+    // draws the brightest bolt. The game plays the thunder (audio::WeatherAudio::strike). Off by default.
     bool lightning = false;
     // The rain of the scene's weather. Off by default. The wetness and puddles on surfaces come with any level; the
     // shafts need clouds (they read the clouds' weather map) and can be left out; the rainbow shows where the sun
@@ -561,7 +567,7 @@ struct RenderStats {
     std::uint32_t waterWakes = 0;
     std::uint32_t waterWakeSteps = 0;
     bool waterWakeMap = false;
-    bool waterUnder = false; // the camera's lens was in the water: the view from under it was drawn
+    bool waterUnder = false; // the lens could reach the water, so the underwater pass ran
 };
 
 class Renderer {

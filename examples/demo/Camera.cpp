@@ -98,7 +98,7 @@ void CameraControls::update(app::App& app, Section& section, float dt, bool scen
     // without a drag is a click.
     // The section's own interface under the pointer (a drag between its slots, its stick): the camera leaves the
     // mouse and the fingers to it.
-    const bool own = section.pointerOnInterface();
+    const bool own = section.pointerOnInterface() || section.controlTouch(app);
     if (own) m_pressed = m_dragged = false;
     if (!input.mouseFromTouch() && !own) {
         const bool orbitPress = input.pressed(m_orbitDrag), panPress = input.pressed(m_panDrag);

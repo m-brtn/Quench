@@ -6,6 +6,12 @@ quench_cook_assets(quench_demo_cooked
         tiles/tile_4.png tiles/tile_5.png tiles/tile_6.png tiles/tile_7.png
     MODELS
         models/ball.gltf models/crate.gltf models/pillar.glb)
+# Reuse Serein Baths' CC0 scans. Island cutouts carry their own opacity and leaf coordinates.
+quench_cook_assets(quench_demo_leaves SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../squall
+    TEXTURES materials/bark_color.jpg materials/pinna_color.jpg materials/foliage_color.jpg
+    DATA_TEXTURES materials/bark_mr.jpg materials/bark_normal.jpg materials/pinna_normal.jpg
+                  materials/foliage_normal.jpg
+    FILES materials/CREDITS.md)
 # The same tiles as Basis Universal files for every device (the section's "Tile textures"): tiles_etc1s/ and
 # tiles_uastc/, copied at build time from assets_src (so that hot reload sees an edited tile) and cooked once per codec.
 set(demo_basis_dir ${CMAKE_CURRENT_BINARY_DIR}/basis_src)
@@ -127,10 +133,17 @@ add_custom_target(quench_demo_build_info
     COMMENT "Checking the demo's build info"
     VERBATIM)
 
+option(QUENCH_DEMO_CRUISER "Build a standalone launch into the playable cruiser" OFF)
+set(demo_name "Quench Demo")
+set(demo_id org.quench.demo)
+if(QUENCH_DEMO_CRUISER)
+    set(demo_name "Cruiser")
+    set(demo_id org.quench.demo.cruiser)
+endif()
 quench_add_game(quench_demo
-    NAME "Quench Demo"
+    NAME "${demo_name}"
     OUTPUT_NAME quench-demo
-    BUNDLE_ID org.quench.demo
+    BUNDLE_ID ${demo_id}
     ICON icon/icon.png
     ORIENTATIONS all
     ASSETS assets
@@ -139,7 +152,7 @@ quench_add_game(quench_demo
     DEFERRED_ASSETS music/*.mp3
     COOKED_ASSETS quench_demo_cooked quench_demo_basis_etc1s quench_demo_basis_uastc quench_demo_sounds
                   quench_demo_character quench_demo_strider quench_demo_retargeted quench_demo_blob
-                  quench_demo_tunnel quench_demo_weather_sounds quench_demo_licences
+                  quench_demo_tunnel quench_demo_leaves quench_demo_weather_sounds quench_demo_licences
     SOURCES
         Camera.cpp
         Checks.cpp
@@ -205,9 +218,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
 endif()
 quench_add_shaders(quench_demo NAME demo_checker SOURCE shaders/checker.hlsl
     ENTRIES surface_vs:vertex surface_fs:fragment surface_basic_fs:fragment surface_local_shadows_fs:fragment)
+if(QUENCH_DEMO_CRUISER)
+    target_compile_definitions(quench_demo PRIVATE QUENCH_DEMO_CRUISER=1)
+endif()
 quench_add_ray_hits(quench_demo NAME demo_hits SURFACES shaders/checker.hlsl)
 quench_add_shaders(quench_demo NAME demo_plants SOURCE shaders/plants.hlsl
     ENTRIES surface_vs:vertex surface_fs:fragment surface_basic_fs:fragment surface_shadow_vs:vertex)
+quench_add_shaders(quench_demo NAME demo_breaker SOURCE shaders/breaker.hlsl
+    ENTRIES surface_vs:vertex surface_fs:fragment surface_basic_fs:fragment surface_local_shadows_fs:fragment)
 quench_add_shaders(quench_demo NAME demo_sand SOURCE shaders/sand.hlsl
     ENTRIES surface_vs:vertex surface_fs:fragment surface_basic_fs:fragment surface_local_shadows_fs:fragment)
 quench_add_shaders(quench_demo NAME demo_markers SOURCE shaders/markers.hlsl ENTRIES marker_vs:vertex marker_fs:fragment)

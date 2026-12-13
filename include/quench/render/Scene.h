@@ -178,6 +178,8 @@ struct WakeDesc {
     float halfWidth = 0.8f;  // m
     float draft = 0.25f;     // how deep it lies in the water (m): with its speed, the height of its waves
     float foam = 1.0f;       // how much foam it churns up at speed (0: none)
+    // 0..1: spray swept off the chines of a fast hull and a spreading propeller wash. Scales in with speed.
+    float planing = 0.0f;
 };
 
 // Rect, Disk and Tube are area lights: an emitting rectangle, disk or cylinder (a light strip, a neon tube).

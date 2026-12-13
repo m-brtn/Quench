@@ -339,7 +339,17 @@ float3 quenchAmbient(float3 N) {
 float3 quenchDirectLight(QuenchSurface s, float3 V, float3 L, float3 E) {
     const float3 N = s.normal;
     const float NdotL = saturate(dot(N, L));
+#ifdef QUENCH_SURFACE_BACKLIGHT
+    // Thin leaves transmit light from the far side. E already includes
+    // the light's visibility, including cloud and tinted caster shadows.
+    if (NdotL <= 0.0) {
+        const float forward = saturate(-dot(L, V));
+        const float phase = 0.56 + 1.36 * forward * forward * forward;
+        return E * s.albedo * (saturate(QUENCH_SURFACE_BACKLIGHT) * saturate(-dot(N, L)) * phase / QUENCH_PI);
+    }
+#else
     if (NdotL <= 0.0) return float3(0.0, 0.0, 0.0);
+#endif
     const float3 H = normalize(L + V);
     const float NdotV = max(dot(N, V), 1e-3);
     const float NdotH = saturate(dot(N, H));
@@ -403,6 +413,11 @@ float3 quenchLampHighlight(QuenchSurface s, float3 V, float3 toLamp, float radiu
     return F * ggxSpec(saturate(dot(N, H)), NdotV, NdotL, s.roughness) * (I * (keep * keep * NdotL / d2));
 }
 
+#ifdef QUENCH_SURFACE_SUN_FILTER
+// A material can filter the sun's visibility on a receiver, e.g. under a layer of water.
+float QUENCH_SURFACE_SUN_FILTER(QuenchSurfaceInput i, float visibility);
+#endif
+
 // The engine's lighting of a surface: the sun with its shadows, the local and area lights, the sky as ambient and as
 // a reflection blurred toward the ambient with roughness (TrailForge's shadeSplitEnv without its game terms). The
 // shape of an area light (MaterialUniforms::shading.w) shows its radiance only, on its emitting faces.
@@ -442,6 +457,9 @@ float3 quenchShade(QuenchSurface s, QuenchSurfaceInput i) {
         shadow = luminance(rayMask.rgb);
     } else if (quenchFrame.sunDir.w > 0.0) {
         shadow = shadowFactor(quenchShadowMap, quenchShadowSampler, i.world, i.normal);
+#ifdef QUENCH_SURFACE_SUN_FILTER
+        shadow = saturate(QUENCH_SURFACE_SUN_FILTER(i, shadow));
+#endif
         // Two calls, not one with a tinted radiance: merged, the compiler orders the products differently and frames
         // without translucent casters change by a few levels.
         [branch] if (shadow > 0.0 && quenchFrame.shadowTransmittance.x > 0.0) {

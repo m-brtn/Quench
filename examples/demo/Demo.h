@@ -58,6 +58,7 @@ struct Context {
     quench::render::SurfaceId checker; // the demo's checker surface shader (shaders/checker.hlsl)
     quench::render::SurfaceId plants;  // plants swaying in the weather's wind (shaders/plants.hlsl)
     quench::render::SurfaceId sand;    // the Water section's island: sand, its damp band, grass (shaders/sand.hlsl)
+    quench::render::SurfaceId breaker; // water thrown from a planing bow
     // The keyboard and the gamepad are the scene's this frame, not the windows' (Tab or the D-pad hand them to the
     // windows): sections read their actions only then.
     bool sceneInput = true;
@@ -94,6 +95,9 @@ public:
     // The section's controls and its numbers in its panel.
     virtual void controls(Context& c) = 0;
     virtual void stats(Context& c) { (void)c; }
+    // A playable section can keep its own touch controls when the gallery is hidden.
+    virtual void playControls(Context&) {}
+    virtual bool controlTouch(const quench::app::App&) const { return false; }
     // Drawn over the scene while the windows are shown (labels at world points, fingers): ImGui's foreground list.
     virtual void overlay(Context& c) { (void)c; }
     // A click or tap on the scene (not on a window) without a drag, in window points.

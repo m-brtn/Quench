@@ -255,6 +255,9 @@ float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
     float air = lerp(s.a, around.a, ww.churned.z);
     const float uneven = saturate(0.22 + 1.8 * valueNoise(world * 0.9 + 7.0) * valueNoise(world * 2.6 + 19.0) +
                                   0.3 * valueNoise(world * 0.33 + 3.0));
+    float2 drift = 0.0;
+    float spray = 0.0;
+    float dilution = 0.0;
     const int stamps = int(ww.wave.w);
     for (int k = 0; k < stamps; ++k) {
         const float2 offset = world - ww.from[k].xy;
@@ -266,13 +269,59 @@ float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
             // The hull's depth is draught * inside^2; the surface takes what its change in time displaces.
             height += dt * ww.shape[k].z * 4.0 * q.x * inside / ww.shape[k].x;
         }
-        const float2 stern = float2((q.x + 0.85) / 0.5, q.y / 1.25);
+        const float2 stern = float2((q.x + 0.85) / 0.5, q.y / (1.25 - 0.34 * ww.wash[k].x));
         const float wash = sqrt(saturate(1.0 - dot(stern, stern)));
         [branch] if (wash > 0.0) {
             foam += dt * ww.shape[k].w * wash * uneven * (1.0 - foam);
             air += dt * ww.shape[k].w * wash * (1.0 - air);
         }
+        // A planing hull sheds a sheet on either side forward of midships. Carry the froth
+        // outwards in the map so the two arms stay behind as the hull turns. Between them the
+        // propeller wash spreads more slowly. Use the strongest current where wakes cross.
+        const float plane = ww.wash[k].x;
+        [branch] if (plane > 0.0 && q.x < 0.85) {
+            const float across = abs(q.y);
+            const float age = (0.85 - q.x) * ww.shape[k].x / max(ww.wash[k].z, 1.0);
+            const float split = across - age * 0.55;
+            const float side = smoothstep(0.67, 1.54, split);
+            const float flow = plane * (1.0 - smoothstep(1.2, 4.0, age)) *
+                               (1.0 - smoothstep(4.0, 6.0, across - age * 2.0));
+            const float v = ww.wash[k].y * flow * lerp(0.23 * saturate(across * 2.0), 1.0, side);
+            const float2 velocity = float2(-heading.y, heading.x) * (sign(q.y) * v);
+            if (dot(velocity, velocity) > dot(drift, drift)) {
+                drift = velocity;
+                // The outward current stretches the sheet where it accelerates. Lose cover there
+                // instead of duplicating a full texel into every texel the moving front passes.
+                const float spread = 4.0 * side * (1.0 - side) + 0.23 * (1.0 - smoothstep(0.0, 0.52, across));
+                dilution = flow * spread * ww.wash[k].y * ww.place.z * texel / ww.shape[k].y;
+            }
+            // The fan lands farther out and farther aft than its root. The root
+            // stays aerated while the falling lip breaks into patchy streaks.
+            const float reach = saturate(ww.wash[k].z * 0.093);
+            const float along = saturate((0.79 - q.x) / 1.22);
+            const float start = 0.64 + 0.46 * smoothstep(0.0, 0.63, along);
+            const float span = 0.18 + reach * (0.25 + 0.92 * along);
+            const float radial = (across - start) / span;
+            const float contact = smoothstep(0.0, 0.20, along) * (1.0 - smoothstep(0.55, 1.0, along));
+            const float sheet = saturate(1.0 - abs(radial - 0.29) * 1.45);
+            const float lip = saturate(1.0 - abs(radial - 0.85) * 3.3);
+            spray += plane * ww.shape[k].w * contact *
+                     (sheet * (1.22 + uneven) + lip * 1.65 * uneven);
+        }
     }
+    // First-order upwind transport. Limit the Courant number, including on the finest map.
+    [branch] if (dot(drift, drift) > 0.0) {
+        const float2 move = abs(drift) * dt;
+        const float2 weights = move / max(1.0, (move.x + move.y) * 1.25);
+        const float2 advected = weights.x * ((drift.x > 0.0 ? l : r).ba - s.ba) +
+                                weights.y * ((drift.y > 0.0 ? d : u).ba - s.ba);
+        foam += advected.x * (1.0 - ww.churned.y);
+        air += advected.y * (1.0 - ww.churned.z);
+        foam *= exp(-dt * dilution * 2.0);
+        air *= exp(-dt * dilution * 1.5);
+    }
+    foam += saturate(dt * spray * 1.65) * (1.0 - foam);
+    air += saturate(dt * spray) * (1.0 - air);
     foam += dt * 2.0 * saturate((height - 0.06) / 0.1) * uneven * (1.0 - foam);
     // The waves leave the map at its rim instead of coming back from it.
     const float2 rim = min(i.uv, 1.0 - i.uv);
@@ -775,7 +824,9 @@ WaterVaryings water_vs(uint vid : SV_VertexID) {
             const float2 uv = (xz - wd.wake.xy) * wd.wake.z + 0.5;
             const float2 rim = min(uv, 1.0 - uv);
             [branch] if (min(rim.x, rim.y) > 0.0) {
-                moved.y += vertexWakeTex.SampleLevel(vertexWakeSampler, uv, 0.0).r *
+                const float4 localWake = vertexWakeTex.SampleLevel(vertexWakeSampler, uv, 0.0);
+                // Aeration lifts fresh, dense froth above the free surface.
+                moved.y += (localWake.r + 0.17 * localWake.b * localWake.b) *
                            saturate(2.0 - spacing / (2.0 * wd.wake.w));
             }
         }
@@ -1241,6 +1292,12 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
     // In a basin: what the wind's run to here leaves of each cascade, and what the nearest walls send back.
     const WaterBasinAt basin = waterBasinAt(i.rest.xy);
     const float4 follow = waterBasinFollow(i.rest.w, i.open.z);
+    // A passing gust steepens the small wind waves and strips more foam from breaking crests.
+    // Leave swell and buoyancy alone. Basins already respond through their fetch model.
+    float squall = 0.0;
+#if !defined(QUENCH_WATER_BOUNDED)
+    if (wd.waves.z > 0.0) squall = clamp(i.rest.w, -0.65, 0.85);
+#endif
     float2 slope = float2(0.0, 0.0);
     float3 stretch = float3(0.0, 0.0, 0.0); // along x, along z, shear
     float mark = 0.0;
@@ -1295,7 +1352,8 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
                 }
             }
             const float own = shares[c] * basin.shares[c] * follow[c];
-            slope += d.xy * own;
+            // Fade in over the fine bands (spacing below half a metre).
+            slope += d.xy * own * (1.0 + 0.64 * squall * smoothstep(2.0, 9.0, texels));
             stretch += float3(d.z, d.w, e.x) * own;
             mark += e.y * own;
             // The walls' waves: a slope across a wall changes its sign in the mirror, and with both the shear.
@@ -1387,13 +1445,15 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
         [branch] if (min(rim.x, rim.y) > 0.0) {
             const float texel = wd.wake.w * wd.wake.z; // uv
             const float2 e = float2(texel, 0.0);
-            const float left = wakeTex.SampleLevel(wakeSampler, at - e.xy, 0.0).r;
-            const float right = wakeTex.SampleLevel(wakeSampler, at + e.xy, 0.0).r;
-            const float down = wakeTex.SampleLevel(wakeSampler, at - e.yx, 0.0).r;
-            const float up = wakeTex.SampleLevel(wakeSampler, at + e.yx, 0.0).r;
+            const float4 left = wakeTex.SampleLevel(wakeSampler, at - e.xy, 0.0);
+            const float4 right = wakeTex.SampleLevel(wakeSampler, at + e.xy, 0.0);
+            const float4 down = wakeTex.SampleLevel(wakeSampler, at - e.yx, 0.0);
+            const float4 up = wakeTex.SampleLevel(wakeSampler, at + e.yx, 0.0);
             // Waves finer than the pixel leave the reflection alone (they would flicker).
             const float shown = saturate(1.5 - longSide / (2.0 * wd.wake.w));
-            steep += float2(right - left, up - down) * (0.5 / wd.wake.w) * shown;
+            const float2 slope = float2(right.r - left.r, up.r - down.r);
+            const float2 froth = float2(right.b * right.b - left.b * left.b, up.b * up.b - down.b * down.b);
+            steep += (slope + 0.17 * froth) * (0.5 / wd.wake.w) * shown;
             const float2 churned = wakeTex.SampleLevel(wakeSampler, at, 0.0).ba;
             wakeFoam = churned.x;
             wakeAir = churned.y;
@@ -1789,6 +1849,18 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
     float3 R = reflect(-V, seen);
     R = normalize(float3(R.x, abs(R.y) + 0.02, R.z));
     float3 sky = quenchSkyReflection(waterSkyCube, waterSkyCubeSampler, R, rough);
+    // A transient column of light, too narrow and short-lived for the sky cube.
+    // The resolved slopes break up its image and the missing slopes broaden it.
+    [branch] if (quenchFrame.lightning.w > 0.0 && quenchFrame.lightningColor.w > 0.0) {
+        const float3 strike = quenchFrame.lightning.xyz;
+        const float2 axis = strike.xz / max(0.01, length(strike.xz));
+        const float azimuth = dot(R.xz, float2(-axis.y, axis.x));
+        const float excess = max(0.0, R.y - strike.y);
+        const float spread = 0.038 + 0.56 * sigma;
+        const float glint = exp(-(azimuth * azimuth + excess * excess * 0.074) / (spread * spread));
+        sky += quenchFrame.lightningColor.rgb * (quenchFrame.lightning.w * glint *
+                                                saturate(dot(R.xz, axis)) * (1.34 / spread));
+    }
     float mirrorMet = 1e9, mirrorShown = 0.0;
     // What stands over the water is mirrored in it: where the reflected ray meets something drawn before the water.
     // Not where the water reflects next to nothing (seen from steeply above).
@@ -1864,7 +1936,8 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
     // The foam: where the surface is, or lately was, folded (the mark), broken up by bubbles that travel with the
     // water; where the pixel no longer resolves the waves that break, the share of the sea they whiten on average.
     const float amount = wd.foam.w;
-    const float broken = saturate((kWaterFoamStart - mark * min(amount, 4.0)) / (kWaterFoamStart - kWaterFoamFull));
+    const float caps = amount * wd.scattering.w * (1.0 + 0.31 * squall);
+    const float broken = saturate((kWaterFoamStart - mark * min(caps, 4.0)) / (kWaterFoamStart - kWaterFoamFull));
     float surf = 0.0;
     [branch] if (wd.shore.w > 0.5 && amount > 0.0) {
         surf = waterSurf(bedUnder, i.world.xz, quenchFrame.cameraPos.w, i.open.x) * min(amount, 1.5);
@@ -1880,16 +1953,26 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
             max(saturate(broken * 1.5) * (1.0 - smoothstep(0.35, 0.9, hiddenShare)), saturate(wakeAir));
         color = lerp(color, (0.55 * tint + 0.25) * wd.foam.rgb * lit, 0.45 * aerated);
         // Churned water is full of fine bubbles: milkier than the air around a whitecap.
-        color = lerp(color, (0.4 * tint + 0.5) * wd.foam.rgb * lit, 0.42 * saturate(wakeAir));
+        color = lerp(color, (0.4 * tint + 0.5) * wd.foam.rgb * lit, 0.21 * saturate(wakeAir));
         float cover = waterFoamLace(i.rest.xy, broken, longSide);
-        cover = lerp(cover, wd.waves.z * min(amount, 2.0), smoothstep(0.35, 0.9, hiddenShare));
+        cover = lerp(cover, wd.waves.z * min(caps, 2.0), smoothstep(0.35, 0.9, hiddenShare));
         // The surf's foam lies on water that the waves hardly move: its bubbles are the world's.
         [branch] if (surf > 0.0) cover = max(cover, waterFoamLace(i.world.xz * 1.4 + 3.7, surf, longSide));
-        // A wake's foam stays where the body churned it up, in clumps of a metre or two.
+        // A dense wake still has windows of water between the breaking
+        // filaments. Vary their width as the surface stretches and folds.
         [branch] if (wakeFoam > 0.01) {
-            const float clumps = 0.7 + 0.6 * valueNoise(i.world.xz * 0.6 + 4.0);
-            cover = max(cover, waterFoamLace(i.world.xz * 1.7 + 9.1,
-                                             min(wakeFoam * clumps * min(amount, 1.5), 0.9), longSide));
+            const float2 p = lerp(i.world.xz, i.rest.xy, 0.33);
+            const float t = quenchFrame.cameraPos.w;
+            const float2 curl = float2(valueNoise(p * 1.8 + t * 0.53), valueNoise(p * 2.1 - t * 0.46)) - 0.5;
+            const float2 q = p + 0.39 * curl;
+            const float plume = valueNoise(q * 2.9 + 3.1);
+            const float fleck = valueNoise(q * 13.2 + 0.26 * t);
+            const float brokenUp = 0.16 + 0.68 * plume + 0.32 * fleck;
+            const float body = saturate(wakeFoam * min(amount, 1.5));
+            const float clumps = body * lerp(brokenUp, 0.65, smoothstep(0.18, 0.55, longSide));
+            const float lace = waterFoamLace(q * 2.4 + 9.1, min(clumps, 0.70), longSide);
+            const float skin = saturate(0.18 * body + 0.80 * lace);
+            cover = max(cover, skin * (0.72 + 0.28 * saturate(N.y + 0.85 * dot(N.xz, quenchFrame.sunDir.xz))));
         }
         color = lerp(color, wd.foam.rgb * lit, saturate(cover));
     }

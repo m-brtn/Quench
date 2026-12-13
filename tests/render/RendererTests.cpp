@@ -1017,6 +1017,83 @@ QUENCH_TEST(renderer_cloud_shadow_height) {
           double(sunlitLow));
 }
 
+// A change of cloud profile invalidates all six reflection faces, even
+// on a one-face budget. Keep the sky and weather otherwise identical.
+QUENCH_TEST(renderer_marine_clouds_change_sky_and_reflections) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    settings.clouds = Clouds::Volumetric;
+    settings.cloudTemporal = false;
+    settings.skyCubeFacesPerFrame = 1;
+    auto renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    addSun(scene, glm::normalize(glm::vec3(0.6f, -1.0f, 0.1f)));
+    weather::Weather breeze(weather::Settings{.coverage = 0.32f, .type = weather::CloudType::Stratus});
+    scene.setWeather(breeze);
+    auto target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const View view = lookAt(glm::vec3(0), skyDirection(18, 123));
+    const auto a = renderOnce(device, *renderer, scene, view, *target);
+    if (renderer->stats().clouds != Clouds::Volumetric) QUENCH_SKIP("volumetric clouds unavailable");
+    settings.marineClouds = true;
+    renderer->setSettings(settings);
+    const auto b = renderOnce(device, *renderer, scene, view, *target);
+    REQUIRE(a.size() == kSize * kSize && a.size() == b.size(), "two skies");
+    int changed = 0;
+    for (std::size_t i = 0; i < a.size(); ++i) changed += std::abs(int(a[i].r) - int(b[i].r)) > 8;
+    CHECK(changed > 100, "marine cloud profile changed %d pixels", changed);
+    if (renderer->effects().skyCube) {
+        CHECK(renderer->stats().skyCubeFaces == 6, "marine sky refreshes the cube");
+        renderOnce(device, *renderer, scene, view, *target);
+        CHECK(renderer->stats().skyCubeFaces == 1, "one face again after the change");
+    }
+}
+
+// A storm is in the air's coordinates. The wind moves the cloud edges even with a fixed
+// camera and light. Its reflection cube is refreshed when the sky changes.
+QUENCH_TEST(renderer_storm_sky_moves_with_the_wind) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    settings.clouds = Clouds::Volumetric;
+    settings.cloudTemporal = false;
+    settings.cloudShadows = false;
+    settings.cloudResolution = 1;
+    settings.skyCubeFacesPerFrame = 1;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    Environment night;
+    night.skyZenith = {0.009f, 0.014f, 0.024f};
+    night.skyHorizon = {0.054f, 0.08f, 0.137f};
+    scene.setEnvironment(night);
+    const auto moon = skyDirection(16, 351);
+    scene.addLight({.type = LightType::Directional, .color = {0.56f, 0.76f, 1.04f}, .direction = -moon});
+    weather::Weather wind(weather::Settings{.coverage = 0.88f, .type = weather::CloudType::Cumulonimbus});
+    scene.setWeather(wind);
+    auto target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const View view = lookAt(glm::vec3(0), moon);
+    renderOnce(device, *renderer, scene, view, *target);
+    if (renderer->stats().clouds != Clouds::Volumetric) QUENCH_SKIP("volumetric clouds unavailable");
+    settings.stormSky = true;
+    renderer->setSettings(settings);
+    const auto a = renderOnce(device, *renderer, scene, view, *target);
+    if (renderer->effects().skyCube)
+        CHECK(renderer->stats().skyCubeFaces == 6, "the storm replaces the whole sky cube");
+    wind.setTime(120);
+    scene.setWeather(wind);
+    const auto b = renderOnce(device, *renderer, scene, view, *target);
+    REQUIRE(a.size() == kSize * kSize && b.size() == a.size(), "storm captures");
+    int changed = 0, low = 255, high = 0;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        changed += std::abs(int(a[i].b) - int(b[i].b)) > 16;
+        low = std::min(low, int(a[i].b));
+        high = std::max(high, int(a[i].b));
+    }
+    CHECK(high - low > 48 && changed > 100, "storm sky blue range %d..%d, %d changed pixels", low, high, changed);
+}
+
 // Lightning (RenderSettings::lightning) under a raining cumulonimbus: at a flash the ground under it and the cloud
 // overhead are brighter than just before it; nothing with the setting off.
 QUENCH_TEST(renderer_lightning_lights_the_storm) {
@@ -1083,6 +1160,36 @@ QUENCH_TEST(renderer_lightning_lights_the_storm) {
     const glm::vec3 off = render(flashTime + 0.002, down);
     CHECK(std::abs(off.g - groundBefore.g) < 0.01f && renderer->stats().lightning == 0.0f,
           "lightning off: the ground %.3f at the flash, %.3f before", double(off.g), double(groundBefore.g));
+
+    // Look across the horizon under the same flash. Expose for the channel, so that
+    // the diffuse light alone cannot turn the whole sky white.
+    settings.clouds = Clouds::Volumetric;
+    settings.stormSky = true;
+    settings.cloudTemporal = false;
+    settings.lightning = true;
+    renderer->setSettings(settings);
+    Environment dark = sunOnly();
+    dark.exposure = 0.075f;
+    scene.setEnvironment(dark);
+    const View toward = lookAt({0, 2, 0}, {found->position.x, 170, found->position.y});
+    const auto on = renderOnce(device, *renderer, scene, toward, *target);
+    if (renderer->stats().clouds == Clouds::Volumetric) {
+        settings.lightning = false;
+        renderer->setSettings(settings);
+        const auto unlit = renderOnce(device, *renderer, scene, toward, *target);
+        REQUIRE(on.size() == kSize * kSize && unlit.size() == on.size(), "lightning captures");
+        int rows = 0;
+        for (std::size_t y = 0; y < kSize; ++y) {
+            for (std::size_t x = 0; x < kSize; ++x) {
+                const auto i = y * kSize + x;
+                if (on[i].r > 223 && unlit[i].r < 100) {
+                    ++rows;
+                    break;
+                }
+            }
+        }
+        CHECK(rows > 10, "bright channel in %d rows", rows);
+    }
 }
 
 // Rain (docs/weather.md, "Rain"): soaked ground darker where the rain reaches, dry under a roof (above the camera, so

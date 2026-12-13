@@ -11,6 +11,7 @@
 #include <demo_checker_shaders.h>
 #include <demo_hits_shaders.h>
 #include <demo_plants_shaders.h>
+#include <demo_breaker_shaders.h>
 #include <demo_sand_shaders.h>
 
 #include <glm/trigonometric.hpp>
@@ -134,7 +135,15 @@ Result<void> DemoGame::init(App& app) {
         sand = *surface;
     else
         log::warning("demo", "sand surface: {}; the Water section's island uses the standard surface", surface.error());
-    m_context.emplace(Context{app, *m_renderer, checker, plants, sand});
+    surface = m_renderer->addSurface({
+        .vertexShader = shaders::demo_breaker.find("surface_vs"),
+        .fragmentShader = shaders::demo_breaker.find("surface_fs"),
+        .basicFragmentShader = shaders::demo_breaker.find("surface_basic_fs"),
+        .localShadowFragmentShader = shaders::demo_breaker.find("surface_local_shadows_fs"),
+        .name = "bow wave",
+    });
+    if (!surface) log::warning("demo", "bow wave surface: {}", surface.error());
+    m_context.emplace(Context{app, *m_renderer, checker, plants, sand, surface ? *surface : render::SurfaceId{}});
     m_emptyScene.emplace(app.device());
 
     for (const SectionFactory make :
@@ -176,6 +185,10 @@ Result<void> DemoGame::init(App& app) {
     m_touchScreen = directTouchDevice();
     applyStyle();
     select(start);
+    if (m_flags.helm) {
+        if (!currentReady() || !current().set(*m_context, "helm", "1")) return Error{"Could not start the boat"};
+        m_showUi = false;
+    }
     log::info("demo", "{} sections, starting with '{}'", m_slots.size(), current().id());
 
     if (m_flags.checks)
@@ -996,6 +1009,7 @@ namespace {
 
 constexpr const char* kHelp =
     "quench_demo options:\n"
+    "  --helm                  drive the cruiser with WASD, C for chase view, R to reset, F to cycle cruises\n"
     "  --section ID            start in a section: materials, shadows, sky, post, hdr, physics, input, assets,\n"
     "                          audio, animation, raytracing, tunnel, navigation, weather, particles, ecs, lights, "
     "hud,\n"
@@ -1041,6 +1055,8 @@ quench::Result<std::unique_ptr<quench::app::Game>> quench::app::createGame(AppDe
         if (a == "--help") {
             std::fputs(kHelp, stdout);
         } else if (a == "--section" && name(i, flags.section)) {
+        } else if (a == "--helm") {
+            flags.helm = true;
         } else if (a == "--tour") {
             flags.tour = optionalSeconds(args, i).value_or(8.0f);
         } else if (a == "--checks") {
@@ -1055,6 +1071,15 @@ quench::Result<std::unique_ptr<quench::app::Game>> quench::app::createGame(AppDe
         } else {
             return Error{std::format("demo: unknown or incomplete argument '{}' (--help lists the options)", a)};
         }
+    }
+#ifdef QUENCH_DEMO_CRUISER
+    if (args.empty()) flags.helm = true;
+#endif
+    if (flags.helm) {
+        if ((!flags.section.empty() && flags.section != "water") || flags.checks || flags.tour || flags.benchmark)
+            return Error{"--helm requires the Water section in interactive mode"};
+        flags.section = "water";
+        flags.noSettings = true;
     }
     if (int(flags.checks) + int(flags.benchmark.has_value()) + int(flags.tour.has_value()) > 1)
         return Error{"demo: --tour, --checks and --benchmark-all exclude each other"};
