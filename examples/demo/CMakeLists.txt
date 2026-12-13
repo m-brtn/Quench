@@ -172,6 +172,7 @@ quench_add_game(quench_demo
         sections/HudSection.cpp
         sections/InputSection.cpp
         sections/LightsSection.cpp
+        sections/HarbourBoat.cpp
         sections/MaterialsSection.cpp
         sections/MusicSection.cpp
         sections/NavigationSection.cpp

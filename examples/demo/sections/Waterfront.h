@@ -78,20 +78,6 @@ struct Waterfront {
              std::asin(glm::clamp(v.y / span, -1.f, 1.f)));
         finish(first, coating);
     }
-    // A tyre lashed to the outer stringer, or an orange ring on a post.
-    void ring(V at, bool rescue) {
-        const auto first = std::uint32_t(walls.vertices.size());
-        const auto torus = torusMesh(rescue ? 0.278f : 0.239f, rescue ? 0.072f : 0.082f, 24, 6);
-        for (auto v : torus.vertices) {
-            v.position = at + V(v.position.x, -v.position.z, v.position.y);
-            v.normal = V(v.normal.x, -v.normal.z, v.normal.y);
-            const bool tape = std::abs(std::sin(v.uv.x * 12.56637f)) < 0.3f;
-            v.color = glm::vec4(rescue ? (tape ? trim : V(0.94f, 0.091f, 0.014f)) : V(0.017f, 0.016f, 0.014f), 1);
-            walls.vertices.push_back(v);
-        }
-        for (auto index : torus.indices) walls.indices.push_back(first + index);
-        finish(first, Finish::Fitting);
-    }
     void face(V a, V b, V c, V tint) {
         auto n = glm::normalize(glm::cross(b - a, c - a));
         if (n.y < 0) {
@@ -224,7 +210,7 @@ struct Waterfront {
         const bool waterfrontHome = close && p.z < -88.f;
         const bool cottage = waterfrontHome && style == 1;
         const bool gable = cottage && p.x < 0.f;
-        if (gable) stucco = {0.51f, 0.483f, 0.282f};
+        if (cottage) stucco = gable ? V(0.224f, 0.49f, 0.407f) : V(0.50f, 0.615f, 0.584f);
         footprints.push_back({{p.x, p.z}, {w, d + 0.75f}, p.y + 3.2f * floors + 0.8f, stucco});
         V roof = roofs[rng.next() % 5];
         if (waterfrontHome && style == 2) roof = V(0.065f, 0.186f, 0.34f);
@@ -286,10 +272,23 @@ struct Waterfront {
                     if (style == 1 && j > 0)
                         for (float side : {-1.f, 1.f}) {
                             const V shutter = centre + V(side * (ww + 0.27f), 0, -0.087f);
-                            box(shutter, {0.22f, 1.04f, 0.041f}, {0.029f, 0.093f, 0.081f});
-                            for (int k = -5; k <= 5; ++k)
-                                box(shutter + V(0, k * 0.183f, -0.052f), {0.191f, 0.031f, 0.027f},
-                                    {0.064f, 0.134f, 0.12f});
+                            const V paint = cottage ? cream : V(0.064f, 0.134f, 0.12f);
+                            box(shutter, {0.22f, 1.04f, 0.041f}, paint * 0.36f, Finish::Timber);
+                            if (cottage) {
+                                for (float end : {-1.f, 1.f}) {
+                                    box(shutter + V(0.2f * end, 0, -0.05f), {0.02f, 1.04f, 0.037f}, paint,
+                                        Finish::Timber);
+                                    box(shutter + V(0, 0.986f * end, -0.05f), {0.18f, 0.054f, 0.037f}, paint,
+                                        Finish::Timber);
+                                    box(shutter + V(-0.2f * side, 0.84f * end, -0.089f), {0.045f, 0.022f, 0.009f}, dark,
+                                        Finish::Fitting);
+                                }
+                                for (int k = -12; k <= 12; ++k)
+                                    beam(shutter + V(-0.18f, k * 0.074f, -0.067f),
+                                         shutter + V(0.18f, k * 0.074f, -0.067f), 0.026f, paint, Finish::Timber);
+                            } else
+                                for (int k = -5; k <= 5; ++k)
+                                    box(shutter + V(0, k * 0.183f, -0.052f), {0.191f, 0.031f, 0.027f}, paint);
                         }
                     box(centre + V(0, 0, -0.049f), {0.032f, 1.065f, 0.023f}, trim);
                     box(centre + V(0, 1.07f, -0.06f), {ww + 0.11f, 0.045f, 0.173f}, cream);
@@ -383,57 +382,18 @@ struct Waterfront {
             box(top + V(w * 0.52f, 1.05f, d * 0.39f), {0.37f, 1.25f, 0.4f}, cream);
         }
     }
+    struct Landing {
+        V origin;
+        float reach, offset, span;
+    };
+    std::vector<Landing> jetties;
+    V sundeck{};
     void jetty(V p, float length) {
-        const V board(0.19f, 0.133f, 0.096f);
         const float offset = p.x < -50.f ? 1.46f : p.x > 0.f ? -0.85f : 0.f;
         const float span = p.x > 0.f ? 2.71f : 3.46f;
-        const V head = p + V(offset, 0, -length);
-        const int planks = int(length * 4);
-        for (int j = 0; j < planks; ++j) {
-            const float pitch = (length - 0.8f) / planks;
-            box(p + V(0, 0, -(j + 0.5f) * pitch), {1.09f, 0.074f, pitch * 0.5f - 0.004f},
-                board * rng.uniform(0.72f, 1.28f), Finish::Timber);
-        }
-        for (int j = 0; j < 8; ++j)
-            box(head + V(0, 0, 0.7f - j * 0.2f), {span, 0.075f, 0.096f},
-                board * (0.91f + 0.14f * std::sin(p.x + j * 3.71f)), Finish::Timber);
-        for (float s : {-1.f, 1.f}) {
-            box(head + V(0, -0.151f, s * 0.72f), {span, 0.116f, 0.081f}, wood * 0.67f, Finish::Timber);
-            box(p + V(s * 0.8f, -0.15f, -length * 0.5f), {0.09f, 0.105f, length * 0.5f}, wood, Finish::Timber);
-            V last{};
-            for (float j = 1; j < length; j += 3.5f) {
-                const V post = p + V(s * 1.08f, 0, -j);
-                box(post - up * 0.81f, {0.088f, 1.67f, 0.088f}, wood * 0.62f, Finish::Timber);
-                box(post + up * 0.86f, {0.096f, 0.022f, 0.096f}, concrete, Finish::Fitting);
-                if (j > 1 && (s < 0 || p.x < -50)) {
-                    const auto knot = [&](float t) {
-                        return glm::mix(last, post, t) + up * (0.735f - 0.63f * t * (1 - t)) + V(s * 0.081f, 0, 0);
-                    };
-                    for (int k = 0; k < 6; ++k) beam(knot(k / 6.f), knot((k + 1) / 6.f), 0.019f, cream, Finish::Canvas);
-                }
-                last = post;
-            }
-            const V end = head + V(s * (span - 0.21f), 0, 0);
-            box(end + V(0, -0.84f, 0), {0.107f, 1.62f, 0.107f}, wood, Finish::Timber);
-            sconces.push_back(end + up * 0.83f);
-            box(end + up * 0.81f, {0.128f, 0.036f, 0.129f}, cream, Finish::Fitting);
-            for (float y : {0.21f, 0.27f, 0.33f}) box(end + up * y, {0.114f, 0.024f, 0.115f}, concrete, Finish::Canvas);
-            if (s < 0) ring(end + V(0, 0.45f, -0.19f), true);
-            const V cleat = end + V(-s * 0.24f, 0.1f, -0.57f);
-            box(cleat, {0.061f, 0.061f, 0.035f}, dark, Finish::Fitting);
-            box(cleat + up * 0.06f, {0.167f, 0.026f, 0.035f}, concrete, Finish::Fitting);
-            const V line = end + V(-s * 0.76f, 0, -0.82f);
-            ring(line + V(0, -0.29f, -0.043f), false);
-            beam(line + up * 0.04f, line + V(0, -0.17f, -0.12f), 0.021f, cream, Finish::Canvas);
-        }
-        const V ladder = head + V(0.26f, 0, -0.89f);
-        for (int j = 0; j < 5; ++j) box(ladder - up * (0.23f * j), {0.296f, 0.021f, 0.024f}, concrete, Finish::Fitting);
-        for (float x : {-0.28f, 0.28f}) {
-            const V top = ladder + V(x, 0.54f, 0);
-            box(top - up * 0.78f, {0.023f, 0.78f, 0.024f}, concrete, Finish::Fitting);
-            beam(top, top + V(0, 0, 0.36f), 0.023f, concrete, Finish::Fitting);
-            box(top + V(0, -0.25f, 0.36f), {0.023f, 0.25f, 0.023f}, concrete, Finish::Fitting);
-        }
+        jetties.push_back({p + up * 0.075f, length, offset, span});
+        // Retain the district seed sequence formerly used for board colours.
+        for (int i = 0; i < int(length * 4); ++i) rng.next();
     }
     void garden(float x, float z, float h = grade, float scale = 1.f, bool palm = true) {
         gardens.push_back({{x, z}, h, scale, palm});
@@ -809,10 +769,20 @@ struct Waterfront {
             part(walls, centre + up * h - out * 0.083f, {span + 0.013f, 0.075f, 0.202f}, trim * shade, angle);
             part(walls, centre + up * (0.5f * h) - out * 0.135f, {span + 0.012f, h * 0.5f, 0.129f}, cream * shade,
                  angle);
+            // The old outer grade beam stands proud of its support piers.
+            // Darken the recessed face under the lip and leave a joint at each pour.
+            const auto coping = walls.vertices.size();
+            part(walls, centre - up * 0.46f + out * 0.066f, {span - 0.007f, 0.254f, 0.144f}, concrete * shade, angle);
+            part(walls, centre - up * 0.737f + out * 0.049f, {span, 0.023f, 0.054f}, dark, angle);
+            if (j % 3 == 0) {
+                part(walls, centre - up * 1.63f + out * 0.038f, {0.264f, 0.924f, 0.126f}, concrete * 0.67f, angle);
+                part(walls, centre - up * 0.8f + out * 0.069f, {0.313f, 0.086f, 0.124f}, concrete * 0.79f, angle);
+            }
+            finish(coping, Finish::TideWall);
             if (j % 5 == 1) {
-                if (j == 6 || j == 16) sconces.push_back(centre - up * 0.77f + out * 0.106f);
-                part(walls, centre - up * 0.77f + out * 0.018f, {0.126f, 0.074f, 0.028f}, dark, angle);
-                part(walls, centre - up * 0.68f + out * 0.021f, {0.177f, 0.022f, 0.047f}, concrete, angle);
+                if (j == 6 || j == 16) sconces.push_back(centre - up * 0.46f + out * 0.307f);
+                part(walls, centre - up * 0.46f + out * 0.222f, {0.126f, 0.074f, 0.028f}, dark, angle);
+                part(walls, centre - up * 0.37f + out * 0.228f, {0.177f, 0.022f, 0.047f}, concrete, angle);
             }
         }
     }
@@ -866,19 +836,7 @@ struct Waterfront {
         terrace(p, half, style);
         if (style == 2 && x < 0) {
             const V pier = p + V(-1.77f, 0, -2.36f);
-            const auto boards = walls.vertices.size();
-            for (int j = 0; j < 24; ++j)
-                box(pier + V(0, 0.08f, (j - 12) * 0.22f), {11.3f, 0.144f, 0.108f},
-                    wood * (0.94f + 0.16f * std::sin(j * 3.1f)));
-            for (int j = -4; j <= 4; ++j)
-                box(pier + V(j * 2.72f, -1.47f, -2.49f), {0.141f, 2.16f, 0.129f}, wood * 0.68f);
-            finish(boards, Finish::Timber);
-            box(pier + V(0, -0.23f, -2.61f), {11.34f, 0.243f, 0.09f}, wood * 0.55f, Finish::Timber);
-            for (float dx : {-9.8f, -2.72f, 8.16f}) {
-                box(pier + V(dx, 0.08f, -2.57f), {0.118f, 0.83f, 0.13f}, wood, Finish::Timber);
-                ring(pier + V(dx, -0.31f, -2.76f), false);
-            }
-            ring(pier + V(-2.72f, 0.59f, -2.79f), true);
+            sundeck = pier + V(0, 0.224f, -0.11f);
             for (float dx : {-8.f, -6.8f, 5.2f, 6.44f}) lounger(pier + V(dx, 0.234f, 0), 0.24f, cream);
         }
         const float jet = x + half - 3.2f;

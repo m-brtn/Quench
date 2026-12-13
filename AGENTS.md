@@ -6,6 +6,14 @@ people who want to make games: what the engine does and where it runs; verificat
 
 ## Project overview
 
+**Current release (2026-12-13) · [0.24.3](docs/releases/v0.24.3.md).** The Water demo adds an anchored fleet,
+night lighting and a coastal grade. The maintainer requested builds and publication checks only.
+Custom raster materials can request an open-water slope
+band with `MaterialDesc::waterSlopes` (see `docs/water.md`). `RenderSettings::localShadowMapsOnly`
+selects raster lamp shadows on devices with ray tracing (see `docs/render.md`). The Water
+demo uses both on its offshore yachts. Its daylight grade uses the new camera controls
+`Environment::shadowGain` and `Environment::saturation` (see `docs/render.md`).
+
 Quench is a C++20 game engine for games of different genres. Its first code comes from two games by the same author,
 which carry their own copy of an engine today:
 
@@ -21,7 +29,7 @@ which carry their own copy of an engine today:
 Both games are to build on the engine, and future games start from it. Long-term features (hardware ray tracing,
 skeletal animation, navigation, asset streaming) are listed in `docs/roadmap.md`.
 
-**Current release (2026-12-13): 0.24.2 adds independent foam loads to planing wakes and updates the
+**Before it (2026-12-13): 0.24.2 adds independent foam loads to planing wakes and updates the
 cruiser demo with shore reflections, patch reefs and cheaper distant vegetation. The pre-release Mac
 and web demos linked. The maintainer requested no release tests. See [the release notes](docs/releases/v0.24.2.md)
 for offscreen frame times and limitations.**

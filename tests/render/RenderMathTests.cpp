@@ -214,6 +214,16 @@ QUENCH_TEST(effects_ray_traced_lighting_falls_back) {
     CHECK(e.upscaling == Upscaling::TemporalDenoised && e.antiAliasing == AntiAliasing::Taa,
           "the denoising upscaler takes TAA's jitter and motion");
 
+    auto maps = s;
+    maps.localShadowMapsOnly = true;
+    maps.localShadowMapSize = 512;
+    const auto raster = selectEffects(maps, full);
+    CHECK(raster.localShadowMaps == kMaxRayLocalShadows && raster.localLightShadows == 0 &&
+              raster.reflections == Reflections::RayTraced,
+          "raster lamp shadows can coexist with traced reflections");
+    maps.localShadowMapSize = 0;
+    CHECK(selectEffects(maps, full).localLightShadows == 0 && selectEffects(maps, full).localShadowMaps == 0,
+          "maps only with no size does not start ray tracing");
     quench::render::detail::DeviceSupport noDenoiser = full;
     noDenoiser.denoisedUpscaling = false;
     CHECK(selectEffects(s, noDenoiser).upscaling == Upscaling::Temporal,

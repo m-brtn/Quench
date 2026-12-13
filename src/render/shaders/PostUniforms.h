@@ -14,6 +14,7 @@ struct QUENCH_ALIGN16 PostUniforms {
     float4 params;  // per pass (frame.hlsl)
     float4 params2; // per pass
     float4 params3; // per pass
+    float4 grade;   // tone mapping only, RGB shadow gain and saturation
 };
 
 // One entry of the storage buffer of velocity_obj_vs: an instance that moved since the previous frame.

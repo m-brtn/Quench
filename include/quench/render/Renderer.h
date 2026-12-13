@@ -210,6 +210,9 @@ struct RenderSettings {
     // among them: one per spot light and six per point light (the faces of a cube), filtered over 4 x 4 texels; six
     // per area light (five for a one-sided rect or disk), soft by the shape's size. 0: unshadowed there.
     std::uint32_t localShadowMapSize = 0;
+    // Keep local shadows on the raster path even on ray tracing devices. Requires a nonzero
+    // map size and depth arrays. No effect on the sun, occlusion or reflections.
+    bool localShadowMapsOnly = false;
     Reflections reflections = Reflections::Sky;
     float reflectionRoughness = 0.5f; // traced (or screen-space) reflections up to this roughness, the sky's above
     IndirectLight indirectLight = IndirectLight::Sky;

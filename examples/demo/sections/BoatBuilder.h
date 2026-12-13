@@ -38,6 +38,20 @@ struct BoatBuilder {
         }
     }
 
+    // Rolled stainless lip, dark inner reveal and recessed face. Seat the
+    // skirt below the skin so a curved topside cannot leave a daylight gap.
+    static void bezel(Mesh& dst, V centre, V outward, float r, V tint, bool face) {
+        const V n = glm::normalize(outward);
+        const V x = glm::normalize(glm::cross(V(0, 1, 0), n)), y = glm::cross(n, x);
+        const int steps = r > 0.07f ? 32 : 16;
+        patch(dst, tint, steps, face ? 1 : 5, [&](float u, float v) {
+            const float a = u * 2 * pi, b = v * pi;
+            const float radius = face ? 0.811f * (1.f - v) : 0.90f + 0.10f * std::cos(b);
+            const float depth = face ? 0.054f : 0.16f * std::sin(b) - 0.085f * (1.f - v);
+            return centre + r * (radius * (x * std::cos(a) + y * std::sin(a)) + depth * n);
+        });
+    }
+
     // Fillet all twelve edges, concentrating vertices near each radius. The corners
     // of adjacent faces map to the same part of a sphere. Used for joinery and soft trim.
     static void roundPart(Mesh& dst, V p, V half, float r, V color, float tilt = 0) {

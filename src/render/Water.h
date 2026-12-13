@@ -48,6 +48,12 @@ public:
     // made (logged): no water this frame.
     bool simulate(gpu::CommandBuffer& commands, const water::WaterDesc& desc, const Frame& frame,
                   const gpu::Sampler& pointClamp, RenderStats& stats);
+    struct SlopeMap {
+        gpu::TextureSamplerBinding binding{};
+        glm::vec4 mapping{0.f};
+    };
+    // After simulate succeeds. Make a 2D view of one band for material samplers.
+    SlopeMap copySlopes(gpu::CommandBuffer& commands, float level);
     // Outside passes, after the opaque surfaces and the sky: the copies of the image and the depth the surface shows
     // behind it. False when they could not be made (logged).
     bool copyBehind(gpu::CommandBuffer& commands, const gpu::Texture& hdr, const gpu::Texture& depth,
@@ -170,7 +176,8 @@ private:
     gpu::TransferBuffer m_transfer;
     std::uint32_t m_transferSize = 0;
 
-    gpu::Texture m_displacement, m_derivatives;
+    gpu::Texture m_displacement, m_derivatives, m_slopeMap;
+    bool m_slopesFailed = false;
     gpu::Texture m_extra[2]; // this frame's and the one before (the folded water's mark is kept)
     int m_extraIndex = 0;
     bool m_history = false;

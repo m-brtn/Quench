@@ -11,6 +11,10 @@ portability rules in [AGENTS.md](../AGENTS.md) keep them reachable.
 
 ## Status
 
+[0.24.3](releases/v0.24.3.md) adds the offshore fleet and coastal grading. The Mac rendered
+Soundside offline on native Metal in SDR during development. The maintainer requested builds
+and publication checks only. The iPhone reported Cruiser 0.24.3 build 243.1 after installation.
+
 [0.24.2](releases/v0.24.2.md) updates the cruiser, reef and island rendering. The development build
 ran offscreen on native Metal on macOS and linked for the web. The iPhone received the same changes
 before the version bump as Cruiser 0.24.1 build 241.2. No phone or browser timings.

@@ -88,8 +88,8 @@ until rain == 0 2
 expect snow == 0
 expect next_flash == -1
 
-# The night and its lamps: the lamps are the scene's point and spot lights, and the water takes their light (those
-# under it glow in it). The storm, the strongest of the seas; the boat taken out to sea and followed.
+# The water receives the pier and boat lights at night. Turning the lamps off also disables the yacht washes.
+# Take the player boat out in the strongest sea and follow it.
 expect water_lights == 0
 set night 1
 set lamps 1

@@ -4,8 +4,7 @@
 // water::Surface, the same wave field evaluated on the CPU, where the surface is. The sea state (wind, swell,
 // choppiness), the water's look and the quality level are the section's controls; views from the beach, from the
 // air and out on the open sea. The weather's presets put rain, snow or a thunderstorm over it; at night the moon
-// takes the sun's place, and lamps on the pier, on the boat and under the water light it (those under it glow in the
-// water).
+// takes the sun's place, and the mounted lamps on the piers and the boat light the water.
 //
 //
 // The island and its rocks are the water's bed (InstanceDesc::waterBed): the waves fade over their shallows, the long
@@ -20,9 +19,11 @@
 #include "Cruiser.h"
 #include "CruiserMenu.h"
 #include "Demo.h"
+#include "HarbourBoat.h"
 #include "KeeperHouse.h"
 #include "LightStation.h"
 #include "OutKeys.h"
+#include "Pier.h"
 #include "Reef.h"
 
 #include <quench/assets/AssetManager.h>
@@ -73,15 +74,18 @@ enum class View : int {
     Reef,
     Sound,
     Street,
+    Yacht,
+    Palms,
+    Eelgrass,
     Count
 };
 constexpr std::array<const char*, std::size_t(View::Count)> kViewNames{
-    "Over the lagoon", "On the beach",    "From the air", "At the pier",   "Open sea",
-    "Into the sun",    "Under the water", "Island town",  "Lighthouse",    "Sand spit",
-    "Coral beach",     "Over the keys",   "Patch reefs",  "Eastern sound", "Coral Key lane"};
+    "Over the lagoon", "On the beach",  "From the air",   "At the pier",    "Open sea",    "Into the sun",
+    "Under the water", "Island town",   "Lighthouse",     "Sand spit",      "Coral beach", "Over the keys",
+    "Patch reefs",     "Eastern sound", "Coral Key lane", "Anchored yacht", "Outer palms", "Eelgrass"};
 constexpr std::array<std::string_view, std::size_t(View::Count)> kViewIds{
-    "lagoon",     "beach", "air", "pier", "sea",  "low",   "under", "island",
-    "lighthouse", "spit",  "cay", "keys", "reef", "sound", "street"};
+    "lagoon", "beach", "air",  "pier", "sea",   "low",    "under", "island", "lighthouse",
+    "spit",   "cay",   "keys", "reef", "sound", "street", "yacht", "palms",  "eelgrass"};
 
 struct SeaPreset {
     const char* name;
@@ -105,13 +109,14 @@ struct LookPreset {
     glm::vec3 scattering;
 };
 // Clear tropical water; a greener coastal sea (more of everything, plankton); a brown, silty one.
-constexpr std::array<LookPreset, 6> kLooks{{
+constexpr std::array<LookPreset, 7> kLooks{{
     {"Clear", "clear", {0.42f, 0.063f, 0.019f}, {0.0018f, 0.0052f, 0.0074f}},
     {"Coastal", "coastal", {0.52f, 0.11f, 0.12f}, {0.012f, 0.03f, 0.022f}},
     {"Silty", "silty", {0.55f, 0.32f, 0.5f}, {0.14f, 0.12f, 0.07f}},
     {"Strait", "strait", {0.33f, 0.12f, 0.085f}, {0.008f, 0.032f, 0.024f}},
     {"Sound", "sound", {0.40f, 0.095f, 0.068f}, {0.002f, 0.015f, 0.012f}},
     {"Reef", "reef", {0.337f, 0.071f, 0.035f}, {0.0032f, 0.0112f, 0.0138f}},
+    {"Seagrass bay", "bay", {0.265f, 0.112f, 0.182f}, {0.125f, 0.203f, 0.13f}},
 }};
 
 // The lamps' light: the lanterns over the water, and the lamps under it, whose light the water turns to its own
@@ -399,6 +404,20 @@ Ground groundAt(glm::vec2 p) {
 
 float seaFloor(glm::vec2 p) { return island::seabed(p, groundAt(p).height); }
 
+// The same irregular beds drive the close leaves and the distant silt.
+constexpr std::array kBeds{glm::vec2(20, -162), glm::vec2(13, -146), glm::vec2(122, -109), glm::vec2(52, -188),
+                           glm::vec2(84, -352)};
+float bedCover(glm::vec2 p) {
+    float distance2 = 81.f;
+    for (const auto& centre : kBeds) {
+        const auto d = p - centre;
+        distance2 = std::min(distance2, glm::dot(d, d));
+    }
+    if (distance2 >= 81.f) return 0.f;
+    const float channel = fbm(p / glm::vec2(4.7f, 2.6f), 3);
+    return (1.f - glm::smoothstep(18.f, 81.f, distance2)) * glm::smoothstep(0.235f, 0.51f, channel);
+}
+
 // The ground's colour (linear) and, in alpha, how much grass grows there: sand and, under the water, sand, seagrass
 // and rock. The sand surface (shaders/sand.hlsl) draws the grass with a ragged edge from the alpha and adds what is
 // finer than a texel; without it (`baked`) the grass is blended in here.
@@ -433,7 +452,9 @@ glm::vec4 groundColor(glm::vec2 p, const Ground& g, bool baked) {
                                                 glm::smoothstep(1.2f, 2.0f, -g.height) * (0.75f + 0.25f * fine));
     const glm::vec3 grass = glm::mix(glm::vec3(0.02f, 0.05f, 0.02f), glm::vec3(0.05f, 0.1f, 0.04f), mottle);
     const auto bare = glm::mix(bed, glm::vec3(0.745f, 0.755f, 0.65f) * (0.86f + 0.19f * mottle), coral);
-    const float growth = meadow * (1.f - g.rock) * (1.f - 0.81f * coral);
+    const float cover =
+        bedCover(p) * glm::smoothstep(0.55f, 1.1f, -g.height) * (1.f - glm::smoothstep(5.5f, 7.5f, -g.height));
+    const float growth = std::max(cover, meadow * (1.f - 0.81f * coral)) * (1.f - g.rock);
     const auto base = glm::mix(bare, rock, g.rock);
     if (!baked) return {base, growth};
     return {glm::mix(base, grass, growth * 0.92f * (1.f - g.coral)), 0.f};
@@ -784,11 +805,6 @@ int riprap(MeshData& mesh, const island::Waterfront::Rim& rim, const std::array<
     return int(laid.size());
 }
 
-// The pier: from its landward end at the origin along -z, the deck at y = 0 (planks across, two beams under them,
-// posts down into the bed and up to a rail's height every few metres).
-constexpr float kPierLength = 60.0f;
-constexpr float kPierHalfWidth = 1.2f;
-
 // Both finishes tile continuously. The lower frequencies come from wrapping
 // lattices. The last octave gives white vinyl a fine stipple at arm's length.
 Result<TextureId> boatFinish(Scene& scene, bool vinyl) {
@@ -816,35 +832,6 @@ Result<TextureId> boatFinish(Scene& scene, bool vinyl) {
                              .pixels = pixels,
                              .srgb = false,
                              .name = vinyl ? "stippled vinyl" : "salt-weathered gelcoat"});
-}
-
-MeshData pierMesh() {
-    MeshData mesh;
-    Random random{0x9137u};
-    const glm::vec3 wood(0.41f, 0.323f, 0.218f);
-    const float plank = 0.3f;
-    for (float z = 0.0f; z < kPierLength; z += plank) {
-        const float tone = random.uniform(0.72f, 1.12f);
-        append(mesh, boxMesh({kPierHalfWidth, 0.03f, plank * 0.5f - 0.006f}), placed({0.0f, -0.03f, -z - plank * 0.5f}),
-               wood * tone);
-    }
-    for (const float x : {-0.85f, 0.85f})
-        append(mesh, boxMesh({0.08f, 0.1f, kPierLength * 0.5f}), placed({x, -0.16f, -kPierLength * 0.5f}), wood * 0.7f);
-    // Sleeved pile heads, turns of dock line and a timber fascia.
-    for (float side : {-1.f, 1.f}) {
-        const float x = side * (kPierHalfWidth + 0.05f);
-        append(mesh, boxMesh({0.038f, 0.115f, kPierLength * 0.5f}),
-               placed({side * 1.15f, -0.149f, -kPierLength * 0.5f}), wood * 0.74f);
-        for (float z = 1.0f; z < kPierLength + 0.5f; z += 5.8f) {
-            const float h = random.uniform(0.49f, 0.61f);
-            appendPost(mesh, {x, -6, -z}, 0.13f, 6 + h, wood * random.uniform(0.48f, 0.85f));
-            appendPost(mesh, {x, h - 0.068f, -z}, 0.138f, 0.078f, glm::vec3(0.099f, 0.11f, 0.115f));
-            for (int i = 0; i < 5; ++i)
-                appendPost(mesh, {x, 0.21f + 0.026f * i, -z}, 0.149f, 0.024f,
-                           glm::vec3(0.55f, 0.46f, 0.31f) * (i % 2 ? 0.86f : 1.f));
-        }
-    }
-    return mesh;
 }
 
 constexpr float kBoatLength = 6.4f;
@@ -994,7 +981,10 @@ public:
         if (!ground) return Error{ground.error()};
         if (auto result = plantReef(s, c.sand, bed); !result) return result;
         bed = {};
-        const Result<MeshId> pier = addMesh(s, pierMesh());
+        Pier wharfModel;
+        wharfModel.mainPier();
+        const Result<MeshId> pier = addMesh(s, wharfModel.mesh);
+        wharfModel.mesh = {};
         const Result<MeshId> buoy = addMesh(s, buoyMesh());
         const Result<MeshId> bulb = addMesh(s, sphereMesh(1.0f, 10, 16));
         for (const Result<MeshId>* m : {&pier, &buoy, &bulb})
@@ -1019,8 +1009,31 @@ public:
         MaterialDesc groundMaterial{.surface = c.sand, .roughness = 0.92f, .name = "island"};
         island::Waterfront town;
         town.district();
-        // Find landings along the actual contour. Keep their piles and
-        // approach boards together with the other opaque buildings.
+        const MaterialId pierFinish = s.addMaterial({.surface = c.sand,
+                                                     .roughness = 0.85f,
+                                                     .params = {glm::vec4(0), glm::vec4(0, 0, 0, 1)},
+                                                     .name = "weathered pier"});
+        // A separate bound for each landing allows culling along the sound.
+        const auto installPier = [&](const Pier& model, glm::mat4 transform) -> Result<void> {
+            const auto id = addMesh(s, model.mesh);
+            if (!id) return Error{id.error()};
+            s.addInstance({.mesh = *id, .material = pierFinish, .transform = transform});
+            return {};
+        };
+        std::vector<glm::vec3> jettyLamps;
+        for (const auto& site : town.jetties) {
+            Pier jetty;
+            jetty.landing(site.reach, site.offset, site.span, 0.8f, true, std::uint32_t(1000.f + site.origin.x * 9.f));
+            for (auto socket : jetty.lanterns) jettyLamps.push_back(site.origin + socket);
+            if (auto r = installPier(jetty, placed(site.origin)); !r) return r;
+        }
+        m_jettyLights = jettyLamps.size();
+        {
+            Pier deck;
+            deck.terrace();
+            if (auto r = installPier(deck, placed(town.sundeck)); !r) return r;
+        }
+        // Find the foot of each boardwalk along the actual contour.
         Random wharf{9814u};
         for (float side : {-1.f, 1.f})
             for (float z = 142; z < 1020; z += wharf.uniform(41.f, 136.f)) {
@@ -1043,18 +1056,6 @@ public:
                         glm::mix(z, gate.y, glm::smoothstep(0.f, 1.f, t)) + 2.21f * std::sin(6.283f * t) * std::sin(z);
                     town.beachPaths.push_back(point);
                 }
-                const auto beam = [&](float u, float v, float y, glm::vec3 half, glm::vec3 tint) {
-                    town.part(town.walls, landing + glm::vec3(u * side, y, v), half, tint);
-                };
-                const glm::vec3 planks = glm::vec3(0.23f, 0.155f, 0.106f) * (0.66f + 0.58f * valueNoise({z, 9.f}));
-                const auto post = [&](float u, float v) {
-                    const float floor = groundAt({landing.x + u * side, z + v}).height;
-                    const float bottom = std::min(floor - 0.8f, 0.f) - landing.y;
-                    beam(u, v, 0.5f * (bottom + 0.52f), {0.129f, 0.5f * (0.52f - bottom), 0.129f}, planks * 0.46f);
-                };
-                beam(length / 2, 0, 0, {length / 2, 0.16f, 1.12f}, planks);
-                for (float v : {-1.f, 1.f})
-                    beam(length * 0.5f, v * 1.12f, -0.09f, {length * 0.5f, 0.118f, 0.055f}, planks * 0.48f);
                 if (length > 19.f && z < 720.f) {
                     const float bank = std::sin(z) > 0 ? 1.f : -1.f;
                     const float reach = length - 6.9f;
@@ -1062,12 +1063,18 @@ public:
                         town.berths.emplace_back(landing.x + side * reach, z + bank * 2.83f);
                 }
                 const float end = wharf.uniform(3.2f, 6.6f);
-                const float bend = end * std::clamp(3.f * valueNoise({z, 3.f}) - 1.5f, -0.82f, 0.82f);
-                beam(length, bend, 0, {1.27f, 0.18f, end}, planks * 0.81f);
+                const float bend = std::clamp(end * (3.f * valueNoise({z, 3.f}) - 1.5f), 1.14f - end, end - 1.14f);
+                Pier walk;
+                walk.landing(length, bend * side, end, 1.27f, false, std::uint32_t(z * 113.f + side * 7.f));
+                if (auto r = installPier(walk, glm::rotate(placed(landing + glm::vec3(0, 0.17f, 0)),
+                                                           -side * 1.57079633f, glm::vec3(0, 1, 0)));
+                    !r)
+                    return r;
                 if (end > 4.91f && length > 15.f) {
                     for (float u : {-1.f, 1.f})
                         for (float v : {-1.92f, 1.92f})
-                            beam(length + u, bend + v, 1.39f, {0.073f, 1.38f, 0.081f}, planks * 0.64f);
+                            town.box(landing + glm::vec3(side * (length + u), 1.46f, bend + v), {0.073f, 1.3f, 0.081f},
+                                     town.wood, island::Waterfront::Finish::Timber);
                     const auto peak = landing + glm::vec3(length * side, 3.54f, bend);
                     const auto roof = glm::vec3(0.136f, 0.184f, 0.185f);
                     for (float v : {-1.f, 1.f}) {
@@ -1075,10 +1082,6 @@ public:
                         town.face(peak, peak + a, peak + b, roof);
                         town.face(peak, peak + b, peak + glm::vec3(b.x, b.y, -b.z), roof);
                     }
-                }
-                for (float v : {-1.f, 1.f}) {
-                    for (float u = 1.f; u <= length; u += 4.4f) post(u, v);
-                    post(length, bend + v * (end - 0.21f));
                 }
             }
         // Interlocking windbreaks. Keep a clear footway to each landing.
@@ -1114,13 +1117,9 @@ public:
         m_island = s.addInstance({.mesh = *ground, .material = s.addMaterial(groundMaterial), .waterBed = true});
         m_bed.push_back(m_island);
 
-        const MaterialId wood = s.addMaterial({.surface = c.sand,
-                                               .roughness = 0.85f,
-                                               .params = {glm::vec4(0), glm::vec4(0, 0, 0, 1)},
-                                               .name = "pier planking"});
         const MaterialId stone = s.addMaterial(
             {.surface = c.sand, .roughness = 0.9f, .params = {glm::vec4(0), glm::vec4(1, 0, 0, 0)}, .name = "rock"});
-        const Bowrider launch;
+        Bowrider launch;
         const auto enamel = boatFinish(s, false), vinyl = boatFinish(s, true);
         if (!enamel) return Error{enamel.error()};
         if (!vinyl) return Error{vinyl.error()};
@@ -1130,17 +1129,43 @@ public:
                          .metallic = 0.13f,
                          .doubleSided = true,
                          .textures = {*enamel},
-                         .params = {glm::vec4(0), glm::vec4(-1, 0, 0, 0)},
-                         .name = "champagne gelcoat"},
-            MaterialDesc{.roughness = 0.58f, .doubleSided = true, .textures = {*vinyl}, .name = "vinyl and teak"},
+                         .params = {glm::vec4(0), glm::vec4(-2, 0, 0, 0)},
+                         .name = "ivory gelcoat",
+                         .waterSlopes = true},
+            MaterialDesc{.roughness = 0.58f, .doubleSided = true, .textures = {*vinyl}, .name = "stitched vinyl"},
             MaterialDesc{.roughness = 0.18f, .metallic = 0.81f, .doubleSided = true, .name = "deck hardware"},
             MaterialDesc{.baseColor = {1, 1, 1, 0.56f},
                          .roughness = 0.08f,
                          .metallic = 0.23f,
                          .blend = BlendMode::AlphaBlend,
                          .doubleSided = true,
-                         .name = "wraparound glass"}};
-        const std::array parts{&launch.shell, &launch.trim, &launch.hardware, &launch.screen};
+                         .name = "wraparound glass"},
+            MaterialDesc{.surface = c.sand,
+                         .roughness = 0.46f,
+                         .textures = {*enamel},
+                         .params = {glm::vec4(0), glm::vec4(-3, 0, 0, 0)},
+                         .name = "bowrider teak"},
+            MaterialDesc{
+                .roughness = 0.25f, .metallic = 0.39f, .doubleSided = true, .name = "parked outboard and helm"}};
+        // The small boats at the houses share one neutral drive and helm.
+        // Only the player's boat needs separately moving controls and a tow arch.
+        MeshData parked;
+        const auto stow = [&](const MeshData& mesh, glm::mat4 pose = glm::mat4(1)) {
+            const auto first = std::uint32_t(parked.vertices.size());
+            for (auto v : mesh.vertices) {
+                v.position = glm::vec3(pose * glm::vec4(v.position, 1));
+                v.normal = glm::mat3(pose) * v.normal;
+                v.tangent = glm::vec4(glm::mat3(pose) * glm::vec3(v.tangent), v.tangent.w);
+                parked.vertices.push_back(v);
+            }
+            for (auto index : mesh.indices) parked.indices.push_back(first + index);
+        };
+        stow(launch.motor);
+        stow(launch.prop);
+        stow(launch.wheel);
+        stow(launch.lever);
+        for (int i = 0; i < 2; ++i) stow(launch.needle, bowDial(i, 0));
+        const std::array parts{&launch.shell, &launch.trim, &launch.hardware, &launch.screen, &launch.teak, &parked};
         for (std::size_t k = 0; k < parts.size(); ++k) {
             const auto part = addMesh(s, *parts[k]);
             if (!part) return Error{part.error()};
@@ -1148,7 +1173,7 @@ public:
         }
 
         // The pier from the beach out into the lagoon, its deck 0.9 m over the water.
-        s.addInstance({.mesh = *pier, .material = wood, .transform = placed(kPierFoot)});
+        s.addInstance({.mesh = *pier, .material = pierFinish, .transform = placed(kPierFoot)});
         const auto hill = kHill;
         if (auto added = plantIsland(s, c.plants, c.sand, rubble, stone, town, *shelter, *sod, bluffs); !added)
             return added;
@@ -1211,7 +1236,17 @@ public:
                  .waterBed = true}));
         }
 
-        m_boat = bowrider(s, kMooring, kMooredYaw);
+        m_boat = bowrider(s, kMooring, kMooredYaw, true);
+        const auto moving = s.addMaterial(finishes.back());
+        const std::array drive{&launch.arch, &launch.motor, &launch.prop, &launch.wheel, &launch.lever, &launch.needle};
+        for (std::size_t k = 0; k < drive.size(); ++k) {
+            const auto mesh = addMesh(s, *drive[k]);
+            if (!mesh) return Error{mesh.error()};
+            const auto material =
+                k == 0 ? s.addMaterial({.roughness = 0.29f, .doubleSided = true, .name = "tow arch"}) : moving;
+            m_bowParts[k] = s.addInstance({.mesh = *mesh, .material = material});
+            if (k == 5) m_bowParts[6] = s.addInstance({.mesh = *mesh, .material = material});
+        }
         const Cruiser cruiser;
         const auto addPart = [&](const MeshData& part, const MaterialDesc& desc) -> Result<void> {
             const auto mesh = addMesh(s, part);
@@ -1225,7 +1260,17 @@ public:
                                              .doubleSided = true,
                                              .textures = {*enamel},
                                              .params = {glm::vec4(0), glm::vec4(-2, 0, 0, 0)},
-                                             .name = "marine enamel"});
+                                             .name = "marine enamel",
+                                             .waterSlopes = true});
+            !r)
+            return r;
+        if (auto r = addPart(cruiser.portlight, {.surface = c.sand,
+                                                 .roughness = 0.072f,
+                                                 .metallic = 0.39f,
+                                                 .doubleSided = true,
+                                                 .params = {glm::vec4(0), glm::vec4(-8, 0, 0, 0)},
+                                                 .name = "bonded cabin glass",
+                                                 .waterSlopes = true});
             !r)
             return r;
         if (auto r = addPart(cruiser.glass,
@@ -1359,9 +1404,8 @@ public:
                  .halfWidth = 0.5f,
                  .ride = 0.0f});
 
-        // Lamps for the night, off until asked for: low lanterns on three of the pier's posts, lamps on the bed beside
-        // it and out in the lagoon, and on the boat a lantern on the cabin's roof, a light that shines ahead over the
-        // bow and a lamp that hangs under the keel.
+        if (auto r = buildFleet(s, c.sand, skyline); !r) return r;
+        // Shore fixtures and the lights of the selected player boat.
         const MaterialId warmGlow = s.addMaterial(
             {.baseColor = glm::vec4(0.0f, 0.0f, 0.0f, 1.0f), .emissive = kWarmLight * 9.0f, .name = "lantern"});
         const MaterialId paleGlow = s.addMaterial(
@@ -1409,26 +1453,28 @@ public:
               .position = m_lightBase + glm::vec3(-0.76f, 3.55f, -3.6f),
               .range = 7.f},
              warmGlow, 0.093f, false);
-        for (const float along : {18.4f, 35.8f, 59.0f}) // posts
-            lamp({.type = LightType::Point,
+        for (const glm::vec3& pos : jettyLamps)
+            lamp({.type = LightType::Spot,
                   .color = kWarmLight,
-                  .intensity = 3.5f,
-                  .position = kPierFoot + glm::vec3(kPierHalfWidth + 0.05f, 0.72f, -along),
-                  .range = 12.0f},
-                 warmGlow, 0.11f, false);
-        const auto underWater = [&](glm::vec2 p) {
-            lamp({.type = LightType::Point,
-                  .color = kPaleLight,
-                  .intensity = kWaterLamp,
-                  .position = {p.x, std::min(groundAt(p).height + 0.6f, -0.7f), p.y},
-                  .range = 16.0f},
-                 paleGlow, 0.14f, false);
-        };
-        for (const glm::vec2 beside : {glm::vec2(-2.6f, -30.0f), glm::vec2(2.8f, -43.0f), glm::vec2(-2.6f, -55.0f)})
-            underWater({kPierFoot.x + beside.x, kPierFoot.z + beside.y});
-        for (const glm::vec2 p : {glm::vec2(-10.0f, -184.0f), glm::vec2(-34.0f, -196.0f), glm::vec2(38.0f, -180.0f),
-                                  glm::vec2(8.0f, -204.0f)})
-            underWater(p);
+                  .intensity = 2.4f,
+                  .position = pos,
+                  .direction = glm::normalize(glm::vec3(0, -0.85f, 1)),
+                  .range = 4.1f,
+                  .innerAngle = 0.47f,
+                  .outerAngle = 0.98f},
+                 warmGlow, 0.086f, false);
+        for (const glm::vec3& socket : wharfModel.lanterns) {
+            // Aim across the boards. Keep the pile directly below outside the cone.
+            lamp({.type = LightType::Spot,
+                  .color = kWarmLight,
+                  .intensity = 2.8f,
+                  .position = kPierFoot + socket,
+                  .direction = glm::normalize(glm::vec3(-socket.x, -0.75f, 0.f)),
+                  .range = 5.2f,
+                  .innerAngle = 0.48f,
+                  .outerAngle = 0.99f},
+                 warmGlow, 0.086f, false);
+        }
         lamp({.type = LightType::Point,
               .color = kWarmLight,
               .intensity = 2.5f,
@@ -1444,12 +1490,16 @@ public:
               .innerAngle = 0.3f,
               .outerAngle = 0.5f},
              warmGlow, 0.1f, true);
-        lamp({.type = LightType::Point,
+        // A short wash behind the bowrider, just below the transom waterline.
+        lamp({.type = LightType::Spot,
               .color = kPaleLight,
-              .intensity = kWaterLamp,
-              .position = {0.0f, -1.4f, 0.0f},
-              .range = 16.0f},
-             paleGlow, 0.13f, true);
+              .intensity = 2.1f,
+              .position = {-0.42f, -0.14f, 3.006f},
+              .direction = glm::normalize(glm::vec3(0.0f, -0.28f, 1.0f)),
+              .range = 3.2f,
+              .innerAngle = 0.44f,
+              .outerAngle = 1.02f},
+             paleGlow, 0.048f, true);
 
         lamp({.type = LightType::Point,
               .color = {0.91f, 0.97f, 1.0f},
@@ -1583,7 +1633,7 @@ public:
     void playControls(Context& c) override {
         if (!m_helm) return;
         if (m_menu.open) {
-            m_menu.draw(c.app, m_cruiseIndex, m_boatSpeed);
+            m_menu.draw(c.app, m_cruiseIndex, m_boatSpeed, timeOfDay(), kSkies[std::size_t(m_sky)].name);
             return;
         }
         const HelmPads pads(c.app.safeArea());
@@ -1645,14 +1695,24 @@ public:
                                     HelmPads(c.app.safeArea()).hit(input.mousePosition()) == Pause;
             if (m_menu.open) {
                 camera = m_pauseView;
-                const auto action = m_menu.input(c.app, back);
+                int minute = timeOfDay(), sky = m_sky;
+                const auto action = m_menu.input(c.app, back, minute, sky, int(kSkies.size()));
+                const bool changed = minute != timeOfDay() || sky != m_sky;
+                if (minute != timeOfDay()) setTimeOfDay(minute);
+                if (sky != m_sky) setSky(sky);
                 if (action == CruiserMenu::Stay) {
                     sectionTime = m_clock;
+                    if (changed) {
+                        applyConditions();
+                        shadeBoats();
+                        updateBeacon();
+                    }
                     return;
                 }
                 m_menu.open = false;
                 m_pressedPads.fill(false);
-                if (action != CruiserMenu::Resume) takeHelm((m_cruiseIndex + int(action == CruiserMenu::Next)) % 3);
+                if (action != CruiserMenu::Resume)
+                    takeHelm((m_cruiseIndex + int(action == CruiserMenu::Next)) % CruiserMenu::routeCount);
             } else if (active && (back || m_pressedPads[Pause] || pauseClick)) {
                 m_menu.show();
                 m_pauseView = camera;
@@ -1660,7 +1720,7 @@ public:
                 return;
             }
             if (active && input.pressed(m_nextCruise))
-                takeHelm((m_cruiseIndex + 1) % 3);
+                takeHelm((m_cruiseIndex + 1) % CruiserMenu::routeCount);
             else if (active && input.pressed(m_relaunch))
                 takeHelm(m_cruiseIndex);
             if (active && (input.pressed(m_chase) || m_pressedPads[Chase])) chaseView();
@@ -1684,6 +1744,21 @@ public:
             m_stillFrames = 0;
             m_weather.update(std::min(frameDt, 0.1));
         }
+        applyConditions();
+        const float heading = m_boat.yaw;
+        floatThings();
+        updateBeacon();
+        if (m_follow && m_helm)
+            followCruiser(float(std::min(frameDt, 0.1)), heading);
+        else if (m_follow)
+            camera.target = glm::vec3(m_boat.position.x, m_desc.level + m_boat.height + (m_cruiser ? 1.58f : 1.0f),
+                                      m_boat.position.y);
+        updateReefDetail();
+        updateTreeDetail();
+        updatePalmWind(m_freeze ? 0.f : float(std::min(frameDt, 0.1)));
+    }
+
+    void applyConditions() {
         settings.clouds = m_clouds ? Clouds::Volumetric : Clouds::Off;
         if (m_helm) m_menu.apply(settings);
         settings.ambientOcclusion = (m_cruiser || coastalView()) && settings.water != Water::Low
@@ -1716,18 +1791,9 @@ public:
         settings.lightning = sky.lightning > 0.0f;
         m_weather.setWetnessFocus({camera.target.x, camera.target.z});
         m_scene->setWeather(m_weather);
+        applyWaterColour(m_desc);
+        m_scene->setWater(m_desc);
         applySun();
-        const float heading = m_boat.yaw;
-        floatThings();
-        updateBeacon();
-        if (m_follow && m_helm)
-            followCruiser(float(std::min(frameDt, 0.1)), heading);
-        else if (m_follow)
-            camera.target = glm::vec3(m_boat.position.x, m_desc.level + m_boat.height + (m_cruiser ? 1.58f : 1.0f),
-                                      m_boat.position.y);
-        updateReefDetail();
-        updateTreeDetail();
-        updatePalmWind(m_freeze ? 0.f : float(std::min(frameDt, 0.1)));
     }
 
     void controls(Context& c) override {
@@ -1748,6 +1814,21 @@ public:
         if (ImGui::Button("Day cruise")) dayCruise();
         if (ImGui::Button("Morning cruise")) dayCruise(true);
         if (ImGui::Button("Bowrider at pier")) waterfront(true);
+        ImGui::SameLine();
+        if (ImGui::Button("Yacht at night")) nightCruise(false);
+        ImGui::Separator();
+        int minute = timeOfDay();
+        const auto time = std::format("{:02}:{:02}", minute / 60, minute % 60);
+        if (ImGui::SliderInt("Time of day", &minute, 0, 1439, time.c_str(), ImGuiSliderFlags_NoInput))
+            setTimeOfDay(minute);
+        if (ImGui::BeginCombo("Weather", kSkies[std::size_t(m_sky)].name)) {
+            for (std::size_t i = 0; i < kSkies.size(); ++i)
+                if (ImGui::Selectable(kSkies[i].name, m_sky == int(i))) setSky(int(i));
+            ImGui::EndCombo();
+        }
+        ImGui::SliderFloat("Coastal grade", &m_grade, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::Checkbox("Clouds", &m_clouds);
+        ImGui::Separator();
         bool cruiser = m_cruiser;
         if (ImGui::Checkbox("Sport cruiser", &cruiser)) setCruiser(cruiser);
         int view = int(m_view);
@@ -1793,9 +1874,13 @@ public:
         look |= ImGui::SliderFloat("Whitecaps", &m_caps, 0.0f, 2.0f, "%.2f");
         if (look) applySea();
         ImGui::Separator();
-        ImGui::SliderFloat("Sun elevation", &m_elevation, -4.0f, 80.0f, "%.0f deg");
-        ImGui::SliderFloat("Sun azimuth", &m_azimuth, 0.0f, 360.0f, "%.0f deg");
-        ImGui::Checkbox("Night", &m_night); // the moon where the sun's sliders point
+        float elevation = m_elevation;
+        if (ImGui::SliderFloat("Sun elevation", &elevation, -9.0f, 80.0f, "%.0f deg")) setElevation(elevation);
+        if (ImGui::SliderFloat("Sun azimuth", &m_azimuth, 0.0f, 360.0f, "%.0f deg")) m_minute = -1;
+        if (ImGui::Checkbox("Night", &m_night)) {
+            m_minute = -1;
+            setLamps(m_night || m_elevation < 9.f);
+        }
         bool lamps = m_lampsOn;
         if (ImGui::Checkbox("Lamps", &lamps)) setLamps(lamps);
         ImGui::Checkbox("Follow the boat", &m_follow);
@@ -1807,12 +1892,6 @@ public:
             ImGui::SliderFloat("Throttle", &m_throttle, -0.4f, 1.0f, "%.2f");
             ImGui::SliderFloat("Rudder", &m_rudder, -1.0f, 1.0f, "%.2f");
         }
-        if (ImGui::BeginCombo("Weather", kSkies[std::size_t(m_sky)].name)) {
-            for (std::size_t i = 0; i < kSkies.size(); ++i)
-                if (ImGui::Selectable(kSkies[i].name, m_sky == int(i))) setSky(int(i));
-            ImGui::EndCombo();
-        }
-        ImGui::Checkbox("Clouds", &m_clouds);
         ImGui::PopItemWidth();
     }
 
@@ -1895,7 +1974,7 @@ public:
         }
         if (name == "flat_depth") return -groundAt({island::axisAt(340) + 219, 340}).height;
         if (name == "inlet_depth") return -strandHeight({122, -109});
-        if (name == "shore_lamps") return double(m_sconces.size());
+        if (name == "shore_lamps") return double(m_sconces.size() + m_jettyLights);
         if (name == "homes") return double(m_homes);
         if (name == "palms") return double(m_palms);
         if (name == "thickets") return double(m_thickets);
@@ -1905,6 +1984,8 @@ public:
         if (name == "snow") return double(int(m_stats.snow));
         if (name == "coverage") return double(m_weather.settings().coverage);
         if (name == "next_flash") return nextFlash();
+        if (name == "coastal_grade") return m_grade;
+        if (name == "time_of_day") return double(timeOfDay()) / 60.;
         if (name == "night") return m_night ? 1.0 : 0.0;
         if (name == "lamps") return m_lampsOn ? 1.0 : 0.0;
         if (name == "water_lights") return double(m_stats.waterLights);
@@ -1953,6 +2034,8 @@ public:
                 releaseHelm();
         } else if (name == "storm" && (value == "sea" || value == "boat")) {
             storm(value == "boat");
+        } else if (name == "cruise" && value == "night") {
+            nightCruise(false);
         } else if (name == "cruise" && (value == "town" || value == "bow")) {
             waterfront(value == "bow");
         } else if (name == "cruise" && (value == "day" || value == "morning")) {
@@ -2007,12 +2090,19 @@ public:
             m_weather.setTime(kWeatherStart + m_clock);
             for (auto& palm : m_palmWind) palm.first = true;
             for (auto& grove : m_groves) grove.next = -1;
+        } else if (name == "coastal_grade" && number && *number >= 0.f && *number <= 1.f) {
+            m_grade = *number;
+        } else if (name == "time_of_day" && number && *number >= 0 && *number <= 24) {
+            setTimeOfDay(int(std::round(*number * 60)) % 1440);
         } else if (name == "sun_elevation" && number) {
-            m_elevation = *number;
+            setElevation(*number);
         } else if (name == "sun_azimuth" && number) {
+            m_minute = -1;
             m_azimuth = *number;
         } else if (name == "night" && flag) {
+            m_minute = -1;
             m_night = *flag;
+            setLamps(m_night || m_elevation < 9.f);
         } else if (name == "lamps" && flag) {
             setLamps(*flag);
         } else if (name == "follow" && flag) {
@@ -2053,6 +2143,7 @@ public:
 
     void shutdown(Context& c) override {
         (void)c;
+        m_fleet.clear();
         m_tenders.clear();
         m_cruiserParts.clear();
         m_district.clear();
@@ -2076,7 +2167,7 @@ private:
     // Something that floats where it is moored: it takes its height and its tilt from the water under its ends.
     struct Floater {
         InstanceId instance{};
-        std::array<InstanceId, 3> fittings{};
+        std::array<InstanceId, 5> fittings{};
         glm::vec2 position{0.0f};
         float yaw = 0.0f;
         float halfLength = 1.0f;
@@ -2086,17 +2177,206 @@ private:
         float tilt = 0.0f;
         glm::mat4 transform{1.0f};
     };
+    struct Anchorage {
+        Floater boat;
+        HarbourBoat::Type type;
+        int registration = 0;
+        bool detailed = false;
+        LightId lamp{}, secondLamp{}, stern{}, terrace{}, spa{}, salon{}, bar{};
+        std::array<LightId, HarbourBoat::washCount> wash{};
+    };
+    std::vector<Anchorage> m_fleet;
+    MaterialDesc m_yachtPaint{};
+    MaterialId m_yachtFinish{};
+    Result<void> buildFleet(Scene& scene, SurfaceId surface, TextureId skyline) {
+        m_yachtPaint = {.surface = surface,
+                        .roughness = 0.32f,
+                        .doubleSided = true,
+                        .params = {glm::vec4(0), glm::vec4(-6, 0, 0, 0)},
+                        .name = "harbour boats"};
+        const auto paint = scene.addMaterial(m_yachtPaint);
+        m_yachtFinish = scene.addMaterial(m_yachtPaint);
+        const auto glazing = scene.addMaterial({.surface = surface,
+                                                .baseColor = {1, 1, 1, 0.32f},
+                                                .roughness = 0.075f,
+                                                .metallic = 0.23f,
+                                                .blend = BlendMode::AlphaBlend,
+                                                .doubleSided = true,
+                                                .textures = {TextureId{}, TextureId{}, TextureId{}, skyline},
+                                                .params = {glm::vec4(0), glm::vec4(-7, 0, 0, 0)},
+                                                .name = "marine glazing"});
+        for (auto kind : {HarbourBoat::Pilot, HarbourBoat::Angler, HarbourBoat::Yacht}) {
+            const HarbourBoat model(kind);
+            const auto part = addMesh(scene, model.mesh);
+            if (!part) return Error{part.error()};
+            const auto panes = addMesh(scene, model.panes);
+            if (!panes) return Error{panes.error()};
+            MeshId trim{};
+            if (!model.trim.indices.empty()) {
+                const auto detail = addMesh(scene, model.trim);
+                if (!detail) return Error{detail.error()};
+                trim = *detail;
+            }
+            const auto anchor = [&](glm::vec2 at, float yaw, int registration = 0) {
+                Anchorage a{.boat = {.instance = scene.addInstance({.mesh = *part, .material = m_yachtFinish}),
+                                     .position = at,
+                                     .yaw = glm::radians(yaw),
+                                     .halfLength = model.half * 0.79f,
+                                     .halfWidth = model.beam * 0.73f},
+                            .type = kind,
+                            .registration = registration};
+                a.lamp = scene.addLight({.intensity = 0.f});
+                if (kind == HarbourBoat::Yacht) {
+                    a.boat.fittings[1] = scene.addInstance({.mesh = trim, .material = paint, .visible = false});
+                    for (auto& id : a.wash) id = scene.addLight({.intensity = 0.f});
+                    a.bar = scene.addLight({.intensity = 0.f});
+                    a.stern = scene.addLight({.intensity = 0.f});
+                    a.secondLamp = scene.addLight({.intensity = 0.f});
+                    a.terrace = scene.addLight({.intensity = 0.f});
+                    a.spa = scene.addLight({.intensity = 0.f});
+                    a.salon = scene.addLight({.intensity = 0.f});
+                }
+                a.boat.fittings[0] = scene.addInstance({.mesh = *panes, .material = glazing, .castsShadows = false});
+                m_fleet.push_back(a);
+            };
+            if (kind == HarbourBoat::Pilot) {
+                anchor({-86, -224}, -28, 867);
+                anchor({218, -293}, 71, 868);
+                anchor({-318, -445}, 124, 869);
+            } else if (kind == HarbourBoat::Angler) {
+                anchor({52, -188}, 134);
+                anchor({-167, -321}, -51);
+                anchor({307, -594}, 13);
+            } else {
+                anchor({84, -352}, -63);
+                anchor({-388, -1635}, 58);
+            }
+        }
+        return {};
+    }
+    void floatFleet(glm::vec3 tint) {
+        const bool night = m_lampsOn && (m_night || m_elevation < 9.f);
+        const bool caustics = settings.waterCaustics && (night || (!m_night && m_elevation > 5.f)) &&
+                              (settings.water == Water::High || settings.water == Water::Medium);
+        const auto eye = camera.eye();
+        bool slopes = false;
+        bool deckShadows = false;
+        for (auto& a : m_fleet) {
+            place(a.boat);
+            const auto& pose = a.boat.transform;
+            const auto world = [&](glm::vec3 p) { return glm::vec3(pose * glm::vec4(p, 1)); };
+            const bool big = a.type == HarbourBoat::Yacht;
+            if (caustics && glm::distance(eye, world(glm::vec3(0))) < 105.f) slopes = true;
+            // The final channel selects lamp light, daylight caustics or diffuse bounce alone.
+            const float lightMode = night ? 1.f : (caustics ? 0.f : -1.f);
+            // The fractional part carries the pilot boat's serial digit in L3 86xP A2. The shader recovers the
+            // integer light mode before computing the hull return.
+            m_scene->setInstanceColor(a.boat.instance, glm::vec4(1),
+                                      glm::vec4(tint, lightMode + (a.registration % 10) / 32.f));
+            m_scene->setInstanceColor(a.boat.fittings[0], glm::vec4(1), glm::vec4(tint, night && big ? 1.f : 0.f));
+            if (!big) {
+                m_scene->setLight(a.lamp, {.type = LightType::Point,
+                                           .color = {1, 0.62f, 0.31f},
+                                           .intensity = night ? 2.6f : 0.f,
+                                           .position = world(HarbourBoat::deckLamp(a.type)),
+                                           .range = 4.7f,
+                                           .castsShadows = false});
+            } else {
+                const float aftDistance = glm::distance(eye, world({0, 4, 12}));
+                // Separate thresholds avoid toggling on a swell at the boundary.
+                const bool nearTrim = aftDistance < (a.detailed ? 64.f : 54.f);
+                if (nearTrim != a.detailed) {
+                    m_scene->setVisible(a.boat.fittings[1], nearTrim);
+                    a.detailed = nearTrim;
+                }
+                if (nearTrim) m_scene->setInstanceColor(a.boat.fittings[1], glm::vec4(1), glm::vec4(tint, lightMode));
+                // Each cone fits one shadow map. Keep distant boats out of the caster lists.
+                const bool close = night && aftDistance < 58.f;
+                deckShadows |= close;
+                const auto downlight = [&](LightId id, glm::vec3 at, float intensity, float range, glm::vec3 axis) {
+                    m_scene->setLight(id, {.type = LightType::Spot,
+                                           .color = {1, 0.637f, 0.35f},
+                                           .intensity = night ? intensity : 0.f,
+                                           .position = world(at),
+                                           .direction = glm::normalize(glm::mat3(pose) * axis),
+                                           .range = range,
+                                           .innerAngle = 0.68f,
+                                           .outerAngle = 1.022f,
+                                           .castsShadows = close && id != a.salon && id != a.bar});
+                };
+                // The two middle fittings light the table, leaving the headliner in shade.
+                for (float side : {-1.f, 1.f})
+                    downlight(side < 0 ? a.lamp : a.secondLamp, HarbourBoat::downlight(side) - glm::vec3(0, 0.045f, 0),
+                              11.f, 4.8f, {-side * 0.28f, -1, 0.12f});
+                downlight(a.terrace, {0, 7.27f, 6.83f}, 23.f, 9.2f, {0, -0.30f, 1.f});
+                downlight(a.stern, HarbourBoat::sternLamp() - glm::vec3(0, 0, 0.04f), 3.7f, 4.35f, {0, -0.36f, -1});
+                downlight(a.bar, {1.487f, 7.303f, 6.21f}, 1.66f, 2.4f, {0.08f, -1, 0.55f});
+                downlight(a.salon, {0, 3.91f, 9.16f}, 5.2f, 3.4f, {0, -1, 0});
+                m_scene->setLight(a.spa, {.type = LightType::Point,
+                                          .color = {0.37f, 0.91f, 1.f},
+                                          .intensity = night ? 1.65f : 0.f,
+                                          .position = world({0, 5.6f, -6.86f}),
+                                          .range = 2.7f,
+                                          .castsShadows = false});
+                const float wash =
+                    night ? 1.f - glm::smoothstep(145.f, 210.f, glm::distance(eye, world({0, 0, 0}))) : 0.f;
+                for (int j = 0; j < HarbourBoat::washCount; ++j) {
+                    const auto& lamp = HarbourBoat::underwaterLamps()[j];
+                    m_scene->setLight(a.wash[j], {.type = LightType::Spot,
+                                                  .color = {0.24f, 1.f, 0.735f},
+                                                  .intensity = wash * (lamp.stern ? 68.f : 117.f),
+                                                  .position = world(lamp.position + lamp.direction * 0.16f),
+                                                  .direction = glm::normalize(glm::mat3(pose) * lamp.direction),
+                                                  .range = lamp.stern ? 8.9f : 10.4f,
+                                                  .innerAngle = 0.99f,
+                                                  .outerAngle = 1.56f,
+                                                  .castsShadows = false,
+                                                  .sourceRadius = 0.69f});
+                }
+            }
+        }
+        settings.localShadowMapsOnly = deckShadows;
+        settings.localLightShadows =
+            deckShadows && (settings.water == Water::High || settings.water == Water::Medium) ? 4 : 0;
+        settings.localShadowMapSize = settings.water == Water::High ? 512u : 256u;
+        if (slopes != m_yachtPaint.waterSlopes) {
+            m_yachtPaint.waterSlopes = slopes;
+            m_scene->setMaterial(m_yachtFinish, m_yachtPaint);
+        }
+    }
+
     struct Finish {
         MeshId mesh;
         MaterialId material;
     };
-    std::array<Finish, 4> m_launch{};
-    Floater bowrider(Scene& scene, glm::vec2 at, float yaw) const {
+    std::array<Finish, 6> m_launch{};
+    std::array<InstanceId, 7> m_bowParts{};
+    float m_propPhase = 0;
+    static glm::mat4 bowDial(int k, float reading) {
+        const auto tilted = glm::rotate(placed(Bowrider::dials[k]), -Bowrider::rake, Bowrider::right);
+        return glm::rotate(tilted, glm::pi<float>() * (1.24f - 1.48f * glm::clamp(reading, 0.f, 1.f)), Bowrider::aft);
+    }
+    void driveBowrider() {
+        const auto hull = m_boat.transform;
+        const auto pivot = [](glm::mat4 model, glm::vec3 at, float angle, glm::vec3 axis) {
+            return glm::translate(glm::rotate(glm::translate(model, at), angle, axis), -at);
+        };
+        auto [arch, motor, prop, wheel, lever, tach, speed] = m_bowParts;
+        const auto leg = pivot(hull, Bowrider::swivel, -0.46f * m_rudder, Bowrider::up);
+        m_scene->setTransform(arch, hull);
+        m_scene->setTransform(motor, leg);
+        m_scene->setTransform(prop, pivot(leg, Bowrider::shaft, m_propPhase, Bowrider::aft));
+        m_scene->setTransform(wheel, pivot(hull, Bowrider::hub, -2.35f * m_rudder, Bowrider::wheelAxis()));
+        m_scene->setTransform(lever, pivot(hull, Bowrider::throttlePivot, -0.71f * m_throttle, Bowrider::right));
+        m_scene->setTransform(tach, hull * bowDial(0, m_sail ? 0.12f + 0.83f * std::abs(m_throttle) : 0.f));
+        m_scene->setTransform(speed, hull * bowDial(1, std::abs(m_boatSpeed) / 14.f));
+    }
+    Floater bowrider(Scene& scene, glm::vec2 at, float yaw, bool player = false) const {
         const auto add = [&](std::size_t k) {
             return scene.addInstance({.mesh = m_launch[k].mesh, .material = m_launch[k].material});
         };
         return {.instance = add(0),
-                .fittings = {add(1), add(2), add(3)},
+                .fittings = {add(1), add(2), add(3), add(4), player ? InstanceId{} : add(5)},
                 .position = at,
                 .yaw = yaw,
                 .halfLength = kBoatLength * 0.36f,
@@ -2114,13 +2394,11 @@ private:
         bool onBoat = false;
         bool cruiserOnly = false;
     };
-    // The intensity of a lamp under the water: at night the water glows for some metres around it.
-    static constexpr float kWaterLamp = 45.0f;
 
     static constexpr glm::vec3 kPierFoot{14.0f, 0.9f, -111.0f};
     static constexpr double kWeatherStart = 900.0;
     // Where the boat lies moored: beside the pier's end.
-    static constexpr glm::vec2 kMooring{kPierFoot.x + 3.1f, kPierFoot.z - kPierLength + 7.0f};
+    static constexpr glm::vec2 kMooring{kPierFoot.x + 3.1f, kPierFoot.z - Pier::length + 7.0f};
     static constexpr float kMooredYaw = 0.0698f; // 4 degrees
     // Hydrostatic box, centred 10 cm above the waterline. The running surfaces stop
     // short of the stem and swim step. Mass is seawater density times displaced volume.
@@ -2141,6 +2419,7 @@ private:
     struct ReefPatch {
         InstanceId id;
         glm::vec3 centre;
+        float halfWidth = island::Reef::cellSize * 0.5f;
         bool visible = false;
     };
     int m_colonies = 0;
@@ -2163,6 +2442,36 @@ private:
                                    (cell.second + 0.5f) * island::Reef::cellSize);
             m_reefPatches.push_back({id, centre});
         }
+        // Short draws around the swimming spots. Each shoot is seated on
+        // the drawn triangle, including the finer grid inside the spit.
+        const auto grass = scene.addMaterial({.surface = shore,
+                                              .roughness = 0.74f,
+                                              .doubleSided = true,
+                                              .params = {glm::vec4(0), glm::vec4(-9, 0, 0, 0)},
+                                              .name = "eelgrass"});
+        Random rng{0x5eaf12u};
+        for (glm::vec2 centre : kBeds) {
+            MeshData blades;
+            for (int j = 0; j < 4600; ++j) {
+                const auto runner = centre + glm::vec2(rng.uniform(-8.f, 8.f), rng.uniform(-8.f, 8.f));
+                const float cover = bedCover(runner);
+                if (rng.uniform() >= cover || groundAt(runner).rock > 0.65f) continue;
+                const float length = rng.uniform(0.56f, 1.19f) * (0.68f + 0.41f * cover);
+                for (int shoot = 0; shoot < 4; ++shoot) {
+                    const auto p = runner + glm::vec2(rng.uniform(-0.2f, 0.2f), rng.uniform(-0.105f, 0.105f));
+                    const float h = strandHeight(p);
+                    if (h > -0.78f || h < -7.5f || groundAt(p).rock > 0.57f) continue;
+                    const float size = length * rng.uniform(0.58f, 1.f);
+                    island::eelgrass(blades, rng, {p.x, h - 0.022f, p.y}, std::min(size, -h - 0.37f));
+                }
+            }
+            if (blades.indices.empty()) continue;
+            const auto part = addMesh(scene, blades);
+            if (!part) return Error{part.error()};
+            const auto id =
+                scene.addInstance({.mesh = *part, .material = grass, .visible = false, .castsShadows = false});
+            m_reefPatches.push_back({id, {centre.x, -3.f, centre.y}, 8.f});
+        }
         return {};
     }
 
@@ -2172,10 +2481,9 @@ private:
             74.f * std::sqrt(glm::clamp(settings.renderScale, 0.25f, 1.5f)) / std::tan(0.5f * camera.fovY);
         for (auto& patch : m_reefPatches) {
             const auto delta =
-                glm::max(glm::abs(eye - patch.centre) -
-                             glm::vec3(island::Reef::cellSize * 0.5f + 2.f, 4.f, island::Reef::cellSize * 0.5f + 2.f),
+                glm::max(glm::abs(eye - patch.centre) - glm::vec3(patch.halfWidth + 2.f, 4.f, patch.halfWidth + 2.f),
                          glm::vec3(0));
-            const float distance = range * (patch.visible ? 1.15f : 1.f);
+            const float distance = std::min(range, patch.halfWidth * 4.f) * (patch.visible ? 1.15f : 1.f);
             const bool show = glm::dot(delta, delta) < distance * distance;
             if (show == patch.visible) continue;
             patch.visible = show;
@@ -2288,28 +2596,75 @@ private:
         m_mangroves = 0;
         MeshData shelf, bridge;
         island::crossing(town, bridge);
+        std::vector<island::Waterfront::Planting> offshore;
+        Random cays{425127};
         for (const auto& key : island::banks) {
-            key.build(shelf);
+            key.build(shelf, valueNoise);
+            // Loose families of palms stand above the canopy, leaving the salt flats open.
+            // Use the garden meshes so a boat can approach them right up to the beach.
+            const int clumps = 1 + int(key.radii.x / 34.f);
+            const float palmScale = 0.7f + 0.44f * glm::smoothstep(9.f, 30.f, key.radii.y);
+            for (int j = 0; j < clumps; ++j) {
+                const vec2 centre = key.world(
+                    {1.34f * ((j + cays.uniform(0.17f, 0.83f)) / clumps - 0.5f), cays.uniform(-0.31f, 0.31f)});
+                const int stems = 2 + int(cays.next() % 3);
+                for (int k = 0; k < stems + 5; ++k) {
+                    const float a = k * 2.4f + cays.uniform(-0.6f, 0.6f);
+                    const bool palm = k < stems;
+                    const float radius = palm ? 1.f + k * 1.7f : cays.uniform(2.f, 8.f);
+                    const vec2 p = centre + radius * vec2(std::cos(a), std::sin(a));
+                    const float h = key.at(p);
+                    if (h < (palm ? 0.79f : 0.4f) || island::approach(p) || key.beach(p) > 0.38f) continue;
+                    if (palm && key.radii.y < 13.f && k > 0) continue;
+                    const float size = palm ? cays.uniform(0.78f, 1.24f) * palmScale * (k ? 0.89f : 1.26f)
+                                            : cays.uniform(0.47f, 0.98f);
+                    offshore.push_back({p, h - (palm ? 0.22f : 1.59f * size), size, palm});
+                }
+            }
+            // Small outcrops punctuate the beach. Only place them on the bank itself.
+            for (int j = 0; j < clumps * 21; ++j) {
+                const vec2 p = key.world({cays.uniform(-1, 1), cays.uniform(-1, 1)});
+                const float h = key.at(p);
+                if (h < -0.07f || h > 0.72f || island::approach(p) || key.beach(p) > 0.62f ||
+                    valueNoise(p / 15.f) < 0.43f)
+                    continue;
+                for (int k = 0; k < 4; ++k) {
+                    const vec2 q = p + vec2(cays.uniform(-1.6f, 1.6f), cays.uniform(-1.6f, 1.6f));
+                    const float y = key.at(q);
+                    if (y < -0.21f || y > 0.9f) continue;
+                    const float r = cays.uniform(0.69f, 2.24f) / (1.f + 0.38f * k);
+                    scene.addInstance({.mesh = rubble[cays.next() % rubble.size()],
+                                       .material = stone,
+                                       .transform = placed({q.x, y - 0.18f * r, q.y}, vec3(1.17f, 0.78f, 0.89f) * r,
+                                                           cays.uniform(0, 6.28f))});
+                }
+            }
             const float size = glm::clamp(key.radii.y / 46.f, 0.61f, 1.48f);
-            const int count = int(28 + key.radii.x * key.radii.y * 0.026f / (size * size));
+            const int count =
+                int(38 + key.radii.x * key.radii.y *
+                             (0.026f + 0.019f * (1.f - glm::smoothstep(30.f, 70.f, key.radii.y))) / (size * size));
             for (int i = 0; i < count; ++i) {
                 const vec2 q(tide.uniform(-1, 1), tide.uniform(-1, 1));
                 const vec2 p = key.world(q);
                 const float h = key.bed(q);
                 if (h < 0.24f || island::approach(p)) continue;
-                const float stand = valueNoise(p / 34.f);
-                if (stand < 0.23f && tide.uniform() < 0.82f) continue;
-                const float r = size * tide.uniform(0.69f, 1.37f);
-                const float height = r * (0.62f + 0.76f * stand) * glm::smoothstep(-0.74f, 1.72f, h);
+                const float stand = valueNoise(p / 21.f);
+                const float gap = key.beach(p);
+                if (gap > 0.55f || (stand < 0.2f && tide.uniform() < 0.74f)) continue;
+                // Low spreading scrub on the windward rim, taller clumps
+                // inland. Keep the small keys below the palm crowns.
+                const float rim = glm::smoothstep(0.18f, 1.59f, h) * (1.f - gap);
+                const float r = size * tide.uniform(0.82f, 1.43f) * (0.83f + 0.32f * rim);
+                const float height = r * (0.54f + 0.95f * stand) * (0.26f + 0.7f * rim);
                 const auto model = placed({p.x, h - 0.18f, p.y}, {r, height, r}, tide.uniform(0, 6.28f));
                 const auto tree = groveTypes[tide.next() % groveTypes.size()];
                 const glm::vec4 sway(7.f * height, 6.f, 0.03f * height, -2.f - tide.uniform());
-                const float hue = tide.uniform(0.55f, 1.09f);
+                const float hue = tide.uniform(0.82f, 1.23f);
                 scene.addInstance({.mesh = tree.stem, .material = bark, .transform = model, .custom = sway});
                 scene.addInstance({.mesh = tree.crown,
                                    .material = leaves,
                                    .transform = model,
-                                   .color = glm::vec4(hue * 0.86f, hue, 0.74f, 1),
+                                   .color = glm::vec4(hue * (1.17f - 0.27f * stand), hue, 0.76f, 1),
                                    .custom = sway});
                 ++m_mangroves;
             }
@@ -2317,10 +2672,14 @@ private:
         const auto seabanks = addMesh(scene, shelf), viaduct = addMesh(scene, bridge);
         if (!seabanks) return Error{seabanks.error()};
         if (!viaduct) return Error{viaduct.error()};
-        m_bed.push_back(
-            scene.addInstance({.mesh = *seabanks,
-                               .material = scene.addMaterial({.roughness = 0.93f, .name = "outer key shoals"}),
-                               .waterBed = true}));
+        m_bed.push_back(scene.addInstance(
+            {.mesh = *seabanks,
+             .material = scene.addMaterial({.surface = shore,
+                                            .roughness = 0.93f,
+                                            .textures = {TextureId{}, turf, TextureId{}, shelter},
+                                            .params = {glm::vec4(0), glm::vec4(0), glm::vec4(0, 0, 1, 0)},
+                                            .name = "outer key shoals"}),
+             .waterBed = true}));
         scene.addInstance(
             {.mesh = *viaduct, .material = scene.addMaterial({.roughness = 0.79f, .name = "sound crossing"})});
         Random undergrowth{952880u};
@@ -2486,13 +2845,18 @@ private:
             return true;
         };
         m_fanPalms = m_specimens = 0;
-        for (const auto& [p, h, size, palm] : town.gardens) {
-            const float width = size * (palm ? rng.uniform(0.67f, 0.92f) : rng.uniform(0.91f, 1.38f));
-            const float yaw = rng.uniform(0, 6.28f);
+        const auto mainland = town.gardens.size();
+        town.gardens.insert(town.gardens.end(), offshore.begin(), offshore.end());
+        for (std::size_t n = 0; n < town.gardens.size(); ++n) {
+            const auto& [p, h, size, palm] = town.gardens[n];
+            auto& seed = n < mainland ? rng : cays;
+            const float width = size * (palm ? seed.uniform(0.67f, 0.92f) : seed.uniform(0.91f, 1.38f)) *
+                                (n >= mainland && palm ? 1.28f : 1.f);
+            const float yaw = seed.uniform(0, 6.28f);
             const bool lowPalm = palm && size <= 0.46f && p.y < -88 && island::town(p);
             const auto model = placed({p.x, h - (lowPalm ? 0.f : 0.11f), p.y},
                                       lowPalm ? vec3(size * 2.6f) : vec3(width, size, width), yaw);
-            const auto cultivar = rng.next();
+            const auto cultivar = seed.next();
             const bool fan = palm && size > 0.46f && cultivar % 5 == 0;
             const auto index = fan    ? coconutCount + (cultivar / 5) % (palmCount - coconutCount)
                                : palm ? cultivar % coconutCount
@@ -2511,8 +2875,8 @@ private:
                                          : palm  ? 13.f
                                                  : 9.f),
                                  palm ? 8.f : 6.f, palm ? 0.f : 0.052f * size, (palm ? -0.75f : -2.f) - growth);
-            const float vigour = rng.uniform(0.79f, 1.17f);
-            const float salt = glm::clamp(0.64f * rng.uniform() + 0.55f * valueNoise(p / 21.f) - 0.09f, 0.f, 1.f);
+            const float vigour = seed.uniform(0.79f, 1.17f);
+            const float salt = glm::clamp(0.64f * seed.uniform() + 0.55f * valueNoise(p / 21.f) - 0.09f, 0.f, 1.f);
             const vec3 cool = fan    ? vec3(0.84f, 1.01f, 0.92f)
                               : palm ? vec3(0.73f, 0.93f, 0.94f)
                                      : vec3(0.76f, 0.91f, 0.96f);
@@ -2522,7 +2886,7 @@ private:
             const vec3 leafTint = glm::mix(cool, warm, salt) * vigour;
             if (p.y < kHouse.y && p.y > kHouse.y - 17.f && p.x > kHill.x - 4.f && p.x < kHouse.x + 13.f) continue;
             if (!palm && glm::distance(p, vec2(149, -108)) < 7.7f) continue;
-            if (palm && !drySite(p)) continue;
+            if (n < mainland && palm && !drySite(p)) continue;
             if (fan) ++m_fanPalms;
             const auto placeTree = [&](Species mesh, bool full) {
                 auto load = sway;
@@ -2950,7 +3314,9 @@ private:
         for (auto fan : m_fans) m_scene->restartParticles(fan);
         m_scene->restartParticles(m_spray);
         m_scene->setVisible(m_boat.instance, !on);
-        for (auto id : m_boat.fittings) m_scene->setVisible(id, !on);
+        for (auto id : m_boat.fittings)
+            if (id) m_scene->setVisible(id, !on);
+        for (auto id : m_bowParts) m_scene->setVisible(id, !on);
         for (auto part : m_cruiserParts) m_scene->setVisible(part, on);
         for (auto fan : m_fans) m_scene->setParticlesVisible(fan, on);
         m_scene->setParticlesVisible(m_spray, !on);
@@ -2979,6 +3345,7 @@ private:
 
     void waterfront(bool close = false) {
         setSail(false);
+        m_minute = -1;
         m_freeze = m_night = false;
         m_clouds = true;
         m_elevation = close ? 38.f : 52.f;
@@ -3051,9 +3418,19 @@ private:
         m_throttle = m_rudder = 0.f;
     }
 
+    void nightCruise(bool drive) {
+        waterfront(true);
+        setView(View::Yacht);
+        setTimeOfDay(0);
+        if (drive) launch({44, -371}, -99.f);
+        cameraCut = true;
+    }
+
     void takeHelm(int cruise) {
         m_cruiseIndex = cruise;
-        if (cruise == 2)
+        if (cruise == 3)
+            nightCruise(true);
+        else if (cruise == 2)
             storm(true);
         else
             dayCruise(cruise == 1, true);
@@ -3064,6 +3441,7 @@ private:
 
     void dayCruise(bool morning = false, bool byTown = false) {
         setSail(false);
+        m_minute = -1;
         m_freeze = m_night = false;
         m_clouds = true;
         m_elevation = morning ? 5.5f : 31.f;
@@ -3102,6 +3480,7 @@ private:
     void storm(bool boat) {
         setSail(false);
         m_freeze = false;
+        m_minute = -1;
         m_clouds = m_night = true;
         m_elevation = 16.0f;
         m_azimuth = 350.0f;
@@ -3127,7 +3506,7 @@ private:
         camera.yaw = glm::radians(34.0f);
         camera.target.y = 4.0f;
         if (boat) launch({camera.target.x, camera.target.z}, 0);
-        setLamps(boat);
+        setLamps(true);
     }
 
     bool setSeaValue(std::string_view name, float number) {
@@ -3217,6 +3596,22 @@ private:
         for (auto& grove : m_groves) grove.next = -1;
     }
 
+    float coastalGrade() const {
+        if (m_night || tempest() || m_sky == skyIndex("mist")) return 0.f;
+        const auto id = kLooks[std::size_t(m_look)].id;
+        if (id != "reef" && id != "strait" && !coastalView() && !m_cruiser) return 0.f;
+        return m_grade * glm::smoothstep(3.f, 19.f, m_elevation);
+    }
+
+    void applyWaterColour(water::WaterDesc& desc) const {
+        const auto& look = kLooks[std::size_t(m_look)];
+        // Keep the colour of the volume consistent with the hull bounce.
+        // Leave the dedicated clear, silty and underwater looks alone.
+        const float amount = coastalGrade() * (look.id == "reef" ? 0.85f : (look.id == "strait" ? 0.69f : 0.f));
+        desc.look.absorption = glm::mix(look.absorption, glm::vec3(0.245f, 0.093f, 0.104f), amount) * m_murk;
+        desc.look.scattering = glm::mix(look.scattering, glm::vec3(0.025f, 0.055f, 0.043f), amount) * m_murk;
+    }
+
     void applySea() {
         water::WaterDesc desc;
         desc.sea.windSpeed = m_wind;
@@ -3228,9 +3623,7 @@ private:
         desc.sea.alignment = m_alignment;
         desc.sea.seed = 3;
         desc.sea.fetch = m_fetch;
-        const LookPreset& look = kLooks[std::size_t(m_look)];
-        desc.look.absorption = look.absorption * m_murk;
-        desc.look.scattering = look.scattering * m_murk;
+        applyWaterColour(desc);
         desc.look.foam = m_foam;
         desc.look.whitecaps = m_caps;
         const bool waves = !m_made || !(desc.sea == m_desc.sea);
@@ -3246,11 +3639,10 @@ private:
 
     // By day the sun. At night the scene's sun is the moon, where the sun's sliders point (not lower than 8 degrees),
     // over the palette of a sun far under the horizon.
-    void applySun() {
-        const glm::vec3 towardSun = skyDirection(m_night ? std::max(m_elevation, 8.0f) : m_elevation, m_azimuth);
-        Daylight day = daylightFor(m_night ? skyDirection(-18.0f, m_azimuth) : towardSun);
+    Daylight palette(bool night, glm::vec3 towardSun) const {
+        Daylight day = daylightFor(night ? skyDirection(-18.0f, m_azimuth) : towardSun);
         Environment& e = day.environment;
-        if (m_night) {
+        if (night) {
             day.sunColor = glm::vec3(0.075f, 0.095f, 0.14f);
             e.sunDisc = glm::vec3(1.5f, 1.65f, 1.9f);
             e.sunAngularRadius = glm::radians(0.8f);
@@ -3260,7 +3652,7 @@ private:
         e.fogFalloff = 0.0015f;
         e.fogMaxAmount = 0.75f;
         e.fogSunScatter = 0.5f;
-        if (kLooks[std::size_t(m_look)].id == "strait" && !m_night) {
+        if (kLooks[std::size_t(m_look)].id == "strait" && !night) {
             e.skyHorizon = {0.45f, 0.68f, 0.95f};
             e.skyZenith = {0.041f, 0.165f, 0.334f};
             e.atmosphere = 0.085f;
@@ -3270,7 +3662,7 @@ private:
             e.whiteBalance = {1.03f, 0.97f};
             e.exposure = 0.86f;
         }
-        if (coastalView() && m_night && !tempest()) {
+        if (coastalView() && night && !tempest()) {
             e.skyHorizon = {0.037f, 0.071f, 0.137f};
             e.skyZenith = {0.006f, 0.016f, 0.049f};
             e.fogColor = {0.055f, 0.085f, 0.141f};
@@ -3279,7 +3671,7 @@ private:
             e.groundAmbient = {0.024f, 0.029f, 0.05f};
             e.exposure = 1.14f;
         }
-        if (coastalView() && !m_night) {
+        if (coastalView() && !night) {
             e.skyHorizon = {0.37f, 0.58f, 0.97f};
             e.skyZenith = {0.053f, 0.138f, 0.29f};
             e.fogColor = {0.46f, 0.56f, 0.72f};
@@ -3300,6 +3692,14 @@ private:
             e.groundAmbient = glm::mix(glm::vec3(0.147f, 0.109f, 0.081f), glm::vec3(0.215f, 0.183f, 0.146f), noon);
             day.sunColor *= glm::mix(glm::vec3(1.12f, 1.016f, 0.89f), glm::vec3(1.055f, 1.016f, 0.976f), noon);
             e.exposure = 0.94f + 0.19f * noon;
+            // Warm haze near the horizon while the upper sky still lights the shade blue.
+            const float late = 1.f - glm::smoothstep(12.f, 38.f, m_elevation);
+            e.skyHorizon = glm::mix(e.skyHorizon, glm::vec3(1.17f, 1.014f, 0.80f), late);
+            e.skyZenith = glm::mix(e.skyZenith, glm::vec3(0.093f, 0.148f, 0.236f), late);
+            e.fogColor = glm::mix(e.fogColor, glm::vec3(0.72f, 0.637f, 0.529f), late);
+            e.atmosphere *= 1.f - 0.58f * late;
+            e.skyAmbient *= 1.f - 0.26f * late;
+            day.sunColor *= glm::mix(glm::vec3(1), glm::vec3(1.21f, 1.077f, 0.95f), late);
             const float dusk = 1.f - glm::smoothstep(-2.f, 8.f, m_elevation);
             e.skyHorizon = glm::mix(e.skyHorizon, glm::vec3(0.51f, 0.196f, 0.138f), dusk);
             e.skyZenith = glm::mix(e.skyZenith, glm::vec3(0.022f, 0.026f, 0.079f), dusk);
@@ -3316,7 +3716,7 @@ private:
             e.fogFalloff = 0.155f;
             e.fogMaxAmount = 1.f;
             e.fogSunScatter = 1.f;
-            if (!m_night) {
+            if (!night) {
                 e.skyZenith = {0.079f, 0.15f, 0.27f};
                 e.skyHorizon = {0.71f, 0.54f, 0.48f};
                 e.atmosphere = 0.16f;
@@ -3326,7 +3726,7 @@ private:
                 e.exposure = 0.88f;
             }
         }
-        if (tempest() && m_night) {
+        if (tempest() && night) {
             day.sunColor = {0.56f, 0.76f, 1.04f};
             e.atmosphere = 0.0f;
             e.skyZenith = {0.009f, 0.014f, 0.024f};
@@ -3339,6 +3739,48 @@ private:
             e.fogMaxAmount = 1.0f;
             e.fogSunScatter = 0.42f;
             e.exposure = 1.25f;
+        }
+        const float grade = night ? 0.f : coastalGrade();
+        if (grade > 0.f) {
+            e.saturation = 1.f - 0.135f * grade;
+            e.whiteBalance *= glm::mix(glm::vec2(1.f), glm::vec2(1.09f, 0.90f), grade);
+            e.shadowGain = glm::mix(glm::vec3(1.f), glm::vec3(0.89f, 0.98f, 1.13f), grade);
+            e.exposure *= 1.f + 0.16f * grade;
+            e.skyZenith *= glm::mix(glm::vec3(1.f), glm::vec3(0.82f, 0.93f, 1.1f), grade);
+            e.skyHorizon = glm::mix(e.skyHorizon, glm::vec3(1.18f, 1.18f, 1.21f), grade * 0.38f);
+            e.fogColor = glm::mix(e.fogColor, glm::vec3(0.93f, 0.89f, 0.79f), grade * 0.42f);
+            e.fogDensity = glm::mix(e.fogDensity, 0.00155f, grade);
+        }
+        return day;
+    }
+
+    void applySun() {
+        const auto towardSun = skyDirection(m_night ? std::max(m_elevation, 8.f) : m_elevation, m_azimuth);
+        auto day = palette(m_night, towardSun);
+        auto& e = day.environment;
+        // Let the sky and indirect light pass through twilight before changing the shadow direction.
+        if (m_minute >= 0 && !m_night && m_elevation < 0.f) {
+            const float t = glm::smoothstep(0.f, 9.f, -m_elevation);
+            const auto moon = palette(true, towardSun).environment;
+            const auto blend = [&](auto member) { e.*member = glm::mix(e.*member, moon.*member, t); };
+            blend(&Environment::skyHorizon);
+            blend(&Environment::skyZenith);
+            blend(&Environment::fogColor);
+            blend(&Environment::fogDensity);
+            blend(&Environment::fogFalloff);
+            blend(&Environment::fogMaxAmount);
+            blend(&Environment::fogSunScatter);
+            blend(&Environment::skyAmbient);
+            blend(&Environment::groundAmbient);
+            blend(&Environment::exposure);
+            blend(&Environment::whiteBalance);
+            blend(&Environment::atmosphere);
+            e.sunGlow *= 1.f - t;
+        } else if (m_minute >= 0 && m_night) {
+            const float rise = glm::smoothstep(8.f + 18.f * 9.f / 68.f, 13.f, m_elevation);
+            day.sunColor *= rise;
+            e.sunGlow *= rise;
+            e.sunDisc *= rise;
         }
         m_scene->setEnvironment(e);
         m_scene->setLight(m_sun, {.type = LightType::Directional,
@@ -3420,7 +3862,8 @@ private:
 
     bool coastalView() const {
         return m_view == View::Island || m_view == View::Lighthouse || m_view == View::Spit || m_view == View::Cay ||
-               m_view == View::Keys || m_view == View::Reef || m_view == View::Sound;
+               m_view == View::Keys || m_view == View::Reef || m_view == View::Sound || m_view == View::Yacht ||
+               m_view == View::Palms;
     }
 
     void updateBeacon() {
@@ -3448,6 +3891,31 @@ private:
         for (const InstanceId instance : m_bed) m_scene->setWaterBed(instance, on);
     }
 
+    int timeOfDay() const {
+        if (m_minute >= 0) return m_minute;
+        // Existing presets and manual directions may lie off the daily arc.
+        const float peak = m_night ? 26.f : 68.f;
+        const float offset = glm::degrees(std::acos(std::clamp(m_elevation / peak, 0.f, 1.f))) * 4.f;
+        const int centre = m_night ? 0 : 720;
+        return (1440 + centre + int(std::round(m_azimuth < (m_night ? 265.f : 180.f) ? -offset : offset))) % 1440;
+    }
+
+    void setTimeOfDay(int minute) {
+        m_minute = minute;
+        const float angle = float(minute) * 0.25f;
+        const float altitude = -68.f * std::cos(glm::radians(angle));
+        m_night = altitude < -9.f;
+        m_elevation = m_night ? 8.f - 18.f * altitude / 68.f : altitude;
+        m_azimuth = m_night ? std::fmod(angle + 265.f, 360.f) : angle;
+        if (m_lampsOn != (altitude < 9.f)) setLamps(altitude < 9.f);
+    }
+
+    void setElevation(float elevation) {
+        m_minute = -1;
+        const bool dusk = elevation < 9.f;
+        if (!m_night && dusk != (m_elevation < 9.f)) setLamps(dusk);
+        m_elevation = elevation;
+    }
     void setLamps(bool on) {
         m_lampsOn = on;
         m_scene->setInstanceColor(m_house, glm::vec4(1), glm::vec4(m_houseBase, on ? 1.f : 0.f));
@@ -3540,6 +4008,39 @@ private:
     }
 
     float radarAngle() const { return float(std::fmod(sectionTime, 2.5) / 2.5 * glm::two_pi<double>()); }
+    void shadeBoats() {
+        // The hull picks up the colour of the current water. Keep the wash on the
+        // lower strakes as the boat heaves, including on the physics-driven ride.
+        const auto& look = m_desc.look;
+        const glm::vec3 tint = look.scattering / glm::max(look.scattering + look.absorption, glm::vec3(1e-5f));
+        const float light = settings.water == Water::Off ? 0.f : 1.f;
+        m_scene->setInstanceColor(m_island, glm::vec4(1), glm::vec4(light, 0, 0, 0));
+        const auto bounce = [&](const Floater& f, float speed) {
+            const float wet =
+                light *
+                (tempest() || settings.rain != Rain::Off ? 1.f : 0.14f + 0.56f * glm::smoothstep(1.f, 9.f, speed));
+            for (auto part : {f.instance, f.fittings[3]})
+                m_scene->setInstanceColor(part, {1, 1, 1, wet}, glm::vec4(light * tint, m_desc.level + f.height));
+        };
+        if (m_cruiser) {
+            // Reserve the opaque finishes' vertex alpha for spray exposure.
+            const float wet = light * (tempest() || settings.rain != Rain::Off
+                                           ? 1.f
+                                           : 0.19f + 0.57f * glm::smoothstep(1.f, 9.f, std::abs(m_boatSpeed)));
+            for (auto part : {m_cruiserParts.front(), m_teak})
+                m_scene->setInstanceColor(part, {1, 1, 1, wet}, glm::vec4(light * tint, m_desc.level + m_boat.height));
+        } else
+            bounce(m_boat, std::abs(m_boatSpeed));
+        floatFleet(light * tint);
+        for (Floater& tender : m_tenders) {
+            place(tender);
+            bounce(tender, 0.f);
+        }
+        if (m_lampsOn)
+            for (const Lamp& l : m_lamps)
+                if (l.onBoat && m_cruiser == l.cruiserOnly) placeLamp(l);
+    }
+
     void floatThings() {
         const float t = float(sectionTime);
         const auto drift = m_poolAnchor + glm::vec3(0.29f * std::sin(0.38f * t), 0.013f * std::sin(2.78f * t),
@@ -3552,31 +4053,7 @@ private:
         else
             place(m_boat);
         for (Floater& buoy : m_buoys) place(buoy);
-        // The hull picks up the colour of the current water. Keep the wash on the
-        // lower strakes as the boat heaves, including on the physics-driven ride.
-        const auto& look = m_desc.look;
-        const glm::vec3 tint = look.scattering / glm::max(look.scattering + look.absorption, glm::vec3(1e-5f));
-        const float light = settings.water == Water::Off ? 0.f : 1.f;
-        m_scene->setInstanceColor(m_island, glm::vec4(1), glm::vec4(light, 0, 0, 0));
-        const auto bounce = [&](InstanceId paint, const Floater& f) {
-            m_scene->setInstanceColor(paint, glm::vec4(1), glm::vec4(light * tint, m_desc.level + f.height));
-        };
-        if (m_cruiser) {
-            // Reserve the opaque finishes' vertex alpha for spray exposure.
-            const float wet = light * (tempest() || settings.rain != Rain::Off
-                                           ? 1.f
-                                           : 0.19f + 0.57f * glm::smoothstep(1.f, 9.f, std::abs(m_boatSpeed)));
-            for (auto part : {m_cruiserParts.front(), m_teak})
-                m_scene->setInstanceColor(part, {1, 1, 1, wet}, glm::vec4(light * tint, m_desc.level + m_boat.height));
-        } else
-            bounce(m_boat.instance, m_boat);
-        for (Floater& tender : m_tenders) {
-            place(tender);
-            bounce(tender.instance, tender);
-        }
-        if (m_lampsOn)
-            for (const Lamp& l : m_lamps)
-                if (l.onBoat && m_cruiser == l.cruiserOnly) placeLamp(l);
+        shadeBoats();
 
         // The boat's wake and its spray follow its speed through the water: the body's when it is one, else what its
         // place changed by over the section's clock (a script that moves it).
@@ -3589,6 +4066,11 @@ private:
             m_boatSpeed = jumped ? 0.0f : glm::dot(m_boat.position - m_trailFrom, heading) / float(passed);
         m_trailTime = sectionTime;
         m_trailFrom = m_boat.position;
+        if (!m_cruiser) {
+            if (m_sail && !jumped && passed > 0.0)
+                m_propPhase = std::fmod(m_propPhase + float(passed) * m_throttle * 131.f, glm::two_pi<float>());
+            driveBowrider();
+        }
         float bowContact = 1.f;
         if (m_cruiser && m_boatSpeed > 1.f && settings.waterWakes && settings.water != Water::Off) {
             // At the raked stem, sample nearer the keel than the spray roots.
@@ -3707,8 +4189,8 @@ private:
                 m_world = std::make_unique<PhysicsWorld>(m_jobs);
                 // The pier, one block down into the bed: the boat does not pass through it.
                 const JPH::BodyCreationSettings pier(
-                    new JPH::BoxShape(JPH::Vec3(kPierHalfWidth + 0.1f, 4.0f, kPierLength * 0.5f)),
-                    JPH::RVec3(kPierFoot.x, kPierFoot.y - 4.0f, kPierFoot.z - kPierLength * 0.5f),
+                    new JPH::BoxShape(JPH::Vec3(Pier::halfWidth + 0.25f, 4.0f, Pier::length * 0.5f + 0.12f)),
+                    JPH::RVec3(kPierFoot.x, kPierFoot.y - 4.0f, kPierFoot.z - Pier::length * 0.5f - 0.12f),
                     JPH::Quat::sIdentity(), JPH::EMotionType::Static, PhysicsLayers::kStatic);
                 m_world->bodies().CreateAndAddBody(pier, JPH::EActivation::DontActivate);
             }
@@ -3854,7 +4336,8 @@ private:
         m_boat.yaw = std::atan2(-bow.x, -bow.z);
         m_boat.tilt = glm::degrees(std::acos(std::clamp(up.y, -1.0f, 1.0f)));
         m_scene->setTransform(m_boat.instance, m_boat.transform);
-        for (auto id : m_boat.fittings) m_scene->setTransform(id, m_boat.transform);
+        for (auto id : m_boat.fittings)
+            if (id) m_scene->setTransform(id, m_boat.transform);
         const JPH::Vec3 v = bodies.GetLinearVelocity(m_hull);
         m_boatSpeed = v.GetX() * -std::sin(m_boat.yaw) + v.GetZ() * -std::cos(m_boat.yaw);
     }
@@ -3868,6 +4351,27 @@ private:
         settings.shadowDistance = 220.0f;
         camera.fovY = glm::radians(coastalView() ? 33.f : 50.f);
         switch (view) {
+        case View::Eelgrass:
+            camera.target = {18.f, strandHeight({18, -162}) + 0.44f, -162.f};
+            camera.distance = 3.2f;
+            camera.pitch = glm::radians(10.f);
+            camera.yaw = glm::radians(160.f);
+            settings.shadowDistance = 55.f;
+            break;
+        case View::Palms:
+            camera.target = {-131, 3.f, -449};
+            camera.distance = 171.f;
+            camera.pitch = glm::radians(-0.7f);
+            camera.yaw = glm::radians(-5.f);
+            settings.shadowDistance = 250.f;
+            break;
+        case View::Yacht:
+            camera.target = {84, 2.45f, -352};
+            camera.distance = 40.f;
+            camera.pitch = glm::radians(14.f);
+            camera.yaw = glm::radians(-153.f);
+            settings.shadowDistance = 70.f;
+            break;
         case View::Street:
             camera.target = {5, 3.13f, -29};
             camera.distance = 16;
@@ -3949,7 +4453,7 @@ private:
             break;
         case View::Pier:
             // Beside the boat at the pier's end, looking down into the water.
-            camera.target = glm::vec3(kPierFoot.x + 3.0f, 0.4f, kPierFoot.z - kPierLength + 7.0f);
+            camera.target = glm::vec3(kPierFoot.x + 3.0f, 0.4f, kPierFoot.z - Pier::length + 7.0f);
             camera.distance = 13.0f;
             camera.yaw = glm::radians(118.0f);
             camera.pitch = glm::radians(24.0f);
@@ -3972,7 +4476,7 @@ private:
         case View::Under:
             // Two metres under the lagoon beside the pier: its posts, the boat's hull from below, the sun's lines on
             // the sand and the sky in Snell's window overhead.
-            camera.target = glm::vec3(kPierFoot.x + 3.0f, -1.0f, kPierFoot.z - kPierLength + 11.0f);
+            camera.target = glm::vec3(kPierFoot.x + 3.0f, -1.0f, kPierFoot.z - Pier::length + 11.0f);
             camera.distance = 9.0f;
             camera.yaw = glm::radians(150.0f);
             camera.pitch = glm::radians(-6.0f);
@@ -4089,6 +4593,7 @@ private:
     LightId m_beacon;
     glm::vec3 m_lightBase{}, m_houseBase{}, m_beaconAxis{};
     std::vector<glm::vec3> m_sconces;
+    std::size_t m_jettyLights = 0;
     int m_mangroves = 0, m_runners = 0;
     int m_bankRocks = 0, m_specimens = 0, m_slopeBlades = 0;
     int m_blocks = 0, m_fanPalms = 0, m_turnarounds = 0;
@@ -4105,6 +4610,7 @@ private:
     float m_swellFrom = 200.0f;
     float m_choppiness = 1.0f;
     float m_alignment = 0.25f;
+    float m_grade = 0.5f;
     float m_murk = 1.0f;
     float m_foam = 1.0f;
     float m_caps = 1.0f;
@@ -4123,6 +4629,7 @@ private:
     std::array<Chine, 2> m_chines{};
     InstanceId m_strips;
     WakeId m_cruiserWake;
+    int m_minute = -1; // Manual angles outside the time slider.
     float m_elevation = 40.0f;
     float m_azimuth = 105.0f;
     bool m_clouds = true;

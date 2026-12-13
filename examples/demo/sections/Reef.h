@@ -7,6 +7,37 @@
 #include <map>
 
 namespace demo::island {
+// Follow the local current along the leaf. Integrating a unit tangent
+// keeps the length independent of the bend and lets older tips curl down.
+inline void eelgrass(MeshData& mesh, Random& rng, V root, float size) {
+    const int steps = 7 + int(10.f * size);
+    const float flow = -0.37f + 0.63f * std::sin(root.x * 0.89f + root.z * 1.56f);
+    const float phase = rng.uniform(0.f, 6.28f);
+    const float bearing = flow + rng.uniform(-1.85f, 1.85f);
+    const float bend = rng.uniform(0.94f, 2.28f);
+    const float twist = rng.uniform(-1.65f, 1.65f);
+    const float radius = rng.uniform(0.0028f, 0.0061f);
+    const V tint = glm::mix(V(0.085f, 0.173f, 0.049f), V(0.47f, 0.50f, 0.118f), std::pow(rng.uniform(), 2.f));
+    V p = root;
+    for (int k = 0; k <= steps; ++k) {
+        const float t = float(k) / float(steps);
+        const V out = radial(bearing + t * (flow - bearing) * 0.56f + 0.31f * std::sin(phase + 5.2f * t));
+        const float angle = 0.05f + bend * t + 0.29f * std::sin(phase + 7.3f * t);
+        const V tangent = up * std::cos(angle) + out * std::sin(angle);
+        const V across = glm::cross(up, out);
+        const V axis = across * std::cos(twist * t) + glm::cross(tangent, across) * std::sin(twist * t);
+        const V n = glm::cross(axis, tangent);
+        if (k) {
+            p += tangent * (size / float(steps));
+            join(mesh, std::uint32_t(mesh.vertices.size()) - 2, 2);
+        }
+        const float r = radius * (1.f - 0.91f * glm::smoothstep(0.71f, 1.f, t));
+        const V c = tint * (0.26f + 1.24f * t);
+        for (float side : {-1.f, 1.f})
+            mesh.vertices.push_back({p + axis * (side * r), n, {}, glm::vec4(c * (1.f + 0.15f * side), 1)});
+    }
+}
+
 struct Reef {
     static constexpr float cellSize = 96.f;
     std::map<std::pair<int, int>, MeshData> patches;

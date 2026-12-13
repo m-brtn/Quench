@@ -1,11 +1,13 @@
 # README screenshots
 
-The three frames come from the Water section of Quench 0.24.0 during development on 13 December 2026.
+The Soundside frame comes from development of 0.24.3 on 13 December 2026.
+The three earlier frames come from the Water section of Quench 0.24.0 during development on 13 December 2026.
 The demo rendered them on native Metal at 2560 by 1440 with High water and the interface hidden.
 The JPEGs are 1600 by 900, resized with Lanczos filtering. No compositing or colour retouching.
 
 | Image | Scene | Camera (yaw, pitch, distance) |
 | --- | --- | --- |
+| soundside.jpg | Cruiser passing the yacht by the outer islands | 30.844, 12.975, 45.975 |
 | cruiser_bridge.jpg | Day cruise heading toward the crossing, sun azimuth 67 degrees | -83, 5, 15.6 |
 | cruiser_storm.jpg | Storm cruise with lightning on the horizon | 19, 6, 17 |
 | cruiser_coast.jpg | Day cruise passing the town | -132, 20, 34 |

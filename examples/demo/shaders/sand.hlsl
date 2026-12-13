@@ -112,6 +112,83 @@ QuenchSurface limestone(QuenchSurface s, float3 p) {
     return relief(s,p,0.092*m + 0.033*grain + 0.009*pores + 0.003*grit - 0.031*split - 0.006*pit);
 }
 
+// Pier::Finish in vertex alpha. Timber UVs follow the cut in metres, so
+// rotating a landing or turning the planks across it also turns the fibres.
+QuenchSurface pierSurface(QuenchSurface s, QuenchSurfaceInput i) {
+    const float finish = floor(i.color.a*8.0);
+    const float3 p = i.world;
+    const float w = max(length(ddx(p)),length(ddy(p)));
+    const float fine = sandShows(0.021,w);
+    const float2 q = p.xz + p.y*float2(0.63,-0.74);
+    const float fleck = (valueNoise(q*129.0)-0.5)*fine;
+    const float crust = valueNoise(q*19.0)+0.49*fleck;
+    const float tide = p.y + 0.108*(crust-0.5) + 0.12*(valueNoise(q*3.2)-0.5);
+    const float wet = 1.0-smoothstep(0.06,0.42,tide);
+    float height = 0.00057*fleck;
+    s.opacity = 1.0;
+    if (finish < 4.0) {
+        const float2 uv = i.uv;
+        const float seed = hash12(floor(i.color.rg*502.0));
+        const float2 knot = (uv-float2(seed*1.83-0.92,0.091*(frac(seed*27.0)-0.5)))*float2(0.48,1);
+        const float r = length(knot);
+        const float swirl = (1.0-smoothstep(0.013,0.11,r))*step(0.48,seed);
+        const float warp = valueNoise(uv*float2(1.7,8.2)+seed*31.0);
+        const float2 cut = float2(uv.x,uv.y + 0.014*warp + 0.82*swirl*knot.y) + seed*3.6;
+        const float grain = (valueNoise(cut*float2(4,108))-0.5)*sandShows(0.042,w);
+        const float hair = (valueNoise(cut*float2(11,427))-0.5)*sandShows(0.009,w);
+        const float heart = (1.0-smoothstep(0.006,0.023,r+0.006*grain))*swirl;
+        const float chalk = smoothstep(0.37,0.88,0.64*warp+0.36*crust+0.3*grain);
+        s.albedo = lerp(s.albedo, float3(0.46,0.41,0.34),chalk*0.52);
+        s.albedo *= 0.68+0.47*warp+0.56*grain+0.39*hair+0.18*fleck-0.48*heart;
+        height += 0.0016*grain+0.0005*hair-0.002*heart;
+        if (finish < 0.5) {
+            // Pairs of recessed nails above the joists, checks running in from the ends.
+            const float edge = 1.2-abs(uv.x);
+            const float2 nail = float2(abs(frac((edge-0.14)/0.70+0.5)-0.5)*0.70,abs(uv.y)-0.047);
+            const float d = length(nail);
+            const float head = (1.0-smoothstep(0.005,0.009+w,d))*fine;
+            const float rust = (1.0-smoothstep(0.007,0.029,d+fleck*0.01))*sandShows(0.065,w);
+            const float check = abs(uv.y+0.11*(seed-0.5)+0.006*grain+0.012*edge);
+            const float split = (1.0-smoothstep(0.0006,0.004+w,check))*fine*
+                                (1.0-smoothstep(0.02,0.06+0.21*seed,edge));
+            s.albedo *= 1.0-0.30*rust-0.58*split;
+            s.albedo = lerp(s.albedo,float3(0.064,0.059,0.051),head);
+            s.occlusion = 1.0-0.35*smoothstep(0.076,0.093,abs(uv.y))-0.35*head;
+            height -= 0.002*head+0.003*split;
+        }
+        const float weed = (1.0-smoothstep(0.04,0.26,tide))*smoothstep(0.19,0.67,crust);
+        s.albedo = lerp(s.albedo,float3(0.075,0.091,0.039),weed*0.81);
+        s.roughness = 0.75+0.19*grain;
+        height += 0.004*weed;
+    } else if (finish < 5.0) {
+        const float tarnish = smoothstep(0.55,0.86,crust);
+        s.albedo = lerp(s.albedo,float3(0.103,0.09,0.061),tarnish*0.53);
+        s.metallic = 0.88-0.46*tarnish;
+        s.roughness = 0.28+0.38*tarnish;
+    } else if (finish < 6.0) {
+        const float strand = cos(18.84956*(i.uv.y-i.uv.x*9.0))*fine;
+        s.albedo *= 0.94+0.26*strand+0.4*fleck;
+        height += 0.0014*strand;
+        s.roughness = 0.92;
+    } else {
+        s.albedo *= 0.91+0.22*crust+0.23*fleck;
+        s.roughness = finish < 7.0 ? 0.77 : 0.42;
+        if (i.color.a>0.78 && i.color.a<0.80) {
+            // Stagger the outer rows of tread blocks. Fade the grooves
+            // before they fall below a pixel on the distant landings.
+            const float row=i.uv.y*5.0;
+            const float2 block=float2(row, i.uv.x*38.0+0.37*floor(row)+0.26*abs(row-2.5));
+            const float2 edge=abs(frac(block)-0.5);
+            const float rib=(1.0-smoothstep(0.36,0.48,max(edge.x,edge.y)))*sandShows(0.048,w);
+            height += rib*0.006;
+            s.albedo *= 0.72+0.85*rib;
+        }
+    }
+    s.albedo *= 1.0-0.56*wet;
+    s.roughness = lerp(s.roughness,0.27,wet);
+    return relief(s,p,height);
+}
+
 // The buoy stores local x + 0.76 z and height in UV, and z in vertex alpha.
 QuenchSurface marker(QuenchSurface s, QuenchSurfaceInput i) {
     const float z=(i.color.a-0.5)/0.61;
@@ -286,7 +363,12 @@ QuenchSurface masonry(QuenchSurface s, QuenchSurfaceInput i) {
         const float rim=min(i.uv.y,1.0-i.uv.y);
         const float run=exp(-max(0.0,rim)*7.0)*(0.18+0.47*streak);
         s.albedo*=0.92+0.26*chalk-0.42*reveal-0.34*worn-run+0.136*board+0.24*fibre*sandShows(0.082,w);
-        s.roughness=0.68+0.19*worn+0.16*streak;
+        const float lip = smoothstep(0.31,0.5,abs(u-0.5));
+        const float flake = smoothstep(0.51,0.67,0.42*lip+0.26*streak+0.58*fibre+0.49*grit+0.19*stain)
+                            *sandShows(0.14,w);
+        s.albedo = lerp(s.albedo,float3(0.174,0.093,0.046)*(1.0+grit),flake);
+        s.roughness=0.68+0.19*worn+0.12*streak+0.1*flake;
+        height-=0.002*flake;
         height+=(0.011*(u-reveal)+0.002*fibre)*sandShows(0.32,w);
     } else if (finish == 9) {
         // Split cedar shakes. Each course laps the one below it. Narrow
@@ -318,7 +400,15 @@ QuenchSurface masonry(QuenchSurface s, QuenchSurfaceInput i) {
         s.albedo=lerp(s.albedo,float3(0.038,0.046,0.021)*(0.6+streak),algae*0.92);
         s.albedo*=(1.0+0.41*salt-0.44*drip-0.13*streak);
         s.occlusion=0.97-0.42*algae-0.25*drip;
-        height+=0.006*algae*streak;
+        const float aggregate = valueNoise(st*13.7+wash*1.27)-0.5;
+        const float pore = smoothstep(0.23,0.43,aggregate+0.72*grit+0.19*stain)*sandShows(0.16,w);
+        const float scale = smoothstep(-0.05,0.32,aggregate+grit+0.35*wash)*salt;
+        const float moss = smoothstep(0.25,0.66,streak+aggregate*0.69+grit)*algae;
+        s.albedo = lerp(s.albedo,float3(0.087,0.095,0.026)*(0.65+0.76*streak),moss);
+        s.albedo = lerp(s.albedo,float3(0.51,0.46,0.37),scale*0.52);
+        s.albedo *= (0.95+0.38*aggregate-0.62*pore+0.24*wash);
+        s.roughness = lerp(0.87,0.36,wet)+0.085*grit;
+        height+=0.006*algae*streak-0.012*pore+0.009*scale+0.006*aggregate;
     } else if (finish == 7) {
         s.roughness=0.47+0.13*stain;
     } else if (abs(i.color.a-0.5)<0.01) {
@@ -561,14 +651,18 @@ QuenchSurface coralHead(QuenchSurface s, float3 p) {
 
 // Reflected positions follow the curved glazing in world space. Keep the sky
 // reflection for open water. Soften distant silhouettes with the map's mips.
-QuenchSurface cruiserGlass(QuenchSurface s, QuenchSurfaceInput i) {
+QuenchSurface cruiserGlass(QuenchSurface s, QuenchSurfaceInput i, bool offshore) {
     const float grazing = 1.0-saturate(abs(dot(i.view,s.normal)));
     const float fresnel = 0.043+0.957*pow(grazing,5.0);
-    s.opacity = lerp(s.opacity,0.985,saturate(fresnel+0.23*grazing*grazing));
+    if (!offshore) s.opacity = lerp(s.opacity,0.985,saturate(fresnel+0.23*grazing*grazing));
     const float3 ray = reflect(-i.view,s.normal);
     float cover = 0.0;
     float3 coast = 0.0;
     float t = 3.0;
+    if (offshore && i.world.z < -152.0) {
+        if (ray.z<=0.0) return s;
+        t=max(t,(-152.0-i.world.z)/ray.z);
+    }
     [loop] for (int k=0; k<16; ++k) {
         const float3 p = i.world + t*ray;
         if (p.y < 0.0 || p.y > 32.0 || cover > 0.985) break;
@@ -576,30 +670,392 @@ QuenchSurface cruiserGlass(QuenchSurface s, QuenchSurfaceInput i) {
         if (all(uv>0.0) && all(uv<1.0)) {
             const float4 land = quenchTexture3.SampleLevel(quenchSampler3,uv,clamp(t*0.015-0.42,0.0,2.4));
             const float top = land.a*31.875;
-            const float softness = 0.34+0.013*t;
+            const float softness = 0.34+0.013*min(t,185.0);
             const float hit = smoothstep(-softness,softness,top-p.y)*saturate(top*2.0);
-            const float weight = hit*(1.0-cover)*(1.0-smoothstep(95.0,215.0,t));
+            const float fade = offshore ? smoothstep(335.0,530.0,t) : smoothstep(95.0,215.0,t);
+            const float weight = hit*(1.0-cover)*(1.0-fade);
             coast += land.rgb*weight;
             cover += weight;
         }
-        t = t*1.19+2.2;
+        t = offshore ? t+min(17.0,2.2+0.19*t) : t*1.19+2.2;
     }
     const float3 daylight = quenchFrame.skyAmbient.rgb +
         quenchFrame.sunColor.rgb*(0.29*saturate(quenchFrame.sunDir.y)*quenchFrame.sunDir.w/QUENCH_PI);
+    if (offshore) {
+        const float visibility = (1.0-smoothstep(0.18,0.32,abs(ray.y))) *
+                                 (1.0-smoothstep(50.0,75.0,distance(i.world,quenchFrame.cameraPos.xyz)));
+        cover *= visibility;
+        coast *= visibility;
+    }
     s.occlusion *= 1.0-0.88*cover;
     s.emissive += coast*daylight*fresnel*float3(0.81,0.94,1.0);
     return s;
 }
 
+// The four nearby normals send sunlight along slightly different paths.
+// At distance t from the water measure the bundle's cross-section normal to
+// its mean direction. Where it narrows more light reaches the hull.
+float3 waveRay(float2 uv, float3 L) {
+    const float2 slope = quenchTexture3.SampleLevel(quenchSampler3,uv,0.0).xy;
+    return reflect(-L,normalize(float3(-slope.x,1.0,-slope.y)));
+}
+
+#if !QUENCH_SURFACE_HIT
+// Approximate the patch of luminous water just beyond each submerged lamp.
+// Use the same light list, range fade and pose as the sea itself.
+float3 lampWash(QuenchSurfaceInput i, float2 outward, float level) {
+    float3 sum = 0.0;
+    const uint3 tile = quenchLightTile(i.pixel);
+    for (int k = 0; k < int(quenchLights.count.x); ++k) {
+        if (!quenchLightInTile(tile,k)) continue;
+        const LocalLight lamp = quenchLights.lights[k];
+        if (int(lamp.color.w)!=2 || lamp.positionRange.y>=level) continue;
+        const float2 d = lamp.positionRange.xz - i.world.xz;
+        const float r = lamp.positionRange.w;
+        const float fade = saturate(1.0-dot(d,d)/max(r*r,0.01));
+        const float2 patchDelta = d + lamp.direction.xz*1.65;
+        const float face = saturate(dot(outward,patchDelta)*0.72);
+        sum += lamp.color.rgb*(fade*fade*face/(4.0+dot(patchDelta,patchDelta)));
+    }
+    return sum;
+}
+#endif
+
+float3 seaReturn(QuenchSurfaceInput i, float3 n, float pixel, bool fleet) {
+    const float4 map = quenchMaterial.params[3];
+    const float h = i.world.y - map.w;
+    float3 L = quenchFrame.sunDir.xyz;
+    const float exposure = saturate(0.82-n.y)*smoothstep(-0.19,0.12,h);
+    const float3 water = sqrt(max(i.custom.rgb,0.0));
+    float3 sun = quenchFrame.sunColor.rgb * (quenchFrame.sunDir.w/QUENCH_PI);
+    const float wash = exposure*(1.0-smoothstep(0.0,2.4,h));
+    float3 light = water*wash*(0.72*quenchFrame.skyAmbient.rgb+0.26*sun*saturate(L.y));
+#if !QUENCH_SURFACE_HIT
+    const float range = distance(i.world,quenchFrame.cameraPos.xyz);
+    const bool lamps = fleet && i.custom.w>0.5;
+    const float focus = (lamps ? 1.0 : smoothstep(0.13,0.34,L.y))*exposure*(1.0-smoothstep(1.05,4.35,h))
+                      * sandShows(0.17,pixel)*(1.0-smoothstep(48.0,81.0,range));
+    [branch] if (map.x>0.0 && focus>0.001 && (!fleet || i.custom.w>=0.0) && dot(water,water)>0.0) {
+        // Prefer facets returning light towards the side at grazing incidence.
+        // A flat mirror alone shears the pattern into long parallel streaks.
+        const float2 outward = n.xz*rsqrt(max(dot(n.xz,n.xz),0.01));
+        [branch] if (lamps) {
+            sun = lampWash(i,outward,map.w)*0.016;
+            if (dot(sun,sun)<0.000001) return light;
+            L = normalize(float3(outward.x,0.83,outward.y));
+            light += sun*0.12*wash;
+        }
+        const float grazing = 1.0-smoothstep(0.24,0.82,dot(outward,L.xz));
+        const float2 horizontal = lerp(L.xz,0.68*outward,0.77*grazing);
+        const float3 chief = normalize(float3(horizontal.x,L.y+0.19*grazing,horizontal.y));
+        const float t = max(0.0,h)/chief.y;
+        const float2 flat = i.world.xz + chief.xz*t;
+        // One bounded correction for the slope of the reflecting facet. Limit
+        // the search radius so nearly horizontal rays cannot jump across waves.
+        const float2 first = i.world.xz + L.xz*(max(0.0,h)/max(0.13,L.y));
+        const float3 reflected = waveRay(first*map.x + map.z,L);
+        const float2 bend = reflected.xz+L.xz+(reflected.y-L.y)*chief.xz/chief.y;
+        const float2 hit = flat - bend*(min(0.67,t*0.36)*rsqrt(1.0+5.0*dot(bend,bend)));
+        const float2 uv = hit*map.x + map.z;
+        const float stepSize = max(map.y,0.104+0.032*t);
+        const float2 d = float2(stepSize*map.x,0.0);
+        const float3 a = waveRay(uv-d,L), b = waveRay(uv+d,L);
+        const float3 c = waveRay(uv-d.yx,L), e = waveRay(uv+d.yx,L);
+        const float3 ray = (a+b+c+e)*0.25;
+        const float3 dx = float3(1,0,0)+(b-a)*(0.5*t/stepSize);
+        const float3 dz = float3(0,0,1)+(e-c)*(0.5*t/stepSize);
+        const float spread = abs(dot(cross(dz,dx),ray))/max(0.13,L.y);
+        const float blur = 0.168+pixel*3.1+0.011*t;
+        const float gain = max(0.0,rsqrt(spread*spread+blur*blur)-1.0);
+        const float facing = saturate(-dot(ray,n))*smoothstep(0.0,0.21,ray.y);
+        if (!lamps && quenchFrame.cloudShadow.w>0.0)
+            sun *= quenchCloudShadow(quenchCloudShadowMap,quenchCloudShadowSampler,float3(hit.x,map.w,hit.y));
+        const float fresnel = 0.028+0.94*pow(1.0-saturate(L.y),5.0);
+        light += sun*focus*facing*gain*(0.19+fresnel)*lerp(1.0,water,0.14);
+    }
+#endif
+    return light;
+}
+
+// The sign painter's strokes are distances in the tangent plane of the stern quarter.
+float pilotStroke(float2 p, float2 a, float2 b) {
+    float2 v=b-a;
+    return length(p-a-v*saturate(dot(p-a,v)/dot(v,v)));
+}
+
+float pilotLoop(float2 p) {
+    float2 q=abs(p)-float2(0.018,0.008);
+    return abs(length(max(q,0.0))-0.04);
+}
+
+float pilotMark(float2 p, int serial, float pixel) {
+    // L3 86xP A2. Keep the two word spaces blank and mirror the baseline
+    // on the other side, so both registrations read from left to right.
+    float x=p.x+0.791;
+    int group=x<0.338?0:x<1.173?1:2;
+    float run=x-(group==0?0.0:group==1?0.448:1.266);
+    int index=clamp(int(floor((run+0.018)/0.174)),0,group==1?3:1);
+    float2 q=float2(run-index*0.174-0.058,p.y);
+    int c=group==0?index:group==1?2+index:6+index;
+    float d=1;
+    float top=pilotLoop(q-float2(0,0.048));
+    float bottom=pilotLoop(q+float2(0,0.048));
+    if(c==0) d=min(pilotStroke(q,float2(-0.05,0.096),float2(-0.05,-0.096)),
+                   pilotStroke(q,float2(-0.05,-0.096),float2(0.055,-0.096)));
+    else if(c==1) d=max(min(top,bottom),min(-q.x-0.01,0.034-abs(abs(q.y)-0.048)));
+    else if(c==2 || (c==4 && serial==8)) d=min(top,bottom);
+    else if(c==3 || (c==4 && serial==9)) {
+        float2 r=c==3?q:-q;
+        d=min(pilotLoop(r+float2(0,0.048)),max(pilotLoop(r-float2(0,0.048)),min(r.x,0.073-r.y)));
+        d=min(d,pilotStroke(r,float2(-0.058,-0.034),float2(-0.058,0.048)));
+    } else if(c==4) d=min(pilotStroke(q,float2(-0.059,0.096),float2(0.058,0.096)),
+                          pilotStroke(q,float2(0.058,0.096),float2(-0.033,-0.096)));
+    else if(c==5) d=min(top,pilotStroke(q,float2(-0.058,0.048),float2(-0.058,-0.096)));
+    else if(c==6) d=min(pilotStroke(float2(abs(q.x),q.y),float2(0,0.096),float2(0.062,-0.096)),
+                        pilotStroke(q,float2(-0.043,-0.033),float2(0.043,-0.033)));
+    else {
+        d=max(top,0.029-q.y);
+        d=min(d,pilotStroke(q,float2(0.054,0.029),float2(-0.058,-0.096)));
+        d=min(d,pilotStroke(q,float2(-0.058,-0.096),float2(0.058,-0.096)));
+    }
+    float w=max(0.001,0.52*pixel);
+    return (1.0-smoothstep(0.016-w,0.016+w,d))*sandShows(0.143,pixel);
+}
+
+QuenchSurface pilotPaint(QuenchSurface s, float2 uv, float pixel, int serial) {
+    float2 p=float2(abs(uv.x)-8.0,uv.y);
+    float2 q=uv+float2(17*serial,0);
+    float chalk=valueNoise(q*float2(1.7,3.8));
+    float speck=valueNoise(q*39.0);
+    float wear=valueNoise(float2(q.x*4.8, q.y*98.0+1.6*chalk+1.36*sin(3.2*q.x)));
+    float fine=sandShows(0.056,pixel);
+    // Sixteen centimetres high, on the two quarters just above the drains.
+    const float scale=0.68;
+    float2 mark=float2(-(p.x-3.567)*sign(uv.x),p.y-0.791)/scale;
+    [branch] if(abs(mark.x)<0.89 && abs(mark.y)<0.16)
+        s.albedo=lerp(s.albedo,float3(0.88,0.815,0.66),pilotMark(mark,serial,pixel/scale)*(0.79+0.21*speck));
+    s.albedo *= 0.83+0.22*chalk+0.095*speck;
+    float chalking=smoothstep(0.27,0.92,0.7*chalk+0.3*speck);
+    s.albedo=lerp(s.albedo,float3(0.48,0.186,0.113),0.18*chalking);
+    float scratches=smoothstep(0.78,0.96,wear+0.17*(speck-0.5))*fine;
+    float chafe=smoothstep(0.52,0.86,valueNoise(q*float2(1.8,5.3)));
+    s.albedo=lerp(s.albedo,float3(0.71,0.575,0.396),scratches*(0.035+0.36*chafe+0.11*smoothstep(2.1,4.0,p.x)));
+    // Runoff starts at the lower lips of the three ports and stern outlets,
+    // with shorter stains below the rail feet. Port positions follow hull().
+    float z=p.x+0.016*(speck-0.5)+0.028*(chalk-0.5);
+    float port=z+1.31-0.7347*clamp(round((z+1.31)/0.7347),0.0,2.0);
+    float drain=z-2.95-0.1767*clamp(round((z-2.95)/0.1767),0.0,2.0);
+    float foot=min(abs(z+2.11),abs(z-2.59));
+    float rust=exp(-abs(port)*24.0-abs(p.y-0.492)*7.0)*step(p.y,0.513)
+              +exp(-abs(drain)*38.0-abs(p.y-0.406)*7.0)*step(p.y,0.45)
+              +exp(-foot*19.0-abs(p.y-(z<0?1.19:1.02))*6.5);
+    s.albedo=lerp(s.albedo,float3(0.135,0.046,0.011),saturate(rust*(0.65+0.64*speck)));
+    float scum=1.0-smoothstep(0.08,0.25,p.y+0.07*(speck-0.5)+0.12*(chalk-0.5));
+    s.albedo=lerp(s.albedo,float3(0.064,0.059,0.032),scum*0.68);
+    s.roughness+=0.148+0.158*chalking+0.08*scratches+0.08*rust;
+    return s;
+}
+
 QuenchSurface sand(QuenchSurfaceInput i) {
     QuenchSurface s = quenchStandardSurface(i);
+    if (quenchMaterial.params[1].x < -8.5) {
+        // Thin leaves transmit skylight through either face.
+        s.normal = normalize(float3(s.normal.x,abs(s.normal.y)+0.48,s.normal.z));
+        s.emissive += 0.32 * quenchFrame.skyAmbient.rgb * s.albedo;
+        return s;
+    }
+    if (quenchMaterial.params[1].x < -7.5) {
+        // The cabin glass looks down at the water. Intersect the reflected
+        // direction with the sea and read its moving slope there.
+        const float3 ray = reflect(-i.view,s.normal);
+        const float4 map = quenchMaterial.params[3];
+        const float grazing = 1.0-saturate(abs(dot(i.view,s.normal)));
+        const float water = 1.0-smoothstep(-0.15,0.0,ray.y);
+        float glint = 0.0;
+#if !QUENCH_SURFACE_HIT
+        if (map.x>0.0 && water>0.0) {
+            const float2 hit = i.world.xz+ray.xz*(max(0.0,i.world.y-map.w)/max(0.08,-ray.y));
+            const float3 sky = waveRay(hit*map.x+map.z,-ray);
+            glint = smoothstep(0.03,0.56,sky.y);
+        }
+#endif
+        s.emissive += quenchFrame.skyAmbient.rgb*float3(0.24,0.64,0.79)*water*
+                      (0.024+0.063*glint+0.18*grazing*grazing);
+        return s;
+    }
+    if (quenchMaterial.params[1].x < -6.5) {
+        // A laminated pane picks up more of the horizon at grazing angles.
+        // Leave the interior light to the fittings behind the glass.
+        const float cosine = saturate(abs(dot(i.view,s.normal)));
+        const float grazing = pow(1.0-cosine,4.0);
+        const float2 edge = min(i.uv,1.0-i.uv);
+        const float seal = 1.0-smoothstep(0.0,0.023,min(edge.x,edge.y));
+        s.opacity = lerp(s.opacity,0.96,saturate(grazing+0.38*seal));
+        s.albedo *= 1.0-0.75*seal;
+        const float3 ray = reflect(-i.view,s.normal);
+        const float sky = smoothstep(-0.06,0.095,ray.y);
+        const float2 hit = i.world.xz+ray.xz*max(0.0,i.world.y)/max(0.09,-ray.y);
+        const float ripple = valueNoise(hit*float2(0.63,1.18)+quenchFrame.cameraPos.w*0.38);
+        const float3 sea = sqrt(max(i.custom.rgb,0.0))*(0.12+0.39*ripple);
+        const float3 horizon = lerp(sea,float3(0.12,0.16,0.22),sky);
+        s.emissive = horizon*quenchFrame.skyAmbient.rgb*(1.0-0.65*seal);
+        s.emissive += i.custom.w*float3(0.095,0.043,0.016)*(1.0-grazing);
+        [branch] if (abs(ray.y)<0.32 && distance(i.world,quenchFrame.cameraPos.xyz)<75.0 && quenchHasTexture(3))
+            return cruiserGlass(s,i,true);
+        return s;
+    }
+    if (quenchMaterial.params[1].x < -5.5) {
+        const int serial = int(round(32.0*frac(i.custom.w)));
+        i.custom.w = floor(i.custom.w);
+        const float finish = floor(i.color.a*8.0);
+        const float night = saturate(i.custom.w);
+        s.opacity = 1.0;
+        if (finish < 0.5) {
+            // Fairing and fine orange peel affect the highlights on clean gelcoat.
+            const float pixel = max(length(ddx(i.world)),length(ddy(i.world)));
+            const float fairing = valueNoise(i.uv*float2(0.98,2.8))-0.5;
+            const float peel = (valueNoise(i.uv*51.0)-0.5)*sandShows(0.038,pixel);
+            const float waterOn = saturate(dot(i.custom.rgb,float3(1,1,1)));
+            const float wet = (1.0-smoothstep(0.07,0.64,i.world.y+0.13*fairing))*waterOn;
+            s.roughness = 0.212 + 0.048*fairing + 0.034*peel - 0.083*wet;
+            s = relief(s,i.world,0.0026*fairing+0.00017*peel);
+            const float3 ray = reflect(-i.view,s.normal);
+            const float sheen = (1.0-smoothstep(-0.31,0.06,ray.y))*(0.19+0.43*wet);
+            s.albedo *= lerp(1.0,0.54+0.46*sqrt(max(i.custom.rgb,0.0)),sheen*waterOn);
+            if (i.color.a>0.031 && i.color.a<0.052) {
+                const float grain = (valueNoise(i.uv*94.0)-0.5)*sandShows(0.022,pixel);
+                const float vein = valueNoise(i.uv*float2(6.7,2.4)+fairing);
+                s.albedo *= 0.88+0.13*vein+0.21*grain;
+                s.roughness = 0.26+0.12*grain;
+            } else if (i.color.a>0.08) {
+                // Warm spill from the continuous light along the salon ceiling.
+                const float dy = max(0.0,4.05-i.uv.y);
+                const float dz = max(0.0,11.0-i.uv.x);
+                s.emissive += night*float3(1,0.59,0.28)*s.albedo*(0.62/(1.0+2.7*dy*dy+dz*dz));
+            } else if (i.color.a<0.03) {
+                [branch] if (i.color.a>0.008) s=pilotPaint(s,i.uv,pixel,serial);
+                s.emissive += s.albedo*seaReturn(i,s.normal,pixel,true);
+            } else {
+                // Dirt runs down the painted wheelhouse from the roof and window tracks.
+                [branch] if(serial>0){
+                    float seam=min(abs(i.uv.y-1.6),abs(i.uv.y-2.89));
+                    float streak=valueNoise(i.uv*float2(28.0,1.7)+fairing);
+                    float stain=smoothstep(0.43,0.89,streak+peel*0.17)*(0.29+0.71*exp(-seam*4.0));
+                    s.albedo*=float3(0.918,0.896,0.85)+0.093*fairing-stain*float3(0.18,0.28,0.36);
+                    s.roughness+=0.18+0.16*stain;
+                }
+                s.emissive += i.custom.rgb*quenchFrame.skyAmbient.rgb*(1.0-smoothstep(0.0,1.05,i.world.y))*0.25;
+            }
+        } else if (finish < 1.5) {
+            s.metallic = 0.86;
+            const float3 ray = reflect(-i.view,s.normal);
+            const float water = (1.0-smoothstep(-0.21,0.05,ray.y));
+            s.roughness = 0.155+0.072*valueNoise(i.uv*float2(1.6,81.0));
+            s.albedo *= lerp(1.0,0.47+0.53*sqrt(max(i.custom.rgb,0.0)),water);
+        } else if (finish < 3.5) {
+            s.roughness = 0.078;
+            s.metallic = 0.37;
+            const float2 edge = min(i.uv,1.0-i.uv);
+            const float reveal = smoothstep(0.0,0.085,min(edge.x,edge.y));
+            const float3 ray = reflect(-i.view,s.normal);
+            const float sky = smoothstep(-0.18,0.32,ray.y);
+            const float curtain = smoothstep(0.045,0.22,edge.x);
+            const float behind = valueNoise(i.uv*float2(6.0,1.4)+ray.xz*0.62);
+            const float seat = smoothstep(0.14,0.31,i.uv.y+0.12*behind);
+            s.albedo *= (0.32+0.51*behind+1.93*sky)*lerp(0.43,1.0,reveal);
+            s.emissive = 0.18*sky*quenchFrame.skyAmbient.rgb;
+            if (finish>2.5) {
+                const float interior = reveal*(0.17+0.83*curtain)*(0.18+0.82*seat)*(0.12+0.92*behind);
+                s.emissive += night*float3(1,0.53,0.217)*interior;
+            }
+        } else if (finish < 4.5) {
+            s.roughness = 0.81;
+            if (i.color.a<=0.58) {
+                // Cotton catches a muted highlight along the grazing edge.
+                const float rim = 1.0-saturate(abs(dot(i.view,s.normal)));
+                const float pixel = max(length(ddx(i.world)),length(ddy(i.world)));
+                const float weave = (valueNoise(i.uv*255.0)-0.5)*sandShows(0.012,pixel);
+                s.albedo *= 1.0+0.12*weave;
+                s.emissive += sqrt(s.albedo)*quenchFrame.skyAmbient.rgb*(0.39*rim*rim*rim);
+            } else {
+                // Local UVs are (longitudinal, transverse) in metres.
+                const float2 p = float2(abs(i.uv.y),i.uv.x-13.14);
+                const float2 d = float2(p.x-1.502,p.y-1.91*clamp(round(p.y/1.91),-1.0,1.0));
+                const float cove = saturate(1.0-(3.1-p.x)*1.8);
+                s.occlusion *= 0.69;
+                s.emissive += night*float3(1,0.62,0.34)*(0.23*cove*cove+0.24/(1.0+36.0*dot(d,d)));
+            }
+        } else if (finish < 5.5) {
+            s.albedo *= lerp(0.26,1.0,night);
+            s.roughness = 0.14;
+            s.emissive = night*i.color.rgb*10.0;
+        }
+        else if (finish < 6.5) {
+            if (i.color.a>0.795 && i.color.a<0.809) {
+                // Reeded oak. Fade individual flutes before they alias.
+                const float2 uv=i.uv;
+                const float width=max(length(ddx(uv)),length(ddy(uv)));
+                const float flute = (0.5-0.5*cos(uv.x*142.8))*sandShows(0.047,width);
+                const float grain = valueNoise(uv*float2(116.0,2.1))-0.5;
+                s.albedo *= (0.78+0.31*flute+0.19*grain)*smoothstep(5.58,5.8,uv.y);
+                s.roughness = 0.39+0.08*grain;
+                s=relief(s,i.world,0.0026*flute+0.00031*grain);
+                s.emissive += night*s.albedo*float3(1,0.52,0.18)*1.8*exp(-4.2*max(0.0,6.57-uv.y));
+                return s;
+            }
+            const bool joinery = i.color.a>0.85;
+            const float2 st = joinery ? i.uv.yx : i.uv;
+            const float plank = st.y*(joinery ? 3.1 : 8.0)+0.5;
+            const float px = max(length(ddx(st)),length(ddy(st)));
+            const float board = hash12(float2(floor(plank),1.3));
+            const float fibre = (valueNoise(st*float2(1.2,168.0)+board*11.0)-0.5)*sandShows(0.024,px);
+            const float seam = (1.0-smoothstep(0.004,0.034+px*3.8,abs(frac(plank)-0.5)))*sandShows(0.11,px);
+            s.albedo *= (0.86+0.14*board+0.23*fibre)*(1.0-(joinery ? 0.065 : 0.58)*seam);
+            s.roughness = (joinery ? 0.32 : 0.47)+0.084*board+0.073*fibre;
+            s = relief(s,i.world,0.00032*fibre-(joinery ? 0.0001 : 0.0011)*seam);
+            if (i.color.a<0.8 && night>0.0) {
+                // Small rail lights have a short throw along the deck. Keep the
+                // pools in deck coordinates as the boat pitches and rolls.
+                const float x = abs(st.y);
+                const float dz = st.x-10.36;
+                const float2 side = float2(x-3.297,dz-1.485*clamp(round(dz/1.485),0.0,2.0));
+                const float2 end = float2(x-0.917,st.x-15.91);
+                const float spill = 1.0/(1.0+23.0*dot(side,side)) + 0.7/(1.0+12.0*dot(end,end));
+                s.emissive += float3(1,0.57,0.27)*s.albedo*spill*saturate(s.normal.y);
+            }
+            // Light from the previous riser, in the local frame of the stairs.
+            if (i.color.a>0.825 && !joinery) {
+                const float along = frac((st.x-16.286)/0.247);
+                const float across = abs(st.y)-1.886;
+                const float2 d = float2(across,0.185*along);
+                const float shade = smoothstep(0.0,0.095,0.435-abs(abs(st.y)-2.17))*smoothstep(0.0,0.29,along);
+                s.occlusion *= lerp(0.44,1.0,shade);
+                s.emissive += night*float3(1,0.54,0.20)*s.albedo*(0.78/(1.0+94.0*dot(d,d)))
+                              *saturate(s.normal.y)*step(16.52,st.x);
+            }
+        } else {
+            const float2 st = i.uv*4.3;
+            const float t = quenchFrame.windTime.x;
+            const float wave = valueNoise(st+float2(0.31,-0.43)*t);
+            s.roughness = 0.09;
+            s.normal = normalize(s.normal+float3(wave-0.5,0,valueNoise(st.yx*1.93+t*0.56)-0.5)*0.18);
+            s.albedo *= 0.23+0.24*wave;
+            s.emissive = night*float3(0.016,0.27,0.33)*(0.32+wave);
+        }
+        return s;
+    }
     if (quenchMaterial.params[1].x < -4.5) return coralHead(s,i.world);
-    if (quenchMaterial.params[1].x < -3.5) return cruiserGlass(s,i);
+    if (quenchMaterial.params[1].x < -3.5) return cruiserGlass(s,i,false);
     if (quenchMaterial.params[1].x < -0.5) {
         const float3 colour = sqrt(max(i.custom.rgb,0.0));
         const float height = i.world.y - i.custom.w;
         if (quenchMaterial.params[1].x < -1.5)
             s = marineFinish(s,i,quenchMaterial.params[1].x < -2.5,height);
+        if (quenchMaterial.params[1].x == -2.0) {
+            const float pixel = max(length(ddx(i.world)),length(ddy(i.world)));
+            s.emissive += s.albedo*seaReturn(i,s.normal,pixel,false);
+            return s;
+        }
         const float lower = (1.0-smoothstep(0.02,0.88,height))*saturate(0.54-0.85*s.normal.y);
         const float3 sun = quenchFrame.sunColor.rgb * (saturate(quenchFrame.sunDir.y)*quenchFrame.sunDir.w/QUENCH_PI);
         const float ripple = valueNoise(i.world.xz*1.79 + quenchFrame.cameraPos.w*0.52);
@@ -610,16 +1066,7 @@ QuenchSurface sand(QuenchSurfaceInput i) {
     if (quenchMaterial.params[1].x > 2.5) return lightStation(s,i,quenchMaterial.params[1].x);
     if (quenchMaterial.params[1].x > 1.5) return marker(s,i);
     if (quenchMaterial.params[1].x > 0.5) return limestone(s, i.world);
-    if (quenchMaterial.params[1].w > 0.5) {
-        const float3 p = i.world;
-        const float2 st = abs(s.normal.y) > 0.5 ? p.xz : float2(p.y, p.x + p.z);
-        const float warp = valueNoise(st * float2(2.6, 9.0));
-        const float grain = valueNoise(st * float2(4.0, 85.0) + warp * 1.8);
-        const float weather = valueNoise(st * float2(1.7, 15.0));
-        s.albedo *= (0.57 + 0.67 * weather + 0.52 * (grain - 0.5) * sandShows(0.03, length(fwidth(st)))) *
-                    lerp(0.29, 1.0, smoothstep(0.07, 0.62, p.y + warp * 0.21));
-        return s;
-    }
+    if (quenchMaterial.params[1].w > 0.5) return pierSurface(s,i);
     // Distant pools on the terraces. Two crossing ripple trains disturb the
     // normal and the focus of the light on the blue tile.
     if (quenchMaterial.params[1].z > 0.5) {
@@ -655,6 +1102,7 @@ QuenchSurface sand(QuenchSurfaceInput i) {
     }
     if (quenchMaterial.params[1].y > 1.5) return windowPane(s,i);
     if (quenchMaterial.params[1].y > 0.5) return masonry(s,i);
+    const bool outerKey = quenchMaterial.params[2].z > 0.5;
     const float grassy = s.opacity;
     s.opacity = 1.0;
     const float2 xz = i.world.xz;
@@ -699,7 +1147,7 @@ QuenchSurface sand(QuenchSurfaceInput i) {
     // What the tide left damp: darker and smoother up to a ragged line, bits of wrack along it.
     const float tide = 0.3 + 0.24 * (valueNoise(xz * 0.17 + 3.0) - 0.5) + 0.1 * (valueNoise(xz * 0.9 + 9.0) - 0.5);
     // (The bed's colours are those of sand under water: the darkening ends in the first hand of depth.)
-    const float strand = smoothstep(86.0,113.0,abs(xz.x)) * (1.0 - smoothstep(12.0,60.0,xz.y));
+    const float strand = outerKey ? 1.0 : smoothstep(86.0,113.0,abs(xz.x)) * (1.0 - smoothstep(12.0,60.0,xz.y));
     const float stain = valueNoise(xz * 0.52 + 6.0) - 0.5;
     const float wash = h - tide + strand * (0.17 * stain + 0.085 * (bit - 0.5) * sandShows(0.08,w));
     const float damp = (1.0 - smoothstep(-0.06 - strand*0.08, 0.04 + strand*0.16, wash)) *
@@ -767,6 +1215,13 @@ QuenchSurface sand(QuenchSurfaceInput i) {
                           smoothstep(0.42,0.77,root+0.28*flake);
     albedo = lerp(albedo,cover*(0.7+0.5*warp)*i.color.rgb,runners*(0.76-0.47*dune));
     s.albedo = lerp(albedo, max(cover,0.009)*i.color.rgb, grown);
+    if (outerKey) {
+        // The small keys have no street grid or town shelter atlas.
+        s.albedo = lerp(albedo,cover,grown*smoothstep(0.12,0.39,0.54-i.color.r));
+        s.roughness = roughness;
+        s.normal = normal;
+        return relief(s,i.world,beach*(0.012*warp+0.009*flake+0.005*grit)+0.014*drift+turfHeight);
+    }
     // Exposed strata where the vegetation cannot hold on the western bluffs.
     const float scar = smoothstep(113.0,132.0,-xz.x)*smoothstep(0.4,1.3,h)*
                        (1.0-smoothstep(0.62,0.89,s.normal.y+0.18*stain+0.09*(tuft-0.5)));

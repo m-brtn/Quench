@@ -160,7 +160,7 @@ perf_end
 set quality medium
 set view lagoon
 
-# The lamps on the water (docs/water.md, "The light"): the pier at night in a breeze with the section's 13 point and
+# The lamps on the water (docs/water.md, "The light"): the pier at night in a breeze with the section's point and
 # spot lights off and on, at the medium and the high level. `water` is the water's share; `hdr` also has the lamps'
 # light on the pier and the boat.
 set sea breeze

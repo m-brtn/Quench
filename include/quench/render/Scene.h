@@ -146,6 +146,9 @@ struct MaterialDesc {
     // weather's snow cover lies on its up-facing parts (0: none, a surface that is warm or moves; 1: as on open
     // ground). Water takes none.
     float snow = 1.0f;
+    // Custom raster surfaces only. Reserve texture 3 and params[3] for the open sea's short-wave
+    // slopes when caustics are enabled (docs/water.md). Leave texture 3 unset and emissive zero.
+    bool waterSlopes = false;
 };
 
 // How a skinned mesh's vertices follow their joints. Linear blends the joints' matrices: cheap and exact for one joint,
@@ -248,6 +251,8 @@ struct Environment {
     glm::vec3 fogColor{0.66f, 0.82f, 1.05f};      // fog radiance away from the sun
     float exposure = 1.0f;
     glm::vec2 whiteBalance{1.0f}; // linear red and blue camera gains relative to green, before tone mapping
+    glm::vec3 shadowGain{1.0f};   // RGB gain at black, half strength at exposed middle grey
+    float saturation = 1.0f;      // before tone mapping, 0 for greyscale
 };
 
 class Scene {

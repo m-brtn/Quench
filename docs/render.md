@@ -267,6 +267,12 @@ structures or the path tracer's frames, writes no motion vectors of its own, and
 
 `Environment::whiteBalance` sets the camera's red and blue gains relative to green in scene-linear RGB. Its default is (1, 1). SDR and HDR output apply these gains to the scene and bloom before the tone curve.
 
+After white balance, exposure and vignette, `Environment::shadowGain` scales each RGB channel
+with a weight of `0.18 / (0.18 + Y)`, where Y is the exposed linear luminance. At middle grey
+the gain has half its strength. `Environment::saturation` then scales the distance of each channel
+from the new luminance. Zero gives greyscale. Both controls default to unity and operate on
+the scene and bloom before the SDR or HDR curve. The UI keeps its own colours.
+
 Exposure and vignette scale the scene before the tone curve, as a lens does: applied after it, the vignette lowers the
 white point toward the edges, and a clipped sun near the top of the frame came out darker than the less darkened sky
 below it. ACES is Narkowicz's fit with a pre-exposure of 0.6; AgX is Sobotka's with the "punchy" look.
@@ -738,6 +744,10 @@ Every hit's radiance is clipped at 64 (a rare bright hit would stay as a speck i
 passes' GPU costs at 1080p are in [Performance](performance.md#measurements).
 
 ### Local light shadow maps
+
+Set `RenderSettings::localShadowMapsOnly` to use these maps even on hardware that can trace
+rays. This choice applies to local lights only. Without a map size or a sampleable depth
+array the lights stay unshadowed. The default is false and lets the renderer prefer rays.
 
 Since 2026-11-07 (0.10.0; area lights since the same day, 0.11.0). Where `localLightShadows` cannot be ray
 traced (SDL GPU, the default off Apple platforms, and the native backend without `gpu::Caps::rayTracing`),

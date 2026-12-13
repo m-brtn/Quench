@@ -324,6 +324,14 @@ float4 tonemap_fs(FullscreenOut vin) : SV_Target0 {
     const float2 q = uv - 0.5;
     const float3 balance = float3(post.texel.z, 1.0, post.texel.w);
     c *= balance * post.params.z * saturate(1.0 - post.params2.x * dot(q, q) * 1.6);
+    // Grade in the same scene-linear space for SDR and HDR. Leave the
+    // neutral path untouched, including its rounding before dithering.
+    if (any(post.grade != 1.0)) {
+        const float weight = 0.18 / (0.18 + max(0.0, luminance(c)));
+        c *= lerp(float3(1,1,1), post.grade.rgb, weight);
+        const float grey = luminance(c);
+        c = max(0.0, grey + post.grade.w * (c - grey));
+    }
     if (post.params3.x > 0.0) {
         // HDR: linear values, paper white at post.params3.y. FXAA finds edges on display values clipped at paper white.
         const float3 hdr =

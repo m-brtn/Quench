@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <format>
+#include <optional>
 #include <string>
 
 namespace demo {
@@ -29,6 +31,9 @@ class CruiserMenu {
     Profile quality{};
     quench::ui::FontId font{};
     bool graphics = false;
+    bool draggingMouse = false;
+    std::optional<std::uint64_t> draggingFinger;
+    static constexpr const char* routes[]{"Day", "Dawn", "Storm", "Night"};
     int focus = 0;
     int profile() const {
         for (int i = 0; i < 3; ++i)
@@ -45,9 +50,9 @@ class CruiserMenu {
     struct Layout {
         float u;
         V origin;
-        explicit Layout(const App& app, bool options) {
+        explicit Layout(const App& app) {
             auto a = app.safeArea();
-            const float height = options ? 330.f : 276.f;
+            constexpr float height = 330.f;
             u = std::min({float(a.width) / 370.f, float(a.height) / (height + 12.f), 1.55f});
             origin = {float(a.x) + std::min(32.f * u, (float(a.width) - 350 * u) * 0.5f),
                       float(a.y) + (float(a.height) - height * u) * 0.5f};
@@ -57,6 +62,7 @@ class CruiserMenu {
     };
 
 public:
+    static constexpr int routeCount = int(std::size(routes));
     bool open = false;
     enum Result { Stay, Resume, Next, Restart };
     void init(const App& app) {
@@ -80,31 +86,53 @@ public:
         s.waterReflections = quality[Mirrors] != 0;
     }
     void show() {
+        draggingMouse = false;
+        draggingFinger.reset();
         open = true;
         graphics = false;
         focus = 0;
     }
-    Result input(const App& app, bool back) {
+    Result input(const App& app, bool back, int& minute, int& sky, int skyCount) {
         const auto& in = app.input();
-        Layout l(app, graphics);
-        const int rows = graphics ? 6 : 4;
+        Layout l(app);
+        constexpr int rows = 6;
         const int move = int(in.keyPressed(SDL_SCANCODE_DOWN)) - int(in.keyPressed(SDL_SCANCODE_UP));
         focus = (focus + rows + move) % rows;
         int step = int(in.keyPressed(SDL_SCANCODE_RIGHT)) - int(in.keyPressed(SDL_SCANCODE_LEFT));
         bool activate = in.keyPressed(SDL_SCANCODE_RETURN);
-        auto select = [&](V p) {
+        auto scrub = [&](V p) {
+            minute = int(std::round(1439.f * std::clamp((p.x - l.at(164, 0).x) / (152 * l.u), 0.f, 1.f)));
+        };
+        auto select = [&](V p, std::optional<std::uint64_t> finger) {
             if (p.y < l.row(0).min.y && Rect::at(l.origin, {350 * l.u, 54 * l.u}).contains(p)) back = true;
             for (int i = 0; i < rows; ++i)
                 if (l.row(i).contains(p)) {
                     focus = i;
+                    if (!graphics && i == 2 && p.x >= l.at(152, 0).x) {
+                        draggingFinger = finger;
+                        draggingMouse = !finger;
+                        scrub(p);
+                        return;
+                    }
                     activate = true;
                     step = p.x < l.at(243, 0).x ? -1 : 1;
                 }
         };
-        if (!in.mouseFromTouch() && in.mousePressed(quench::app::MouseButton::Left)) select(in.mousePosition());
+        if (!in.mouseFromTouch() && in.mousePressed(quench::app::MouseButton::Left))
+            select(in.mousePosition(), std::nullopt);
+        if (draggingMouse) {
+            if (in.mouseDown(quench::app::MouseButton::Left))
+                scrub(in.mousePosition());
+            else
+                draggingMouse = false;
+        }
         for (const auto& f : in.fingers())
-            if (f.pressed) {
-                select(f.position);
+            if (draggingFinger == f.id) {
+                scrub(f.position);
+                if (f.released) draggingFinger.reset();
+                break;
+            } else if (f.pressed && !draggingFinger) {
+                select(f.position, f.id);
                 break;
             }
         if (back) {
@@ -114,6 +142,14 @@ public:
             return Stay;
         }
         if (!graphics) {
+            if (focus == 2) {
+                if (activate || step) minute = (minute + 1440 + 15 * (step ? step : 1)) % 1440;
+                return Stay;
+            }
+            if (focus == 3) {
+                if (activate || step) sky = (sky + skyCount + (step ? step : 1)) % skyCount;
+                return Stay;
+            }
             if (!activate) return Stay;
             if (focus == 0) return Resume;
             if (focus == 1) {
@@ -121,7 +157,7 @@ public:
                 focus = 0;
                 return Stay;
             }
-            return focus == 2 ? Next : Restart;
+            return focus == 4 ? Next : Restart;
         }
         if (!activate && !step) return Stay;
         if (!step) step = 1;
@@ -136,9 +172,9 @@ public:
         save(app);
         return Stay;
     }
-    void draw(const App& app, int cruise, float speed) const {
+    void draw(const App& app, int cruise, float speed, int minute, std::string_view weather) const {
         using namespace quench::ui;
-        const Layout l(app, graphics);
+        const Layout l(app);
         auto canvas = Canvas::screen(app);
         const float u = l.u;
         const auto mint = rgb(0x88f4d8), white = rgb(0xf5fbff), muted = rgb(0xabc4cc), ink = rgb(0x092331);
@@ -153,7 +189,7 @@ public:
             line(x + 3 * d, y, x - 2 * d, y + 5, color);
         };
         canvas.rect(Rect::at({0, 0}, {float(app.windowWidth()), float(app.windowHeight())}), rgb(0x041623, 0.31f));
-        const auto box = Rect::at(l.origin, {350 * u, (graphics ? 330 : 276) * u});
+        const auto box = Rect::at(l.origin, {350 * u, 330 * u});
         canvas.rect(box, rgb(0x061927, 0.945f), 17 * u);
         canvas.frame(box, rgb(0xffffff, 0.16f), u, 17 * u);
         if (graphics) {
@@ -169,8 +205,7 @@ public:
             label(55, 28, 19, white, "CRUISER");
             label(326, 28, 13, mint, "PAUSED", 1);
         }
-        constexpr const char* main[]{"Resume", "Graphics", "Next cruise", "Restart cruise"};
-        constexpr const char* routes[]{"Day", "Dawn", "Storm"};
+        constexpr const char* main[]{"Resume", "Graphics", "Time of day", "Weather", "Next cruise", "Restart cruise"};
         constexpr const char* names[]{"Preset", "Resolution", "Water", "Shadows", "Clouds", "Reflections"};
         constexpr const char* values[][4] = {{"Performance", "Balanced", "Quality", "Custom"},
                                              {"60 %", "75 %", "90 %", "100 %"},
@@ -178,7 +213,7 @@ public:
                                              {"1024", "2048", "4096"},
                                              {"Off", "Layer", "Volumetric"},
                                              {"Off", "On"}};
-        for (int i = 0; i < (graphics ? 6 : 4); ++i) {
+        for (int i = 0; i < 6; ++i) {
             const auto r = l.row(i);
             const float y = 76 + float(i) * 44;
             const bool primary = !graphics && i == 0;
@@ -195,12 +230,24 @@ public:
                 label(243, y, 14, mint, values[i][v], 0.5f);
                 arrow(177, y, -1, muted);
             }
-            if (!graphics && i == 2) label(299, y, 13, muted, routes[(cruise + 1) % 3], 1);
+            if (!graphics && i == 2) {
+                label(116, y, 13, mint, std::format("{:02}:{:02}", minute / 60, minute % 60));
+                const float knob = 164.f + 152.f * float(minute) / 1439.f;
+                line(164, y, 316, y, muted);
+                if (knob > 164) line(164, y, knob, y, mint);
+                canvas.circle(l.at(knob, y), 6 * u, mint);
+                continue;
+            }
+            if (!graphics && i == 3) {
+                label(243, y, 14, mint, weather, 0.5f);
+                arrow(177, y, -1, muted);
+            }
+            if (!graphics && i == 4) label(299, y, 13, muted, routes[(cruise + 1) % routeCount], 1);
             arrow(315, y, 1, primary ? ink : mint);
         }
         if (!graphics) {
-            label(26, 252, 13, muted, routes[cruise]);
-            label(324, 252, 13, muted, std::to_string(int(std::round(std::abs(speed) * 1.944f))) + " kn", 1);
+            label(26, 322, 11, muted, routes[cruise]);
+            label(324, 322, 11, muted, std::to_string(int(std::round(std::abs(speed) * 1.944f))) + " kn", 1);
         }
     }
 };

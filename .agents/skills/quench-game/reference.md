@@ -551,6 +551,13 @@ m_sea.gustiness = 0.1f;      // the gusts' share of the wind's speed: they rock 
 m_sea.stir = 0.0f;           // ripples of decimetres that pumps and eddies keep up (m; 0.008 for a pool: its caustics)
 ```
 
+- **Reflected light on a hull.** Custom raster surfaces can set `MaterialDesc::waterSlopes` to
+  sample an open sea slope band with caustics on. Keep texture 3 unset, leave emissive at zero
+  and reserve `params[3]` for the renderer. See `docs/water.md` for sampling and fallbacks.
+- **Lamp shadows.** `RenderSettings::localShadowMapsOnly` selects raster local shadows even on
+  ray tracing hardware. Supply a nonzero map size and check for depth array support.
+- **Colour.** `Environment::shadowGain` and `Environment::saturation` default to unity and
+  apply before tone mapping in SDR and HDR. See `docs/render.md`.
 - **Shores.** `InstanceDesc::waterBed` (or `scene.setWaterBed(id, true)`) on the seabed, an island, a beach, rocks.
   Without a marked instance the sea is deep everywhere: the waves run through a beach at full height and there is
   no surf. The waves only lose their height toward the waterline; they do not roll over. At the waterline the water

@@ -26,10 +26,10 @@ ActiveEffects selectEffects(const RenderSettings& settings, const DeviceSupport&
                              ? AmbientOcclusion::RayTraced
                          : screenOcclusion && screenSpace ? AmbientOcclusion::ScreenSpace
                                                           : AmbientOcclusion::None;
-    e.localLightShadows = support.rayTracing ? std::clamp(settings.localLightShadows, 0, kMaxRayLocalShadows) : 0;
-    e.localShadowMaps = !support.rayTracing && support.shadowArray && settings.localShadowMapSize > 0
-                            ? std::clamp(settings.localLightShadows, 0, kMaxRayLocalShadows)
-                            : 0;
+    const int lamps = std::clamp(settings.localLightShadows, 0, kMaxRayLocalShadows);
+    const bool traceLamps = support.rayTracing && !settings.localShadowMapsOnly;
+    e.localLightShadows = traceLamps ? lamps : 0;
+    e.localShadowMaps = !traceLamps && support.shadowArray && settings.localShadowMapSize > 0 ? lamps : 0;
     const bool lighting = support.rayTracing && support.rayLighting;
     const bool screenReflections = settings.reflections == Reflections::ScreenSpace ||
                                    (settings.reflections == Reflections::RayTraced && settings.screenSpaceFallbacks);

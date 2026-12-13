@@ -6,7 +6,7 @@
 
 <p align="center">
   A game engine designed for making games entirely with AI coding agents.<br>
-  Version 0.24.2 · macOS and iOS · MIT
+  Version 0.24.3 · macOS and iOS · MIT
 </p>
 
 <p align="center">
@@ -17,14 +17,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/m-brtn/Quench/releases/download/v0.24.2/Quench-Open-Tide-1080p.mp4"><b>▶ Open Tide</b></a> · 40 seconds ·
-  <a href="https://github.com/m-brtn/Quench/releases/download/v0.24.2/Quench-Open-Tide-1080p.mp4">1080p</a> ·
-  <a href="https://github.com/m-brtn/Quench/releases/download/v0.24.2/Quench-Open-Tide-1440p.mp4">1440p</a>
+  <a href="https://github.com/m-brtn/Quench/releases/download/v0.24.3/Quench-Soundside-1080p.mp4"><b>▶ Soundside</b></a> · 48 seconds ·
+  <a href="https://github.com/m-brtn/Quench/releases/download/v0.24.3/Quench-Soundside-1080p.mp4">1080p</a> ·
+  <a href="https://github.com/m-brtn/Quench/releases/download/v0.24.3/Quench-Soundside-1440p.mp4">1440p</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/m-brtn/Quench/releases/download/v0.24.2/Quench-Open-Tide-1080p.mp4">
-    <img src="docs/images/cruiser_bridge.jpg" alt="Download Open Tide in 1080p. The cruiser heads for the bridge between the islands." width="100%">
+  <a href="https://github.com/m-brtn/Quench/releases/download/v0.24.3/Quench-Soundside-1080p.mp4">
+    <img src="docs/images/soundside.jpg" alt="Download Soundside in 1080p. The cruiser passes a yacht off the islands." width="100%">
   </a>
 </p>
 

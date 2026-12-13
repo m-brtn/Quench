@@ -233,6 +233,8 @@ void WaterRenderer::release() {
     m_derivatives = {};
     m_extra[0] = {};
     m_extra[1] = {};
+    m_slopeMap = {};
+    m_slopesFailed = false;
     m_behind = {};
     m_behindDepth = {};
     m_bed = {};
@@ -302,6 +304,7 @@ bool WaterRenderer::ensureTextures(int modes) {
         return false;
     }
     m_modes = modes;
+    m_slopesFailed = false;
     return true;
 }
 
@@ -461,6 +464,34 @@ bool WaterRenderer::evaluateOnCpu(gpu::CommandBuffer& commands, double time) {
     copy.upload(m_transfer, 0, m_work[0], 0, total, true);
     copy.end();
     return true;
+}
+
+WaterRenderer::SlopeMap WaterRenderer::copySlopes(gpu::CommandBuffer& commands, float level) {
+    // Use the shortest non-terminal band for a stable, band-limited slope field. The last
+    // cascade extends to the Nyquist limit and would flicker on even a slow camera move.
+    constexpr int band = kCascades - 2;
+    const unsigned mip = m_modes > 128 ? 1u : 0u;
+    const auto size = std::uint32_t(m_modes) >> mip;
+    if (m_slopesFailed) return {};
+    if (!m_slopeMap || m_slopeMap.desc().width != size) {
+        auto made = m_device->createTexture({.format = kFieldFormat,
+                                             .usage = TextureUsage::ColorTarget | TextureUsage::Sampled,
+                                             .width = size,
+                                             .height = size,
+                                             .name = "open water slopes for materials"});
+        if (!made) {
+            m_slopesFailed = true;
+            log::warning("render", "water slope map: {}", made.error());
+            return {};
+        }
+        m_slopeMap = std::move(*made);
+    }
+    commands.blit({.source = {.texture = m_derivatives, .mipLevel = mip, .layer = band},
+                   .destination = {.texture = m_slopeMap},
+                   .filter = gpu::Filter::Nearest});
+    const float length = m_waves.patchLength(band);
+    // Mip filtering centres a coarse pixel over the contributing fine texels.
+    return {{m_slopeMap, m_vertexSampler}, {1.f / length, length / float(size), 0.5f / float(m_modes), level}};
 }
 
 bool WaterRenderer::simulate(gpu::CommandBuffer& commands, const water::WaterDesc& desc, const Frame& frame,

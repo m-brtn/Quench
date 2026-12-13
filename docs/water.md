@@ -335,6 +335,21 @@ taken. A calm basin has no waves that gather the light at its floor (a pool's ch
 long, and its light has crossed and run together a few centimetres down) unless it has a stir
 ([Basins](#basins)); Serein Baths' pool, whose game had turned the caustics off, has one since 2026-12-10.
 
+### Wave slopes for custom materials
+
+A raster material with `MaterialDesc::waterSlopes` reserves texture 3 and `params[3]`.
+Leave the texture unset and the standard emissive colour zero. With an open sea and
+caustics active, the renderer copies one derivative band to a repeating 2D texture
+once per frame with a visible request. It uses the second shortest band and limits the
+copy to 128 by 128 RGBA16F texels. All requesting materials share it.
+
+In the colour pass read `float4 m = quenchMaterial.params[3]`. When `m.x > 0`, sample
+`quenchTexture3.SampleLevel(quenchSampler3, worldXZ * m.x + m.z, 0).xy` for the
+height slopes along X and Z. The four components give inverse patch length, texel size
+in metres, the UV offset to a sample centre and mean water level. Early passes and
+frames without this field return zero in `m.x`. Ray hits have no slope binding.
+The band excludes wakes and shore attenuation. A game chooses how to use it.
+
 ## Rain and gusts
 
 With a `weather::Weather` in the scene:
@@ -933,7 +948,7 @@ where no marked bed is in view.
 - **Buoyancy** on the CPU: not measured (one hull in the demo; a surface plane of five `water::Surface` queries and
   Jolt's impulse per body and step).
 
-The local lights on the water (the same runs: the pier at night in a breeze, the section's 13 lamps off and on, 12 of
+The local lights on the water (the same runs: the pier at night in a breeze, the original scene's 13 lamps off and on, 12 of
 them in the frame, their reaches of 10 to 45 m over most of the water in view): `water` takes 2.22 to 2.63 ms without
 the lamps and 3.76 to 4.14 ms with them at `Medium`, 4.02 to 4.42 and 5.66 to 6.95 ms at `High`, so 1.5 ms for 12 lamps
 at `Medium` and 1.6 to 2.5 at `High` (1.6 to 1.8 in the morning's runs, when `water` was 1.09 to 1.11 and 2.69 ms
@@ -953,19 +968,19 @@ or `set helm 1` starts the same ride. Hold W for power or S for reverse, steer w
 The chase camera lags behind the turn, looks ahead into the bend and widens the view as speed builds.
 Drag to look around, scroll to zoom or press C to return behind the stern. Under way the camera returns
 automatically after 1.6 seconds without orbit input. At rest it holds the chosen angle.
-R restarts the current ride. F starts the next one (day, morning mist, storm offshore). **Release helm** or
+R restarts the current ride. F starts the next one (day, morning mist, storm offshore, night beside the yachts). **Release helm** or
 `set helm 0` hands the throttle and rudder back to the panel. The helm needs scene focus.
 
 On mobile, hold the arrows on the left to steer and those on the right for forward or reverse. Drag the
 open view to orbit or pinch to zoom. The camera button restores the chase view. Tap pause at the top left
-or press P or Escape for Resume, Graphics, Next cruise and Restart cruise. Use the arrow keys and Enter
+or press P or Escape for Resume, Graphics, Time of day, Weather, Next cruise and Restart cruise. Use the arrow keys and Enter
 or tap the rows. Graphics has three presets and separate resolution, water, shadow, cloud and reflection
 controls. Changes take effect on resume. The demo saves them separately in `cruiser-graphics-v1.txt`
 in the user directory outside scripted runs. Scene reflections on the sea require Medium or High water.
 Configure a separate build directory with `-DQUENCH_DEMO_CRUISER=ON` to build the demo target as
 **Cruiser** (`org.quench.demo.cruiser` before any signing suffix). With no game arguments the icon starts the ride.
 
-The preset buttons in **Water** set up six views. The wind, camera and boat controls remain live.
+The preset buttons in **Water** set up seven views. The wind, camera and boat controls remain live.
 
 | Button | Scenario command | View |
 |---|---|---|
@@ -975,6 +990,19 @@ The preset buttons in **Water** set up six views. The wind, camera and boat cont
 | Bowrider at pier | `set cruise bow` | A close view of the small open boat moored at the main pier |
 | Day cruise | `set cruise day` | A high view of the cruiser under way in the shallows |
 | Morning cruise | `set cruise morning` | A low view of the cruiser passing the island in sea mist under a nearly clear sky |
+| Yacht at night | `set cruise night` | A broadside view of the anchored yacht at midnight |
+
+**Time of day** sets the sun or moon and switches the lamps on below nine degrees of solar
+elevation. The slider covers 00:00 through 23:59. **Weather** changes the sky independently.
+Both controls also work from the helm pause menu. In a scenario use decimal hours
+(`set time_of_day 17.75` for 17:45) and a sky name such as `set sky rain`.
+
+**Coastal grade** defaults to 0.5 (`set coastal_grade 0.5`, range 0 to 1). It warms daylight, cools the shadows,
+softens saturation and adjusts exposure and haze in the coastal views, in the cruiser and
+with the Reef and Strait looks. Those two looks also shift the water toward jade through
+absorption and scattering. Set the slider to zero for the original colours. The effect fades
+in between 3 and 19 degrees of solar elevation and switches off at night and in the Sea mist
+and Moonlit storm presets. The scenario value `coastal_grade` reports the slider setting.
 
 **Morning cruise** starts at 44% throttle with the lamps on, a 3 m/s breeze and 0.12 m swell.
 The sun sits 5.5 degrees above the horizon at a bearing of 96 degrees. Fog density falls by a factor
@@ -1009,19 +1037,29 @@ and `passage_depth` queries measure depth in metres at equal offsets from the
 island's axis.
 
 On the submerged flats, depth and slope limit the seagrass. Large beds break into clumps
-and thin out on hard ground. Below 20 cm the shader skips the dry shore and street detail.
+and thin out on hard ground. Five beds have individual leaves near the camera. The leaves
+follow a fixed bend along the local current. The same cover mask colours the silt at a distance.
+Select **Bowrider at pier**, then **Eelgrass** (`set view eelgrass`) and **Seagrass bay**
+(`set look bay`) for green water with a short sight line. Set Murkiness to 1 for the base look.
+Below 20 cm the shader skips the dry shore and street detail.
 Below 14 m it uses the base material alone. `Reef.h` plants fluted mounds and broad plates
 on the rendered triangles of the hard patches. These are visual detail without separate
 collision bodies or shadow casters. `coral_colonies` counts the main heads, excluding their
-smaller neighbours. `reef_patches` counts active 96 m cells. Their range scales with field
+smaller neighbours. `reef_patches` counts active 96 m coral cells and nearby eelgrass patches. Their range scales with field
 of view and render scale, with a 15% margin before they switch off. The bed colour and
 ridges remain at every distance.
+
+**At the pier** the tyres hang from lashings outside the piles, with their lower tread in the
+water. The dock has replacement planks, drums with coiled lines, a hose, chairs and diving
+equipment. **Outer palms** (`set view palms`) looks across the water at the outer islands.
 
 **Eastern sound** (`set view sound`) looks between the channel marks toward a rising
 sixteen-span crossing. `OutKeys.h` builds 26 islands on local grids with submerged
 skirts. Their profiles feed the water bed and the boat's grounding and wave queries.
 The outer groves share nine low branching meshes, with their height and density
-following the banks. `mangroves` counts those trees. `sound_depth` measures the channel
+following the banks. Groups of palms rise above the low scrub. A shared mask leaves
+open stretches of pale sand between the groves and rocky outcrops.
+`mangroves` counts the low branching trees. `sound_depth` measures the channel
 and `key_height` the second bank, in metres relative to sea level. The bridge and
 markers are scenery without collision bodies or traffic.
 
@@ -1168,8 +1206,10 @@ On the three floating channel markers the paint wear, rust and marine growth use
 so they stay on the surface as the buoys tilt.
 
 **Bowrider** (`set cruiser 0`) is the 6.4 m open boat. `Bowrider.h` follows the hull mould into a recessed
-bow lounge and the cockpit. The two sides of the windscreen leave a central passage. The two launches
-at private jetties share the same four meshes and each follows the waves at its berth. Both player boats
+bow lounge and the cockpit. The two sides of the windscreen leave a central passage. The launches
+at private jetties share the hull and carry the outboard and helm as fixed fittings. Each follows
+the waves at its berth. On the player boat the wheel and outboard turn with the rudder. The throttle
+moves the lever and drives the tachometer animation. The speedometer follows boat speed. Both player boats
 throw short velocity-aligned drops. The cruiser lifts a low wash and seven overlapping plumes per chine.
 The demo samples the height at the two chines separately. A rising bow shifts the root aft and the
 spray fades out as contact falls away. Each landing follows the sampled slope to the side and astern.
@@ -1187,7 +1227,8 @@ swim platform, the stepped transom and the cockpit through the open back of the 
 
 **Sport cruiser** (`set cruiser 1`) switches hulls independently. The 14 m cruiser in
 `examples/demo/sections/Cruiser.h` uses swept hull sections, curved tinted glazing, a teak deck, upholstered
-bucket seats and an open hatch above the helm. Most parts are batched by finish. The scanner turns on its
+bucket seats and an open hatch above the helm. One 4.30 m opening follows each side of the hull.
+A graphite lip and seal step down 11 mm to the glass. Most parts are batched by finish. The scanner turns on its
 pedestal at 24 rpm in scene time. The wheel follows rudder input. From left to right the dials show speed
 magnitude, throttle magnitude, pitch and roll. The teak has cut planks, dark caulking and a margin plank.
 The cruiser uses two variants of the demo surface for wood grain and gelcoat. Both shade small convex beads
@@ -1245,7 +1286,7 @@ The demo's **Water** section (`examples/demo/sections/WaterSection.cpp`, section
 a lagoon, a reef and rocks around it, a pier, a boat and three buoys that ride the waves (`water::Surface`, two
 cascades of 64 modes, four points under each), and a lighthouse, all procedural. Sea presets Calm (3 m/s), Breeze
 (6.5), Fresh wind (11), Gale (17) and Storm (28, with a swell of 4.5 m: waves about 8 m high), each with a swell;
-looks Clear, Coastal, Silty, Strait and Sound; views Over the lagoon, On the beach, From the air, At the pier, Open sea, Into the
+looks Clear, Coastal, Silty, Strait, Sound, Reef and Seagrass bay; views Over the lagoon, On the beach, From the air, At the pier, Open sea, Into the
 sun, Island town, Lighthouse and Under the water (two metres under the lagoon beside the pier: its posts, the hull from below, the sun's
 lines on the sand); sliders for the wind, the swell, the choppiness, the alignment, the murk, the foam and the sun;
 Hold the waves; the quality level and the waves on the GPU or the CPU. The section's camera can go under the
@@ -1282,13 +1323,55 @@ or snow drawn at the water's quality level and the lightning's light in the stor
 sun and the grey light under a cover come from the frame as for any scene; the rain falls through the air, on the
 island (wet sand) and on the water (its rings near the camera), the gusts cross the water as darker patches, and
 snow lies on the island only. **Night** puts the moon where the sun's sliders point (the scene's sun with a moon's
-dim, bluish light and a pale disc, over the daylight palette of a sun far under the horizon). **Lamps** lights 13
-lamps, each a point or spot light with a glowing bulb: low lanterns on three of the pier's posts, three lamps on the
-bed beside the pier and four out in the lagoon, and on the boat a lantern on the cabin's roof, a spot that shines
-ahead over the bow and a lamp that hangs 1.4 m under the keel; those under the water make it glow.
+dim, bluish light and a pale disc, over the daylight palette of a sun far under the horizon). **Lamps** switches
+the shore fixtures and the lights on the selected boat. Night and the storm presets turn the lamps on.
+Moving the sun below 9 degrees switches the lamps on and crossing back up switches them off in daylight.
+The manual switch still works between crossings.
+
+The main pier and village landings share the timber construction in `Pier.h`. Separate boards sit
+over bearers and piles. Ladders, fenders and rescue rings mark the accessible edges. The fixtures
+light the boards from the posts. The bowrider carries a short underwater beam on its transom.
+There are no fixed lights on the lagoon floor.
+
+**Anchored boats** (`HarbourBoat.h`, `HarbourBoat.cpp`). Three red flybridge boats, three turquoise
+centre consoles and two 40 m yachts lie offshore. Each model shares an opaque mesh and separate
+alpha-blended glazing across its instances. The cabin openings on the launches look through to
+the seats and instruments. Each red pilot boat has a different registration on its aft
+quarters. Round ports have flat dark panes in bolted flanges. The smaller outlets aft
+use an unglazed finish. A steel access hatch covers the inboard drive. The shaft, four
+blades and rudder below the keel are fixed to the hull.
+
+The yacht has a glazed bridge, a foredeck spa, two aft terraces and
+twin stairs to a swim platform. On the sun deck, three curved steps lead from the dining
+table up to the bar. Both yachts share a detail mesh for the woven cords, upholstery piping,
+tray and bottles. It appears within 54 m of the aft decks and stays visible out to 64 m.
+The bridge has broad corner posts, a single arched window head and a level teak landing.
+Nine small flat panes sit in shallow recesses along each bow. The salon glazing has a
+level sill above a curved dark inset.
+Behind it are shallow bays with joinery and shaded back panels. The aft doors look into a
+furnished salon with its own light. The ceiling and stair treads approximate the light from
+nearby fittings in local coordinates. The anchor sits inside a rolled lip above a fluted
+wear plate. An opening through each aft bulwark carries two rollers. With **Caustics** on, the
+paint on the fleet and the player boat picks up daylight reflected by the sea. The shader
+samples the slope at the flat-water reflection point to correct the sampling position.
+At grazing incidence it favours the hull normal. It compares four nearby directions from the
+[wave slope field](#wave-slopes-for-custom-materials) to estimate the concentration of
+light at the hull. The pattern fades between 48 and 81 m. The estimate omits occlusion of
+the reflected ray and horizontal wave displacement. Nearby glazing also samples the
+coastline along the reflected direction. The spa uses an animated surface without a separate wave simulation.
+These background boats hold their
+position and heading, tilting with four surface samples. They have no traffic logic or collision
+bodies. At night, navigation lights, warm deck lighting and submerged lamps
+follow the boats. Each yacht has four lamps on each side and four across the stern,
+roughly 0.55 to 0.61 m below the resting waterline. Their light fades from 145 to 210 m.
+The hull shader estimates the light reflected from each nearby lit patch of water and
+uses the wave slopes to modulate it. **Lamps** can turn the lights off. Below 9 degrees of sun elevation or at night,
+within 58 m of a yacht’s aft decks, up to four narrow spotlights cast shadows from the
+furniture and fittings. Each uses one 512 by 512 map on High or 256 by 256 on Medium.
+Low leaves the lights unshadowed.
 
 `set view|sea|look|sky|quality|compute|shores|reflections|caustics|wakes|clouds|freeze|clock|sun_elevation|`
-`sun_azimuth|night|lamps|follow|sail|throttle|rudder|boat_x|boat_z|boat_yaw|wind|wind_from|swell|swell_period|`
+`sun_azimuth|time_of_day|coastal_grade|night|lamps|follow|sail|throttle|rudder|boat_x|boat_z|boat_yaw|wind|wind_from|swell|swell_period|`
 `swell_from|choppiness|alignment|murk|foam` (views `lagoon`, `beach`, `air`, `pier`, `sea`, `low`, `under`); values
 `water`, `water_compute`, `water_modes`, `water_rings`, `water_triangles`, `wave_height`, `significant_height`,
 `peak_period`, `wind`, `wind_error`, `crown_wind`, `boat_height`, `boat_tilt`, `boat_x`, `boat_z`, `boat_yaw`, `boat_speed`, `boat_submerged`,
@@ -1439,7 +1522,8 @@ Not built (the rest of part 4 of the [Roadmap](roadmap.md), and what the parts l
   across the sight), and the floor's light is the rays' (local lights without shadows, as in reflections), not the
   raster's.
 - **Caustics are an estimate from the surface's curvature**, not traced light: no caustic shadows of what stands in
-  the water, none from local lights, none on what stands over the water (a hull's side, a pier's underside).
+  the water, none from local lights. The water pass only lights submerged surfaces.
+  Above water a custom material can use the [wave slopes](#wave-slopes-for-custom-materials).
 - **Wakes**: one wave speed (no Kelvin pattern), 128 m around the camera, lost when the camera leaves; they do not
   move what floats, and there is no splash when a body falls into the water or leaves it. Spray is a game's
   particles.

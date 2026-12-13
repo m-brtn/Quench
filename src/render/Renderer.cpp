@@ -461,7 +461,7 @@ struct RendererImpl {
     void buildBatches(const SceneImpl& scene, std::vector<Item>& items, std::vector<Batch>& batches);
     // localMap: a local light's shadow map, where translucent casters are always dithered.
     void bindMaterial(gpu::RenderPass& pass, const SceneImpl& scene, const MaterialEntry& material, bool shadowPass,
-                      bool localMap = false);
+                      bool localMap, const WaterRenderer::SlopeMap& slopes);
     void render(SceneImpl& scene, const View& view, gpu::CommandBuffer& commands, const gpu::TextureRef& target,
                 const gpu::DisplayOutput& output);
 };
@@ -800,7 +800,9 @@ void RendererImpl::applySettings() {
         next.ambientOcclusion == AmbientOcclusion::None)
         fallbacks.emplace_back("screen-space ambient occlusion: needs a depth buffer to sample and 16-bit float "
                                "targets, or its pipelines failed; none");
-    if (settings.localLightShadows > 0 && next.localLightShadows == 0)
+    if (settings.localLightShadows > 0 && settings.localShadowMapsOnly && next.localShadowMaps == 0)
+        fallbacks.emplace_back("local shadow maps: need a nonzero size and a sampleable depth array; unshadowed");
+    if (settings.localLightShadows > 0 && !settings.localShadowMapsOnly && next.localLightShadows == 0)
         fallbacks.push_back(std::format("ray-traced local light shadows: {}; {}", noRays,
                                         next.localShadowMaps > 0 ? "shadow maps" : "unshadowed"));
     const char* noLighting = support.rayTracing ? "this build has no ray query shaders for traced lighting" : noRays;
@@ -1574,7 +1576,7 @@ void RendererImpl::buildBatches(const SceneImpl& scene, std::vector<Item>& items
 }
 
 void RendererImpl::bindMaterial(gpu::RenderPass& pass, const SceneImpl& scene, const MaterialEntry& material,
-                                bool shadowPass, bool localMap) {
+                                bool shadowPass, bool localMap, const WaterRenderer::SlopeMap& slopes) {
     const MaterialDesc& m = material.desc;
     shader::MaterialUniforms u{};
     u.baseColor = m.baseColor;
@@ -1591,6 +1593,13 @@ void RendererImpl::bindMaterial(gpu::RenderPass& pass, const SceneImpl& scene, c
     }
     u.surface = glm::vec4(m.roughness, m.metallic, m.alphaCutoff, float(mask));
     for (std::size_t i = 0; i < 4; ++i) u.params[i] = m.params[i];
+    if (m.waterSlopes) {
+        u.params[3] = slopes.mapping;
+        if (slopes.mapping.x > 0.f) {
+            bindings[3] = slopes.binding;
+            u.surface.w = float(mask | 8u);
+        }
+    }
     u.shading =
         glm::vec4(std::clamp(m.anisotropy, 0.0f, 1.0f), std::cos(m.anisotropyRotation), std::sin(m.anisotropyRotation),
                   material.light == 0      ? 0.0f
@@ -2124,6 +2133,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     fu.shadowParams = glm::vec4(float(shadow.count), 1.0f / float(std::max(settings.shadowMapSize, 1u)),
                                 float(std::clamp(settings.shadowFilter, 0, 2)), kShadowNormalOffset);
 
+    bool wantsSlopes = false;
     // ---- Draw lists
     opaque.clear();
     transparent.clear();
@@ -2165,6 +2175,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         const bool needNormal = inView || ((cascades > 0 || !localMaps.empty() || raining) && inst->desc.castsShadows);
         if (needNormal) normalMatrices[i] = glm::transpose(glm::inverse(model));
         if (inView) {
+            wantsSlopes |= m.waterSlopes;
             if (m.blend == BlendMode::Opaque) {
                 // A rigid mesh by its box (a wide ground's sphere reaches as high as it is wide), others by their
                 // sphere.
@@ -2521,6 +2532,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     commands.pushUniforms(kFragment, 0, fu);
     commands.pushUniforms(kFragment, 1, lu);
 
+    WaterRenderer::SlopeMap slopes{};
     // cascade: the shadow map layer the batches are drawn into; -1: the camera's passes. prepass: the batches'
     // depth pipelines (the ray tracing prepass). localMap: a local light's shadow map (projected as cascade 0).
     const auto drawBatches = [&](gpu::RenderPass& pass, const std::vector<Batch>& batches, int cascade,
@@ -2538,7 +2550,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             }
             const MaterialEntry* batchMaterial = prepass && !b.depthMaterial ? nullptr : b.material;
             if (batchMaterial && batchMaterial != material) {
-                bindMaterial(pass, scene, *batchMaterial, shadowPass, localMap);
+                bindMaterial(pass, scene, *batchMaterial, shadowPass, localMap, slopes);
                 material = batchMaterial;
             }
             if (b.vertices.buffer) {
@@ -2879,6 +2891,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         waterDrawn = water.simulate(commands, *scene.water,
                                     {.quality = waterMode, .compute = effects.waterCompute, .time = view.time},
                                     pointClamp, stats);
+        if (waterDrawn && wantsSlopes && waterCaustics && !scene.water->bounded())
+            slopes = water.copySlopes(commands, scene.water->level);
         commands.endTiming();
     }
     // The wakes of the scene's bodies in the water: the nearest to the camera write into the wake map.
@@ -3157,7 +3171,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         if (pass) {
             const shader::PostUniforms pu{glm::vec4(1.0f / float(rw), 1.0f / float(rh), float(rw), float(rh)),
                                           glm::vec4(reset ? 1.0f : 0.0f, kTaaCurrentWeight, 0.0f, 0.0f),
-                                          glm::vec4(0.0f), glm::vec4(0.0f)};
+                                          glm::vec4(0.0f), glm::vec4(0.0f), glm::vec4(0.0f)};
             const gpu::TextureSamplerBinding bindings[] = {{hdr, linearClamp},
                                                            {history[std::size_t(historyIndex)], linearClamp},
                                                            {velocity, pointClamp},
@@ -3291,7 +3305,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             if (!pass) continue;
             const shader::PostUniforms pu{
                 glm::vec4(1.0f / float(src.desc.width), 1.0f / float(src.desc.height), 0.0f, 0.0f),
-                glm::vec4(settings.bloomThreshold, 0.0f, 0.0f, i == 0 ? 1.0f : 0.0f), glm::vec4(0.0f), glm::vec4(0.0f)};
+                glm::vec4(settings.bloomThreshold, 0.0f, 0.0f, i == 0 ? 1.0f : 0.0f), glm::vec4(0.0f), glm::vec4(0.0f),
+                glm::vec4(0.0f)};
             pass.bindPipeline(bloomDownPipeline);
             pass.bindSampler(kFragment, 0, {src, linearClamp});
             pass.pushUniforms(kFragment, 1, pu);
@@ -3305,7 +3320,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             if (!pass) continue;
             const shader::PostUniforms pu{
                 glm::vec4(1.0f / float(src.desc().width), 1.0f / float(src.desc().height), 0.0f, 0.0f), glm::vec4(0.0f),
-                glm::vec4(0.0f), glm::vec4(0.0f)};
+                glm::vec4(0.0f), glm::vec4(0.0f), glm::vec4(0.0f)};
             pass.bindPipeline(bloomUpPipeline);
             pass.bindSampler(kFragment, 0, {src, linearClamp});
             pass.pushUniforms(kFragment, 1, pu);
@@ -3333,7 +3348,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             glm::vec4(settings.vignette, fxaa ? 1.0f : 0.0f, targetMode, settings.dither && !hdrOut ? 1.0f : 0.0f),
             hdrOut
                 ? glm::vec4(std::max(output.headroom, 1.0f), std::max(output.paperWhite, 1e-3f), knee.scene, knee.slope)
-                : glm::vec4(0.0f)};
+                : glm::vec4(0.0f),
+            glm::vec4(glm::max(env.shadowGain, glm::vec3(0.f)), std::max(env.saturation, 0.f))};
         const gpu::TextureSamplerBinding bindings[] = {
             {image, linearClamp}, {bloomOn ? gpu::TextureRef(bloom[0]) : gpu::TextureRef(white), linearClamp}};
         const auto overlay = [&](gpu::RenderPass& pass) {
@@ -3356,7 +3372,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             gpu::RenderPass pass = commands.beginRenderPass(color);
             if (pass) {
                 const shader::PostUniforms pu{glm::vec4(1.0f / float(ow), 1.0f / float(oh), 0.0f, 0.0f),
-                                              glm::vec4(0.0f), glm::vec4(0.0f, 0.0f, targetMode, 0.0f),
+                                              glm::vec4(0.0f), glm::vec4(0.0f, 0.0f, targetMode, 0.0f), glm::vec4(0.0f),
                                               glm::vec4(0.0f)};
                 pass.bindPipeline(*fxaaPipe);
                 pass.bindSampler(kFragment, 0, {ldr, linearClamp});
