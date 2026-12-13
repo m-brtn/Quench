@@ -3,6 +3,7 @@
 // A waterfront neighbourhood in metres. The same centre lines set the curbs,
 // the road markings and the frontages where a building can stand.
 #include "Island.h"
+#include <array>
 #include <initializer_list>
 
 namespace demo::island {
@@ -20,6 +21,7 @@ struct StreetPlan {
     std::vector<Street> streets;
     std::vector<P> bulbs;
     static constexpr float grade = 1.65f;
+    static constexpr std::array<float, 5> driveways{-83.f, -46.f, -12.5f, 45.f, 75.f};
     static constexpr float north = 95.f;
     static V world(P p, float h = 0.f) { return {p.x, grade + h, p.y}; }
     static P normal(P d) { return {-d.y, d.x}; }
@@ -120,8 +122,26 @@ struct StreetPlan {
         const float t = (iso - a.edge) / (b.edge - a.edge);
         return {glm::mix(a.pos, b.pos, t), iso, glm::mix(a.paint, b.paint, t)};
     }
+    // Lower the curb at the crossings and the five slip drives. Use the
+    // same function at both edges of each strip and on its vertical return.
+    static float curbTop(Corner p) {
+        const float x = p.pos.x, z = p.pos.y;
+        float cutback = 0.f;
+        if (std::abs(x - 12) < 6.f) {
+            const float d = std::min(std::abs(z + 61), std::abs(z + 23));
+            cutback = 1.f - glm::smoothstep(1.f, 1.94f, d);
+        }
+        if (z < -77.f)
+            for (float gate : driveways)
+                cutback = std::max(cutback, 1.f - glm::smoothstep(1.48f, 2.45f, std::abs(x - gate)));
+        return 0.158f - cutback * 0.112f * (1.f - p.edge / 1.17f);
+    }
     static void paving(MeshData& mesh, Corner a, Corner b, Corner c) {
-        const auto polygon = [&](float lo, float hi, float h, bool walk) {
+        constexpr float bevel = 0.032f, walk = 1.17f;
+        // Run slab joints across the walk, including its cap and face.
+        const P tangent = (b.pos - a.pos) * (c.edge - a.edge) - (c.pos - a.pos) * (b.edge - a.edge);
+        const auto along = [&](P point) { return std::abs(tangent.x) > std::abs(tangent.y) ? point.x : point.y; };
+        const auto polygon = [&](float lo, float hi, bool sidewalk) {
             Corner poly[6];
             int count = 0;
             const auto edge = [&](Corner p, Corner q) {
@@ -135,30 +155,44 @@ struct StreetPlan {
             edge(c, a);
             if (count < 3) return;
             const auto first = std::uint32_t(mesh.vertices.size());
-            const V tint = walk ? V(0.318f, 0.306f, 0.279f) : V(0.105f, 0.111f, 0.114f);
+            const V tint = sidewalk ? V(0.35f, 0.327f, 0.278f) : V(0.116f, 0.109f, 0.101f);
+            // Finish 11 separates cast concrete from the plaster on buildings.
+            const glm::vec4 color(tint, sidewalk ? 11.f / 8.f : 0.f);
+            const auto top = [&](Corner p) {
+                if (!sidewalk) return 0.039f;
+                const float h = curbTop(p);
+                return h - std::max(0.f, bevel - p.edge) * glm::smoothstep(0.046f, 0.13f, h);
+            };
             for (int k = 0; k < count; ++k) {
                 const auto& p = poly[k];
-                mesh.vertices.push_back({world(p.pos, h), up, {p.edge, p.paint}, glm::vec4(tint, walk ? 1.f : 0.f)});
+                mesh.vertices.push_back({world(p.pos, top(p)), up, {p.edge, sidewalk ? along(p.pos) : p.paint}, color});
                 if (k >= 2) mesh.indices.insert(mesh.indices.end(), {first, first + k - 1, first + k});
             }
-            if (!walk) return;
+            if (!sidewalk) return;
+            V area{};
+            for (int k = 2; k < count; ++k)
+                area += glm::cross(mesh.vertices[first + k - 1].position - mesh.vertices[first].position,
+                                   mesh.vertices[first + k].position - mesh.vertices[first].position);
+            if (area.y > 1.e-9f)
+                for (int k = 0; k < count; ++k) mesh.vertices[first + k].normal = glm::normalize(area);
             for (int k = 0; k < count; ++k) {
                 const auto& p = poly[k];
                 const auto& q = poly[(k + 1) % count];
-                if (p.edge != q.edge || (p.edge != lo && p.edge != hi)) continue;
+                if (p.edge != q.edge || (p.edge != 0 && p.edge != walk)) continue;
                 const V d = world(q.pos) - world(p.pos);
                 if (glm::dot(d, d) < 1.e-10f) continue;
                 const V n = glm::normalize(glm::cross(d, up));
                 const auto base = std::uint32_t(mesh.vertices.size());
-                for (P x : {p.pos, q.pos})
-                    for (float y : {0.f, h})
-                        mesh.vertices.push_back({world(x, y), n, {0.f, y / h}, glm::vec4(tint * 0.86f, 1)});
+                for (Corner v : {p, q})
+                    for (float y : {0.f, top(v)})
+                        mesh.vertices.push_back({world(v.pos, y), n, {v.edge, along(v.pos)}, color});
                 mesh.indices.insert(mesh.indices.end(), {base, base + 2, base + 1, base + 1, base + 2, base + 3});
             }
         };
         const float lo = std::min({a.edge, b.edge, c.edge}), hi = std::max({a.edge, b.edge, c.edge});
-        if (lo < 0) polygon(-50, 0, 0.039f, false);
-        if (hi > 0 && lo < 1.17f) polygon(0, 1.17f, 0.158f, true);
+        if (lo < 0) polygon(-50, 0, false);
+        if (hi > 0 && lo < bevel) polygon(0, bevel, true);
+        if (hi > bevel && lo < walk) polygon(bevel, walk, true);
     }
     void pave(MeshData& mesh) const {
         constexpr int side = 321, mid = side / 2;

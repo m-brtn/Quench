@@ -77,15 +77,17 @@ enum class View : int {
     Yacht,
     Palms,
     Eelgrass,
+    Quay,
     Count
 };
 constexpr std::array<const char*, std::size_t(View::Count)> kViewNames{
-    "Over the lagoon", "On the beach",  "From the air",   "At the pier",    "Open sea",    "Into the sun",
-    "Under the water", "Island town",   "Lighthouse",     "Sand spit",      "Coral beach", "Over the keys",
-    "Patch reefs",     "Eastern sound", "Coral Key lane", "Anchored yacht", "Outer palms", "Eelgrass"};
+    "Over the lagoon", "On the beach",    "From the air", "At the pier",   "Open sea",
+    "Into the sun",    "Under the water", "Island town",  "Lighthouse",    "Sand spit",
+    "Coral beach",     "Over the keys",   "Patch reefs",  "Eastern sound", "Coral Key lane",
+    "Anchored yacht",  "Outer palms",     "Eelgrass",     "Quay road"};
 constexpr std::array<std::string_view, std::size_t(View::Count)> kViewIds{
-    "lagoon", "beach", "air",  "pier", "sea",   "low",    "under", "island", "lighthouse",
-    "spit",   "cay",   "keys", "reef", "sound", "street", "yacht", "palms",  "eelgrass"};
+    "lagoon", "beach", "air",  "pier",  "sea",    "low",   "under", "island",   "lighthouse", "spit",
+    "cay",    "keys",  "reef", "sound", "street", "yacht", "palms", "eelgrass", "quay"};
 
 struct SeaPreset {
     const char* name;
@@ -4371,6 +4373,14 @@ private:
             camera.pitch = glm::radians(14.f);
             camera.yaw = glm::radians(-153.f);
             settings.shadowDistance = 70.f;
+            break;
+        case View::Quay:
+            camera.target = {-20.f, 3.26f, -74.85f};
+            camera.distance = 10.f;
+            camera.pitch = glm::radians(0.3f);
+            camera.yaw = glm::radians(-98.f);
+            camera.fovY = glm::radians(42.f);
+            settings.shadowDistance = 108;
             break;
         case View::Street:
             camera.target = {5, 3.13f, -29};

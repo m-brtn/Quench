@@ -295,6 +295,71 @@ QuenchSurface apartment(QuenchSurface s, QuenchSurfaceInput i) {
     return s;
 }
 
+// uv.x measures metres out from the asphalt. uv.y is the signed offset
+// from the spine. Only the spine has painted shoulders and a double line.
+void pavingFinish(inout QuenchSurface s, float2 p, float2 uv, float w, float wash, float stain,
+                  float grit, inout float height) {
+    const float edge = -uv.x;
+    const float lane = abs(uv.y);
+    const float main = (1.0-smoothstep(4.0,4.38,lane))*smoothstep(-71.0,-70.0,p.y);
+    const float gravel = (valueNoise(p*129.0)-0.5)*sandShows(0.022,w);
+    const float dust = (valueNoise(p*291.0)-0.5)*sandShows(0.009,w);
+    const float stone = 0.26*grit + 0.81*gravel + 0.60*dust;
+    const float bloom = valueNoise(p*0.23+wash*0.09)-0.5;
+    const float rut = lerp(abs(edge-1.6),abs(lane-2.06),main);
+    const float tire = 1.0-smoothstep(0.05,0.46,abs(rut-0.79)+0.13*wash);
+    // Sawn service trenches with bitumen along the ragged joins.
+    float2 cut = abs(p-float2(-19.1,-74.1))-float2(0.47,2.4);
+    float joint = max(cut.x,cut.y);
+    cut = abs(p-float2(9.8,-65.7))-float2(1.33,0.75);
+    joint = min(joint,max(cut.x,cut.y))+0.043*grit+0.035*wash;
+    const float seal = (1.0-smoothstep(0.01,0.043+w,abs(joint)))*sandShows(0.24,w);
+    const float patch = 1.0-smoothstep(-0.02,0.02+w,joint);
+    const float2 warp = float2(wash,valueNoise(p*4.8)-0.5);
+    float split = 0.0;
+    [branch] if (w<0.064) {
+        const float gap = fissure(p*0.84 + 0.18*warp + 0.039*grit);
+        split = (1.0-smoothstep(0.001,0.013+w,gap))*smoothstep(0.05,0.36,stain-0.38*wash)*
+                sandShows(0.08,w)*(1.0-patch);
+    }
+    s.albedo *= (0.97+0.11*main+0.29*bloom+0.64*stone-0.12*tire-0.25*patch-0.43*seal);
+    s.roughness = 0.85-0.11*tire-0.045*patch+0.07*seal+0.16*stone;
+    height += 0.0014*stone-0.0007*seal;
+
+    // Worn thermoplastic, broken up most strongly in the wheel paths.
+    const float aa = clamp(0.36*w,0.003,0.10);
+    const float chip = grit*0.024+gravel*0.014+wash*0.009;
+    const float wear = saturate(0.77+0.48*stain+0.58*stone+0.34*wash-0.26*tire);
+    const float crossing = min(abs(p.y+61.0),abs(p.y+23.0));
+    const float bar = abs(frac((p.x-12.0)/0.74+0.5)-0.5)*0.74;
+    const float zebra = max(max(bar-0.19,crossing-1.08),abs(p.x-12.0)-3.96);
+    const float stopBar = max(abs(p.y+69.3)-0.165,abs(p.x-14.06)-1.81);
+    const float shoulder = abs(lane-3.89)-0.048;
+    const float yellow = (1.0-smoothstep(-aa,aa,abs(lane-0.135)-0.051+chip))*main*
+                         smoothstep(1.09,1.14,crossing)*smoothstep(-69.5,-69.4,p.y);
+    const float white = max(1.0-smoothstep(-aa,aa,min(zebra,stopBar)+chip),
+                            main*(1.0-smoothstep(-aa,aa,shoulder+chip))*smoothstep(1.1,1.17,crossing)*
+                            smoothstep(0.38,0.49,edge));
+    // Outside the spine's distance field its signed offset jumps to
+    // a sentinel. Discard that discontinuity at the edge of side streets.
+    const float coverage = wear*sandShows(0.75,w)*(1.0-smoothstep(0.48,1.8,fwidth(uv.y)));
+    s.albedo = lerp(s.albedo,float3(0.72,0.435,0.054),yellow*coverage);
+    s.albedo = lerp(s.albedo,float3(0.69,0.645,0.533),white*coverage);
+    height += 0.001*(white+yellow)*coverage;
+    // Concrete channel, dirty at the toe and where it meets the binder.
+    const float seam = edge-0.292+chip;
+    const float gutter = 1.0-smoothstep(-aa,aa,seam);
+    const float toe = exp(-max(0.0,edge)*13.0);
+    const float tar = (1.0-smoothstep(0.002,0.019+w,abs(seam)))*sandShows(0.12,w);
+    const float silt = smoothstep(0.14,0.44,stain*0.68+0.53*wash+0.25*grit);
+    s.albedo = lerp(s.albedo,float3(0.206,0.184,0.148)*(0.88+0.46*wash+0.53*stone+0.3*stain),gutter);
+    s.albedo = lerp(s.albedo,float3(0.092,0.066,0.031)*(0.71+0.55*stone),
+                    silt*(1.0-smoothstep(0.04,0.55,edge)));
+    s.albedo *= 1.0-0.43*split-0.47*toe-0.44*tar;
+    s.occlusion *= 1.0-0.65*toe-0.24*split;
+    height -= 0.003*split+0.004*tar;
+}
+
 QuenchSurface masonry(QuenchSurface s, QuenchSurfaceInput i) {
     const float3 p=i.world;
     const float3 n=abs(i.normal);
@@ -409,6 +474,13 @@ QuenchSurface masonry(QuenchSurface s, QuenchSurfaceInput i) {
         s.albedo *= (0.95+0.38*aggregate-0.62*pore+0.24*wash);
         s.roughness = lerp(0.87,0.36,wet)+0.085*grit;
         height+=0.006*algae*streak-0.012*pore+0.009*scale+0.006*aggregate;
+    } else if (finish == 12) {
+        const float pits = (valueNoise(st*202.0)-0.5)*sandShows(0.013,w);
+        const float rust = smoothstep(0.09,0.44,grit+0.54*wash+0.38*pits);
+        s.albedo *= float3(1.0,1.0-0.47*rust,1.0-0.65*rust)*(0.91+0.75*pits+0.46*grit);
+        s.roughness = 0.64+0.17*rust;
+        s.metallic = 0.45*(1.0-rust);
+        height += 0.0015*pits;
     } else if (finish == 7) {
         s.roughness=0.47+0.13*stain;
     } else if (abs(i.color.a-0.5)<0.01) {
@@ -420,28 +492,22 @@ QuenchSurface masonry(QuenchSurface s, QuenchSurfaceInput i) {
         s.opacity=1.0;
         height += 0.014*blade.r;
     } else if(i.color.a<0.01 && n.y>0.999){
-        s.opacity=1.0;
-        // Finer exposed stones glint through the binder. Keep the rut
-        // direction on the through road even across a junction.
-        const float aggregate = (valueNoise(st*92.0)-0.5)*sandShows(0.034,w)
-                                + (valueNoise(st*16.5+wash)-0.5)*sandShows(0.21,w)*0.46;
-        const float stone = 0.73*grit + 0.93*aggregate;
-        const float along = 1.0-smoothstep(4.0,4.38,abs(i.uv.y));
-        const float axle = abs(abs(i.uv.y)-2.11);
-        const float rubber = (1.0-smoothstep(0.05,0.47,abs(axle-0.8)+0.12*wash))*along;
-        const float repair = smoothstep(0.65,0.73,valueNoise(st*0.57)+0.056*grit+0.072*wash);
-        const float dirt = smoothstep(0.62,0.85,valueNoise(st*2.9)+0.13*stain+0.15*grit);
-        s.albedo *= (1.25+0.52*along)*(1.0+0.73*stone-0.14*rubber-0.12*repair-0.13*dirt);
-        const float aa=clamp(fwidth(i.uv.y)*0.45,0.006,0.19);
-        const float stripe=abs(abs(i.uv.y)-0.125);
-        const float worn = saturate(0.69+stone*0.73+0.36*stain-0.24*repair);
-        const float paint=(1.0-smoothstep(0.052-aa,0.052+aa,stripe+grit*0.017))*
-                          smoothstep(-67.0,-64.0,p.z)*(1.0-smoothstep(0.48,1.8,fwidth(i.uv.y)));
-        const float shoulder = 1.0-smoothstep(0.045-aa,0.045+aa,abs(i.uv.x+0.38)+0.012*grit);
-        s.albedo=lerp(s.albedo,float3(0.64,0.426,0.132),paint*worn);
-        s.albedo=lerp(s.albedo,float3(0.59,0.57,0.49),shoulder*worn*along*0.76);
-        height += 0.006*stone+0.0015*paint;
-        s.roughness=0.84-0.12*rubber+0.13*stone;
+        pavingFinish(s,p.xz,i.uv,w,wash,stain,grit,height);
+    } else if (finish == 11) {
+        // Slabs, the cap and the exposed riser share their expansion joints.
+        const float cell = i.uv.y / 1.42;
+        const float groove = abs(frac(cell+0.5)-0.5)*1.42;
+        const float joint = min(groove,abs(i.uv.x-0.19));
+        const float seam = (1.0-smoothstep(0.002,0.012+w,joint+0.005*grit))*sandShows(0.11,w);
+        const float sand = (valueNoise(st*153.0)-0.5)*sandShows(0.022,w);
+        const float pore = smoothstep(0.23,0.47,sand+0.37*grit);
+        const float low = 1.0-smoothstep(1.689,1.781,p.y+0.03*grit+0.022*wash);
+        const float rim = 1.0-smoothstep(0.0,0.24,i.uv.x);
+        const float salt = valueNoise(p.xz*6.2+grit*0.28)-0.5;
+        s.albedo *= (0.91+0.17*hash12(float2(floor(cell),8.7))+0.28*sand+0.24*salt-0.32*pore)*
+                    (1.0-0.38*low-0.52*seam-0.13*rim);
+        s.occlusion *= 1.0-0.4*low-0.34*seam;
+        height += 0.001*sand-0.002*pore-0.005*seam;
     } else if(n.y>0.78 && n.y<0.999 && p.y<1.8) {
         // Rough sand between the stones on the sloping bank.
         s.albedo *= (0.62+0.28*stain+0.38*grit+0.31*wash);

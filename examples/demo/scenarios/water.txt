@@ -257,6 +257,9 @@ expect key_height > 1
 set view street
 wait 0.1
 expect view == 14
+set view quay
+wait 0.1
+expect view == 18
 set view island
 # Keep the entire strand in view for the renderer's visible light count.
 camera 180 9 250 0 7 -85

@@ -1085,6 +1085,12 @@ and raised reflectors along the through street. The lane has low hedges,
 pale edging stones and a timber pole with a curved lamp arm. The corner
 houses have window frames, shutters and downpipes.
 
+**Quay road** (`set view quay`) looks east along the road behind the marina at pedestrian height.
+The curb slopes down at the two crossings and the five driveways. The asphalt and worn paint
+share a surface, with raised reflectors between the yellow lines. The gutter has grates, leaf
+litter and silt. Look up for the insulators and communications cables on the tapered poles.
+The hydrants, sign and street fittings are scenery without collision bodies.
+
 In the moonlit storm, gusts strip spray from high convex crests. Each patch scatters
 droplets across the wind and samples the moving surface again at each origin. Short
 streaks follow their projected velocities and narrow as the droplets fall.

@@ -60,6 +60,7 @@ struct Waterfront {
         Fitting = 7,
         Shake = 9,
         Mulch = 10,
+        CastIron = 12,
         Plain = 8
     };
     void finish(std::size_t start, Finish coating) {
@@ -88,7 +89,7 @@ struct Waterfront {
         for (V p : {a, b, c}) walls.vertices.push_back({p, n, {}, glm::vec4(tint, 1)});
         walls.indices.insert(walls.indices.end(), {first, first + 1, first + 2});
     }
-    void hip(V p, float w, float d, V tint, bool shakes = false) {
+    void hip(V p, float w, float d, V tint, bool shakes = false, float apron = 0.f) {
         const float h = d * rng.uniform(0.26f, 0.44f);
         const float ridge = std::max(w - 0.72f * d, 0.52f);
         box(p, {w, 0.103f, d}, cream);
@@ -118,8 +119,19 @@ struct Waterfront {
         if (p.z < -39.f) {
             for (float side : {-1.f, 1.f}) {
                 box(p + V(0, -0.01f, side * d), {w + 0.04f, 0.072f, 0.061f}, dark);
-                for (float x : {-w + 0.31f, w - 0.31f})
-                    box(p + V(x, -1.62f, side * (d - 0.26f)), {0.044f, 1.61f, 0.047f}, concrete);
+                for (float end : {-1.f, 1.f}) {
+                    // Return from the eave to the outside of the porch
+                    // column. Run to grade even on a three-storey house.
+                    const float inset = side < 0 && apron > 0 ? 1.23f : 0.78f;
+                    const V spout = p + V(end * (w - 0.54f), 0, side * d);
+                    const V knee = spout + V(0, -0.43f, -side * inset);
+                    const V toe{knee.x, grade + 0.18f, knee.z};
+                    beam(spout, knee, 0.047f, concrete, Finish::Fitting);
+                    beam(knee, toe, 0.047f, concrete, Finish::Fitting);
+                    beam(toe, toe + V(0, -0.117f, side * 0.215f), 0.047f, concrete, Finish::Fitting);
+                    for (float h = 0.49f; h < knee.y - toe.y; h += 2.76f)
+                        box(toe + up * h, {0.063f, 0.022f, 0.06f}, dark, Finish::Fitting);
+                }
             }
         }
         box(p + V(0, h, 0), {ridge, 0.068f, 0.1f}, tint * 0.8f);
@@ -377,7 +389,7 @@ struct Waterfront {
             box(top + V(-w * 0.5f, 0.69f, d * 0.54f), {1.05f, 0.5f, 0.74f}, concrete);
         } else {
             const float apron = close && (style != 1 || floors == 1) ? 1.27f : 0.f;
-            hip(top + V(0, 0.13f, -apron), w + 0.72f, d + apron + 0.7f, roof, gable);
+            hip(top + V(0, 0.13f, -apron), w + 0.72f, d + apron + 0.7f, roof, gable, apron);
             if (gable) porchGable(top + V(0, 0.23f, -d - 0.7f), roof, stucco);
             box(top + V(w * 0.52f, 1.05f, d * 0.39f), {0.37f, 1.25f, 0.4f}, cream);
         }
@@ -1159,19 +1171,191 @@ struct Waterfront {
         if (main)
             for (float s : {-1.f, 1.f}) strip(s * 0.11f, 0.052f, 0.067f, {0.57f, 0.38f, 0.12f});
     }
+    // Closed turned parts with separate cap normals. The shaft narrows
+    // towards b. Half a sector puts flats at the top of an octagonal sign.
+    void turned(V a, V b, float r, float end, V tint, int sides = 12, Finish finish = Finish::Fitting) {
+        const V axis = glm::normalize(b - a);
+        const V x = glm::normalize(glm::cross(std::abs(axis.y) < 0.9f ? up : V(0, 0, 1), axis));
+        const V y = glm::cross(axis, x);
+        const float slope = (r - end) / glm::distance(a, b);
+        const auto first = std::uint32_t(walls.vertices.size());
+        const glm::vec4 color(tint, float(finish) / 8.f);
+        for (int j = 0; j < sides; ++j) {
+            const float angle = (j + 0.5f) * 6.2831853f / sides;
+            const V out = x * std::cos(angle) + y * std::sin(angle);
+            const V n = glm::normalize(out + axis * slope);
+            const V base = a + r * out, top = b + end * out;
+            walls.vertices.push_back({base, n, {}, color});
+            walls.vertices.push_back({top, n, {}, color});
+            walls.vertices.push_back({base, -axis, {}, color});
+            walls.vertices.push_back({top, axis, {}, color});
+            const auto u = first + 4 * j, v = first + 4 * ((j + 1) % sides);
+            walls.indices.insert(walls.indices.end(), {u, v, u + 1, u + 1, v, v + 1});
+            if (j > 0 && j + 1 < sides)
+                walls.indices.insert(walls.indices.end(), {first + 2, v + 2, u + 2, first + 3, u + 3, v + 3});
+        }
+    }
+
+    void stopSign(V foot) {
+        const V zinc{0.29f, 0.301f, 0.273f};
+        const V front{0, 0, 1}, red{0.58f, 0.027f, 0.011f};
+        const V centre = foot + up * 2.35f + front * 0.042f;
+        turned(foot, foot + up * 2.63f, 0.038f, 0.038f, zinc);
+        turned(foot, foot + up * 0.23f, 0.063f, 0.063f, dark);
+        turned(centre, centre + front * 0.013f, 0.418f, 0.418f, zinc, 8);
+        turned(centre + front * 0.012f, centre + front * 0.017f, 0.411f, 0.411f, trim, 8);
+        turned(centre + front * 0.016f, centre + front * 0.021f, 0.39f, 0.39f, red, 8);
+        for (float h : {-0.253f, 0.253f}) {
+            const V bolt = centre + up * h;
+            turned(bolt, bolt + front * 0.029f, 0.012f, 0.012f, zinc, 8);
+        }
+        // Single-stroke highway lettering on the face towards the approach.
+        const char* text[] = {"413010010213334445361605", "0040", "2026", "103041453616050110", "06003041423303"};
+        const int col[] = {0, 1, 1, 2, 3};
+        for (int i = 0; i < 5; ++i) {
+            const auto at = [&](const char* q) {
+                return centre + V((col[i] - 1.5f) * 0.154f + (q[0] - '2') * 0.025f, ('3' - q[1]) * 0.031f, 0.024f);
+            };
+            for (auto q = text[i]; q[2]; q += 2) {
+                const V a = at(q), b = at(q + 2);
+                part(walls, (a + b) * 0.5f, {glm::distance(a, b) * 0.5f + 0.007f, 0.014f, 0.004f}, trim, 0,
+                     std::atan2(b.y - a.y, b.x - a.x));
+            }
+        }
+    }
+
+    void hydrant(V base) {
+        const V red{0.52f, 0.068f, 0.019f}, iron{0.116f, 0.083f, 0.05f};
+        const auto ring = [&](float h, float r, float end, float rise, V color, int sides = 16) {
+            turned(base + up * h, base + up * (h + rise), r, end, color, sides);
+        };
+        ring(0, 0.116f, 0.111f, 0.63f, red);
+        ring(0.01f, 0.176f, 0.17f, 0.054f, iron);
+        ring(0.565f, 0.144f, 0.144f, 0.042f, red);
+        ring(0.608f, 0.129f, 0.11f, 0.047f, red);
+        ring(0.655f, 0.11f, 0.063f, 0.044f, red);
+        ring(0.699f, 0.036f, 0.036f, 0.05f, iron, 5);
+        for (int i = 0; i < 8; ++i) {
+            const V stud = base + radial(i * 0.785398f) * 0.143f;
+            turned(stud + up * 0.06f, stud + up * 0.085f, 0.015f, 0.015f, dark, 6);
+        }
+        const V p = base + up * 0.391f;
+        for (V d : {V(-1, 0, 0), V(1, 0, 0), V(0, 0, 1)}) {
+            turned(p, p + d * 0.176f, 0.083f, 0.066f, red);
+            turned(p + d * 0.169f, p + d * 0.211f, 0.074f, 0.069f, iron);
+            turned(p + d * 0.208f, p + d * 0.246f, 0.029f, 0.029f, iron, 5);
+        }
+    }
+
+    void streetside(const StreetPlan& plan) {
+        stopSign(StreetPlan::world({17.04f, -69.25f}));
+        hydrant(StreetPlan::world({-16.2f, -78.18f}, 0.153f));
+        hydrant(StreetPlan::world({7.18f, -57.2f}, 0.153f));
+        const V steel(0.075f, 0.067f, 0.049f);
+        Random litter{21421u};
+        // A few curled leaves caught along the channel, in windrows near
+        // the inlets. Fold each blade along its midrib to catch the light.
+        const auto drift = [&](V base, V along, V outward, int count) {
+            for (int j = 0; j < count; ++j) {
+                const float t = litter.uniform();
+                const V centre = base + along * litter.uniform(-0.88f, 0.88f) + outward * (0.059f + 0.39f * t * t * t);
+                const V a = radial(litter.uniform(0, 6.28f)) * litter.uniform(0.027f, 0.069f);
+                const V b = across(a) * litter.uniform(0.21f, 0.41f);
+                const V tint = glm::mix(V(0.082f, 0.058f, 0.018f), V(0.401f, 0.226f, 0.054f), litter.uniform());
+                const V root = centre - a + up * 0.003f, tip = centre + a + up * litter.uniform(0.004f, 0.015f);
+                const V spine = centre + up * 0.002f;
+                for (float side : {-1.f, 1.f}) {
+                    const V rib = b * side + up * (0.006f + side * 0.003f);
+                    const V l = centre - 0.47f * a + 0.87f * rib, r = centre + 0.29f * a + rib;
+                    face(root, l, spine, tint * 0.76f);
+                    face(spine, l, r, tint);
+                    face(spine, r, tip, tint * 0.89f);
+                }
+            }
+        };
+        // Recesses in the storm inlets lie just above the road. Align each
+        // grate with its own gutter, even on the angled section of the quay.
+        const auto drain = [&](int street, float arc, float sign) {
+            const auto at = plan.sample(plan.streets[street], arc);
+            const P d = StreetPlan::normal(at.along) * sign;
+            const V base = StreetPlan::world(at.point + d * (at.half - 0.15f), 0.039f);
+            const V along{at.along.x, 0, at.along.y}, out{d.x, 0, d.y};
+            for (float dir : {-1.f, 1.f})
+                drift(base + out * 0.15f + along * (1.41f * dir), along, -out, 4 + int(litter.next() % 11));
+            plot(base, -std::atan2(at.along.y, at.along.x), [&] {
+                box(base, {0.417f, 0.002f, 0.136f}, V(0.004f), Finish::CastIron);
+                for (float s : {-1.f, 1.f}) {
+                    box(base + V(0, 0.005f, 0.122f * s), {0.419f, 0.004f, 0.016f}, steel, Finish::CastIron);
+                    box(base + V(0.401f * s, 0.005f, 0), {0.018f, 0.004f, 0.108f}, steel, Finish::CastIron);
+                }
+                for (float u : {-0.4f, 0.4f})
+                    for (float v : {-0.116f, 0.116f}) {
+                        const V bolt = base + V(u, 0.009f, v);
+                        turned(bolt, bolt + up * 0.004f, 0.011f, 0.01f, steel * 1.48f, 6);
+                    }
+                for (int k = -7; k <= 7; ++k)
+                    box(base + V(k * 0.051f, 0.004f, 0), {0.01f, 0.003f, 0.109f}, steel, Finish::CastIron);
+                box(base + up * 0.005f, {0.39f, 0.003f, 0.01f}, steel, Finish::CastIron);
+            });
+        };
+        for (float arc : {28.f, 71.f, 92.f, 122.f, 157.f}) drain(1, arc, -1);
+        for (float arc : {10.f, 18.f, 34.f, 46.f}) drain(0, arc, arc > 25.f ? -1.f : 1.f);
+        for (P at : {P(10.4f, -65.82f), P(-19.1f, -73.55f), P(29.5f, -77.6f), P(14.3f, -44.3f)}) {
+            const V p = StreetPlan::world(at, 0.038f);
+            turned(p, p + up * 0.006f, 0.378f, 0.371f, steel, 36, Finish::CastIron);
+            turned(p + up * 0.005f, p + up * 0.008f, 0.346f, 0.346f, V(0.019f), 36);
+            turned(p + up * 0.007f, p + up * 0.011f, 0.323f, 0.323f, steel * 0.74f, 36, Finish::CastIron);
+            for (int i = -5; i <= 5; ++i) {
+                const float x = 0.052f * i, z = std::sqrt(0.09f - x * x);
+                box(p + V(x, 0.011f, 0), {0.005f, 0.002f, z}, steel, Finish::CastIron);
+                box(p + V(0, 0.012f, x), {z, 0.002f, 0.005f}, steel, Finish::CastIron);
+            }
+            for (float sign : {-1.f, 1.f})
+                box(p + V(sign * 0.265f, 0.015f, 0), {0.014f, 0.002f, 0.032f}, V(0.012f), Finish::Fitting);
+        }
+    }
+
     std::vector<P> streetLights;
     void utility(V pole, V side, int id) {
         const float yaw = bearing(glm::cross(side, up));
         const auto bar = [&](float x, float h, V half, V tint) {
             part(walls, pole + side * x + up * h, half, tint, yaw);
         };
-        const auto first = walls.vertices.size();
-        bar(0, 4.77f, {0.096f, 4.77f, 0.095f}, wood * (0.78f + 0.061f * (id % 6)));
-        finish(first, Finish::Timber);
+        const V zinc{0.29f, 0.301f, 0.273f};
+        const bool quay = pole.z < -20.f;
+        turned(pole, pole + up * 9.54f, 0.148f, 0.089f, wood * (0.62f + 0.061f * (id % 6)), 12, Finish::Timber);
+        if (quay) {
+            const V tangent = across(side);
+            for (float h : {1.19f, 1.53f, 5.84f, 7.23f, 8.69f}) {
+                const float r = 0.155f - 0.0061f * h;
+                turned(pole + up * h, pole + up * (h + 0.031f), r, r, zinc * 0.56f);
+            }
+            bar(-0.141f, 1.37f, {0.011f, 0.113f, 0.058f}, V(0.61f, 0.346f, 0.044f));
+            for (int k = 0; k < 4; ++k)
+                bar(-0.154f, 1.32f + 0.031f * k, {0.003f, 0.006f, k == 0 ? 0.022f : 0.039f}, dark);
+            if (id % 2) {
+                bar(0.19f, 2.38f, {0.09f, 0.231f, 0.133f}, zinc);
+                bar(0.279f, 2.38f, {0.014f, 0.212f, 0.112f}, zinc * 0.67f);
+                beam(pole + side * 0.148f, pole + side * 0.13f + up * 2.24f, 0.019f, dark, Finish::Fitting);
+                beam(pole + side * 0.13f + up * 2.53f, pole + side * 0.119f + up * 7.26f, 0.014f, dark,
+                     Finish::Fitting);
+                // Slack loop under the communications strand.
+                const V hub = pole + side * 0.196f + up * 6.96f;
+                const auto loop = [&](int i) {
+                    const float angle = 6.2831853f * i / 16.f;
+                    return hub + tangent * (0.24f * std::sin(angle)) + up * (0.299f * std::cos(angle));
+                };
+                for (int i = 0; i < 16; ++i) beam(loop(i), loop(i + 1), 0.016f, dark, Finish::Fitting);
+            }
+            bar(0, 7.57f, {0.223f, 0.031f, 0.036f}, zinc * 0.44f);
+            bar(-0.19f, 7.65f, {0.047f, 0.075f, 0.048f}, dark);
+        }
         bar(0, 8.89f, {1.12f, 0.082f, 0.084f}, dark);
         for (float end : {-1.f, 1.f}) {
-            bar(end, 8.97f, {0.064f, 0.122f, 0.066f}, concrete);
-            for (float h : {9.012f, 9.082f}) bar(end, h, {0.085f, 0.021f, 0.08f}, dark);
+            const V pin = pole + side * end;
+            turned(pin + up * 8.95f, pin + up * 9.12f, 0.039f, 0.033f, concrete, 8);
+            for (float h : {9.001f, 9.046f, 9.105f})
+                turned(pin + up * h, pin + up * (h + 0.031f), 0.082f, 0.051f, V(0.062f, 0.101f, 0.097f), 8);
             beam(pole + up * 8.15f, pole + up * 8.88f + side * (end * 0.75f), 0.025f, dark, Finish::Fitting);
         }
         if (id % 5 != 0) {
@@ -1186,8 +1370,11 @@ struct Waterfront {
         }
         bar(0.13f, 7.26f, {0.11f, 0.074f, 0.045f}, dark);
         if (id % 3 == 0) {
-            bar(-0.34f, 7.89f, {0.23f, 0.45f, 0.24f}, concrete);
-            for (float h : {7.49f, 8.29f}) bar(-0.34f, h, {0.26f, 0.026f, 0.27f}, dark);
+            const V tank = pole - side * 0.342f;
+            turned(tank + up * 7.44f, tank + up * 8.34f, 0.238f, 0.238f, zinc, 16);
+            for (float h : {7.45f, 8.31f})
+                turned(tank + up * h, tank + up * (h + 0.04f), 0.256f, 0.256f, zinc * 0.51f, 16);
+            bar(-0.586f, 7.94f, {0.009f, 0.067f, 0.071f}, cream);
             beam(pole - side + up * 9.07f, pole - side * 0.44f + up * 8.34f, 0.018f, dark, Finish::Fitting);
         }
     }
@@ -1218,6 +1405,7 @@ struct Waterfront {
     float longestRun = 0;
     void neighbourhood(const StreetPlan& plan) {
         plan.pave(walls);
+        streetside(plan);
         std::vector<Parcel> lots;
         Random layout{679325u}, hedge{4128u};
         courts = int(plan.bulbs.size());
@@ -1301,21 +1489,20 @@ struct Waterfront {
                 if (plan.clear(q, 1.72f)) garden(q.x, q.y, grade, hedge.uniform(0.73f, 1.33f), hedge.uniform() < 0.45f);
             }
         }
-        // Crossings belong to the busier approach, before the turn into the quay.
-        for (float z : {-61.f, -23.f}) {
-            for (int i = -5; i <= 5; ++i)
-                box({12.f + 0.74f * i, grade + 0.045f, z}, {0.181f, 0.005f, 0.99f},
-                    trim * (0.41f + 0.07f * std::sin(i * 4.5f)));
-        }
+        // The paint is in masonry(). Only the reflectors sit above the binder.
         for (float z = -64.f; z < -9; z += 4.65f) {
-            box({12.f, grade + 0.053f, z}, {0.055f, 0.014f, 0.044f}, V(0.49f, 0.334f, 0.095f));
+            if (std::abs(z + 23) < 1.3f || std::abs(z + 61) < 1.3f) continue;
+            const V shoe{12.f, grade + 0.047f, z};
+            box(shoe, {0.056f, 0.008f, 0.051f}, dark, Finish::Fitting);
+            box(shoe + up * 0.013f, {0.046f, 0.008f, 0.036f}, {0.68f, 0.383f, 0.042f}, Finish::Fitting);
         }
         // Side drives from the quay road serve the five waterfront lots.
-        for (float x : {-83.f, -46.f, -12.5f, 45.f, 75.f}) {
+        for (float x : StreetPlan::driveways) {
             const float edge = setback(x) + 26.1f;
-            const float lane = x < 0 ? -75.f : (x < 52.f ? -78.f : -79.f);
-            if (lane > edge + 2.86f)
-                box({x, grade + 0.032f, 0.5f * (edge + lane - 2.86f)}, {1.78f, 0.052f, 0.5f * (lane - 2.86f - edge)},
+            // Finish under the ramp instead of projecting a square slab into the street.
+            const float lane = x < 0 ? -75.f : -79.f;
+            if (lane > edge + 3.78f)
+                box({x, grade + 0.032f, 0.5f * (edge + lane - 3.78f)}, {1.78f, 0.052f, 0.5f * (lane - 3.78f - edge)},
                     concrete);
         }
         // Pockets of canopy and lower scrub in unbuilt yards.
@@ -1345,14 +1532,13 @@ struct Waterfront {
                 const auto entry = plan.sample(street, arc);
                 const P side = StreetPlan::normal(entry.along);
                 const P post = entry.point + side * (entry.half + 0.92f);
-                if (!plan.clear(post, 0.61f)) {
-                    wired = false;
-                    continue;
-                }
+                if (!plan.clear(post, 0.61f)) continue;
                 const V pole = StreetPlan::world(post), axis{side.x, 0, side.y};
                 utility(pole, axis, ++id);
-                if (wired && glm::dot(axis, oldSide) > 0.84f) {
+                if (wired && glm::dot(axis, oldSide) > 0.84f && glm::distance(last, pole) < 52.f) {
                     for (float s : {-1.f, 1.f}) cable(last + s * oldSide, pole + s * axis, 9.08f, 0.65f + s * 0.067f);
+                    if (pole.z < -20.f && last.z < -20.f)
+                        cable(last - 0.19f * oldSide, pole - 0.19f * axis, 7.66f, 0.72f);
                     cable(last + 0.19f * oldSide, pole + 0.19f * axis, 7.26f, 0.94f + 0.11f * std::sin(float(id)));
                 }
                 wired = true;
@@ -1441,6 +1627,15 @@ struct Waterfront {
         };
         const StreetPlan plan(point(0), point(1), point(2));
         neighbourhood(plan);
+        // Keep low spreading branches out of traffic. Preserve each tree's
+        // seed and position so the rest of the town remains unchanged.
+        for (auto& plant : gardens) {
+            if (plant.palm || plant.at.y < -88.f || plant.at.y > -21.f) continue;
+            float clear = 20.f;
+            for (const auto& link : plan.links)
+                clear = std::min(clear, StreetPlan::distance(plant.at, link) - link.half);
+            plant.scale = std::min(plant.scale, std::max(0.19f, (clear - 0.87f) / 5.7f));
+        }
         // Vary the distance between successive cross streets without
         // accumulating a drift at the far end of the island.
         const auto row = [](int j) { return StreetPlan::north + j * 30.f + 3.9f * std::sin(j * 1.03f); };
