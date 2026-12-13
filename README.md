@@ -22,12 +22,6 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/m-brtn/Quench/releases/download/v0.24.4/Quench-Vice-City-Dawn-Twilight-60s.mp4">
-    <img src="docs/images/dawn_twilight.jpg" alt="Download the trailer. A motor yacht at first light, with turquoise reflections under the stern." width="100%">
-  </a>
-</p>
-
-<p align="center">
   <img src="docs/images/dawn_sunrise.jpg" alt="Cruiser in the morning mist" width="49%">
   <img src="docs/images/dawn_boats.jpg" alt="The cruiser passes a red pilot boat" width="49%">
   <br>
