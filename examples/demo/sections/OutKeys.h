@@ -117,6 +117,110 @@ inline bool approach(P p) {
     const float t = glm::clamp(glm::dot(p - banks[0].centre, d) / glm::dot(d, d), -0.065f, 1.065f);
     return glm::length(p - banks[0].centre - t * d) < 11.f;
 }
+// Two pressed faces on through-bolted rails. Keep them in the waterfront mesh
+// so the piles get the same grain and tidal staining as the landing stages.
+inline void daymark(Waterfront& town, V base, int number) {
+    using Finish = Waterfront::Finish;
+    const V paint = number % 2 ? V(0.016f, 0.235f, 0.117f) : V(0.59f, 0.041f, 0.017f);
+    const V metal(0.249f, 0.271f, 0.269f), white(0.89f, 0.864f, 0.752f);
+    const V centre = base + up * 2.83f;
+    auto& mesh = town.walls;
+    // The local Y axis of the cylinder runs along the fastener or the pile.
+    const auto stud = [&](V start, V axis, float radius, float height, V hue, Finish finish, int sides) {
+        const glm::mat3 frame(glm::cross(axis, V(0, 0, 1)), axis, V(0, 0, 1));
+        const auto add = [&](const MeshData& part, float h) {
+            const auto first = std::uint32_t(mesh.vertices.size());
+            for (auto v : part.vertices) {
+                v.position = start + frame * v.position + axis * h;
+                v.normal = frame * v.normal;
+                v.tangent = glm::vec4(frame * V(v.tangent), v.tangent.w);
+                v.color = glm::vec4(hue, float(finish) / 8.f);
+                mesh.vertices.push_back(v);
+            }
+            for (auto k : part.indices) mesh.indices.push_back(first + k);
+        };
+        add(cylinderMesh(radius, height * 0.5f, sides), height * 0.5f);
+        add(diskMesh(radius, sides), height);
+    };
+    for (float side : {-1.f, 1.f}) {
+        const V foot = base + V(0, 0, side * 0.46f);
+        const float h = 3.47f + 0.023f * std::sin(base.x + side);
+        stud(foot - up * 6.f, up, 0.118f, h + 6.f, Waterfront::wood * (0.68f + 0.12f * side), Finish::Timber, 14);
+        stud(foot - up * 1.1f, up, 0.128f, 1.78f, Waterfront::wood, Finish::TideWall, 14);
+        for (float y : {0.64f, 2.14f, h - 0.18f})
+            stud(foot + up * y, up, 0.134f, 0.048f, metal * 0.41f, Finish::Fitting, 14);
+        stud(foot + up * (h - 0.06f), up, 0.132f, 0.066f, metal, Finish::Fitting, 14);
+    }
+
+    // The local right vector reverses on the far face so the numeral remains legible.
+    for (float side : {-1.f, 1.f}) {
+        const V normal(side, 0, 0), right(0, 0, -side);
+        for (float y : {-0.33f, 0.33f})
+            town.box(centre + up * y + normal * 0.141f, {0.027f, 0.058f, 0.616f}, metal * 0.57f, Finish::Fitting);
+        const auto point = [&](P q, float depth) { return centre + normal * depth + right * q.x + up * q.y; };
+        const auto first = mesh.vertices.size();
+        // Sweep outwards from the coloured field through the white keyline
+        // and over the rolled rim, without stacking faces at the same depth.
+        constexpr int edges = 20;
+        const auto ringPoint = [&](int k, float r, float depth) {
+            k %= edges;
+            const int corner = k / 5;
+            const float a = (corner + (k % 5) * 0.25f) * 1.57079633f;
+            return point(P(corner == 1 || corner == 2 ? -0.603f : 0.603f, corner < 2 ? 0.40f : -0.40f) +
+                             P(std::cos(a), std::sin(a)) * r,
+                         depth);
+        };
+        const auto band = [&](float r0, float d0, float r1, float d1, V hue) {
+            const auto begin = std::uint32_t(mesh.vertices.size());
+            for (int i = 0; i <= edges; ++i) {
+                const V a = ringPoint(i, r0, d0), b = ringPoint(i, r1, d1);
+                const V n =
+                    glm::normalize(glm::cross(b - a, ringPoint(i + 1, r0, d0) - ringPoint(i + edges - 1, r0, d0)));
+                for (auto p : {a, b}) mesh.vertices.push_back({p, n, {}, glm::vec4(hue, 1)});
+                if (i) join(mesh, begin + 2 * (i - 1), 2);
+            }
+        };
+        for (int i = 0; i < edges; ++i) {
+            town.face(point(P(0), 0.167f), ringPoint(i + 1, 0.12f, 0.167f), ringPoint(i, 0.12f, 0.167f), metal * 0.53f);
+            town.face(point(P(0), 0.19f), ringPoint(i, 0.033f, 0.19f), ringPoint(i + 1, 0.033f, 0.19f), paint);
+        }
+        band(0.033f, 0.19f, 0.065f, 0.19f, white);
+        band(0.065f, 0.19f, 0.095f, 0.19f, paint);
+        band(0.095f, 0.19f, 0.109f, 0.196f, metal);
+        band(0.109f, 0.196f, 0.12f, 0.19f, metal * 1.6f);
+        band(0.12f, 0.19f, 0.12f, 0.167f, metal * 0.58f);
+
+        // Sign painter's centre lines on a 4 by 6 grid, with mitred joins.
+        constexpr const char* digits[] = {"012026",      "0110304142050646",   "01103041423323 23334445361605",
+                                          "300444 3036", "400003334445361605", "403012031333444536160503"};
+        const auto xy = [](const char* q) { return P((q[0] - '2') * 0.091f, ('3' - q[1]) * 0.099f); };
+        const char* q = digits[number - 1];
+        while (*q) {
+            const char* start = q;
+            for (; *q && *q != ' '; q += 2) {
+                const P p = xy(q);
+                const bool end = !q[2] || q[2] == ' ';
+                const P before = q == start ? glm::normalize(xy(q + 2) - p) : glm::normalize(p - xy(q - 2));
+                const P after = end ? before : glm::normalize(xy(q + 2) - p);
+                const P dir = (before + after) / (1.f + glm::dot(before, after));
+                const P edge = P(-dir.y, dir.x) * 0.052f;
+                const auto k = std::uint32_t(mesh.vertices.size());
+                for (P v : {p + edge, p - edge})
+                    mesh.vertices.push_back({point(v, 0.194f), normal, {}, glm::vec4(white, 1)});
+                if (q != start) join(mesh, k - 2, 2);
+            }
+            if (*q) ++q;
+        }
+        town.finish(first, Finish::Fitting);
+        for (float y : {-0.33f, 0.33f})
+            for (float z : {-0.46f, 0.46f}) {
+                const auto seat = point({z, y}, 0.189f);
+                stud(seat, normal, 0.039f, 0.009f, metal * 0.47f, Finish::Fitting, 12);
+                stud(seat + normal * 0.009f, normal, 0.024f, 0.023f, metal * 1.61f, Finish::Fitting, 6);
+            }
+    }
+}
+
 inline void crossing(Waterfront& town, MeshData& mesh) {
     constexpr int spans = 16;
     const auto at = [](int i) {
@@ -136,14 +240,7 @@ inline void crossing(Waterfront& town, MeshData& mesh) {
     for (float side : {-1.f, 1.f})
         for (int i = 0; i < 3; ++i) {
             const V p(147.f + 121.f * i + side * (37.f - 19.f * i), 0, -254.f + 4.f * i + side * (48.f - 7.f * i));
-            for (float sign : {-1.f, 1.f}) {
-                const V foot = p + V(0, 0, sign * 0.49f);
-                town.part(mesh, foot + up * 0.3f, {0.11f, 2.83f, 0.11f}, Waterfront::wood * 0.48f);
-                town.part(mesh, foot, {0.118f, 0.72f, 0.118f}, Waterfront::dark);
-            }
-            town.part(mesh, p + up * 2.83f, {0.13f, 0.47f, 0.75f}, Waterfront::cream);
-            town.part(mesh, p + up * 2.83f, {0.15f, 0.29f, 0.58f},
-                      side > 0 ? V(0.026f, 0.245f, 0.141f) : V(0.61f, 0.054f, 0.018f));
+            daymark(town, p, 2 * i + (side > 0 ? 1 : 2));
         }
     for (int i = 0; i <= spans; ++i) {
         const V a = at(i);

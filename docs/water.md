@@ -1015,6 +1015,10 @@ On the east dune, wind bends clumps of salt grass and scattered shoots
 (`dune_shoots`) down to the edge of the bare sand. Strands of wrack mark
 the high water line and stay in place as waves recede.
 
+The six channel marks on the approach to the bridge have paired numbered faces on
+bolted crossbars. Their timber piles use the landing stage finish and tidal staining.
+They are scenery and have no collision bodies.
+
 **Coral Key lane** (`set cruise town`, then `set view street`) faces the
 turnoff at the arched stone sign. Follow the worn double yellow lines
 and raised reflectors along the through street. The lane has low hedges,
@@ -1091,8 +1095,10 @@ direction in the tangent and its distance along the rib in the second texture co
 The palm shader reads relative frond age from vertex alpha and restores opacity. The
 older ranks droop, turn straw yellow and brown, and lose parts of the rib. The five
 front lots grow their large specimens individually (`waterfront_specimens`). Inland
-plantings share eighteen broadleaf meshes in six branching forms and nine palm meshes
-with per-instance variation. Each form has its own pair of mature and fresh leaf colours.
+plantings share eighteen broadleaf meshes in six branching forms and fifteen palm meshes
+with per-instance variation. The twelve coconut meshes span six growth habits. Trunk
+curvature, height and taper vary with crown pitch, spread, leaf count and curl. Three
+fan forms range from compact heads to open crowns with longer stalks. Each form has its own pair of mature and fresh leaf colours.
 A branch carries a common flush of growth, with occasional dry tips. Individual trees also
 vary with a coarse field over the planting. Low rosettes sit below the taller garden palms.
 

@@ -209,12 +209,30 @@ struct Plant {
         }
     }
 
-    void palm(Random& rng) {
-        const float lean = rng.uniform(0.49f, 3.81f);
-        const auto trunk = [lean](float t) {
-            return V(lean * t * (1.84f - 0.84f * t), 11.5f * t - 0.56f, 0.64f * t * t);
+    void palm(Random& rng, int form) {
+        // Vary whole growth habits. A tall open crown, a spreading canopy,
+        // a wind-combed crown and a dense young palm read differently in silhouette.
+        struct Habit {
+            float height, girth, lean, pitch, spread, arch, reach, width, sweep;
+            int leaves;
         };
-        const auto radius = [](float t) { return 0.131f + 0.16f * std::exp(-t * 15.f) + 0.12f * t * t * t * t; };
+        constexpr Habit habits[] = {{13.1f, 0.88f, 1.36f, 1.51f, 2.12f, 1.45f, 0.97f, 0.94f, 0.16f, 15},
+                                    {10.5f, 1.07f, 2.82f, 1.25f, 1.43f, 1.18f, 1.10f, 1.18f, 0.23f, 21},
+                                    {11.7f, 0.95f, 3.78f, 1.37f, 2.07f, 1.33f, 1.04f, 1.02f, 0.91f, 16},
+                                    {8.52f, 1.19f, 0.81f, 1.76f, 2.03f, 1.02f, 0.82f, 1.28f, 0.11f, 25},
+                                    {12.2f, 1.11f, 2.17f, 1.48f, 2.28f, 1.71f, 1.02f, 1.11f, 0.35f, 21},
+                                    {9.45f, 1.13f, 1.48f, 1.62f, 1.71f, 1.19f, 0.93f, 1.16f, 0.52f, 18}};
+        const auto& habit = habits[form];
+        const float lean = habit.lean * rng.uniform(0.65f, 1.15f);
+        const float height = habit.height * rng.uniform(0.94f, 1.06f);
+        const float crook = rng.uniform(-0.74f, 0.84f);
+        const float recovery = rng.uniform(0.37f, 1.28f);
+        const auto trunk = [=](float t) {
+            return V(lean * t * (1.f + recovery * (1.f - t)), height * t - 0.56f, crook * std::sin(3.14f * t) * t);
+        };
+        const auto radius = [&](float t) {
+            return habit.girth * (0.131f + 0.16f * std::exp(-t * 15.f) + 0.12f * t * t * t * t);
+        };
         // A continuous taper. Store the height before bending so the leaf scars stay attached to the stem.
         for (int i = 0; i <= 24; ++i) {
             const float t = float(i) / 24.f;
@@ -229,7 +247,7 @@ struct Plant {
                 const V bark = V(0.238f, 0.181f, 0.125f) * tint;
                 stem.vertices.push_back({trunk(t) + n * (radius(t) * swell),
                                          n,
-                                         {float(k) / 9.f, t * 11.5f},
+                                         {float(k) / 9.f, t * height},
                                          glm::vec4(bark, 1),
                                          glm::vec4(glm::cross(axis, n), -1)});
                 if (i && k) join(stem, idx - 11, 10);
@@ -246,16 +264,18 @@ struct Plant {
         }
         // Save relative leaf age in alpha for plantSway. The oldest
         // ranks lose segments and bend under their own weight.
-        const int count = 18 + int(rng.next() % 9);
-        const float spread = rng.uniform(1.92f, 2.52f);
+        const int count = habit.leaves + int(rng.next() % 5);
+        const float spread = habit.spread + rng.uniform(-0.14f, 0.14f);
+        const float phase = rng.uniform(0, 6.283f);
+        const V sweep = radial(crook) * habit.sweep;
         for (int i = 0; i < count; ++i) {
             const float rank = float(i) / float(count - 1);
-            const float a = float(i) * 2.39996f + rng.uniform(-0.31f, 0.31f);
+            const float a = phase + float(i) * 2.39996f + rng.uniform(-0.31f, 0.31f);
             const V out = radial(a), side = glm::cross(out, up);
-            const float angle = 1.64f - spread * rank + 0.29f * std::sin(i * 3.42f + lean);
+            const float angle = habit.pitch - spread * rank + 0.29f * std::sin(i * 3.42f + lean);
             const float age = glm::clamp(rank + rng.uniform(-0.11f, 0.09f), 0.f, 1.f);
             const float broken = age > 0.67f && rng.uniform() < 0.31f ? rng.uniform(0.52f, 0.86f) : 1.f;
-            const float reach = rng.uniform(3.35f, 6.42f);
+            const float reach = habit.reach * rng.uniform(3.64f, 6.14f);
             const float split = std::sin(lean * 31.f + i * 7.13f);
             const float roll = rng.uniform(-0.47f, 0.47f);
             // Leaves of one flush share their pigment. Young blades open pale, old
@@ -267,16 +287,17 @@ struct Plant {
             const auto first = std::uint32_t(leaves.vertices.size());
             for (int j = 0; j <= 7; ++j) {
                 const float t = broken * float(j) / 7.f;
-                const float arc = 1.39f + 0.38f * std::cos(i * 4.3f + lean);
+                const float arc = habit.arch + 0.38f * std::cos(i * 4.3f + lean);
                 const float bend = angle - arc * t;
-                const V mid = crown + side * (0.62f * split * t * t) +
+                const V mid = crown + sweep * (1.9f * t * t) + side * (0.62f * split * t * t) +
                               (out * (std::sin(angle) - std::sin(bend)) + up * (std::cos(bend) - std::cos(angle))) *
                                   (reach / arc);
                 const V n = up * std::cos(bend) - out * std::sin(bend);
                 for (int k = -1; k <= 1; ++k) {
                     const float s = float(k);
                     const float width = 0.54f + 0.09f * std::sin(a * 5.f) + 0.083f * std::cos(j * 3.73f + a);
-                    const V p = mid + side * (s * width) + n * (s * roll - std::abs(s) * (0.29f + 0.31f * t));
+                    const V p =
+                        mid + side * (s * width * habit.width) + n * (s * roll - std::abs(s) * (0.29f + 0.31f * t));
                     leaves.vertices.push_back({p,
                                                glm::normalize(n + side * (s * 0.65f - roll)),
                                                {0.5f + s * 0.5f, t},
@@ -322,19 +343,24 @@ struct Plant {
 
     // Short, stockier fan palms. Each blade folds about a rib and splits away from its neighbours
     // halfway along the fan. UV.y is the distance from the stem for the same wind response as a coconut.
-    void fanPalm(Random& rng) {
+    void fanPalm(Random& rng, int form) {
+        const float openness = float(form % 3) * 0.5f;
+        const int blades = 30 - int(8 * openness);
+        const float radius = rng.uniform(0.91f, 1.11f) * (1.08f - 0.15f * openness);
         const V crown(rng.uniform(-0.74f, 1.14f), rng.uniform(7.43f, 9.34f), rng.uniform(-0.83f, 0.71f));
         branch(-up * 0.53f, crown, 0.32f, 0.23f, {0.146f, 0.099f, 0.046f}, 9, true);
         branch(crown - up * 1.23f, crown, 0.24f, 0.52f, {0.117f, 0.077f, 0.043f}, 9, true);
-        for (int j = 0; j < 27; ++j) {
+        for (int j = 0; j < blades; ++j) {
             const V out = radial(j * 2.4f + rng.uniform(-0.33f, 0.33f));
             const V side = glm::cross(out, up);
-            const float angle = 1.4f - 0.084f * j;
+            const float rank = float(j) / (blades - 1);
+            const float angle =
+                1.54f - 0.32f * openness - (2.54f - 0.86f * openness) * rank + 0.13f * std::sin(j * 3.71f + crown.x);
             const V normal = up * std::cos(angle) - out * std::sin(angle);
             const V axis = out * std::cos(angle) + up * std::sin(angle);
-            const V hub = crown + axis * rng.uniform(0.84f, 1.48f);
+            const V hub = crown + axis * (rng.uniform(0.84f, 1.48f) + 0.51f * openness);
             const V hue = V(0.112f, 0.19f, 0.117f) * rng.uniform(0.56f, 1.3f);
-            const float age = glm::clamp(j / 34.f + rng.uniform(-0.11f, 0.06f), 0.f, 1.f);
+            const float age = glm::clamp(0.79f * rank + rng.uniform(-0.11f, 0.06f), 0.f, 1.f);
             const auto stalk = std::uint32_t(leaves.vertices.size());
             for (float t : {0.f, 1.f})
                 for (float s : {-1.f, 1.f})
@@ -346,7 +372,7 @@ struct Plant {
             join(leaves, stalk, 2);
             for (int i = -12; i <= 12; ++i) {
                 if (age > 0.68f && rng.uniform() < 0.13f) continue;
-                const float len = rng.uniform(1.46f, 2.01f) * (age > 0.76f ? rng.uniform(0.63f, 1.f) : 1.f);
+                const float len = radius * rng.uniform(1.46f, 2.01f) * (age > 0.76f ? rng.uniform(0.63f, 1.f) : 1.f);
                 const auto first = std::uint32_t(leaves.vertices.size());
                 for (float t : {0.f, 0.51f, 0.79f, 1.f}) {
                     for (float s : {-1.f, 1.f}) {

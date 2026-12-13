@@ -2086,9 +2086,9 @@ private:
         const auto grow = [&](Random& seed, bool palm, bool fan, int form) -> Result<Species> {
             island::Plant plant;
             if (fan)
-                plant.fanPalm(seed);
+                plant.fanPalm(seed, form);
             else if (palm)
-                plant.palm(seed);
+                plant.palm(seed, form);
             else
                 plant.tree(seed, form);
             return uploadPlant(plant);
@@ -2097,7 +2097,7 @@ private:
         // growth and wind in the vertex shader. Generate the large specimens
         // on the five front lots separately, including their branch junctions.
         Random cultivars{18145u};
-        constexpr std::size_t coconutCount = 6, palmCount = coconutCount + 3, hardwoodCount = 18;
+        constexpr std::size_t coconutCount = 12, palmCount = coconutCount + 3, hardwoodCount = 18;
         std::array<Species, palmCount + hardwoodCount> types;
         for (std::size_t i = 0; i < types.size(); ++i) {
             auto type = grow(cultivars, i < palmCount, i >= coconutCount && i < palmCount, int(i % 6));
@@ -2610,7 +2610,7 @@ private:
             const auto g = groundAt(p);
             if (g.height < 1.6f || g.height > 6.8f || island::town(p) || valueNoise(p * 0.17f) < 0.38f) continue;
             const float size = rng.uniform(0.085f, 0.268f);
-            const auto& type = types[3 + rng.next() % 3];
+            const auto& type = types[palmCount + rng.next() % hardwoodCount];
             if (nearStrand(p)) {
                 const auto& bluff = bluffs[p.x < 0 ? 0 : 1];
                 shrubAt(p, std::max(strandHeight(p), bluff.topAt(p)), size * 5.2f, flora);
