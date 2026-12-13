@@ -21,7 +21,12 @@ which carry their own copy of an engine today:
 Both games are to build on the engine, and future games start from it. Long-term features (hardware ray tracing,
 skeletal animation, navigation, asset streaming) are listed in `docs/roadmap.md`.
 
-**Current release (2026-12-13): 0.24.1 fixes the missing bow wave and stray spray in the cruiser demo,
+**Current release (2026-12-13): 0.24.2 adds independent foam loads to planing wakes and updates the
+cruiser demo with shore reflections, patch reefs and cheaper distant vegetation. The pre-release Mac
+and web demos linked. The maintainer requested no release tests. See [the release notes](docs/releases/v0.24.2.md)
+for offscreen frame times and limitations.**
+
+**Before it (2026-12-13): 0.24.1 fixes the missing bow wave and stray spray in the cruiser demo,
 replaces placeholder channel marks and reduces repeated palm shapes and distant tree geometry. The Mac
 Release demo linked. The maintainer requested no tests. See [the release notes](docs/releases/v0.24.1.md).**
 

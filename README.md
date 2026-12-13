@@ -6,7 +6,7 @@
 
 <p align="center">
   A game engine designed for making games entirely with AI coding agents.<br>
-  Version 0.24.1 · macOS and iOS · MIT
+  Version 0.24.2 · macOS and iOS · MIT
 </p>
 
 <p align="center">
@@ -17,7 +17,15 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/cruiser_bridge.jpg" alt="Behind the cruiser in the sun, heading for the bridge between the islands" width="100%">
+  <a href="https://github.com/m-brtn/Quench/releases/download/v0.24.2/Quench-Open-Tide-1080p.mp4"><b>▶ Open Tide</b></a> · 40 seconds ·
+  <a href="https://github.com/m-brtn/Quench/releases/download/v0.24.2/Quench-Open-Tide-1080p.mp4">1080p</a> ·
+  <a href="https://github.com/m-brtn/Quench/releases/download/v0.24.2/Quench-Open-Tide-1440p.mp4">1440p</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/m-brtn/Quench/releases/download/v0.24.2/Quench-Open-Tide-1080p.mp4">
+    <img src="docs/images/cruiser_bridge.jpg" alt="Download Open Tide in 1080p. The cruiser heads for the bridge between the islands." width="100%">
+  </a>
 </p>
 
 <p align="center">
@@ -29,7 +37,7 @@
 </p>
 
 <p align="center">
-  Captured in the Water demo on a Mac. <a href="docs/water.md#demo-and-tests">Controls and camera views</a>
+  Film and stills captured in the Water demo on a Mac. The film has a separate soundtrack. <a href="docs/water.md#demo-and-tests">Controls and camera views</a>
 </p>
 
 ## Make your game with AI agents

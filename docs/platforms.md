@@ -11,6 +11,11 @@ portability rules in [AGENTS.md](../AGENTS.md) keep them reachable.
 
 ## Status
 
+[0.24.2](releases/v0.24.2.md) updates the cruiser, reef and island rendering. The development build
+ran offscreen on native Metal on macOS and linked for the web. The iPhone received the same changes
+before the version bump as Cruiser 0.24.1 build 241.2. No phone or browser timings.
+The maintainer requested no release tests.
+
 [0.24.1](releases/v0.24.1.md) updates planing wakes and the island demo. The Mac Release
 demo linked. Tests were skipped at the maintainer's request. The iPhone installation remains on 0.24.0.
 
