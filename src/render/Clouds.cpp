@@ -657,8 +657,11 @@ void CloudRenderer::render(gpu::CommandBuffer& commands, const RenderSettings& s
 void CloudRenderer::drawSky(gpu::RenderPass& pass) {
     if (m_skyMode == Clouds::Volumetric) {
         const gpu::Texture& result = m_historyValid ? m_history[std::size_t(m_historyIndex)] : m_march;
-        const gpu::TextureSamplerBinding bindings[] = {
-            {m_weatherMap, m_weatherSampler}, {m_layerNoise, m_noiseSampler}, {result, m_linearSampler}};
+        const gpu::TextureSamplerBinding bindings[] = {{m_weatherMap, m_weatherSampler},
+                                                       {m_layerNoise, m_noiseSampler},
+                                                       {result, m_linearSampler},
+                                                       {m_shapeNoise, m_noiseSampler},
+                                                       {m_detailNoise, m_noiseSampler}};
         pass.bindPipeline(m_skyPipeline);
         pass.bindSamplers(kFragment, 0, bindings);
     } else {

@@ -605,7 +605,13 @@ float4 cloud_shadow_fs(FullscreenOut vin) : SV_Target0 { return cloudShadowTexel
 float4 cloud_shadow_layer_fs(FullscreenOut vin) : SV_Target0 { return cloudShadowTexel(vin.uv); }
 #endif
 
-#if defined(QUENCH_ENTRY_cloud_march_fs) || defined(QUENCH_ENTRY_sky_cube_fs)
+#if defined(QUENCH_ENTRY_sky_clouds_fs)
+Texture3D<float4> shapeTex : QUENCH_TEXTURE(3);
+SamplerState shapeSampler : QUENCH_SAMPLER(3);
+Texture3D<float4> detailTex : QUENCH_TEXTURE(4);
+SamplerState detailSampler : QUENCH_SAMPLER(4);
+#endif
+#if defined(QUENCH_ENTRY_cloud_march_fs) || defined(QUENCH_ENTRY_sky_cube_fs) || defined(QUENCH_ENTRY_sky_clouds_fs)
 // Wind-space coordinates in km, y measured from the base. A shallow ragged deck,
 // eroded below by updrafts, with deeper banks where the larger masses overlap.
 // There is no light direction in the density function.
@@ -740,6 +746,7 @@ float stormBolt(float3 dir, float transmission) {
 }
 #endif
 
+#if defined(QUENCH_ENTRY_sky_cube_fs) || defined(QUENCH_ENTRY_sky_clouds_fs)
 // The high cloud and mist seen through and under the lower bank. Integrate the
 // illumination along the direction to the light, through the actual gaps in the
 // accumulated cloud image. The sky cube gets the same deck without screen effects.
@@ -756,34 +763,35 @@ float3 stormSky(float3 dir, float4 bank, float shafts) {
     // either clear air or the thick core. The thickness is the march's optical depth.
     const float lining = 4.0 * bank.a * (1.0 - bank.a);
     col += cloud.sun.rgb * (shafts + 0.24 * lining * lining * exp(-angle * 26.0) * smoothstep(0.55, 0.9, veil));
-    // Two rain curtains in wind space, shared by the sky and its reflection.
-    // The distant mass travels with the bank. Beneath it the lower ends of
-    // the nearer streaks trail downwind and cross the view more quickly.
+    // Integrate a veil under the actual low bank. Keep the shower footprint
+    // in the bank's frame. Wind sliding a tilted noise mask up a fixed view
+    // used to look like smoke rising from the sea.
+    const float base = cloud.layer.x * 0.001;
+    const float eye = quenchFrame.cameraPos.y * 0.001;
     float rain = 0.0;
-    [branch] if (h < 0.46) {
-        const float horizontal = max(0.5, length(dir.xz));
-        const float2 bearing = dir.xz / horizontal;
-        const float2 air = (quenchFrame.cameraPos.xz - cloud.air.xy) * 0.001;
-        const float2 distant = 11.0 * bearing + air + cloud.air.zw * (h * 2.6);
-        const float mass = valueNoise(distant * 0.61);
-        const float altitude = quenchFrame.cameraPos.y * 0.001 + 2.8 * h / horizontal;
-        // Evolution advances one unit per 600 s at the default rate. Sample
-        // the falling density envelope at 8 m/s, even in still air.
-        const float fall = altitude + 4.8 * cloud.shape.z;
-        const float2 nearAir = 2.8 * bearing + air + cloud.air.zw * (0.32 * altitude);
-        const float gust = valueNoise(nearAir * 3.7 + float2(1.3, -2.4) * fall);
-        const float2 streak = nearAir + (gust - 0.5) * float2(0.052, -0.035);
-        const float sheets = valueNoise(streak * 8.5);
-        const float threads = valueNoise(streak * 22.0 + float2(-3.1, 1.7) * fall);
-        const float density = 0.38 * mass + 0.19 * gust + 0.27 * sheets + 0.16 * threads;
-        rain = smoothstep(0.30, 0.72, density) * (1.0 - smoothstep(0.14, 0.46, h));
+    [branch] if (h < 0.47 && eye < base) {
+        const float2 wind = (quenchFrame.cameraPos.xz - cloud.air.xy) * 0.001;
+        // The fall has its own vertical coordinate, independent of wind
+        // direction. One unit of evolution takes 600 s at the default rate.
+        const float descent = 4.8 * cloud.shape.z;
+        [unroll] for (int j = 0; j < 3; ++j) {
+            const float distanceKm = 2.2 + float(j) * (1.7 + 0.45 * float(j));
+            const float2 xz = wind + dir.xz * distanceKm;
+            const float y = eye + h * distanceKm;
+            const float below = 1.0 - smoothstep(base - 0.23, base + 0.12, y);
+            const float source = stormDensity(float3(xz.x, 0.36, xz.y), false);
+            const float3 uv = float3(xz.x, y + descent, xz.y);
+            const float ripple = detailTex.SampleLevel(detailSampler, uv * float3(1.7, 0.42, 1.7), 0.0).r;
+            rain += below * (0.25 + 0.75 * source) * (0.67 + 0.66 * ripple);
+        }
+        rain = saturate(rain / 3.0) * (1.0 - smoothstep(0.31, 0.47, h));
     }
-    const float haze = exp(-h * lerp(9.2, 4.3, rain));
+    const float haze = exp(-h * (9.6 - 4.2 * rain));
     const float glow = exp(-angle * 8.0);
-    // Let moonlight pick out the falling sheets against the darker cloud base.
-    // Keep the sea/sky seam in the scene fog, independent of the gusts.
-    const float3 mist = quenchFrame.skyHorizon.rgb * (0.68 + 0.56 * rain) +
-                        cloud.sun.rgb * (glow * (0.014 + 0.092 * rain));
+    // Extinction softens the view through rain. Only the backlit part
+    // picks up appreciable light. No luminous columns under a dark shelf.
+    const float3 mist = quenchFrame.skyHorizon.rgb * 0.81 + cloud.sun.rgb * (glow * 0.026);
+    col = lerp(col, mist * 0.82, rain * 0.45);
     const float seaFog = saturate(quenchFrame.fogParams.x * 1000.0) * quenchFrame.fogColor.w *
                          (1.0 - smoothstep(0.0, 0.058, h));
     col = lerp(col, lerp(mist, hazeColor(dir), seaFog), haze);
@@ -805,6 +813,7 @@ float3 stormSky(float3 dir, float4 bank, float shafts) {
 #endif
     return col;
 }
+#endif
 // ---------------------------------------------------------------- the march, its accumulation and the sky
 
 // A view ray without the TAA jitter through a uv of the target (top left 0, 0), read at depth 0 as quenchViewRay is.

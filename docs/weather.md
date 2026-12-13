@@ -233,10 +233,10 @@ past the camera. The light direction affects scattering and leaves the shape of 
 The renderer marches through a low bank around the weather's cloud base. It samples two 3D noise textures at
 several scales and integrates the light reaching each sample through the bank. Thin edges transmit more light.
 A higher veil shows through the gaps. The sky cube takes a cheaper march through the same field. The sky
-and cube share two layers of distant rain. Broad banks drift with the air at an apparent distance of
-11 km. At 2.8 km, narrower streaks lean downwind and cross the view faster. Density changes descend
-through the streaks at about 8 m/s at the default weather evolution rate. Both layers blend into the
-scene's fog near the horizon. This is a visual approximation independent of the local rain rate.
+and cube sample distant rain along the view ray at 2.2, 4.35 and 7.4 km. The density of the low bank
+above each sample sets the extent of the shower. The wind moves the shower with the bank, while
+finer variations descend at 8 m/s at the default weather evolution rate. Rain reduces contrast under
+the clouds and blends into the fog near the horizon. This approximation is independent of the local rain rate.
 The storm deck preserves the scene's fog colour even when the weather map shows complete cover,
 so moonlit mist keeps its cool tint across the horizon.
 
