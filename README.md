@@ -17,27 +17,27 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/m-brtn/Quench/releases/download/v0.24.3/Quench-Soundside-1080p.mp4"><b>▶ Soundside</b></a> · 48 seconds ·
-  <a href="https://github.com/m-brtn/Quench/releases/download/v0.24.3/Quench-Soundside-1080p.mp4">1080p</a> ·
-  <a href="https://github.com/m-brtn/Quench/releases/download/v0.24.3/Quench-Soundside-1440p.mp4">1440p</a>
+  <a href="https://github.com/m-brtn/Quench/releases/download/v0.24.4/Quench-Vice-City-Dawn-Twilight-60s.mp4"><b>▶ Vice City Dawn</b></a> · 60 seconds · 1080p ·
+  <a href="https://github.com/m-brtn/Quench/releases/tag/v0.24.3">Previous film · Soundside</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/m-brtn/Quench/releases/download/v0.24.3/Quench-Soundside-1080p.mp4">
-    <img src="docs/images/soundside.jpg" alt="Download Soundside in 1080p. The cruiser passes a yacht off the islands." width="100%">
+  <a href="https://github.com/m-brtn/Quench/releases/download/v0.24.4/Quench-Vice-City-Dawn-Twilight-60s.mp4">
+    <img src="docs/images/dawn_twilight.jpg" alt="Download the trailer. A motor yacht at first light, with turquoise reflections under the stern." width="100%">
   </a>
 </p>
 
 <p align="center">
-  <img src="docs/images/cruiser_storm.jpg" alt="The cruiser in a night storm at sea" width="100%">
+  <img src="docs/images/dawn_sunrise.jpg" alt="Cruiser in the morning mist" width="49%">
+  <img src="docs/images/dawn_boats.jpg" alt="The cruiser passes a red pilot boat" width="49%">
+  <br>
+  <img src="docs/images/dawn_pass.jpg" alt="The cruiser draws alongside a motor yacht in the lagoon" width="49%">
+  <img src="docs/images/dawn_storm.jpg" alt="The cruiser climbs a wave under a curtain of rain" width="49%">
 </p>
 
 <p align="center">
-  <img src="docs/images/cruiser_coast.jpg" alt="Aerial view of the cruiser and its wake along the island waterfront" width="100%">
-</p>
-
-<p align="center">
-  Film and stills captured in the Water demo on a Mac. The film has a separate soundtrack. <a href="docs/water.md#demo-and-tests">Controls and camera views</a>
+  Filmed in the Water demo on Mac with a separate soundtrack and a custom twilight sky for the yacht shot.
+  <a href="docs/water.md#demo-and-tests">Controls and camera views</a>
 </p>
 
 ## Make your game with AI agents

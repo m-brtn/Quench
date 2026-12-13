@@ -1,5 +1,25 @@
 # README screenshots
 
+## Vice City Dawn
+
+These five views come from the Water demo on native Metal, captured at 2560 × 1440.
+The cover comes from the twilight take before encoding. The camera looks past the
+stern at 05:53 in the demo. A capture-only shader integrates atmospheric scattering
+above the Earth's shadow for the sky and its reflection. The sun is below the horizon.
+
+| Image | Scene | Source frame (zero-based) |
+| --- | --- | --- |
+| dawn_twilight.jpg | Yacht at first light | 55 of the twilight take |
+| dawn_sunrise.jpg | Approach in morning mist | 202 |
+| dawn_boats.jpg | Passing the pilot boat | 816 |
+| dawn_pass.jpg | Alongside the yacht | 1935 |
+| dawn_storm.jpg | Crossing a squall | 4249 |
+
+The four gallery images use the 1440p film's SDR grade. All five JPEGs are
+1600 × 900. The geometry and foliage credits below apply to these shots too.
+
+## Soundside and earlier Water captures
+
 The Soundside frame comes from development of 0.24.3 on 13 December 2026.
 The three earlier frames come from the Water section of Quench 0.24.0 during development on 13 December 2026.
 The demo rendered them on native Metal at 2560 by 1440 with High water and the interface hidden.

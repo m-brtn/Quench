@@ -13,7 +13,9 @@ portability rules in [AGENTS.md](../AGENTS.md) keep them reachable.
 
 [0.24.4](releases/v0.24.4.md) updates planing wakes and distant rain. Mac and web
 builds completed. The connected iPhone reported Cruiser 0.24.4 build 244.1.
-The maintainer requested builds and publication checks only.
+The maintainer requested builds and publication checks only. GitHub Pages served
+the tagged build (`072c1d2`). The version file, HTML, JavaScript and WebAssembly
+matched the local build.
 
 [0.24.3](releases/v0.24.3.md) adds the offshore fleet and coastal grading. The Mac rendered
 Soundside offline on native Metal in SDR during development. The maintainer requested builds
