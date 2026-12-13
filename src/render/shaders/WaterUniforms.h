@@ -113,7 +113,7 @@ struct QUENCH_ALIGN16 WaterWakeUniforms {
     // Per stamp: x: half its length, y: half its width (m), z: its draught times its speed (m^2/s: the water it
     // pushes aside at the bow and lets back at the stern), w: the foam it churns up (cover per second)
     float4 shape[QUENCH_WATER_WAKES];
-    // x: planing share, y: outward speed in texels/s, z: forward speed (m/s), w: unused
+    // x: planing share, y: outward speed in texels/s, z: forward speed (m/s), w: bow contact (0..1)
     float4 wash[QUENCH_WATER_WAKES];
     // x: what is left after the step of the air a body has beaten into the water, y: the share of its foam and
     // z: of that air a texel takes from its four neighbours in a step (they spread), w: unused

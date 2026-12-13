@@ -372,7 +372,15 @@ Snow does not lie on the water or change it.
 ## Wakes
 
 A fast hull can set `WakeDesc::planing` from 0 (default) to 1. It takes effect between 1 and 5 m/s going
-forward. Two sheets of foam spread out from the chines. The centre wash spreads more slowly. The wake map
+forward. Two crests part from the stem and widen toward the chines. In the wake map each step
+adds the change in a moving transverse profile, with two narrow shoulders and a broad trough.
+The profile has zero net area before grid sampling. The same field changes height, surface normal,
+foam and outward current. The last argument of `Scene::setWakeWithBowContact`, `bowContact`
+(0..1), attenuates this extra bow wave independently of the stern wash. `Scene::setWake` assumes
+full contact. The cruiser samples immersion 5.55 m
+ahead and 0.65 m down from its design waterline. The effect requires forward motion.
+
+Two sheets of foam spread out from the chines. The centre wash spreads more slowly. The wake map
 carries both foam and entrained air outward and dilutes them as the sheets stretch. The track remains in the
 water through turns. Fresh foam raises the rendered surface by up to 17 cm, scaled by the square of
 its cover and fading out on coarser rings. The shading normal includes the same slope. Two scales of

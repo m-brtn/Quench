@@ -3370,8 +3370,17 @@ private:
             m_boatSpeed = jumped ? 0.0f : glm::dot(m_boat.position - m_trailFrom, heading) / float(passed);
         m_trailTime = sectionTime;
         m_trailFrom = m_boat.position;
-        m_scene->setWake(m_cruiser ? m_cruiserWake : m_wake,
-                         glm::vec3(m_boat.position.x, m_desc.level, m_boat.position.y), heading, m_boatSpeed);
+        float bowContact = 1.f;
+        if (m_cruiser && m_boatSpeed > 1.f && settings.waterWakes && settings.water != Water::Off) {
+            // At the raked stem, sample nearer the keel than the spray roots.
+            // A rising bow can clear a trough while the propellers keep churning.
+            const glm::vec3 stem(m_boat.transform * glm::vec4(0, -0.65f, -5.55f, 1));
+            const float depth = m_desc.level + waterAt({stem.x, stem.z}) - stem.y;
+            bowContact = glm::smoothstep(-0.02f, 0.56f, depth);
+        }
+        m_scene->setWakeWithBowContact(m_cruiser ? m_cruiserWake : m_wake,
+                                       glm::vec3(m_boat.position.x, m_desc.level, m_boat.position.y), heading,
+                                       m_boatSpeed, bowContact);
         if (m_cruiser) {
             for (auto part : m_cruiserParts) m_scene->setTransform(part, m_boat.transform);
             m_scene->setTransform(m_strips, m_boat.transform);

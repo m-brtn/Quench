@@ -233,6 +233,21 @@ float4 wakeBefore(float2 uv) {
     return wakeBeforeTex.SampleLevel(wakeBeforeSampler, at, 0.0);
 }
 
+// Move a cross section of water from the keel into two diverging shoulders.
+// Each raised lobe is half as wide as the central hollow. Their continuous
+// areas cancel at every station, including where the two crests overlap.
+// Returns signed displacement in units of draft and the breaking crest mask.
+float2 bowSection(float station, float across, float width) {
+    const float run = saturate(1.10 - station);
+    const float centre = 0.14 + run * (1.76 - 0.63 * run);
+    const float gate = smoothstep(0.0, 0.13, run) * (1.0 - smoothstep(0.38, 0.96, run));
+    const float3 d = float3(across - centre, across + centre, 0.5 * across) / width;
+    const float3 bell = saturate(1.0 - d * d);
+    const float3 weight = bell * bell;
+    const float crests = weight.x + weight.y;
+    return gate * float2(crests - weight.z, saturate(crests));
+}
+
 float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
     const float texel = ww.place.w;
     float4 s = wakeBefore(i.uv);
@@ -279,6 +294,29 @@ float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
         // outwards in the map so the two arms stay behind as the hull turns. Between them the
         // propeller wash spreads more slowly. Use the strongest current where wakes cross.
         const float plane = ww.wash[k].x;
+        // The hull advances through this texel between wake steps. Inject
+        // only the change in displacement so a crest cannot stack up here.
+        // Leave the released wave in the map to propagate after a turn.
+        const float bow = plane * ww.wash[k].w;
+        [branch] if (bow > 0.0 && q.x > -0.5 && q.x < 1.10 && abs(q.y) < 2.5) {
+            const float advance = min(0.60, dt * ww.wash[k].z / ww.shape[k].x);
+            const float width = clamp(1.55 * ww.place.z * texel / ww.shape[k].y, 0.33, 0.72);
+            const float2 here = bowSection(q.x, q.y, width);
+            const float before = bowSection(q.x + advance, q.y, width).x;
+            const float draft = ww.shape[k].z / max(ww.wash[k].z, 1.0);
+            const float load = bow * smoothstep(1.0, 9.0, ww.wash[k].z);
+            height += (here.x - before) * min(0.32, 0.62 * draft) * load;
+            // Small aerated patches peel away from the rising face and join
+            // the existing spray at the chines. The centreline stays dark.
+            const float breaker = here.y * smoothstep(0.03, 0.28, abs(q.y));
+            spray += load * ww.shape[k].w * breaker * (0.32 + uneven);
+            const float outward = breaker * load * ww.wash[k].y;
+            const float2 front = float2(-heading.y, heading.x) * (sign(q.y) * outward);
+            if (dot(front, front) > dot(drift, drift)) {
+                drift = front;
+                dilution = 0.0;
+            }
+        }
         [branch] if (plane > 0.0 && q.x < 0.85) {
             const float across = abs(q.y);
             const float age = (0.85 - q.x) * ww.shape[k].x / max(ww.wash[k].z, 1.0);

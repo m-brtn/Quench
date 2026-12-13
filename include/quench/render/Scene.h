@@ -337,6 +337,9 @@ public:
     // alone, and the map is there only while something moves in it and for half a minute after.
     WakeId addWake(const WakeDesc& desc);
     void setWake(WakeId wake, const glm::vec3& position, const glm::vec2& forward, float speed);
+    // Scale a planing hull's bow wave from 0 (clear of the water) to 1 (full contact, as in setWake).
+    void setWakeWithBowContact(WakeId wake, const glm::vec3& position, const glm::vec2& forward, float speed,
+                               float bowContact);
     void removeWake(WakeId wake);
 
     // Particle systems (docs/particles.md). A system spawns at its emitter's place (transform: the emitter's space to

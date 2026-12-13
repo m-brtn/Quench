@@ -580,7 +580,7 @@ bool WaterRenderer::simulateWakes(gpu::CommandBuffer& commands, const WakeFrame&
         ww.from[count] = glm::vec4(s.position, length > 1e-4f ? s.forward / length : glm::vec2(0.0f, -1.0f));
         ww.shape[count] =
             glm::vec4(std::max(s.halfLength, texel), std::max(s.halfWidth, texel), s.draft * s.speed, s.foam);
-        ww.wash[count] = glm::vec4(s.planing, std::min(s.speed * 0.29f, 3.6f) / texel, s.speed, 0.0f);
+        ww.wash[count] = glm::vec4(s.planing, std::min(s.speed * 0.29f, 3.6f) / texel, s.speed, s.bowContact);
         ++count;
     }
     // Nothing in the water and nothing left of the last wakes: no map.

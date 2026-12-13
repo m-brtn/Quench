@@ -102,6 +102,7 @@ struct WakeEntry {
     glm::vec2 position{0.0f}; // world xz
     glm::vec2 forward{1.0f, 0.0f};
     float speed = 0.0f;
+    float bowContact = 1.0f;
     bool placed = false; // setWake was called
 };
 

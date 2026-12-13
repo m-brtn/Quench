@@ -623,12 +623,18 @@ const water::WaterDesc* Scene::water() const { return m_impl->water ? &*m_impl->
 WakeId Scene::addWake(const WakeDesc& desc) { return m_impl->wakes.add({desc}); }
 
 void Scene::setWake(WakeId wake, const glm::vec3& position, const glm::vec2& forward, float speed) {
+    setWakeWithBowContact(wake, position, forward, speed, 1.0f);
+}
+
+void Scene::setWakeWithBowContact(WakeId wake, const glm::vec3& position, const glm::vec2& forward, float speed,
+                                  float bowContact) {
     detail::WakeEntry* entry = lookup(m_impl->wakes, wake, "setWake: stale or null wake");
     if (!entry) return;
     entry->position = glm::vec2(position.x, position.z);
     const float length = glm::length(forward);
     if (length > 1e-6f) entry->forward = forward / length;
     entry->speed = speed;
+    entry->bowContact = std::clamp(bowContact, 0.0f, 1.0f);
     entry->placed = true;
 }
 

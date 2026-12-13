@@ -176,6 +176,8 @@ Link what the game uses beside `quench_add_game()`:
   foam), and one under the water makes the water around it glow in its own colour: a lamp on a seabed or under a
   hull needs nothing else. `RenderSettings::water` is `Off`, `Low`, `Medium` or `High`. `WaterLook::whitecaps`
   tunes crest foam separately from the wake. Set `WakeDesc::planing` to 1 for a fast boat's spreading wash.
+  Use `scene.setWakeWithBowContact(id, position, forwardXz, speed, contact)` to scale the bow wave
+  with immersion (0 clear, 1 fully engaged). The ordinary `setWake` call assumes full contact.
   A shore: mark the ground under the water (`InstanceDesc{.waterBed = true}`: a seabed, an island, rocks; not a pier
   or a boat) and the waves fade over the shallows and surf washes up the beach. At `Medium` and `High` the water
   mirrors what stands over it and the sun's caustics lie on the bed (`RenderSettings::waterReflections`,
