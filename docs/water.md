@@ -1098,9 +1098,20 @@ front lots grow their large specimens individually (`waterfront_specimens`). Inl
 plantings share eighteen broadleaf meshes in six branching forms and fifteen palm meshes
 with per-instance variation. The twelve coconut meshes span six growth habits. Trunk
 curvature, height and taper vary with crown pitch, spread, leaf count and curl. Three
-fan forms range from compact heads to open crowns with longer stalks. Each form has its own pair of mature and fresh leaf colours.
+fan forms range from compact heads to open crowns with longer stalks.
+Each hardwood form has its own pair of mature and fresh leaf colours.
 A branch carries a common flush of growth, with occasional dry tips. Individual trees also
 vary with a coarse field over the planting. Low rosettes sit below the taller garden palms.
+
+The garden trees have two levels of detail. A second pass over the same seed keeps the
+shape and leaf age while omitting fine twigs and reducing the number of segments. A full
+fan blade with all its rays has 152 triangles including the stalk. The distant version has
+54. A coconut frond goes from 28 to 12. Trunks and leaves switch together according to
+distance, field of view, specimen size and render scale. At 50 degrees and full scale the
+nominal distance for a unit tree is 167 m. Each threshold varies by up to 9% and the
+return threshold is 12% closer. The switch is discrete. Both meshes stay resident.
+Distant palms keep the trunk motion and 44% of the filtered frond load. Distant broadleaf
+trees retain the main wind bend without twig flutter. Low rosettes keep one mesh pair.
 
 The demo cooks seven [Serein Baths maps](../examples/squall/materials/CREDITS.md)
 for this section. The palm trunks read colour, roughness, occlusion and normals along

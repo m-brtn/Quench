@@ -193,7 +193,14 @@ inline void join(MeshData& mesh, std::uint32_t a, std::uint32_t stride) {
 
 struct Plant {
     MeshData stem, leaves;
+    // Keep every random draw in the same order in both meshes. The same
+    // tree must keep its branch tips and leaf age across a detail change.
+    bool distant = false;
     void branch(V from, V to, float base, float tip, V bark, int sides, bool stipe = false) {
+        if (distant) {
+            if (base < 0.04f) return;
+            sides = std::min(sides, 4);
+        }
         const V axis = glm::normalize(to - from);
         const V u = glm::normalize(glm::cross(axis, V(0, 0, 1)));
         for (int i = 0; i <= sides; ++i) {
@@ -234,28 +241,30 @@ struct Plant {
             return habit.girth * (0.131f + 0.16f * std::exp(-t * 15.f) + 0.12f * t * t * t * t);
         };
         // A continuous taper. Store the height before bending so the leaf scars stay attached to the stem.
+        const int sides = distant ? 5 : 9;
         for (int i = 0; i <= 24; ++i) {
             const float t = float(i) / 24.f;
             const V axis = glm::normalize(trunk(t + 0.01f) - trunk(t - 0.01f));
             const V u = glm::normalize(glm::cross(axis, V(0, 0, 1)));
             const float tint = i < 24 ? rng.uniform(0.73f, 1.07f) : 0.66f;
-            for (int k = 0; k <= 9; ++k) {
-                const float a = 6.283185f * float(k) / 9.f;
+            if (distant && i % 4) continue;
+            for (int k = 0; k <= sides; ++k) {
+                const float a = 6.283185f * float(k) / sides;
                 const V n = u * std::cos(a) + glm::cross(axis, u) * std::sin(a);
                 const auto idx = std::uint32_t(stem.vertices.size());
                 const float swell = 1.f + 0.043f * std::sin(3.f * a + 0.56f * i + lean);
                 const V bark = V(0.238f, 0.181f, 0.125f) * tint;
                 stem.vertices.push_back({trunk(t) + n * (radius(t) * swell),
                                          n,
-                                         {float(k) / 9.f, t * height},
+                                         {float(k) / sides, t * height},
                                          glm::vec4(bark, 1),
                                          glm::vec4(glm::cross(axis, n), -1)});
-                if (i && k) join(stem, idx - 11, 10);
+                if (i && k) join(stem, idx - sides - 2, sides + 1);
             }
         }
         const V crown = trunk(1);
         // Stubs of old frond bases overlap in a rough collar under the crown.
-        for (int j = 0; j < 19; ++j) {
+        for (int j = 0; !distant && j < 19; ++j) {
             const V out = radial(j * 2.4f + lean);
             const float age = j / 18.f;
             const V heel = trunk(0.99f - 0.057f * age) + out * 0.13f;
@@ -285,8 +294,9 @@ struct Plant {
             const V mature = glm::mix(V(0.052f, 0.128f, 0.053f), V(0.137f, 0.192f, 0.049f), flush);
             const V hue = glm::mix(spear, mature, glm::smoothstep(0.f, 0.64f, rank));
             const auto first = std::uint32_t(leaves.vertices.size());
-            for (int j = 0; j <= 7; ++j) {
-                const float t = broken * float(j) / 7.f;
+            const int ribs = distant ? 3 : 7;
+            for (int j = 0; j <= ribs; ++j) {
+                const float t = broken * float(j) / ribs;
                 const float arc = habit.arch + 0.38f * std::cos(i * 4.3f + lean);
                 const float bend = angle - arc * t;
                 const V mid = crown + sweep * (1.9f * t * t) + side * (0.62f * split * t * t) +
@@ -295,7 +305,8 @@ struct Plant {
                 const V n = up * std::cos(bend) - out * std::sin(bend);
                 for (int k = -1; k <= 1; ++k) {
                     const float s = float(k);
-                    const float width = 0.54f + 0.09f * std::sin(a * 5.f) + 0.083f * std::cos(j * 3.73f + a);
+                    const float width =
+                        0.54f + 0.09f * std::sin(a * 5.f) + 0.083f * std::cos((7.f * j / ribs) * 3.73f + a);
                     const V p =
                         mid + side * (s * width * habit.width) + n * (s * roll - std::abs(s) * (0.29f + 0.31f * t));
                     leaves.vertices.push_back({p,
@@ -373,10 +384,14 @@ struct Plant {
             for (int i = -12; i <= 12; ++i) {
                 if (age > 0.68f && rng.uniform() < 0.13f) continue;
                 const float len = radius * rng.uniform(1.46f, 2.01f) * (age > 0.76f ? rng.uniform(0.63f, 1.f) : 1.f);
+                if (distant && i % 2) continue;
                 const auto first = std::uint32_t(leaves.vertices.size());
                 for (float t : {0.f, 0.51f, 0.79f, 1.f}) {
+                    if (distant && t == 0.79f) continue;
                     for (float s : {-1.f, 1.f}) {
-                        const float a = 0.096f * (i + s * (t > 0.9f ? 0.031f : (t > 0.71f ? 0.34f : 0.493f)));
+                        const float halfWidth =
+                            distant ? (t > 0.9f ? 0.18f : 0.98f) : (t > 0.9f ? 0.031f : (t > 0.71f ? 0.34f : 0.493f));
+                        const float a = 0.096f * (i + s * halfWidth);
                         const V ray = side * std::sin(a) + axis * std::cos(a);
                         const float crease = std::sin(1.84f * i + j * 4.65f);
                         const V p = hub + ray * (len * t) - up * ((0.51f + crease * 0.26f) * t * t * t) +
@@ -391,7 +406,7 @@ struct Plant {
                 }
                 join(leaves, first, 2);
                 join(leaves, first + 2, 2);
-                join(leaves, first + 4, 2);
+                if (!distant) join(leaves, first + 4, 2);
             }
         }
     }
@@ -537,7 +552,7 @@ struct Plant {
                 // A thinner fork protrudes beyond some clumps. A few have shed
                 // all their leaves. Keep the main branch layout deterministic.
                 const float habit = std::sin(k * 13.42f + j * 7.7f + phase);
-                if (habit > 0.26f) {
+                if (!distant && habit > 0.26f) {
                     const V spur = tip + extent * (d * 0.85f + across * (0.67f * habit) + up * (0.42f + habit * 0.37f));
                     branch(tip, spur, 0.019f, 0.005f, wood, 3);
                     const V bud = spur + (up * 0.34f + axis * 0.22f - across * 0.31f);
@@ -561,6 +576,7 @@ struct Plant {
                 // Fold two sprays about each twig with different inclinations.
                 for (float side : {-1.f, 1.f}) {
                     const V normal = glm::normalize(d + up * rng.uniform(0.25f, 1.75f) + side * across * 1.09f);
+                    if (distant && side < 0 && (k + j) % 2 == 0) continue;
                     const V right = glm::normalize(glm::cross(up, normal));
                     const V vertical = glm::cross(normal, right);
                     const auto first = std::uint32_t(leaves.vertices.size());
@@ -569,7 +585,9 @@ struct Plant {
                     const float curl = 0.21f + 0.15f * std::sin(j * 3.19f + k + phase);
                     for (float v : {-1.f, 1.f})
                         for (float u : {-1.f, 0.f, 1.f}) {
-                            const V p = tip + (right * u + vertical * v * 0.91f - normal * (curl * u * u)) * extent;
+                            if (distant && u == 0.f) continue;
+                            const V p = tip + (right * u + vertical * v * 0.91f - normal * (curl * u * u)) * extent *
+                                                  (distant ? 1.09f : 1.f);
                             const float sun = glm::smoothstep(2.4f, form == 3 ? 5.2f : form == 1 ? 7.3f : 8.9f, p.y);
                             const V light = glm::mix(V(0.53f, 0.61f, 0.74f), V(1.34f, 1.29f, 1.15f), sun);
                             const V n = glm::normalize(normal + right * u * (2.f * curl) + vertical * v * 0.59f);
@@ -579,8 +597,8 @@ struct Plant {
                                                        glm::vec4(hue * light, 1),
                                                        glm::vec4(right, 1)});
                         }
-                    join(leaves, first, 3);
-                    join(leaves, first + 1, 3);
+                    join(leaves, first, distant ? 2 : 3);
+                    if (!distant) join(leaves, first + 1, 3);
                 }
             }
         }

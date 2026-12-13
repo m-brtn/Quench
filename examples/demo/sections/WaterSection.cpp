@@ -1614,7 +1614,6 @@ public:
         settings.snow = falls && snows ? Snow(level) : Snow::Off;
         settings.lightning = sky.lightning > 0.0f;
         m_weather.setWetnessFocus({camera.target.x, camera.target.z});
-        updatePalmWind(m_freeze ? 0.f : float(std::min(frameDt, 0.1)));
         m_scene->setWeather(m_weather);
         applySun();
         const float heading = m_boat.yaw;
@@ -1625,6 +1624,8 @@ public:
         else if (m_follow)
             camera.target = glm::vec3(m_boat.position.x, m_desc.level + m_boat.height + (m_cruiser ? 1.58f : 1.0f),
                                       m_boat.position.y);
+        updateTreeDetail();
+        updatePalmWind(m_freeze ? 0.f : float(std::min(frameDt, 0.1)));
     }
 
     void controls(Context& c) override {
@@ -1951,6 +1952,7 @@ public:
         m_buoyancy.clear();
         m_world.reset();
         m_palmWind.clear();
+        m_trees.clear();
         m_maps.clear();
         m_scans.reset();
         m_manager.reset();
@@ -2083,22 +2085,34 @@ private:
             if (!crown) return Error{crown.error()};
             return Species{*stem, *crown};
         };
-        const auto grow = [&](Random& seed, bool palm, bool fan, int form) -> Result<Species> {
-            island::Plant plant;
-            if (fan)
-                plant.fanPalm(seed, form);
-            else if (palm)
-                plant.palm(seed, form);
-            else
-                plant.tree(seed, form);
-            return uploadPlant(plant);
+        struct TreeMeshes {
+            Species full, reduced;
+        };
+        const auto grow = [&](Random& seed, bool palm, bool fan, int form) -> Result<TreeMeshes> {
+            const auto build = [&](Random& stream, bool distant) -> Result<Species> {
+                island::Plant plant;
+                plant.distant = distant;
+                if (fan)
+                    plant.fanPalm(stream, form);
+                else if (palm)
+                    plant.palm(stream, form);
+                else
+                    plant.tree(stream, form);
+                return uploadPlant(plant);
+            };
+            auto copy = seed;
+            auto full = build(seed, false);
+            if (!full) return Error{full.error()};
+            auto reduced = build(copy, true);
+            if (!reduced) return Error{reduced.error()};
+            return TreeMeshes{*full, *reduced};
         };
         // Share branch topologies across the long key, with individual
         // growth and wind in the vertex shader. Generate the large specimens
         // on the five front lots separately, including their branch junctions.
         Random cultivars{18145u};
         constexpr std::size_t coconutCount = 12, palmCount = coconutCount + 3, hardwoodCount = 18;
-        std::array<Species, palmCount + hardwoodCount> types;
+        std::array<TreeMeshes, palmCount + hardwoodCount> types;
         for (std::size_t i = 0; i < types.size(); ++i) {
             auto type = grow(cultivars, i < palmCount, i >= coconutCount && i < palmCount, int(i % 6));
             if (!type) return Error{type.error()};
@@ -2322,7 +2336,7 @@ private:
             const auto index = fan    ? coconutCount + (cultivar / 5) % (palmCount - coconutCount)
                                : palm ? cultivar % coconutCount
                                       : palmCount + cultivar % hardwoodCount;
-            Species type = lowPalm ? rosettes[cultivar % rosettes.size()] : types[index];
+            TreeMeshes type = lowPalm ? TreeMeshes{rosettes[cultivar % rosettes.size()], {}} : types[index];
             if (p.y < -88.f && island::town(p) && size > 0.56f) {
                 Random local{cultivar};
                 auto single = grow(local, palm, fan, int(cultivar % 6));
@@ -2349,17 +2363,30 @@ private:
             if (!palm && glm::distance(p, vec2(149, -108)) < 7.7f) continue;
             if (palm && !drySite(p)) continue;
             if (fan) ++m_fanPalms;
-            const auto stemId = scene.addInstance(
-                {.mesh = type.stem, .material = palm && !lowPalm ? stipe : bark, .transform = model, .custom = sway});
-            const auto leafId = scene.addInstance({.mesh = type.crown,
-                                                   .material = fan    ? fans
-                                                               : palm ? fronds
-                                                                      : leaves,
-                                                   .transform = model,
-                                                   .color = glm::vec4(leafTint, 1),
-                                                   .custom = sway});
+            const auto placeTree = [&](Species mesh, bool full) {
+                auto load = sway;
+                if (!palm && !full) load.z = 0.f;
+                const auto trunk = scene.addInstance({.mesh = mesh.stem,
+                                                      .material = palm && !lowPalm ? stipe : bark,
+                                                      .transform = model,
+                                                      .custom = load,
+                                                      .visible = full});
+                const auto head = scene.addInstance({.mesh = mesh.crown,
+                                                     .material = fan    ? fans
+                                                                 : palm ? fronds
+                                                                        : leaves,
+                                                     .transform = model,
+                                                     .color = glm::vec4(leafTint, 1),
+                                                     .custom = load,
+                                                     .visible = full});
+                return TreeParts{trunk, head};
+            };
+            const auto full = placeTree(type.full, true);
+            const auto reduced = lowPalm ? TreeParts{} : placeTree(type.reduced, false);
+            const vec3 crown = vec3(model[3]) + vec3(0, sway.x, 0);
+            m_trees.push_back({full, reduced, crown, std::max(0.25f, size) * (0.91f + 0.18f * growth)});
             if (palm) {
-                m_palmWind.push_back({stemId, leafId, glm::vec3(model[3]) + vec3(0, sway.x, 0), leafTint, sway});
+                m_palmWind.push_back({m_trees.size() - 1, crown, leafTint, sway});
                 ++m_palms;
             } else
                 ++m_thickets;
@@ -2431,7 +2458,9 @@ private:
                 scene.addInstance({.mesh = tree.stem, .material = bark, .transform = model, .custom = sway});
             const auto leafId =
                 scene.addInstance({.mesh = tree.crown, .material = fronds, .transform = model, .custom = sway});
-            m_palmWind.push_back({stemId, leafId, glm::vec3(model[3]) + vec3(0, sway.x, 0), vec3(1), sway});
+            const auto crown = vec3(model[3]) + vec3(0, sway.x, 0);
+            m_trees.push_back({{stemId, leafId}, {}, crown, size});
+            m_palmWind.push_back({m_trees.size() - 1, crown, vec3(1), sway});
         }
         // Short grass rooted on the triangles of the two coastal slopes.
         // Share geometry per strip so whole stands can be culled together.
@@ -2610,7 +2639,7 @@ private:
             const auto g = groundAt(p);
             if (g.height < 1.6f || g.height > 6.8f || island::town(p) || valueNoise(p * 0.17f) < 0.38f) continue;
             const float size = rng.uniform(0.085f, 0.268f);
-            const auto& type = types[palmCount + rng.next() % hardwoodCount];
+            const auto& type = types[palmCount + rng.next() % hardwoodCount].reduced;
             if (nearStrand(p)) {
                 const auto& bluff = bluffs[p.x < 0 ? 0 : 1];
                 shrubAt(p, std::max(strandHeight(p), bluff.topAt(p)), size * 5.2f, flora);
@@ -3782,8 +3811,35 @@ private:
     std::unique_ptr<assets::AssetManager> m_manager;
     std::optional<SceneAssets> m_scans;
     std::vector<assets::AssetRef<TextureAsset>> m_maps;
-    struct PalmWind {
+    struct TreeParts {
         InstanceId stem, leaves;
+    };
+    struct TreeDetail {
+        TreeParts full, reduced;
+        glm::vec3 crown;
+        float scale;
+        bool distant = false;
+    };
+    std::vector<TreeDetail> m_trees;
+    // Use projected size with a dead band and staggered thresholds. A boat
+    // rocking on the boundary should not change an entire row every frame.
+    void updateTreeDetail() {
+        const auto eye = camera.eye();
+        const float range =
+            78.f * std::sqrt(glm::clamp(settings.renderScale, 0.25f, 1.5f)) / std::tan(0.5f * camera.fovY);
+        for (auto& tree : m_trees) {
+            if (!tree.reduced.stem) continue;
+            const auto offset = tree.crown - eye;
+            const float limit = range * tree.scale * (tree.distant ? 0.88f : 1.f);
+            const bool distant = glm::dot(offset, offset) > limit * limit;
+            if (distant == tree.distant) continue;
+            tree.distant = distant;
+            for (auto id : {tree.full.stem, tree.full.leaves}) m_scene->setVisible(id, !distant);
+            for (auto id : {tree.reduced.stem, tree.reduced.leaves}) m_scene->setVisible(id, distant);
+        }
+    }
+    struct PalmWind {
+        std::size_t tree;
         glm::vec3 at, tint;
         glm::vec4 sway;
         bool first = true;
@@ -3801,8 +3857,12 @@ private:
             sway.y = glm::mix(sway.y, speed, snap ? 1.f : trunk);
             sway.z = glm::mix(sway.z, speed, snap ? 1.f : leaf);
             palm.first = false;
-            m_scene->setInstanceColor(palm.stem, glm::vec4(1), sway);
-            m_scene->setInstanceColor(palm.leaves, glm::vec4(palm.tint, 1), sway);
+            const auto& tree = m_trees[palm.tree];
+            const auto parts = tree.distant ? tree.reduced : tree.full;
+            auto filtered = sway;
+            if (tree.distant) filtered.z *= 0.44f;
+            m_scene->setInstanceColor(parts.stem, glm::vec4(1), filtered);
+            m_scene->setInstanceColor(parts.leaves, glm::vec4(palm.tint, 1), filtered);
         }
     }
     LightId m_sun;
