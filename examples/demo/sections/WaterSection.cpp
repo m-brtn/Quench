@@ -1619,7 +1619,7 @@ public:
                                              .speed = {0.17f, 0.96f},
                                              .direction = {0, 1, 0},
                                              .spread = 1.86f,
-                                             .size = {0.008f, 0.038f},
+                                             .size = {0.010f, 0.055f},
                                              .gravity = {0, -9.81f, 0},
                                              .drag = 1.42f,
                                              .noise = 0.45f,
@@ -4210,13 +4210,13 @@ private:
             const float aft = rng.uniform(-0.88f, 0.94f);
             const float energy = std::sqrt(pressure) * rng.uniform(0.58f, 1.f);
             const glm::vec2 centre = lip - heading * aft + out * (0.26f * aft * breadth);
-            const glm::vec2 launch = out * (0.55f + 3.37f * energy) + heading * (0.17f * speed);
+            const glm::vec2 launch = out * (0.68f + 4.65f * energy) + heading * (0.17f * speed);
             for (int k = 0; k < n; ++k) {
                 const float f = rng.uniform(-0.18f, 0.18f);
                 const auto p = centre + out * (f * breadth) - heading * rng.uniform(-0.19f, 0.19f);
                 points[k] = {p.x, level + lift * (0.27f + 0.6f * f + rng.uniform(-0.08f, 0.08f)), p.y};
             }
-            m_scene->emitParticles(m_fans[j], std::span(points).first(n), {launch.x, 0.24f + 2.45f * energy, launch.y});
+            m_scene->emitParticles(m_fans[j], std::span(points).first(n), {launch.x, 0.24f + 3.15f * energy, launch.y});
         }
     }
 
@@ -4403,8 +4403,8 @@ private:
                 const glm::vec2 out = side * right;
                 const auto root = m_boat.position + heading * (4.48f - retreat) + out * (0.94f + retreat * 0.25f);
                 const float y = m_desc.level + waterAt(root);
-                const float breadth = 0.49f + force * (0.72f + hit * 0.32f);
-                const float lift = 0.12f + force * (0.41f + hit * 0.25f + 0.47f * state.impact);
+                const float breadth = 0.49f + force * (0.96f + hit * 0.45f + 0.30f * state.impact);
+                const float lift = 0.12f + force * (0.52f + hit * 0.30f + 0.62f * state.impact);
                 const float length = 0.57f + 0.48f * run;
                 if (sheet) {
                     ++m_activeBreakers;

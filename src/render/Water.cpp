@@ -37,6 +37,8 @@ constexpr float kWakeSide = 128.0f;
 constexpr double kWakeStep = 1.0 / 60.0;
 constexpr float kWakeSpeed = 1.6f;
 constexpr float kWakeKept = 0.86f;
+// Diffusion of vertical velocity (m^2/s). Short crests lose energy faster than the broad swell.
+constexpr float kWakeViscosity = 0.032f;
 constexpr float kWakeFoamKept = 0.85f;
 // What a second leaves of the air a body has beaten into the water, and how fast its foam and that air spread
 // (m^2/s).
@@ -679,7 +681,7 @@ bool WaterRenderer::simulateWakes(gpu::CommandBuffer& commands, const WakeFrame&
     // The share a texel takes from its four neighbours in a step, for a spread in m^2/s.
     const float perStep = 4.0f * float(kWakeStep) / (texel * texel);
     ww.churned = glm::vec4(std::pow(kWakeAirKept, float(kWakeStep)), std::min(kWakeFoamSpread * perStep, 0.8f),
-                           std::min(kWakeAirSpread * perStep, 0.8f), 0.0f);
+                           std::min(kWakeAirSpread * perStep, 0.8f), kWakeViscosity * perStep);
     // The first pass moves the map to its new centre; a frame without a step (the clock stands) only moves it.
     const int passes = std::max(steps, scrolled || !history ? 1 : 0);
     for (int pass = 0; pass < passes; ++pass) {

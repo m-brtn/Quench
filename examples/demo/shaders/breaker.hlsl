@@ -20,8 +20,12 @@ void liftSheet(inout QuenchVertexIn v, InstanceData instance) {
     const float burst = smoothstep(0.18,0.86,swell);
     v.position.y = min(0,v.position.y) + bell * max(0,v.position.y) * (0.36+0.85*burst)
                    + bell * (4*t*(1-t))*lift*0.57;
-    v.position.z += t*0.31*(fingers-0.5);
-    v.position.x += t*(0.43*lift + 0.13*(edge-0.5));
+    // Keep the thin, trailing ends from folding into bright slivers.
+    // Let adjacent jets fan into one another as they leave the chine.
+    const float plume = step(0.01,v.color.r);
+    const float fan = plume * smoothstep(0.0,0.55,t) * (v.uv.y-0.5);
+    v.position.z += 0.66*fan + t*(0.21*(fingers-0.5) + 0.46*(swell-0.5));
+    v.position.x += t*(0.32*lift + 0.08*(edge-0.5));
 }
 
 #if defined(QUENCH_STAGE_FRAGMENT)
@@ -35,12 +39,13 @@ QuenchSurface spraySheet(QuenchSurfaceInput i) {
     const float bubbles = valueNoise(q*3.1 + jet);
     const float grain = valueNoise(q*7.1);
     const float cloud = 0.2*swell+0.17*fingers+0.21*jet+0.23*bubbles+0.19*grain;
-    const float fringe = smoothstep(0.0,0.32,i.uv.y)*(1.0-smoothstep(0.62,1.0,i.uv.y));
+    const float fringe = smoothstep(0.0,0.41,i.uv.y)*(1.0-smoothstep(0.54,1.0,i.uv.y));
     const float wash = 1.0-step(0.01,i.color.r);
     const float body = fringe*(1.0-smoothstep(0.18,0.96,i.uv.x));
     const float density = cloud + body*(0.075+0.13*wash) - 0.11*i.uv.x;
-    s.opacity = i.custom.y * smoothstep(0.40,0.74,density)
-                * smoothstep(0.0,0.48,body)*(0.72+0.24*wash);
+    // Feather the overlapping plumes over a longer arc, keeping the dense wash at the hull.
+    const float taper = smoothstep(0.0,lerp(0.82,0.60,wash),body);
+    s.opacity = i.custom.y * smoothstep(0.37,0.79,density) * taper * (0.47+0.43*wash);
     // Air in the sheet scatters light through to its lee side.
     const float3 incident = quenchFrame.skyAmbient.rgb + quenchFrame.sunColor.rgb *
         (saturate(quenchFrame.sunDir.y)*quenchFrame.sunDir.w/QUENCH_PI);

@@ -118,7 +118,7 @@ struct QUENCH_ALIGN16 WaterWakeUniforms {
     // xy: port and starboard foam loads, zw: unused
     float4 chines[QUENCH_WATER_WAKES];
     // x: what is left after the step of the air a body has beaten into the water, y: the share of its foam and
-    // z: of that air a texel takes from its four neighbours in a step (they spread), w: unused
+    // z: of that air a texel takes from its four neighbours in a step, w: same for vertical velocity
     float4 churned;
 };
 

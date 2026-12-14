@@ -403,8 +403,10 @@ displacement, stern wash and earlier track alone. In the demo the cruiser filter
 acceleration from heading changes and speed. Each chine also responds to immersion and
 wave impact on its own side.
 
-Two sheets of foam spread out from the chines. The centre wash spreads more slowly. The wake map
-carries both foam and entrained air outward and dilutes them as the sheets stretch. As the current
+Two sheets of foam spread out from the chines. The narrow propeller jet spreads by diffusion.
+The outward flow starts on either side of the jet, leaving two lanes of clearer water.
+Metre-scale patches in world space vary the landing width and the speed of that flow.
+The wake map carries both foam and entrained air outward and dilutes them as the sheets stretch. As the current
 slows, the outer bands thin in patches. Their age is estimated from distance behind the bow and
 forward speed. The loss accumulates in the map so the track remains in the water through turns.
 Fresh foam raises the rendered surface by up to 17 cm, scaled by the square of
@@ -421,9 +423,14 @@ timed range `water_wakes`): a square of 128 m (256, 512 or 1024 texels a side). 
 point 18 m astern between 1 and 4 m/s forward speed. This keeps the wake in view on a fly-in.
 The map returns to camera tracking between 200 and 320 m horizontal distance from the hull.
 Two 16-bit float targets take turns at 60 Hz (three steps a frame at most). Waves travel at
-1.6 m/s, fade by 14% a second and are absorbed at the rim. A hull pushes the water aside at its
+1.6 m/s and are absorbed at the rim. Each step diffuses vertical velocity across the four
+neighbouring cells (0.032 m²/s) and applies drag (86% of velocity retained per second).
+This makes narrow crests lose energy faster than broad waves, so the two flanks stop
+breaking into fresh foam as they travel. The damping continues after the boat turns or stops.
+A hull pushes the water aside at its
 bow and lets it back at its stern, by its draught times its speed: a body at rest (slower than 0.05 m/s) writes
-nothing. Behind its stern, in an ellipse 1.25 times as wide as the hull, a body churns up foam and beats air into the
+nothing. Behind its stern, in an ellipse that narrows from 1.25 times the hull width at zero planing
+to 0.34 times at full planing, a body churns up foam and beats air into the
 water from 0.6 m/s on (all of it from 3 m/s), at a rate that goes with its speed over its length, so the stern leaves
 the same cover at every speed: the foam unevenly from place to place (a noise of the place in the world: clumps, not
 a band), the air evenly. Foam also rises where the wake's own waves stand higher than 6 cm (the bow wave's two
@@ -431,7 +438,8 @@ lines), as unevenly. Both spread by an area a second, the same on a map of any s
 0.12), and fade, the foam by 15% a second and the air by 12%; the air is the map's fourth channel. The surface reads
 the map: the waves lift the vertices where the grid is fine enough to show them and tilt the normal; the foam is
 drawn as the crests' is, in clumps and over at most 0.9 of the water; and where air is in the water it is paler,
-milkier and smoother (half the short waves' roughness) for as long as the air lasts, a pale track that outlives the
+milkier and smoother (half the short waves' roughness at full cover). Below 45% air cover the
+shading contribution eases down to zero. This leaves a pale track that outlives the
 foam on it. (As released with 0.21.0 the foam came from a narrow stamp behind the middle of the hull and from the
 ridge the wave equation leaves behind a stern: one thin, sharp white line behind a boat, which the user found to
 look like a drawn stripe.) The 16 bodies nearest the camera write into it; the map is made when the first one moves
@@ -1310,7 +1318,7 @@ throw short velocity-aligned drops. The cruiser lifts a low wash and seven overl
 The demo samples the height at the two chines separately. A rising bow shifts the root aft and the
 spray fades out as contact falls away. Each landing follows the sampled slope to the side and astern.
 In `breaker.hlsl` the crests and their opacity use the same moving coordinates. The drops break off near
-the lip in world space. A fast entry raises a short pulse on that side, with a 37 ms rise and
+the lip in world space. A fast entry raises and widens the fan on that side, with a 37 ms rise and
 125 ms decay. Drops take 17% of forward speed up to 16 m/s, plus an outward throw and random scatter.
 Motion of the contact point itself contributes no velocity. A jump resets both sides.
 Independently the planing wake feeds two bands of foam into the map below, a dense root and a
