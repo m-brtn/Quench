@@ -1314,12 +1314,15 @@ bow lounge and the cockpit. The two sides of the windscreen leave a central pass
 at private jetties share the hull and carry the outboard and helm as fixed fittings. Each follows
 the waves at its berth. On the player boat the wheel and outboard turn with the rudder. The throttle
 moves the lever and drives the tachometer animation. The speedometer follows boat speed. Both player boats
-throw short velocity-aligned drops. The cruiser lifts a low wash and seven overlapping plumes per chine.
+throw short velocity-aligned drops. The cruiser lifts one curved crest per chine. Its forward
+part spreads farther outboard. The mesh and the drop sources use the same arc and sea slope.
 The demo samples the height at the two chines separately. A rising bow shifts the root aft and the
 spray fades out as contact falls away. Each landing follows the sampled slope to the side and astern.
-In `breaker.hlsl` the crests and their opacity use the same moving coordinates. The drops break off near
-the lip in world space. A fast entry raises and widens the fan on that side, with a 37 ms rise and
-125 ms decay. Drops take 17% of forward speed up to 16 m/s, plus an outward throw and random scatter.
+In `breaker.hlsl` the crests and their opacity use the same moving coordinates. The drops break off
+along the rising face and fly in world space. A fast entry raises and widens the fan on that side,
+with a 37 ms rise and 125 ms decay. Drops take 21% of forward speed capped at 16 m/s before scaling,
+plus an outward throw and random scatter. Each side reserves 3072 particles for drops and 1024
+for fine spray. Every four drops release one soft parcel with stronger drag and wind response.
 Motion of the contact point itself contributes no velocity. A jump resets both sides.
 Independently the planing wake feeds two bands of foam into the map below, a dense root and a
 broken falling edge. This approximates the throw visually. The drops do not feed a fluid solver.

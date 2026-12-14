@@ -24,27 +24,17 @@ struct Cruiser : private BoatBuilder {
         return glm::mix(roof(side, t * arch), window(side, t, 1), 0.49f) + V(0.055f * side, 0, 0);
     }
 
-    // Local X points outboard. U is flight time along a parcel's arc and V
-    // runs aft along the chine. The vertex shader breaks up the crest.
+    // U follows the water outboard from the chine, V runs aft. The front
+    // of the fan throws farthest. Particles take off along the rising face.
+    static V sprayArc(float u, float v) {
+        const float reach = 1.94f - 0.72f * v;
+        return V(0.52f * v + reach * u, 3.73f * u * (1.f - u) - 0.07f - 0.56f * u * u,
+                 3.65f * v + (2.6f + 0.75f * v) * u);
+    }
+
     static Mesh breaker() {
         Mesh mesh;
-        // A short wash at the chine, then overlapping, independently
-        // seeded plumes with different launch angles. Red carries the seed.
-        patch(mesh, V(0, 1, 1), 32, 54, [](float u, float v) {
-            return V(0.52f * v + (1.84f + 0.93f * v) * u, 1.52f * u * (1 - u) - 0.07f - 0.18f * u * u,
-                     3.64f * v + u * (2.5f + v));
-        });
-        for (int j = 0; j < 7; ++j) {
-            const float seed = float(j + 1) / 7.f;
-            const float start = 0.43f * float(j);
-            const float reach = 1.8f + 0.38f * std::sin(15.f * seed);
-            const float height = 0.68f + 0.34f * std::sin(22.f * seed);
-            patch(mesh, V(seed, 1, 1), 24, 20, [=](float u, float v) {
-                const float along = start + v * 1.14f;
-                return V(0.14f * along + u * (reach + v * 0.7f), 4 * u * (1 - u) * height - 0.075f - 0.26f * u * u,
-                         along + u * (2.f + seed + 0.67f * v));
-            });
-        }
+        patch(mesh, V(1), 40, 64, sprayArc);
         return mesh;
     }
 

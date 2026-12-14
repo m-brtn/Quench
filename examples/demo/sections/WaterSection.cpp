@@ -1609,33 +1609,61 @@ public:
                   .position = Cruiser::rigOffset + glm::vec3(side * 1.115f, 2.66f, 3.47f),
                   .range = 3.0f},
                  warmGlow, 0.038f, true, true);
-            // Short ballistic streaks peel off the chine. Let the falling drops
+            // Spray detaches along the crest. Let the falling drops
             // disappear into the wake rather than expanding into a cloud.
-            const auto fan = s.addParticles({.maxParticles = 4096,
+            const auto fan = s.addParticles({.maxParticles = 3072,
                                              .seed = side > 0 ? 53u : 37u,
                                              .rate = 0,
                                              // World-space parcels supply the bulk velocity. Scatter only.
-                                             .lifetime = {0.14f, 0.39f},
-                                             .speed = {0.17f, 0.96f},
+                                             .lifetime = {0.18f, 0.45f},
+                                             .speed = {0.24f, 1.65f},
                                              .direction = {0, 1, 0},
-                                             .spread = 1.86f,
-                                             .size = {0.010f, 0.055f},
+                                             .spread = 2.3f,
+                                             .size = {0.005f, 0.035f},
                                              .gravity = {0, -9.81f, 0},
-                                             .drag = 1.42f,
-                                             .noise = 0.45f,
-                                             .wind = 0.055f,
-                                             .color = {1.25f, 1.38f, 1.45f},
-                                             .opacity = 0.54f,
-                                             .sizeOverLife = {{0, 1.32f}, {0.5f, 0.92f}, {1, 0.33f}},
+                                             .drag = 1.14f,
+                                             .noise = 0.75f,
+                                             .wind = 0.18f,
+                                             .color = {1.05f, 1.13f, 1.16f},
+                                             .opacity = 0.43f,
+                                             .sizeOverLife = {{0, 0.75f}, {0.28f, 1.24f}, {1, 0.33f}},
                                              .brightnessVariation = 0.36f,
                                              .blend = particles::Blend::Alpha,
                                              .sprite = particles::Sprite::Soft,
                                              .facing = particles::Facing::Velocity,
-                                             .stretch = 0.009f,
-                                             .softness = 0.054f,
+                                             .stretch = 0.010f,
+                                             .softness = 0.13f,
                                              .lit = true});
             if (!fan) return Error{fan.error()};
-            m_fans.push_back(*fan);
+            // The fine spray scatters light over a group of unresolved drops.
+            // It sheds speed sooner and settles into the water with the larger drops.
+            const auto veil = s.addParticles({.maxParticles = 1024,
+                                              .seed = side > 0 ? 293u : 173u,
+                                              .rate = 0,
+                                              .lifetime = {0.24f, 0.44f},
+                                              .speed = {0.3f, 1.15f},
+                                              .direction = {0, 1, 0},
+                                              .spread = 2.25f,
+                                              .size = {0.085f, 0.22f},
+                                              .gravity = {0, -9.81f, 0},
+                                              .drag = 2.65f,
+                                              .noise = 1.1f,
+                                              .noiseScale = 0.85f,
+                                              .wind = 0.38f,
+                                              .color = {1.25f, 1.34f, 1.37f},
+                                              .opacity = 0.19f,
+                                              .sizeOverLife = {{0, 0.55f}, {0.45f, 1.08f}, {1, 1.26f}},
+                                              .colorOverLife = {{0, {1, 1, 1, 0}},
+                                                                {0.14f, {1, 1, 1, 1}},
+                                                                {0.55f, {1, 1, 1, 0.67f}},
+                                                                {1, {1, 1, 1, 0}}},
+                                              .blend = particles::Blend::Alpha,
+                                              .sprite = particles::Sprite::Soft,
+                                              .softness = 0.22f,
+                                              .lit = true});
+            if (!veil) return Error{veil.error()};
+            m_fans.push_back({*fan, *veil});
+            s.setParticlesVisible(*veil, false);
             s.setParticlesVisible(*fan, false);
         }
         // A wind-torn veil of short streaks. Keep each drop narrow even as
@@ -2105,7 +2133,9 @@ public:
         if (name == "spray") {
             if (!m_scene) return 0.0;
             if (!m_cruiser) return double(m_scene->particlesAlive(m_spray));
-            return double(m_scene->particlesAlive(m_fans[0]) + m_scene->particlesAlive(m_fans[1]));
+            double count = 0;
+            for (auto fan : m_fans) count += m_scene->particlesAlive(fan.drops) + m_scene->particlesAlive(fan.veil);
+            return count;
         }
         return std::nullopt;
     }
@@ -3565,14 +3595,20 @@ private:
         for (auto sheet : m_breakers)
             if (sheet) m_scene->setVisible(sheet, false);
         m_activeBreakers = 0;
-        for (auto fan : m_fans) m_scene->restartParticles(fan);
+        for (auto fan : m_fans) {
+            m_scene->restartParticles(fan.drops);
+            m_scene->restartParticles(fan.veil);
+        }
         m_scene->restartParticles(m_spray);
         m_scene->setVisible(m_boat.instance, !on);
         for (auto id : m_boat.fittings)
             if (id) m_scene->setVisible(id, !on);
         for (auto id : m_bowParts) m_scene->setVisible(id, !on);
         for (auto part : m_cruiserParts) m_scene->setVisible(part, on);
-        for (auto fan : m_fans) m_scene->setParticlesVisible(fan, on);
+        for (auto fan : m_fans) {
+            m_scene->setParticlesVisible(fan.drops, on);
+            m_scene->setParticlesVisible(fan.veil, on);
+        }
         m_scene->setParticlesVisible(m_spray, !on);
         m_scene->setWake(on ? m_wake : m_cruiserWake, {}, {0, -1}, 0);
         setLamps(m_lampsOn);
@@ -4189,34 +4225,40 @@ private:
     }
     float waterAt(glm::vec2 p) const { return m_surface.height(p, shoalsAt(p)); }
 
-    // The lip moves along the hull as waves pass. Differentiating that point would launch
-    // drops at the speed of the moving contact patch, especially on re-entry after a dry spell.
-    // Instead shed short packets from across the crest, with a bounded share of forward speed.
-    void shedSpray(std::size_t j, glm::vec2 heading, glm::vec2 out, glm::vec2 lip, float breadth, float lift,
-                   float force, float hit, float dt) {
+    // Sample the rising face in the same frame as the crest, including
+    // sea slope. Once free, each burst moves in world space under gravity.
+    void shedSpray(std::size_t j, glm::vec2 heading, glm::vec2 out, const glm::mat4& pose, float force, float hit,
+                   float dt) {
         auto& state = m_chines[j];
         const float pressure = force * (0.53f + 0.27f * hit + 0.20f * state.impact);
         const float speed = glm::clamp(m_boatSpeed, 0.f, 16.f);
-        state.remainder +=
-            dt * glm::clamp(settings.particleDensity, 0.f, 2.f) * pressure * (230.f * speed + 1700.f * state.impact);
+        const float rate = pressure * (650.f * speed + 2350.f * state.impact);
+        state.remainder += dt * std::min(6400.f, glm::clamp(settings.particleDensity, 0.f, 2.f) * rate);
         const int count = int(state.remainder);
         state.remainder -= count;
-        if (!count) return;
-        const float level = m_desc.level + waterAt(lip);
         auto& rng = state.sample;
-        std::array<glm::vec3, 24> points;
+        std::array<glm::vec3, 12> points;
         for (int first = 0; first < count; first += int(points.size())) {
             const int n = std::min(int(points.size()), count - first);
-            const float aft = rng.uniform(-0.88f, 0.94f);
-            const float energy = std::sqrt(pressure) * rng.uniform(0.58f, 1.f);
-            const glm::vec2 centre = lip - heading * aft + out * (0.26f * aft * breadth);
-            const glm::vec2 launch = out * (0.68f + 4.65f * energy) + heading * (0.17f * speed);
+            const float v = rng.uniform(0.10f, 0.73f);
+            const float u = rng.uniform(0.14f, 0.45f);
+            const float energy = std::sqrt(pressure) * (1.14f - 0.5f * v) * rng.uniform(0.55f, 1.18f);
+            const float upward = (0.56f - u) * 6.7f + state.impact * 1.15f;
+            const glm::vec2 launch = out * (1.f + 4.8f * energy) + heading * (0.21f * speed);
             for (int k = 0; k < n; ++k) {
-                const float f = rng.uniform(-0.18f, 0.18f);
-                const auto p = centre + out * (f * breadth) - heading * rng.uniform(-0.19f, 0.19f);
-                points[k] = {p.x, level + lift * (0.27f + 0.6f * f + rng.uniform(-0.08f, 0.08f)), p.y};
+                const float along = v + rng.uniform(-0.09f, 0.09f);
+                const float flight = u + rng.uniform(-0.075f, 0.075f);
+                auto p = Cruiser::sprayArc(flight, along);
+                p.y *= rng.uniform(0.68f, 1.16f);
+                points[k] = glm::vec3(pose * glm::vec4(p, 1));
             }
-            m_scene->emitParticles(m_fans[j], std::span(points).first(n), {launch.x, 0.24f + 3.15f * energy, launch.y});
+            const glm::vec3 velocity{launch.x, upward * energy, launch.y};
+            m_scene->emitParticles(m_fans[j].drops, std::span(points).first(n), velocity);
+            // One parcel of fine spray per four drops, including partial batches at low speed.
+            state.carry += n;
+            const int parcels = state.carry / 4;
+            state.carry %= 4;
+            if (parcels) m_scene->emitParticles(m_fans[j].veil, std::span(points).first(parcels), velocity);
         }
     }
 
@@ -4382,7 +4424,8 @@ private:
                 const float rise = m_desc.level + waterAt({chine.x, chine.z}) - chine.y;
                 if (jumped) {
                     state = {.rise = rise, .sample = Random{j == 0 ? 7189u : 4927u}};
-                    m_scene->restartParticles(m_fans[j]);
+                    m_scene->restartParticles(m_fans[j].drops);
+                    m_scene->restartParticles(m_fans[j].veil);
                 }
                 // Follow both chines even while dry. Only closing speed adds a pulse of spray.
                 if (dt > 0.f) {
@@ -4404,26 +4447,25 @@ private:
                 const auto root = m_boat.position + heading * (4.48f - retreat) + out * (0.94f + retreat * 0.25f);
                 const float y = m_desc.level + waterAt(root);
                 const float breadth = 0.49f + force * (0.96f + hit * 0.45f + 0.30f * state.impact);
-                const float lift = 0.12f + force * (0.52f + hit * 0.30f + 0.62f * state.impact);
+                const float lift = 0.17f + force * (0.58f + hit * 0.29f + 0.43f * state.impact);
                 const float length = 0.57f + 0.48f * run;
+                auto pose = placed({root.x, y, root.y}, {side * breadth, lift, length}, m_boat.yaw);
+                // Match the slope of the sea at the landing line, not the
+                // attitude of the boat. Keep a forward face on steep seas.
+                const float fall = waterAt(root - heading * 5.f * length) + m_desc.level - y;
+                const float slope =
+                    waterAt(root + out * 2.5f * breadth - heading * 5.f * length) + m_desc.level - y - fall;
+                pose[2].y = glm::clamp(fall, -0.84f, 0.84f) / 5.f;
+                pose[0].y = glm::clamp(slope, -0.55f, 0.55f) / 2.5f;
                 if (sheet) {
                     ++m_activeBreakers;
-                    auto pose = placed({root.x, y, root.y}, {side * breadth, lift, length}, m_boat.yaw);
-                    // Match the slope of the sea at the landing line, not the
-                    // attitude of the boat. Keep a forward face on steep seas.
-                    const float fall = waterAt(root - heading * 5.f * length) + m_desc.level - y;
-                    const float slope =
-                        waterAt(root + out * 2.5f * breadth - heading * 5.f * length) + m_desc.level - y - fall;
-                    pose[2].y = glm::clamp(fall, -0.84f, 0.84f) / 5.f;
-                    pose[0].y = glm::clamp(slope, -0.55f, 0.55f) / 2.5f;
                     m_scene->setTransform(sheet, pose, jumped);
                     m_scene->setInstanceColor(sheet, glm::vec4(1),
                                               {float(sectionTime),
                                                glm::smoothstep(0.f, 0.48f, force) * (0.81f + 0.19f * state.impact),
                                                side * 13.8f, 2.1f});
                 }
-                const auto lip = root + out * (0.24f + 0.82f * breadth) - heading * (2.18f * length);
-                if (dt > 0.f) shedSpray(j, heading, out, lip, breadth, lift, force, hit, dt);
+                if (dt > 0.f) shedSpray(j, heading, out, pose, force, hit, dt);
             }
             m_scene->setWakeWithLoads(m_cruiserWake, wakeAt, heading, m_boatSpeed, bowContact, loads);
             return;
@@ -4887,9 +4929,13 @@ private:
     std::array<InstanceId, 4> m_needles{};
     std::array<InstanceId, 2> m_breakers{};
     int m_activeBreakers = 0;
-    std::vector<ParticleSystemId> m_fans;
+    struct SprayFan {
+        ParticleSystemId drops, veil;
+    };
+    std::vector<SprayFan> m_fans;
     struct Chine {
         float rise = 0.f, impact = 0.f, remainder = 0.f;
+        int carry = 0;
         Random sample;
     };
     std::array<Chine, 2> m_chines{};
