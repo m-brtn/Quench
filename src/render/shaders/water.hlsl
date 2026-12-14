@@ -672,7 +672,10 @@ float2 waterWashFoam(float over, float edge, float phase, float height, float2 x
                                  (0.35 + 0.35 * ragged) * exp(-behind / ((0.08 + 0.16 * ragged) * reach + 0.004))) +
                         sheet * 0.45 * exp(-behind / (0.6 * reach + 0.01));
     const float strength = 0.55 + 0.45 * saturate(height / (0.6 * reach));
-    return float2(kept * strength * min(cover, 0.95), carried);
+    // Islands of bubbles survive between the draining rivulets. Break up
+    // the saturated lip before the subpixel lace is filtered to its mean.
+    const float gaps = smoothstep(0.28, 0.72, ragged * 0.58 + 0.42 * valueNoise(xz * 4.7 + turn));
+    return float2(kept * strength * min(cover, 0.86) * (0.50 + 0.50 * gaps), carried);
 }
 
 // How wet a wash has left ground that stands `over` m over the water's own surface: 1 the moment its edge has gone

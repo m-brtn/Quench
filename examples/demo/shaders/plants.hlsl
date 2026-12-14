@@ -183,7 +183,6 @@ void plantSway(inout QuenchVertexIn v, InstanceData instance) {
 // A cutout stores the coordinates on each individual blade in RG.
 // Sample the scan through its own gradients, retaining the cutout's holes.
 #if defined(QUENCH_STAGE_FRAGMENT)
-#include "IslandShade.hlsli"
 QuenchSurface foliage(QuenchSurfaceInput i) {
     const bool trunk = quenchMaterial.params[0].z > 1.5;
     if (trunk) i.uv.y *= 0.65;
@@ -281,15 +280,6 @@ QuenchSurface foliage(QuenchSurfaceInput i) {
     } else if (quenchMaterial.params[0].w > 0.5 && quenchMaterial.params[0].x > 0.0) {
         // Cordylines and sea oats have no blade atlas.
         s.backlightTint = float3(1.53,1.28,0.83);
-    }
-    if (quenchMaterial.params[0].w > 0.5) {
-        const float visible = islandShade(i.world);
-        s.occlusion *= 0.39 + 0.61 * visible;
-        if (i.custom.w < -0.5 && quenchMaterial.params[0].z < 0.5) {
-            // Cool skylight in sheltered foliage, strongest at the base.
-            const float shelter = (1.0-visible)*saturate(0.79-0.46*s.normal.y);
-            s.albedo *= lerp(float3(1,1,1),float3(0.76,0.89,1.13),shelter);
-        }
     }
     return s;
 }

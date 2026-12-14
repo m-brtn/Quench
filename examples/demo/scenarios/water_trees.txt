@@ -1,53 +1,78 @@
-# Fixed views for checking attachment, transmission and distance meshes.
+# Wind and model transitions on the sea and the only cay.
 section water
 windows off
 set quality high
-set view street
-set clock 4
-set sun_elevation 47
-set sun_azimuth 87
-set wind_from 133
 set clouds off
+until coast_maps == 5 12
+set clock 4
 set wind 0
-camera 65 -21 6 -34.8 6.4 273.1
-wait 0.4
-expect thickets > 300
-expect fan_palms > 10
-expect mangroves > 500
-expect waterfront_specimens > 20
-expect plant_maps == 7
+set view beach
+wait 0.3
 expect stem_load == 0
 expect leaf_load == 0
-capture hardwood_calm.png
-set wind 7
-wait 0.6
+capture cay.png
+set wind 12
+wait 0.7
 expect leaf_load > 0
 expect stem_load > 0
-capture hardwood.png
-set sun_azimuth 160
-camera 37 6 6 -493 2 63
-wait 0.4
-capture mangrove.png
-camera 10 16 26 -305 3 454
-wait 0.4
-capture grove.png
-set sun_azimuth 224
-camera 154 -35 6.2 -9.64 10 -120.55
-wait 0.4
-capture fan.png
-camera 160 -39 6 -16.8 13.4 -122
-wait 0.4
-capture pinnae.png
-camera 164 5 105 -16.8 13.4 -122
-wait 0.4
-capture distant.png
-set sun_azimuth 115
-camera 180 4 2.35 1.82 2.32 -26.18
-wait 0.4
-capture rosette.png
-set wind 17
-wait 0.6
-expect crown_wind > 4
-expect wind_error < 0.0001
-capture rosette_wind.png
-quit
+set view strand
+wait 0.3
+capture strand.png
+set view reef
+wait 0.3
+capture reef.png
+set view air
+wait 0.2
+capture air.png
+set view lagoon
+wait 0.25
+capture entrance.png
+set view buoy
+wait 0.25
+capture buoy.png
+set view lighthouse
+set wind 5
+wait 0.25
+capture tower.png
+camera 217 15 6 -33 3.8 -109
+wait 0.25
+capture limestone.png
+set view lighthouse
+set night 1
+set lamps 1
+set clock 0
+wait 0.15
+expect beam_x > 0.9
+set clock 6
+wait 0.15
+expect beam_x < -0.9
+capture beacon.png
+set night 0
+set helm 1
+down W
+until boat_speed > 3 6
+set model yacht
+wait 0.5
+expect model == 2
+expect helm == 1
+expect water_wakes == 1
+capture yacht.png
+set model bowrider
+wait 0.5
+expect model == 0
+expect helm == 1
+expect water_wakes == 1
+capture bowrider.png
+set model cruiser
+wait 0.5
+expect model == 1
+expect helm == 1
+expect water_wakes == 1
+capture cruiser.png
+up W
+tap B
+wait 0.1
+expect model == 2
+expect helm == 1
+expect water_wakes == 1
+set helm 0

@@ -269,14 +269,10 @@ constexpr std::array kItems{
               "Simulation CPU looks the same; Dusk 0 thins the field.",
               ""},
     CheckItem{"water.motion", "water", "The sea in motion",
-              "Over the lagoon in a breeze: the waves run downwind in groups, long ones slowly and short ones fast, "
-              "without a pattern that repeats across the sea or jumps where the grid gets coarser toward the "
-              "horizon; the water is turquoise over the sand and deepens to blue, the seabed and the rocks show "
-              "through it bent by the waves, and the sun's glitter sparkles without crawling noise. The boat and "
-              "the buoys ride the waves they float on. Sea Fresh wind, view Open sea: whitecaps break at the "
-              "crests and leave foam that fades behind them; Gale: longer, higher waves with streaks of foam. "
-              "Known and not part of this check: the waves pass through the beach at full height, and the water "
-              "reflects the sky only, not the island.",
+              "In the Lagoon view, watch waves break over the reef and drain off the sand. The buoy should "
+              "rise and tilt with the surface. Look for ripples on the bottom through the shallows. In Open sea "
+              "with Fresh wind, check that whitecaps leave fading foam. At night, switch on Lamps and watch "
+              "the beam sweep past the gallery in the Lighthouse view.",
               "set sea breeze\nset view lagoon\nset freeze 0"},
     CheckItem{"music.on_demand", "music", "Music on demand",
               "Listen: Play starts a track, music without clicks or dropouts, and its deck turns; Next crosses over "

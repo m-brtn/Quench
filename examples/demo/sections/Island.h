@@ -113,42 +113,6 @@ inline Result<TextureId> spray(Scene& scene) {
     return scene.addTexture({.width = size, .height = size, .pixels = data, .srgb = false, .name = "coastal scrub"});
 }
 
-// A short shoot with a curved midrib and offset leaves. Encode each
-// half of a leaf separately so the crease catches the light as it turns.
-inline Result<TextureId> shoot(Scene& scene) {
-    constexpr int size = 128;
-    std::vector<std::byte> data(size * size * 4);
-    for (int y = 0; y < size; ++y)
-        for (int x = 0; x < size; ++x) {
-            const P p = (P(x, y) + 0.5f) / float(size);
-            float along = 0, across = 0, light = 0.46f;
-            bool covered = std::abs(p.x - 0.5f) < 0.019f && p.y < 0.79f;
-            for (int i = 0; i < 8; ++i) {
-                const float sign = i % 2 == 0 ? 1.f : -1.f;
-                const P d = i == 7
-                                ? P(0.06f, 0.341f)
-                                : P(sign * (0.39f - 0.083f * std::cos(i * 2.7f)), 0.239f + 0.064f * std::sin(i * 4.4f));
-                const P q = p - P(0.5f, 0.043f + i * 0.087f);
-                const float t = glm::dot(q, d) / glm::dot(d, d);
-                if (t <= 0 || t >= 1) continue;
-                const float v = (glm::dot(q, P(-d.y, d.x)) / glm::length(d) + sign * t * (1 - t) * 0.109f);
-                const float width = 0.098f * std::sqrt(4 * t * (1 - t)) * (1.19f - t * 0.48f);
-                if (std::abs(v) > width) continue;
-                const float rib = std::abs(v) < 0.005f ? 0.116f : 0.f;
-                along = 2.f * t - 1.f;
-                across = v / width;
-                light = 0.57f + 0.088f * std::cos(i * 4.2f) + rib + 0.099f * t - 0.073f * std::abs(v) / width;
-                covered = true;
-            }
-            auto* pixel = &data[4 * std::size_t(y * size + x)];
-            pixel[0] = std::byte(int(128 + 125 * along));
-            pixel[1] = std::byte(int(128 + 125 * across));
-            pixel[2] = std::byte(int(255 * light));
-            pixel[3] = covered ? std::byte{255} : std::byte{};
-        }
-    return scene.addTexture({.width = size, .height = size, .pixels = data, .srgb = false, .name = "salt bush shoot"});
-}
-
 // Lay overlapping tapered blades into a seamless patch. R stores height,
 // B dried straw and A the light caught by a blade. Keep roughness (G) at one.
 inline Result<TextureId> sward(Scene& scene) {
@@ -506,85 +470,129 @@ struct Plant {
         }
     }
 
-    // Grass clumps with occasional flowering stems.
+    // Narrow, rolled blades emerge from several closely spaced tillers.
+    // The dry leaves lie down first. Only the youngest blades stand upright.
     void tuft(Random& rng, float straw) {
-        const V seed(0.44f, 0.317f, 0.151f);
-        const V green = glm::mix(V(0.058f, 0.106f, 0.039f), V(0.227f, 0.208f, 0.073f), straw);
-        for (int j = 0; j < 7; ++j) {
-            const V root = radial(j * 2.4f) * rng.uniform(0, 0.88f) - 0.11f * up;
-            const float size = rng.uniform(0.49f, 1.06f);
-            const V lean = radial(0.41f) * rng.uniform(0.06f, 0.37f);
-            for (int k = 0; k < 9; ++k) {
-                const bool flowering = k == 0 && j % 5 == 0;
-                const V d = radial(k * 2.4f + j);
-                const float arch = k * 0.104f;
-                const V side = glm::cross(d, up);
-                const float len = size * (flowering ? 1.38f : rng.uniform(0.71f, 1.22f));
-                const float width = flowering ? 0.006f : rng.uniform(0.009f, 0.024f);
-                const V tint =
-                    glm::mix(green, seed, flowering ? 0.8f : arch * arch * straw) * rng.uniform(0.67f, 1.21f);
+        const V seed(.56f, .395f, .155f);
+        const V green = glm::mix(V(.106f, .182f, .034f), V(.31f, .27f, .077f), straw);
+        const V wind = radial(rng.uniform(0, 6.28f)) * rng.uniform(.06f, .29f);
+        for (int j = 0; j < 5; ++j) {
+            const V root = radial(j * 2.4f) * rng.uniform(.02f, .36f) - .054f * up;
+            const float size = rng.uniform(.49f, 1.08f);
+            for (int k = 0; k < 15; ++k) {
+                const V d = radial(k * 2.4f + j + rng.uniform(-.31f, .31f)), side = glm::cross(d, up);
+                const float arch = k / 15.f;
+                const float len = size * rng.uniform(.46f, 1.03f);
+                const float width = rng.uniform(.005f, .014f);
+                const float curl = rng.uniform(-.51f, .51f);
+                const V tint = glm::mix(green, seed, arch * arch * rng.uniform(.29f, 1.f)) * rng.uniform(.71f, 1.23f);
                 const auto first = std::uint32_t(leaves.vertices.size());
-                const int steps = flowering || arch > 0.52f ? 3 : 2;
-                for (int l = 0; l <= steps; ++l) {
-                    const float t = float(l) / float(steps);
-                    const V p = root + len * t * (up * (1.f - t * arch) + lean + t * d * (0.1f + 0.72f * arch));
-                    const V n = glm::normalize(up * (0.55f + t * arch) - d + side * (0.5f - t));
-                    const V w =
-                        (side + d * (t - 0.4f)) * width * (flowering ? (l == 2 ? 2.9f : 1.f) : 1.f - 0.96f * t * t);
-                    V hue = glm::mix(tint, seed, t * t * t * straw * 0.68f) * (0.16f + 0.98f * t);
-                    for (float sign : {-1.f, 1.f}) leaves.vertices.push_back({p + w * sign, n, {}, glm::vec4(hue, 1)});
+                for (int l = 0; l <= 4; ++l) {
+                    const float t = l * .25f;
+                    const V p = root + len * t *
+                                           (up * (1.f - t * t * arch * .91f) + wind * t +
+                                            d * (.06f + arch * (.36f + .54f * t)) + side * curl * t * t);
+                    const V across = side + curl * d * (t - .37f);
+                    const V n = glm::normalize(up * (.48f + 2.2f * t * arch) - d + side * (.4f - t));
+                    const V hue = glm::mix(tint, seed, t * t * t * straw * .74f) * (.31f + .91f * t);
+                    for (float sign : {-1.f, 1.f})
+                        leaves.vertices.push_back({p + sign * width * (1.f - .997f * t * t) * across,
+                                                   glm::normalize(n + .4f * sign * side),
+                                                   {},
+                                                   glm::vec4(hue, 1)});
                     if (l) join(leaves, first + 2 * (l - 1), 2);
                 }
+            }
+            if (j != 0 || rng.uniform() > .65f) continue;
+            const V lean = wind + radial(j + 1.f) * .14f;
+            const auto stalk = [&](float t) { return root + size * t * (up * (1.46f - .14f * t * t) + lean * t); };
+            // A thin culm and a nodding panicle of paired, flattened spikelets.
+            for (int k = 0; k <= 6; ++k) {
+                const auto a = std::uint32_t(leaves.vertices.size());
+                for (float s : {-1.f, 1.f})
+                    leaves.vertices.push_back(
+                        {stalk(k / 6.f) + s * .003f * radial(.5f), up, {}, glm::vec4(seed * .74f, 1)});
+                if (k) join(leaves, a - 2, 2);
+            }
+            for (int k = 0; k < 10; ++k) {
+                const V p = stalk(.8f + k * .02f);
+                const V d = radial(2.4f * k), w = glm::cross(up, d) * .008f * size;
+                const V v = (up * .044f + .028f * d + .054f * lean) * size;
+                const auto a = std::uint32_t(leaves.vertices.size());
+                for (V q : {p, p + .38f * v + w, p + .5f * v - w, p + v})
+                    leaves.vertices.push_back({q, glm::normalize(up + d), {}, glm::vec4(seed, 1)});
+                join(leaves, a, 2);
             }
         }
     }
 
-    // Low woody scrub. Each spray grows out from a real fork, with pairs
-    // of cupped leaves alternating up the shoot and some bare, dead ends.
-    void brush(Random& rng, int form) {
-        const V wood(0.12f, 0.081f, 0.052f);
-        const V green = form == 0   ? V(0.071f, 0.119f, 0.055f)
-                        : form == 1 ? V(0.12f, 0.151f, 0.053f)
-                                    : V(0.087f, 0.142f, 0.098f);
-        const V bias = radial(0.44f) * rng.uniform(0.11f, 0.38f);
-        for (int j = 0; j < 8; ++j) {
-            const V dir = radial(j * 2.4f);
-            const float reach = rng.uniform(0.25f, 1.17f);
-            const V fork = (dir * reach + bias) * 0.63f + up * rng.uniform(0.17f, 0.47f);
-            branch(-up * 0.23f, fork, 0.023f, 0.01f, wood, 4);
+    // Salt spray prunes the outer shoots. Each fork carries paired leaves of
+    // different ages. Both detail levels share the axes, stems and leaf tips.
+    void brush(Random& rng, int form, MeshData& distantLeaves) {
+        const V wood(.156f, .094f, .043f);
+        const V green = form == 0   ? V(.073f, .142f, .035f)
+                        : form == 1 ? V(.147f, .179f, .041f)
+                                    : V(.064f, .132f, .061f);
+        const V bias = radial(rng.uniform(0, 6.28f)) * rng.uniform(.08f, .27f);
+        for (int j = 0; j < 9; ++j) {
+            const V dir = radial(j * 2.4f + rng.uniform(-.28f, .28f));
+            const float reach = rng.uniform(.21f, 1.03f);
+            const float height = (1.24f - .69f * reach) * rng.uniform(.69f, 1.2f);
+            const V knee = dir * reach * .22f + up * height * .22f;
+            const V fork = (dir * reach + bias) * .58f + up * height * .42f;
+            branch(-up * .16f, knee, .031f, .019f, wood, 5);
+            branch(knee, fork, .021f, .012f, wood, 5);
             for (int k = 0; k < 5; ++k) {
                 const V out = radial(k * 2.4f + j);
-                const V tip = dir * reach + bias + out * rng.uniform(0.12f, 0.47f) +
-                              up * (rng.uniform(0.73f, 1.35f) - 0.41f * reach);
-                const V axis = glm::normalize(tip - fork);
-                const V side = glm::normalize(glm::cross(axis, up));
-                branch(fork, tip, 0.009f, 0.002f, wood, 3);
-                if (rng.uniform() < 0.075f) continue;
-                const V shade = green * rng.uniform(0.61f, 1.26f);
+                const V base = k == 0 ? knee : fork;
+                const V tip =
+                    dir * reach + bias + out * rng.uniform(.09f, .41f) + up * height * rng.uniform(.51f, 1.29f);
+                const V elbow = glm::mix(base, tip, .52f) + .067f * out - .053f * up;
+                branch(base, elbow, .011f, .006f, wood, 4);
+                branch(elbow, tip, .006f, .002f, wood, 3);
+                const V shade = green * rng.uniform(.68f, 1.29f);
+                const float start = rng.uniform(-.6f, .6f);
                 for (int i = 0; i < 6; ++i) {
-                    const float t = 0.16f + 0.163f * i;
-                    const V base = glm::mix(fork, tip, t);
-                    const float angle = i * 2.4f + k;
-                    const V ray = side * std::cos(angle) + glm::cross(side, axis) * std::sin(angle);
-                    const V forward = glm::normalize(axis * 0.86f + ray + up * 0.33f);
-                    const V across = glm::normalize(glm::cross(forward, up));
-                    const float len = rng.uniform(0.206f, 0.388f);
-                    const V w = across * len * (form == 1 ? 0.32f : 0.45f);
-
-                    const V n = glm::normalize(up + ray * 0.63f);
-                    const V hue = (rng.uniform() < 0.039f ? V(0.19f, 0.122f, 0.058f) : shade) *
-                                  glm::clamp(base.y * 1.22f, 0.19f, 1.17f) * rng.uniform(0.65f, 1.25f);
-                    const auto a = std::uint32_t(leaves.vertices.size());
-                    for (float v : {0.f, 0.53f, 1.f}) {
-                        const V p = base + forward * (len * v) - up * (v * v * len * 0.33f);
-                        for (float sign : {-1.f, 1.f})
-                            leaves.vertices.push_back({p + sign * w,
-                                                       glm::normalize(n + sign * across * 0.42f + forward * v * 0.56f),
-                                                       {sign * 0.5f + 0.5f, v},
-                                                       glm::vec4(hue * (0.67f + 0.62f * v), 1)});
+                    const float age = i / 5.f, t = .07f + age * .925f;
+                    const V bud = t < .5f ? glm::mix(base, elbow, 2 * t) : glm::mix(elbow, tip, 2 * t - 1);
+                    const V axis = glm::normalize(t < .5f ? elbow - base : tip - elbow);
+                    for (float flip : {-1.f, 1.f}) {
+                        if (rng.uniform() < .06f) continue;
+                        const V ray = flip * radial(start + i * 1.52f + j + rng.uniform(-.24f, .24f));
+                        const V f = glm::normalize(ray + .48f * axis + up * (age * .68f + rng.uniform(-.42f, .26f)));
+                        const V side = glm::normalize(glm::cross(f, up));
+                        const V n = glm::cross(side, f);
+                        const float len = rng.uniform(.108f, .216f) * (1.12f - .32f * age);
+                        const float width = len * (form == 1 ? .18f : form == 2 ? .29f : .245f);
+                        const float curl = rng.uniform(-.14f, .22f);
+                        const float droop = rng.uniform(.13f, .54f);
+                        const V hue =
+                            (rng.uniform() < .035f ? wood * 1.42f
+                                                   : glm::mix(shade, V(.265f, .291f, .052f), age * age * .37f)) *
+                            glm::clamp(.47f + bud.y * .76f, .4f, 1.14f) * rng.uniform(.73f, 1.17f);
+                        const auto emit = [&](MeshData& mesh, int rows, int cols) {
+                            for (int l = 0; l <= rows; ++l) {
+                                const float t = float(l) / rows;
+                                const V p = bud + len * t * (f + t * (curl * side - droop * up));
+                                const float span = .009f + 4 * t * (1 - t) * (.79f + .46f * t);
+                                const auto a = std::uint32_t(mesh.vertices.size());
+                                for (int m = 0; m < cols; ++m) {
+                                    const float s = 2.f * m / (cols - 1) - 1;
+                                    const V across = side + sinf(t * 3.f) * curl * n;
+                                    const V fold = width * span * (s * across + .31f * (1.f - std::abs(s)) * n);
+                                    mesh.vertices.push_back(
+                                        {p + fold,
+                                         glm::normalize(n + (.45f * s - curl * t) * side + f * 1.3f * t * droop),
+                                         {t, s * .5f + .5f},
+                                         glm::vec4(hue * (.68f + .56f * t), 1)});
+                                }
+                                if (l)
+                                    for (int m = 0; m < cols - 1; ++m) join(mesh, a - cols + m, cols);
+                            }
+                        };
+                        emit(leaves, 4, 3);
+                        emit(distantLeaves, 2, 2);
                     }
-                    join(leaves, a, 2);
-                    join(leaves, a + 2, 2);
                 }
             }
         }

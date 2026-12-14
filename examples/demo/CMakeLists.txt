@@ -6,13 +6,18 @@ quench_cook_assets(quench_demo_cooked
         tiles/tile_4.png tiles/tile_5.png tiles/tile_6.png tiles/tile_7.png
     MODELS
         models/ball.gltf models/crate.gltf models/pillar.glb)
+quench_cook_assets(quench_demo_cay SOURCE_DIR assets_src
+    TEXTURES cay/coast_sand_01_diff_4k.jpg cay/rock_face_03_diff_4k.jpg
+    DATA_TEXTURES cay/coast_sand_01_nor_gl_4k.jpg cay/rock_face_03_nor_gl_4k.jpg cay/rock_face_03_arm_2k.jpg
+    MODELS cay/outcrops.glb
+    FILES cay/CREDITS.md)
 # Reuse Serein Baths' CC0 scans. Island cutouts carry their own opacity and leaf coordinates.
 quench_cook_assets(quench_demo_leaves SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../squall
-    TEXTURES materials/plaster_color.jpg materials/limestone_color.jpg
-             materials/wood_color.jpg materials/bark_color.jpg materials/pinna_color.jpg materials/foliage_color.jpg
-    DATA_TEXTURES materials/plaster_mr.jpg materials/plaster_normal.jpg materials/limestone_mr.jpg materials/limestone_normal.jpg
-                  materials/wood_mr.jpg materials/wood_normal.jpg materials/bark_mr.jpg materials/bark_normal.jpg materials/pinna_normal.jpg
-                  materials/foliage_normal.jpg
+    TEXTURES
+        materials/bark_color.jpg materials/pinna_color.jpg materials/foliage_color.jpg
+    DATA_TEXTURES
+        materials/bark_mr.jpg materials/bark_normal.jpg materials/pinna_normal.jpg
+        materials/foliage_normal.jpg
     FILES materials/CREDITS.md)
 # The same tiles as Basis Universal files for every device (the section's "Tile textures"): tiles_etc1s/ and
 # tiles_uastc/, copied at build time from assets_src (so that hot reload sees an edited tile) and cooked once per codec.
@@ -139,8 +144,8 @@ option(QUENCH_DEMO_CRUISER "Build a standalone launch into the playable cruiser"
 set(demo_name "Quench Demo")
 set(demo_id org.quench.demo)
 if(QUENCH_DEMO_CRUISER)
-    set(demo_name "Cruiser")
-    set(demo_id org.quench.demo.cruiser)
+    set(demo_name "Quench Water")
+    set(demo_id org.quench.demo.water)
 endif()
 quench_add_game(quench_demo
     NAME "${demo_name}"
@@ -154,7 +159,7 @@ quench_add_game(quench_demo
     DEFERRED_ASSETS music/*.mp3
     COOKED_ASSETS quench_demo_cooked quench_demo_basis_etc1s quench_demo_basis_uastc quench_demo_sounds
                   quench_demo_character quench_demo_strider quench_demo_retargeted quench_demo_blob
-                  quench_demo_tunnel quench_demo_leaves quench_demo_weather_sounds quench_demo_licences
+                  quench_demo_tunnel quench_demo_cay quench_demo_leaves quench_demo_weather_sounds quench_demo_licences
     SOURCES
         Camera.cpp
         Checks.cpp

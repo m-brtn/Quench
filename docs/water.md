@@ -975,569 +975,61 @@ that renders), so a sea state that changes every frame costs that every frame.
 
 ## Demo and tests
 
-Run `build/release/examples/demo/quench-demo --helm` for a daylight start just off the town with the cruiser
-at rest. This skips saved settings and hides the demo panels (H shows them again). In **Water**, **Drive cruiser**
-or `set helm 1` starts the same ride. Hold W for power or S for reverse, steer with A and D. Release to coast.
-The FPS counter beside the pause button shows the average over the last half-second of play.
-Scripted captures hide it. The chase camera lags behind the turn, looks ahead into the bend
-and widens the view as speed builds.
-Drag to look around, scroll to zoom or press C to return behind the stern. Under way the camera returns
-automatically after 1.6 seconds without orbit input. At rest it holds the chosen angle.
-R restarts the current ride. F starts the next one (day, morning mist, storm offshore, night beside the yachts). **Release helm** or
-`set helm 0` hands the throttle and rudder back to the panel. The helm needs scene focus.
+Run `build/release/examples/demo/quench-demo --section water` to explore Sand Cay. Launch with
+`--helm` for direct control. WASD controls throttle and rudder, C changes the camera, R restarts
+the run and F cycles the weather and route presets. B cycles the boats at the helm. The **Boat model**
+selector in the panel also switches between the bowrider, sport cruiser and motor yacht.
+Scenarios can use `set model bowrider`, `set model cruiser` or `set model yacht`.
+Changing hulls under way preserves the controls and motion and replaces the displacement and wake profile.
+The yacht returns to anchor when another model is selected.
 
-On mobile, hold the arrows on the left to steer and those on the right for forward or reverse. Drag the
-open view to orbit or pinch to zoom. The camera button restores the chase view. Tap pause at the top left
-or press P or Escape for Resume, Graphics, Time of day, Weather, Next cruise and Restart cruise. Use the arrow keys and Enter
-or tap the rows. Graphics has three presets and separate resolution, water, shadow, cloud and reflection
-controls. Changes take effect on resume. The demo saves them separately in `cruiser-graphics-v1.txt`
-in the user directory outside scripted runs. Scene reflections on the sea require Medium or High water.
-Configure a separate build directory with `-DQUENCH_DEMO_CRUISER=ON` to build the demo target as
-**Cruiser** (`org.quench.demo.cruiser` before any signing suffix). With no game arguments the icon starts the ride.
+| View | What to look for |
+| --- | --- |
+| Lagoon and Air | The shallow bank, sand hook and channel by the red buoy |
+| Reef | Broken coral ridges, seagrass and channels that deepen into open water |
+| Beach and Strand | Wind in the canopy and the wash across shells, twigs and wet sand |
+| Lighthouse | A rotating lens and beam when Lamps is on at night or near sunset |
+| Buoy | The marker rising and tipping with the CPU wave samples |
+| Boat and Yacht | The player vessel and the motor yacht |
+| Open sea, Into the sun and Under the water | Changing sea states, reflections and attenuation |
 
-The preset buttons in **Water** set up seven views. The wind, camera and boat controls remain live.
+The demo has one cay. The populated islands and the larger fleet live in the separate game.
+The earlier timing tables above describe the scenes used for those runs.
 
-| Button | Scenario command | View |
-|---|---|---|
-| Storm at sea | `set storm sea` | Open ocean under the [storm deck](weather.md#storms-seen-from-below), wind 19 m/s, swell 2.5 m, spindrift from high, steep crests |
-| Storm cruise | `set storm boat` | The same sea following a sport cruiser with navigation lights, deck lights and bow spray |
-| Island town | `set cruise town` | The waterfront in a light breeze under the Trade winds sky |
-| Bowrider at pier | `set cruise bow` | A close view of the small open boat moored at the main pier |
-| Day cruise | `set cruise day` | A high view of the cruiser under way in the shallows |
-| Morning cruise | `set cruise morning` | A low view of the cruiser passing the island in sea mist under a nearly clear sky |
-| Yacht at night | `set cruise night` | A broadside view of the anchored yacht at midnight |
+### Editing Sand Cay
 
-**Time of day** sets the sun or moon and switches the lamps on below nine degrees of solar
-elevation. The slider covers 00:00 through 23:59. **Weather** changes the sky independently.
-Both controls also work from the helm pause menu. In a scenario use decimal hours
-(`set time_of_day 17.75` for 17:45) and a sky name such as `set sky rain`.
+From the repository root run `blender -b --factory-startup -P tools/assets/make_demo_cay.py` to regenerate
+the editable scene in `build/SandCay.blend`, the terrain grid and the outcrop model. The script starts a
+new scene. Run it in a separate Blender process. To export edits to a saved copy, run
+`blender -b path/to/edited.blend -P tools/assets/make_demo_cay.py -- bake`.
+Sculpt the **Sand Cay** grid vertically in Edit Mode. Keep the vertex order, horizontal coordinates
+and object transform fixed. Place or edit rock meshes in the **Limestone** collection.
+The light, plants, coral colonies and strand debris are placed in the demo.
 
-**Coastal grade** defaults to 0.5 (`set coastal_grade 0.5`, range 0 to 1). It warms daylight, cools the shadows,
-softens saturation and adjusts exposure and haze in the coastal views, in the cruiser and
-with the Reef and Strait looks. Those two looks also shift the water toward jade through
-absorption and scattering. Set the slider to zero for the original colours. The effect fades
-in between 3 and 19 degrees of solar elevation and switches off at night and in the Sea mist
-and Moonlit storm presets. The scenario value `coastal_grade` reports the slider setting.
+The grid in `examples/demo/assets/sand-cay.r16` stores 449 × 353 little-endian unsigned heights
+at half-metre intervals from north to south. Height in metres is the stored value times 0.002 minus 64.
+The CPU uses the same triangle diagonal as the rendered terrain for grounding, wave attenuation and
+placement. Both the terrain and rocks enter the renderer's bed map. CPU grounding only samples terrain.
+The [source scans](../examples/demo/assets_src/cay/CREDITS.md) include 4096 × 4096 colour and normal
+maps for sand and rock and a 2048 × 2048 packed map for the rock's occlusion and roughness.
+CMake cooks the textures with mipmaps.
 
-**Morning cruise** starts at 44% throttle with the lamps on, a 3 m/s breeze and 0.12 m swell.
-The sun sits 5.5 degrees above the horizon at a bearing of 96 degrees. Fog density falls by a factor
-of e every 6.45 m above sea level, so the palms emerge above the mist. To try the mist and sparse
-clouds alone, use **Sea mist** (`set sky mist`). The camera, sun and boat keep their settings.
+The outcrop export bakes local exposure from 16 short rays per vertex against the rocks and terrain.
+The red vertex channel carries exposure, green selects a patch of the scan and blue varies the tint.
+Pebbles under 0.48 m in maximum scale skip this bake. The editable file keeps the meshes linked.
+The shader projects the scan onto three world planes and reduces the weight of projections nearly
+parallel to a triangle's normal. Damp stone darkens and reflects more sharply near sea level.
+This band follows mean water level and does not track individual waves.
 
-For a view over the eastern inlet, start with **Island town** and select **Sand spit**
-(`set view spit`). The ridge curves around a channel cut into the same seabed used for
-shoaling and grounding. The scenario values `spit_height` and `inlet_depth` measure the
-exposed ridge above and the channel below still water in metres at two fixed samples.
-Below the lighthouse, the limestone shelves participate in the rendered bed. Like the
-other outcrops, they have no individual hull collision shapes.
+The terrain carries the distance to the grass line in UV.x and the local drying pattern in UV.y.
+The sand shader projects the scan in world space. A tiling blade texture breaks up the boundary
+between sand, exposed soil and turf. Low grass grows on individual terrain triangles. Scrub uses a
+single woody frame with a folded leaf mesh up close and a lighter crown at a distance. Both sets of
+leaves share the same attachment points. The demo builds these plants at runtime.
 
-The two coastal strips use three subdivisions per ground cell along each axis.
-The outer vertices follow the old grid at the seam. At scene creation
-`examples/demo/sections/Coast.h` projects the chipped shelves into a height
-field with 25 cm samples. It estimates how much sky the ground and rock can
-see and gives the scrub a surface to take root on. The sea oats thin out
-towards the water. Their blades and the shrubs' shoots bend in the island's
-wind. The two broken lines of weed on the sand mark earlier high water and
-stay in place as individual waves pass.
-
-In **Island town**, use **Over the keys** (`set view keys`) to see the western
-passage and the shallower eastern flat. **Patch reefs** (`set view reef`) looks
-down on the sand channels. Both banks slope away over a distance that varies
-along the coast. The ridges rise from that bed wherever the local depth allows
-coral growth. Their crests stay submerged. Vertex alpha carries the fraction of
-uncovered sand to the material, which adds fine detail before the renderer
-applies caustics, refraction and absorption. The `reef_cover` scenario query
-averages the growth mask over 256 samples off the west shore. The `flat_depth`
-and `passage_depth` queries measure depth in metres at equal offsets from the
-island's axis.
-
-On the submerged flats, depth and slope limit the seagrass. Large beds break into clumps
-and thin out on hard ground. Five beds have individual leaves near the camera. The leaves
-follow a fixed bend along the local current. The same cover mask colours the silt at a distance.
-Select **Bowrider at pier**, then **Eelgrass** (`set view eelgrass`) and **Seagrass bay**
-(`set look bay`) for green water with a short sight line. Set Murkiness to 1 for the base look.
-Below 20 cm the shader skips the dry shore and street detail.
-Below 14 m it uses the base material alone. `Reef.h` plants fluted mounds and broad plates
-on the rendered triangles of the hard patches. These are visual detail without separate
-collision bodies or shadow casters. `coral_colonies` counts the main heads, excluding their
-smaller neighbours. `reef_patches` counts active 96 m coral cells and nearby eelgrass patches. Their range scales with field
-of view and render scale, with a 15% margin before they switch off. The bed colour and
-ridges remain at every distance.
-
-**At the pier** the tyres hang from lashings outside the piles, with their lower tread in the
-water. The dock has replacement planks, drums with coiled lines, a hose, chairs and diving
-equipment. **Outer palms** (`set view palms`) looks across the water at the outer islands.
-
-**Eastern sound** (`set view sound`) looks between the channel marks toward a rising
-sixteen-span crossing. `OutKeys.h` builds 26 islands on local grids with submerged
-skirts. Their profiles feed the water bed and the boat's grounding and wave queries.
-The outer groves share sixteen trees in four growth habits. Low, spreading crowns
-line the shore and taller trees grow inland. Each stem reserves space according
-to its width and sits on the triangulated ground. A shared mask leaves
-open stretches of pale sand between the groves and rocky outcrops.
-`mangroves` counts the low branching trees. `sound_depth` measures the channel
-and `key_height` the second bank, in metres relative to sea level. The bridge and
-markers are scenery without collision bodies or traffic.
-
-**Coral beach** (`set view cay`) looks across the sand at the inlet. Natural
-palm sites require at least 0.88 m of elevation at the root and 0.37 m at
-samples 2.5 and 5 m around it. The hard waterfront has its own planting plan.
-On the east dune, wind bends clumps of salt grass and scattered shoots
-(`dune_shoots`) down to the edge of the bare sand. Strands of wrack mark
-the high water line and stay in place as waves recede.
-
-The six channel marks on the approach to the bridge have paired numbered faces on
-bolted crossbars. Their timber piles use the landing stage finish and tidal staining.
-They are scenery and have no collision bodies.
-
-**Coral Key lane** (`set cruise town`, then `set view street`) faces the
-turnoff at the arched stone sign. Follow the worn double yellow lines
-and raised reflectors along the through street. The lane has low hedges,
-pale edging stones and a timber pole with a curved lamp arm. The corner
-houses have window frames, shutters and downpipes.
-
-**Quay road** (`set view quay`) looks east along the road behind the marina at pedestrian height.
-The curb slopes down at the two crossings and the five driveways. The asphalt and worn paint
-share a surface, with raised reflectors between the yellow lines. The gutter has grates, leaf
-litter and silt. Look up for the insulators and communications cables on the tapered poles.
-The hydrants, sign and street fittings are scenery without collision bodies.
-
-Around the marina, the curb mesh follows a chipped lip and a recessed joint. Sand, loose
-stone and grass run along the back of the walk. The road surface uses a 1024 × 1024
-linear texture generated once when the town loads (`roadMix`). The red and green channels
-hold the slopes of the crushed stone, blue holds its brightness and alpha holds a field of
-branching cracks. The shader samples the stone at two scales and bends the fracture field
-over a wider area. The fine detail uses mipmaps. Cracks change shading without changing
-the driving surface. A transverse split near the double yellow line crosses both paint
-and asphalt. At the storm inlet west of the hydrant the curb loses pieces of its mesh.
-The positions of the chips also guide where fragments collect in the gutter.
-
-The middle driveway leads to the marina service yard (`BoatYard.h`). Two parked
-bowriders share the launch meshes and take their transforms from their trailer stands.
-The wire fence uses one repeating diamond pattern with mipmaps. The trailers, canopy,
-fence and sign are static scenery. To inspect the entrance, use `set view street`
-then `camera -75 4 9 -10.3 2.82 -78.3` in a scenario.
-
-Across the road, the houses have doors aligned with their garden paths.
-At the quay, a glass pane stands in front of two folded curtains. A separate
-backing picks up the evening light. Farther up the island, low houses have
-the same entrance, light and windows at street level. Upper and side windows
-use the facade shader behind projecting timber casings and stone sills.
-
-The plaster, limestone and wood finishes use Serein Baths' colour, packed
-material and normal maps. The house mesh sets the grain along the long axis
-of each piece of joinery before the lot rotates. A separate tag marks cut
-ends. The balcony and its returns share corner posts. The rail carries
-slatted boxes on metal straps. In `BalconyGarden.h` seven shared hibiscus
-meshes adapt the Serein Baths flower profile to a low shrub. Each blade
-follows its twig, and the five rolled petals and pollen column move
-together. The instance supplies the flower tint. To see the boxes up close,
-use `set view street` then `camera -147 14 2.5 -23.47 6.05 -67.2`.
-
-The corner building has a café on its west return (`QuayCafe.h`). A recess behind the glazing
-holds the counter and shelves. Their warm fill is local to the material. The two
-lights under the awning and the lettering switch on with the street lamps. The
-mural uses a single set of coordinates across the joints in the plaster. These
-buildings are scenery. For a view of the terrace and mural use `set view street`
-then `camera -119 -5 11 -5.3 4.05 -64.84`.
-
-In the moonlit storm, gusts strip spray from high convex crests. Each patch scatters
-droplets across the wind and samples the moving surface again at each origin. Short
-streaks follow their projected velocities and narrow as the droplets fall.
-
-**Island town** looks across the seawall toward the residential streets. Use `set view island` to
-move just the camera or `set sky trades` for the [marine cloud profile](weather.md#marine-clouds) alone.
-`Waterfront.h` generates the lots, terraces, jetties and distant blocks. The curved seawalls,
-their gardens and the rubble at their feet follow the same contour. The camera and each shadow
-cascade can cull blocks of masonry (112 m), facades and windows (192 m) separately. Each
-triangle stays whole, with bounds taken from its vertices. `town_batches` counts these groups
-and the pool surfaces before culling. A plan of buildings and
-crowns attenuates ambient light at three heights. In `StreetPlan.h` a through street meets
-the quay road behind the villas. A loop and short lanes with turning heads split the longer
-blocks. Straight runs meet at rounded bends. The outer contour of the combined pavement sets
-the curb, leaving the junctions open. Several houses can share a frontage. Each turns as a
-unit to face its street, with space for the roof and porch checked against roads and neighbours.
-The scenario reports the number of turning heads as `turnarounds` and the longest straight
-segment in metres as `street_run`. The inland roads follow the bend of the key.
-
-On the west side between Z = 212 and 308 m, the lane climbs a low bank.
-Its cross sections give the crown, wheel paths,
-broken asphalt lip and grassy slope their shape. The same sections place
-loose stones, grass and the poles. The distance from the lip controls the
-transition from tar to crushed stone in `sand.hlsl`. At each house a gravel
-path extends to the end of the front walk. This is scenery without a driving
-surface in the physics world. To see the lane from the road, use
-`set view street` then `camera 23 3 8 -23 3.63 282`.
-
-At inland junctions the straight runs end at common sections on either side of the
-cross street. The corners use 2.4 m kerb radii. Slab coordinates follow distance
-along the straight and around the arc. On the bank, selected larger hardwoods
-use finer twigs and individual leaves from six shared meshes.
-
-Along the two western rows of lots, low houses in rows 1 through 10 have window
-openings with recessed panes, linen and articulated blinds. Their entrance doors
-have separate rails, panels and glazing. The masonry arcades have splayed edges
-and stepped capitals. The timber houses have folded metal roofs with dormers.
-Each sheet uses coordinates in the roof frame so its material follows the raised
-seams when the house turns. In street view, try `camera 70 3 3.36 -46.7 3.12 227.72`
-for the entrance at 208 and `camera 130 11 12 -46 4.3 260` for the roof at 210.
-The numbered entrances are scenery. The glass looks into a shallow recess.
-
-The houses have recessed balconies, side wings, garden walls and gates. Some of the
-waterside lots step down to rock slopes. Others have a timber deck or an exterior
-staircase from a terrace to the pool. Worn paths cross the grass from the piers on
-both sides of the long key. The upper floors and roof equipment break up the skyline. Distant window coverage
-is filtered by the footprint of a pixel. At dusk, use `set lamps 1` to light the waterfront.
-The two sloped banks use four sizes of tightly packed limestone over a broken rock surface.
-The `bank_rocks` query counts the placed stones on these slopes. Each jetty has a deck of
-weathered boards and a landing with fenders, ropes and a life ring. Material tags on the town
-mesh distinguish timber, metal roof panels, siding, fabric, the tidal wall and fittings. Stains
-run along the slope of a panel, salt and algae follow the waterline. The blue-roof house has
-flower boxes and an inflatable flamingo in its garden pool. In `Flamingo.h` a continuous
-surface follows the neck through the head and bill. The seams and wrinkles affect the
-normals and a single print wraps both cheeks. The float drifts and rolls on the section clock.
-The 13, 15 and 21 mm lines sag between neighbouring poles. A pressed housing
-and a ribbed glass lens surround each street lamp. The poles unwrap the Fine Grained Wood
-colour, roughness and normal scans around each taper, with the grain along its length.
-The two houses with shutters have furnished rooms behind the sliding doors and
-a gallery overlooking the channel. The western one has a projecting gable with
-a louvred vent and a cedar shake roof. Each roof course has its own joints.
-Runoff crosses several courses. At noon a blue height haze separates the far
-keys from the waterfront, using the same atmosphere over land and water.
-
-On the island's submerged sand, `lagoonShadow` filters the sun's shadow map at the waterline.
-Twelve samples spread with depth, some towards the refracted sun, others closer to vertical.
-This approximates soft shade below a boat or jetty. It fades back to the original shadow at
-6–9 m depth and 66–105 m from the camera. It does not filter ray-traced shadows. Hull paint
-picks up a diffuse wash from the water's scattering relative to extinction, the sky and sun.
-This material approximation follows each boat's height and fades toward the gunwale. Both
-effects switch off with the water. The light through leaves uses the backlighting option
-in [Surface shaders](render.md#surface-shaders).
-
-The pier and terrace lights are local sources. The inland windows, strips, pool lighting and
-pools of light below the utility poles are material effects. The sky visibility map’s alpha
-channel stores the inverse lamp footprint at the actual arm positions. The pool surfaces ripple over their own
-outlines. The stepped villa has seven furnished bays with folded curtains and transparent doors.
-The warm pool of light below a pendant is an approximation in room coordinates. The other windows
-approximate recessed curtains with a view-dependent offset.
-Only the main pier has a collision body.
-
-**Lighthouse** looks over the keeper’s house toward the lantern room. Start with `set cruise town`
-and then `set view lighthouse`. For the evening sweep, set `lamps` to 1 and either lower
-`sun_elevation` below 11 degrees or set `night` to 1. The spot, bright face of the stepped
-optic and translucent beam share a twelve-second rotation. `set freeze 1` holds the sweep
-along with the waves. At `set clock 0` it points along +X, at 3 seconds along −Z.
-The scenario value `beacon_x` is the direction’s X component. The beam approximates the
-scatter in the air with a fading shell. It does not trace the air or the lens.
-
-`LightStation.h` builds recessed openings in the tower, individual panes, the gallery,
-braces and copper cap. Runoff follows the brackets down the limewash. `KeeperHouse.h`
-builds the elevated board house, its electrical service and shaded undercroft. Two flights run
-along its west wall with a level landing between them. The foot of the stairs sets the position
-of the worn path in the ground material.
-The cloth and service wires hang in fixed folds. The grass below moves with the wind.
-
-`Island.h` builds the palms and grasses. Each palm frond carries its crosswise
-direction in the tangent and its distance along the rib in the second texture coordinate.
-On nearby coconut palms, date palms and low rosettes, `Palm.h` grows each pinna separately from a
-tapered rib. The first texture coordinate encodes its bank (2 or 4) or the rib (6)
-plus the distance along the blade. The tangent's fourth component locates the
-vertex across the scan. The vertex shader unpacks these before interpolation.
-To edit the four pinna profiles, old leaf base, fan segment, three broadleaf
-shapes, main branch or prop root, run
-[`make_demo_palm.py`](../tools/assets/make_demo_palm.py) in a separate background
-Blender process as described in its header. Change the guide curves in
-`build/IslandProfiles.blend`, keep the five points per curve and bake again.
-The compiled demo uses only `PalmProfiles.h` and needs no Blender installation.
-The palm shader reads relative frond age from vertex alpha and restores opacity. The
-older ranks droop, turn straw yellow and brown, and lose parts of the rib. The five
-front lots grow their large specimens individually (`waterfront_specimens`). Inland
-plantings share thirty broadleaf meshes in six growth habits, twelve coconut palms,
-three fan palms and four shorter date palms. Date palms have flared bases and staggered
-rows of cut leaf scars. Cordylines with green, bronze and burgundy leaves fill the beds
-behind the quay walls.
-
-`Hardwood.h` grows the main limbs at different heights. For close views,
-`TreeFork.h` blends the distance fields of the root flares, trunk and first
-forks and extracts one surface with surface nets. The smaller branches use
-tapered sweeps. The bark colour and normal maps come from the same periodic
-height field. The shader blends three planes of bark across the forks.
-Ordinary shoots carry 9 to 14 individually bent leaves with a folded
-midrib. The fine street crowns have shorter side shoots with 6 to 9 leaves.
-Mangroves carry paired blades with rounder tips. Their large prop roots branch
-above the ground and the collars blend into the trunk skin. The distant version
-keeps the main arches and uses a folded cutout per branch tip. A separate
-random stream for each shoot group preserves the branching between levels.
-The outer banks have grass and saplings in the close meshes. Their shader
-uses the cover at the vertices to blend granular sand, turf and fallen leaves.
-
-`TreeClearance.h` bounds runs of triangles in both tree meshes. At planting time the
-town checks the swept bounds against the house volumes, stepped roof envelopes, poles,
-lamp arms and each span of hanging cable. It tries other bearings, shelter from the
-wind and smaller specimens before omitting a tree. The check covers standing trees,
-excluding the low rosettes and small ground cover. These are conservative planting
-constraints, without physical contact or a per-frame collision pass.
-
-The garden trees have two levels of detail. A second pass over the same seed keeps the
-shape and leaf age while omitting fine twigs and reducing the number of segments.
-The fan web folds along 32 rays with free ends and a curved stalk. Its distant
-version has 12 rays. A coconut frond uses 256 triangles for its rib and 12 per
-pinna, up to 110 pinnae. The small rosettes use a lighter rib and fewer pinnae.
-Each distant pinnate frond uses a 20-triangle cutout. Trunks and leaves switch together according to
-distance, field of view, specimen size and render scale. At 50 degrees and full scale the
-nominal distance for a unit pinnate palm is 67 m and for a unit fan palm or street tree 167 m.
-Neighbourhood plantings stagger the thresholds by up to 9% and the
-return threshold is 12% closer. The switch is discrete. Both meshes stay resident.
-Distant palms keep the trunk motion and 44% of the filtered frond load. Distant broadleaf
-trees keep a simplified branching structure and a single wider leaf spray per tip.
-They retain the main wind bend without individual leaf flutter.
-The [fixed tree views](../examples/demo/scenarios/water_trees.txt) cover the street,
-outer keys and waterfront in still air and at wind speeds of 7 and 17 m/s.
-
-The demo cooks seven [Serein Baths maps](../examples/squall/materials/CREDITS.md)
-for plants, plus three each for wood, plaster and limestone. The palm trunks read colour, roughness, occlusion and normals along
-the stipe. The cutouts store coordinates along and across each blade in red and green,
-local brightness in blue and coverage in alpha. The fronds use the coconut scan.
-The scrub uses the first leaflet of the Pachira atlas. The surface fades the scanned
-colour and normal detail as the blades shrink below a pixel. The scenario value
-`plant_maps` counts the seven resident plant scans.
-
-Look up through the crown towards the sun to see the light through individual leaflets.
-In `plants.hlsl` each leaflet folds across its midrib. The two sides share the fold, so
-the glint moves as the frond twists. The rib transmits less light than the margins.
-Sunlight through green leaves takes on a warmer tint than their reflected light.
-Dry palm tips keep more of their straw colour. Cloud and branch shadows still mask the
-direct light. The sky lights the undersides through the same shelter map as the tops.
-The [surface shader](render.md) enables backlighting by material. Bark has none.
-
-The short turf uses two rotated scales of a filtered 512 by 512 blade texture. The
-two headlands also have windblown blades rooted on the triangles of the beach
-(`slope_blades`). On the east dune, `dune_shoots` counts the tufts spreading over
-the sand. Small pieces of wrack lie in broken bands across the wash.
-
-Tree trunks bend gently along the prevailing wind. Broadleaf branches yield more
-the farther they reach from the trunk. Each leaf flexes from its petiole to its tip.
-The mesh stores one plus the blade length in the positive tangent sign and the
-distance along the blade in UV.x. The shader uses these to vary the phase and
-amplitude of the flutter and turn the leaf normal with the blade.
-
-Each palm filters horizontal speed with the two response rates from Serein Baths
-(1.25 per second for the trunk and 6.7 for the fronds). Gusts roll the fronds.
-The leaflets on either side of a rib flutter separately, with the strongest
-motion at their free ends. Fan segments flex out from their shared hub.
-Distant palms share a speed sample per 24 m grove, staggered at intervals of 95 to
-137 ms of weather time. Between 80 and 140 m from the camera the shader fades out
-local eddies and individual leaf flutter in both the main and shadow passes.
-The scenario values
-`stem_load` and `leaf_load` report the first palm's two filtered speeds in m/s. Set `wind` to zero for still air or try 4 and 17 m/s from the same view.
-The scenario value `crown_wind` samples the wind magnitude at 13 m above sea level over the
-waterfront. The demo converts the sea's ten-metre speed to the speed at cloud base with
-`quenchWindProfile` whenever the sky or sea changes. `wind_error` is the magnitude in m/s of
-the difference between the two mean wind vectors at 10 m. Spindrift emission samples the local
-wind at 2 m over the sea and varies the width of the spray along each crest.
-
-The channel outcrops and the broken stones along the shore use the same family of clipped
-shapes at different resolutions. `sand.hlsl` adds pores, fissures and a damp band near sea level.
-On the three floating channel markers the paint wear, rust and marine growth use local coordinates
-so they stay on the surface as the buoys tilt.
-
-**Bowrider** (`set cruiser 0`) is the 6.4 m open boat. `Bowrider.h` follows the hull mould into a recessed
-bow lounge and the cockpit. The two sides of the windscreen leave a central passage. The launches
-at private jetties share the hull and carry the outboard and helm as fixed fittings. Each follows
-the waves at its berth. On the player boat the wheel and outboard turn with the rudder. The throttle
-moves the lever and drives the tachometer animation. The speedometer follows boat speed. Both player boats
-throw short velocity-aligned drops. The cruiser lifts one curved crest per chine. Its forward
-part spreads farther outboard. The mesh and the drop sources use the same arc and sea slope.
-The demo samples the height at the two chines separately. A rising bow shifts the root aft and the
-spray fades out as contact falls away. Each landing follows the sampled slope to the side and astern.
-In `breaker.hlsl` the crests and their opacity use the same moving coordinates. The drops break off
-along the rising face and fly in world space. A fast entry raises and widens the fan on that side,
-with a 37 ms rise and 125 ms decay. Drops take 21% of forward speed capped at 16 m/s before scaling,
-plus an outward throw and random scatter. Each side reserves 3072 particles for drops and 1024
-for fine spray. Every four drops release one soft parcel with stronger drag and wind response.
-Motion of the contact point itself contributes no velocity. A jump resets both sides.
-Independently the planing wake feeds two bands of foam into the map below, a dense root and a
-broken falling edge. This approximates the throw visually. The drops do not feed a fluid solver.
-`bow_sheets` counts the visible sheets (0 to 2). Disabling wakes or water stops new cruiser spray.
-
-**Stern view** (`set view stern`) moves the camera just off the port quarter of the current boat. It follows
-the boat's position and leaves the orbit controls live. Use it after **Day cruise** for a close view of the
-swim platform, the stepped transom and the cockpit through the open back of the hardtop.
-
-**Sport cruiser** (`set cruiser 1`) switches hulls independently. The 14 m cruiser in
-`examples/demo/sections/Cruiser.h` uses swept hull sections, curved tinted glazing, a teak deck, upholstered
-bucket seats and an open hatch above the helm. One 4.30 m opening follows each side of the hull.
-A graphite lip and seal step down 11 mm to the glass. Most parts are batched by finish. The scanner turns on its
-pedestal at 24 rpm in scene time. The wheel follows rudder input. From left to right the dials show speed
-magnitude, throttle magnitude, pitch and roll. The teak has cut planks, dark caulking and a margin plank.
-The cruiser uses two variants of the demo surface for wood grain and gelcoat. Both shade small convex beads
-in local UVs with more coverage under way and in bad weather. They fade below pixel size. At Medium and High
-the demo adds screen-space ambient occlusion.
-The panoramic glazing becomes more reflective at grazing angles. A 320 by 683 map of the
-static shore stores colour and height every two metres. The glass samples it along the
-reflected direction to approximate nearby buildings and tree crowns without a second
-camera pass. It omits moving objects and fine gaps. Under Trade winds and the mist sky,
-two faces of the cloud reflection cube refresh per frame. A camera cut or sky change
-refreshes all six.
-
-Its buoyancy and collisions use an 11.02 by 3.40 by 1.24 m box at 19,970 kg, excluding the overhangs.
-Five transverse pairs of surface heights follow the heading. The waterplane fit weights them by local width,
-so the narrow bow contributes less than the broad stern. At speed the hull responds less to the fitted slope.
-The body receives a speed-dependent upward force forward of centre and separate damping forces and torques
-for heave, pitch and roll, all scaled by water contact. Forward speed times yaw rate drives a roll torque
-into a turn. This is a reduced model. An individual crest can still
-wash over the deck. Scenario values include `boat_pitch` (degrees bow up), `boat_roll` (degrees starboard up),
-`stern_clearance` (metres from the sampled surface to the centre of the aft teak edge) and `radar_angle` (degrees).
-
-Switching boats under way rebuilds the body with the new inertia, thrust, turn radius and sampling footprint,
-keeping orientation, velocity, throttle and rudder. The cruiser has its own planing wake and spray emitters
-at the chines. At the pier its centre is 1.1 m farther out to clear the piles.
-
-For a closer look, select **Bowrider at pier** and **High**. At the pier the last sun shadow cascade
-ends at 60 m to keep small shadows sharp. The finish on the hull and the upholstery uses tiled maps
-in the boat's own coordinates. With **Trade winds** and **High**, the island camera and the cruiser
-use screen-space reflections and four ambient occlusion slices with a radius of 54 cm.
-The renderer falls back to the sky for reflections it cannot resolve on screen.
-
-**Moonlit storm** (`set sky tempest`) selects the weather separately. The demo leaves the local rain streaks off
-in this preset. Low, Medium and High march the deck at 36%, 55% and 75% of each render dimension with 32, 52
-and 64 steps. One cube face updates each frame after the initial six. The sky stays live while the boat moves.
-The [storm deck](weather.md#storms-seen-from-below) gives the distant rain and the light below the clouds.
-The cruiser uses separate surface finishes for the teak boards, enamel and upholstery. Two spotlights
-under the aft cushions light the swim platform. They move with the hull and switch with **Lamps**.
-
-To inspect a particular stroke, use the same weather clock and viewpoint in a scripted run. For example, at
-1440 by 810 and the default 120 Hz script step this looks through a low bank toward a multiple discharge.
-
-```text
-section water
-windows off
-set quality high
-set storm sea
-set clock 48.8
-camera 39 -8 19 -300 5.2 -1500
-wait 1.51
-capture lightning.png
-quit
-```
-
-The demo's **Water** section (`examples/demo/sections/WaterSection.cpp`, section 20, id `water`): an island town with
-a lagoon, a reef and rocks around it, a pier, a boat and three buoys that ride the waves (`water::Surface`, two
-cascades of 64 modes, four points under each), and a lighthouse, all procedural. Sea presets Calm (3 m/s), Breeze
-(6.5), Fresh wind (11), Gale (17) and Storm (28, with a swell of 4.5 m: waves about 8 m high), each with a swell;
-looks Clear, Coastal, Silty, Strait, Sound, Reef and Seagrass bay; views Over the lagoon, On the beach, From the air, At the pier, Open sea, Into the
-sun, Island town, Lighthouse and Under the water (two metres under the lagoon beside the pier: its posts, the hull from below, the sun's
-lines on the sand); sliders for the wind, the swell, the choppiness, the alignment, the murk, the foam and the sun;
-Hold the waves; the quality level and the waves on the GPU or the CPU. The section's camera can go under the
-surface in any view (its pitch reaches 80 degrees below the horizon).
-
-**The shore** (part 2): the island, the seabed and the rocks are the water's bed, so the waves fade over the shallows,
-surf washes up the beach and breaks over the reef, the pier, the rocks and the boat are mirrored in the lagoon and
-the sun's lines lie on the sand. **Shores**, **Reflections of the scene**, **Caustics** and **Wakes** turn each off.
-The boat and the buoys take the same water near the shore, cascade by cascade (`water::Waves::shoals`).
-
-**The beach** (2026-12-03): the island's coast runs in lobes and, along the beach, in cusps and small coves (a noise
-of 31 m and one of 11 m move the coast by up to 7 m), and its foreshore rises 6 to 8 cm a metre, so a wash runs
-metres up it. The ground is drawn by a surface shader of the demo's, `examples/demo/shaders/sand.hlsl`
-(`Context::sand`): the colour texture (1.25 m a texel) holds the sand and the bed's colours and, in its alpha, how
-much grass grows at a place; the shader adds the sand's grain and mottle, shells, ripple marks 0.4 m apart from a
-little above the water down into the shallows (they show through the water), the band the tide left damp (darker
-and smoother, up to a ragged line about 0.3 m over the level, bits of wrack along it) and the grass's ragged edge,
-each fading out where it is smaller than a pixel. Without the surface the island is the texture alone, the grass
-blended into it.
-
-**Cast off** (part 3) makes the bowrider a dynamic body with a box of 2 x 0.9 x 5.8 m and 4160 kg in a
-`PhysicsWorld` of the section's own, floated by `quench::Buoyancy` on the section's `water::Surface` (a footprint of
-1.8 m, a third to a half of the box under water as the waves pass), stepped at 120 Hz on the section's clock and
-drawn between its last two steps. **Throttle** is a thrust of up to 9 kN along the hull (about 4.5 m/s after five
-seconds at full), **Rudder** a yaw rate from the speed (a turning circle of 9 m at full), a keel force holds it
-against sideways motion, three springs keep its bottom off the bed and a box stands in for the pier. Its wake is a
-`Scene::addWake` body moved with the hull, and above 2.2 m/s a particle system throws spray from the bow. Moored
-(the default), the boat is placed on the waves by four heights as before, and a script can put it anywhere
-(`boat_x`, `boat_z`, `boat_yaw`). **Follow the boat** keeps the camera's target on it.
-
-Weather over the sea: Fair (the default), Clear, Cloudy, Overcast, Rain, Thunderstorm and Snow, presets of the
-section's `weather::Weather` (cover, cloud type, precipitation, temperature, gusts, lightning) with the engine's rain
-or snow drawn at the water's quality level and the lightning's light in the storm. The sky's reflection, the dimmed
-sun and the grey light under a cover come from the frame as for any scene; the rain falls through the air, on the
-island (wet sand) and on the water (its rings near the camera), the gusts cross the water as darker patches, and
-snow lies on the island only. **Night** puts the moon where the sun's sliders point (the scene's sun with a moon's
-dim, bluish light and a pale disc, over the daylight palette of a sun far under the horizon). **Lamps** switches
-the shore fixtures and the lights on the selected boat. Night and the storm presets turn the lamps on.
-Moving the sun below 9 degrees switches the lamps on and crossing back up switches them off in daylight.
-The manual switch still works between crossings.
-
-The main pier and village landings share the timber construction in `Pier.h`. Separate boards sit
-over bearers and piles. Ladders, fenders and rescue rings mark the accessible edges. The fixtures
-light the boards from the posts. The bowrider carries a short underwater beam on its transom.
-There are no fixed lights on the lagoon floor.
-
-**Anchored boats** (`HarbourBoat.h`, `HarbourBoat.cpp`). Three red flybridge boats, three turquoise
-centre consoles and two 40 m yachts lie offshore. Each model shares an opaque mesh and separate
-alpha-blended glazing across its instances. The cabin openings on the launches look through to
-the seats and instruments. Each red pilot boat has a different registration on its aft
-quarters. Round ports have flat dark panes in bolted flanges. The smaller outlets aft
-use an unglazed finish. A steel access hatch covers the inboard drive. The shaft, four
-blades and rudder below the keel are fixed to the hull.
-
-The yacht has a glazed bridge, a foredeck spa, two aft terraces and
-twin stairs to a swim platform. On the sun deck, three curved steps lead from the dining
-table up to the bar. Both yachts share a detail mesh for the woven cords, upholstery piping,
-tray and bottles. It appears within 54 m of the aft decks and stays visible out to 64 m.
-The bridge has broad corner posts, a single arched window head and a level teak landing.
-Nine small flat panes sit in shallow recesses along each bow. The salon glazing has a
-level sill above a curved dark inset.
-Behind it are shallow bays with joinery and shaded back panels. The aft doors look into a
-furnished salon with its own light. The ceiling and stair treads approximate the light from
-nearby fittings in local coordinates. The anchor sits inside a rolled lip above a fluted
-wear plate. An opening through each aft bulwark carries two rollers. With **Caustics** on, the
-paint on the fleet and the player boat picks up daylight reflected by the sea. The shader
-samples the slope at the flat-water reflection point to correct the sampling position.
-At grazing incidence it favours the hull normal. It compares four nearby directions from the
-[wave slope field](#wave-slopes-for-custom-materials) to estimate the concentration of
-light at the hull. The pattern fades between 48 and 81 m. The estimate omits occlusion of
-the reflected ray and horizontal wave displacement. Nearby glazing also samples the
-coastline along the reflected direction. The spa uses an animated surface without a separate wave simulation.
-These background boats hold their
-position and heading, tilting with four surface samples. They have no traffic logic or collision
-bodies. At night, navigation lights, warm deck lighting and submerged lamps
-follow the boats. Each yacht has four lamps on each side and four across the stern,
-roughly 0.55 to 0.61 m below the resting waterline. Their light fades from 145 to 210 m.
-The hull shader estimates the light reflected from each nearby lit patch of water and
-uses the wave slopes to modulate it. **Lamps** can turn the lights off. Below 9 degrees of sun elevation or at night,
-within 58 m of a yacht’s aft decks, up to four narrow spotlights cast shadows from the
-furniture and fittings. Each uses one 512 by 512 map on High or 256 by 256 on Medium.
-Low leaves the lights unshadowed.
-
-`set view|sea|look|sky|quality|compute|shores|reflections|caustics|wakes|clouds|freeze|clock|sun_elevation|`
-`sun_azimuth|time_of_day|coastal_grade|night|lamps|follow|sail|throttle|rudder|boat_x|boat_z|boat_yaw|wind|wind_from|swell|swell_period|`
-`swell_from|choppiness|alignment|murk|foam` (views `lagoon`, `beach`, `air`, `pier`, `sea`, `low`, `under`); values
-`water`, `water_compute`, `water_modes`, `water_rings`, `water_triangles`, `wave_height`, `significant_height`,
-`peak_period`, `wind`, `wind_error`, `crown_wind`, `boat_height`, `boat_tilt`, `boat_x`, `boat_z`, `boat_yaw`, `boat_speed`, `boat_submerged`,
-`sail`, `spray` (its particles alive), `buoy_height`, `clock`, `still_frames`, `view`, `sky`, `rain`, `snow`,
-`coverage`, `next_flash` (seconds to the next flash within 8 km, -1: none), `night`, `lamps`, `lights`,
-`water_lights` (the frame's lights, and those of them that light the water), `shores`, `water_bed_instances`,
-`water_bed_layers`, `water_bed_draws`, `water_wash`, `water_reflection_steps`, `water_caustics`, `water_wakes`,
-`water_wake_steps`, `water_wake_map` and `water_under`.
-
-Its part of the batches (`examples/demo/scenarios/water.txt`, ctest `demo_water_<backend>`): 86 checks and two
-captures, `demo_water.png` (the lagoon in a breeze, with its surf, the mirrored rocks and the caustics) and
-`demo_water_sea.png` (the open sea in a fresh wind). The checks: the level, the modes of each level, the rings and
-triangles, the wave heights, the boat and a buoy near the level, the waves on the CPU, off; the rain, the snow and
-the storm's lightning of the weather presets; the lamps that light the water at night, the Storm sea's height and
-the boat placed in it; the shore (13 bed instances in both layers of the bed map, 12 reflection steps at `Medium`,
-24 at `High`, none at `Low`, each part off and on); the boat cast off (0.2 to 0.75 of its box under water, within
-0.5 m of the level, faster than 3 m/s within 8 s of full throttle, one body in the wake map, the map stepped, more
-than 40 particles of spray, turned by more than 10 degrees after 2 s of rudder, no map with the wakes off, back at
-its mooring); the view from under the water and back. The waves are a function of the section's clock, which the
-script sets; before each capture it holds the waves, sets the clock once more, cuts to the view and waits 48 frames,
-because a `wait` in seconds ends a frame sooner or later depending on the time the run has behind it. The captures
-are identical on SDL GPU's Metal driver and the native Metal backend and within one level on Vulkan through MoltenVK
-(2026-12-03). The lagoon's golden image was renewed with part 2 (4.00 levels from part 1's on average, 10.1% of its
-pixels more than 16 apart: the surf, the caustics, the rocks' images); the open sea's is part 1's (0.0001 levels
-apart). Both were renewed for the release's foam and wash, and the lagoon's once more with the wash as one wash a
-turn (the evening of 2026-12-03: 0.4812 levels from the released one on average, the largest difference 130, 0.79%
-of its pixels more than 16 apart, on the beach and in its shallows; the open sea's did not change, 0.0000).
+The [Water scenario](../examples/demo/scenarios/water.txt) exercises the water controls, lighting,
+buoyancy, hull changes and wake. [Water trees](../examples/demo/scenarios/water_trees.txt)
+checks wind, beacon rotation and boat switching and captures the shore, reef and limestone close up.
 
 Tests:
 

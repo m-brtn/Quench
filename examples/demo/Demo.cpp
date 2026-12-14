@@ -1009,7 +1009,7 @@ namespace {
 
 constexpr const char* kHelp =
     "quench_demo options:\n"
-    "  --helm                  drive the cruiser with WASD, C for chase view, R to reset, F to cycle cruises\n"
+    "  --helm                  drive the cruiser with WASD, C for chase view, B for boat, R to reset, F for cruise\n"
     "  --section ID            start in a section: materials, shadows, sky, post, hdr, physics, input, assets,\n"
     "                          audio, animation, raytracing, tunnel, navigation, weather, particles, ecs, lights, "
     "hud,\n"
