@@ -9,6 +9,11 @@
 #include "quench/Wind.hlsli"
 
 void plantSway(inout QuenchVertexIn v, InstanceData instance) {
+    // Potted plants use custom.rgb for corolla colour.
+    if (instance.custom.w == -0.25) {
+        quenchWindSwayAbout(v.position, v.normal, instance, float3(0,0,0), 0.47, 5.2, 0.0);
+        return;
+    }
     // A slope batch stores the root elevation of each blade in UV.y.
     const float baseHeight = instance.custom.w > 1.5 ? v.uv.y : 0.0;
     const float3 root = instance.custom.w > 0.5 ? float3(v.position.x, baseHeight, v.position.z) : float3(0.0, 0.0, 0.0);
@@ -49,6 +54,9 @@ void plantSway(inout QuenchVertexIn v, InstanceData instance) {
             v.position.y += h*(lean*0.41 + 0.24*sin(p.x*1.4+p.z+seed*9.1));
         }
     }
+    // Anchor the fork's planar grain before applying the gust.
+    if (instance.custom.w <= -2.0 && v.uv.x < -1.5)
+        v.uv = mul((float3x3)instance.model,v.position).xz - float2(32,0);
     if (quenchFrame.windSpeed.x <= 0.0) return;
     // Keep the expensive eddies near the viewer. Use the same distance at
     // the foot of the stem for the crown, branches and all their shadows.
@@ -133,20 +141,53 @@ QuenchSurface foliage(QuenchSurfaceInput i) {
     if (trunk) i.uv.y *= 0.65;
     QuenchSurface s = quenchStandardSurface(i);
     if (i.custom.w > 1.1) s.normal.y = abs(s.normal.y);
-    if (trunk) {
+    if (quenchMaterial.params[0].y > 2.5 && i.uv.x < -0.5) {
+        // The hibiscus of Serein Baths. Fade its radial veins at distance.
+        if (i.uv.x > -3.5) s.albedo *= i.custom.rgb;
+        if (i.uv.x > -2.75) {
+            const float along = i.uv.y;
+            const float rib = (i.uv.x+1.6)*4.5;
+            const float width = fwidth(rib);
+            const float vein = (1.0-smoothstep(0.0,0.14+width,abs(frac(rib+0.5)-0.5)))*
+                               (1.0-smoothstep(0.24,0.77,width))*smoothstep(0.12,0.35,along);
+            s.albedo *= 1.0-0.21*vein;
+            s.albedo = lerp(s.albedo,1.0,0.038*smoothstep(0.78,1.0,along));
+            s.roughness = i.front ? 0.69 : 0.78;
+            s.emissive += s.albedo*quenchFrame.skyAmbient.rgb*0.16;
+        }
+    } else if (trunk) {
         const float3 bark = quenchTexture0.Sample(quenchSampler0,i.uv).rgb;
         const float3 arm = quenchTexture1.Sample(quenchSampler1,i.uv).rgb;
         s.albedo = bark * (0.45+2.35*i.color.rgb);
         s.roughness = 0.38+0.58*arm.g;
         s.occlusion *= 0.54+0.46*arm.r;
     } else if (quenchMaterial.params[0].z > 0.5) {
+        if (i.custom.w <= -2.0 && i.uv.x < -1.5) {
+            // Blend bark and relief across the crotch without a polar seam.
+            const float3 p = float3(i.uv.x, i.world.y, i.uv.y) * float3(1.81,1.18,1.81);
+            float3 w = i.normal * i.normal;
+            w *= w*w;
+            w /= w.x+w.y+w.z;
+            float3 bark = w.x * quenchTexture0.Sample(quenchSampler0,p.zy).rgb
+                        + w.y * quenchTexture0.Sample(quenchSampler0,p.xz).rgb
+                        + w.z * quenchTexture0.Sample(quenchSampler0,p.xy).rgb;
+            float2 x = quenchTexture2.Sample(quenchSampler2,p.zy).rg-0.5;
+            float2 y = quenchTexture2.Sample(quenchSampler2,p.xz).rg-0.5;
+            float2 z = quenchTexture2.Sample(quenchSampler2,p.xy).rg-0.5;
+            float3 tilt = float3(z.x*w.z+y.x*w.y,-x.y*w.x-z.y*w.z,x.x*w.x-y.y*w.y);
+            s.normal = normalize(i.normal + (tilt-i.normal*dot(tilt,i.normal))*1.36);
+            const float2 cambium = (p.xz+float2(0.41,-0.73)*p.y)*3.81;
+            const float3 crust = quenchTexture0.Sample(quenchSampler0,cambium).rgb;
+            s.albedo = bark * i.color.rgb * (0.54+1.04*crust);
+        }
         const float grain = valueNoise(float2(dot(i.normal.xz,float2(21.6,-32.4)),i.world.y*8.0));
         s.albedo *= 0.79+0.42*grain;
     } else if (quenchMaterial.params[0].w > 0.5 && quenchHasTexture(1)) {
+        const bool individual = quenchMaterial.params[0].y > 1.5;
         const bool broad = quenchMaterial.params[0].y > 0.5;
         const bool fan = quenchMaterial.params[0].y < -0.5;
         const float3 mask = quenchTexture0.Sample(quenchSampler0,i.uv).rgb;
-        const float2 blade = fan ? float2(saturate((i.uv.y-0.43)/0.57),i.uv.x+2.0) : mask.rg;
+        const float2 blade = individual ? i.uv : fan ? float2(saturate((i.uv.y-0.43)/0.57),i.uv.x+2.0) : mask.rg;
         // First Pachira print in Serein Baths. Stay inside its tapered edge.
         const float2 axis = float2(-43.5,-163.5)/500.0;
         const float across = (blade.y-0.5)*4.0*blade.x*(1.0-blade.x);
@@ -158,12 +199,12 @@ QuenchSurface foliage(QuenchSurfaceInput i) {
         const float3 neutral = broad ? float3(0.051,0.105,0.021) : float3(0.099,0.153,0.024);
         const float3 pigment = clamp(colour/neutral,0.31,1.89);
         const float3 tone = lerp(float3(1,1,1),pigment,detail*(broad ? 0.52 : 0.68));
-        const float light = broad ? mask.b*mask.b*2.69 : (fan ? 0.96 : mask.b*mask.b);
+        const float light = individual ? 1.0 : broad ? mask.b*mask.b*2.69 : (fan ? 0.96 : mask.b*mask.b);
         s.albedo = i.color.rgb * quenchMaterial.baseColor.rgb * light * tone;
         const float2 tilt = (relief.rg-0.5)*1.58+float2(0.37*(blade.y-0.5),0.24*(blade.x-0.5));
         s.normal = quenchNormalFromMap(i,float3(0.5+tilt*detail,1.0));
         s.roughness = lerp(0.72,0.63+0.18*abs(blade.y-0.5),detail);
-        if (broad) s.albedo *= lerp(float3(0.86,0.93,1.06),float3(1.34,1.16,0.91),smoothstep(0.45,0.72,mask.b));
+        if (broad && !individual) s.albedo *= lerp(float3(0.86,0.93,1.06),float3(1.34,1.16,0.91),smoothstep(0.45,0.72,mask.b));
     }
     if (quenchMaterial.params[0].w > 0.5) {
         const float visible = islandShade(i.world);

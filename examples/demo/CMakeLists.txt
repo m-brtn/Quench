@@ -8,8 +8,10 @@ quench_cook_assets(quench_demo_cooked
         models/ball.gltf models/crate.gltf models/pillar.glb)
 # Reuse Serein Baths' CC0 scans. Island cutouts carry their own opacity and leaf coordinates.
 quench_cook_assets(quench_demo_leaves SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../squall
-    TEXTURES materials/bark_color.jpg materials/pinna_color.jpg materials/foliage_color.jpg
-    DATA_TEXTURES materials/bark_mr.jpg materials/bark_normal.jpg materials/pinna_normal.jpg
+    TEXTURES materials/plaster_color.jpg materials/limestone_color.jpg
+             materials/wood_color.jpg materials/bark_color.jpg materials/pinna_color.jpg materials/foliage_color.jpg
+    DATA_TEXTURES materials/plaster_mr.jpg materials/plaster_normal.jpg materials/limestone_mr.jpg materials/limestone_normal.jpg
+                  materials/wood_mr.jpg materials/wood_normal.jpg materials/bark_mr.jpg materials/bark_normal.jpg materials/pinna_normal.jpg
                   materials/foliage_normal.jpg
     FILES materials/CREDITS.md)
 # The same tiles as Basis Universal files for every device (the section's "Tile textures"): tiles_etc1s/ and

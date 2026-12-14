@@ -1,4 +1,5 @@
 #pragma once
+#include "Hardwood.h"
 #include "Waterfront.h"
 
 namespace demo::island {
@@ -38,8 +39,18 @@ struct Key {
         const P d = axis(), delta = p - centre;
         return bed(P(glm::dot(delta, d), glm::dot(delta, P(-d.y, d.x))) / radii);
     }
+    static constexpr int nx = 84, nz = 50;
+    // Use the very triangles the camera sees. On the larger banks the
+    // continuous height function can miss their surface by half a root.
+    static float ground(const MeshData& shelf, std::size_t first, P q) {
+        const P cell = (q / P(3.2f, 3.6f) + 0.5f) * P(nx, nz);
+        const auto i = first + int(cell.y) * (nx + 1) + int(cell.x);
+        const auto y = [&](int k) { return shelf.vertices[i + k].position.y; };
+        const P f = glm::fract(cell);
+        return f.x + f.y <= 1 ? y(0) * (1 - f.x - f.y) + y(1) * f.x + y(nx + 1) * f.y
+                              : y(nx + 2) * (f.x + f.y - 1) + y(nx + 1) * (1 - f.x) + y(1) * (1 - f.y);
+    }
     void build(MeshData& shelf, float (*noise)(P)) const {
-        constexpr int nx = 84, nz = 50;
         const auto first = std::uint32_t(shelf.vertices.size());
         for (int j = 0; j <= nz; ++j)
             for (int i = 0; i <= nx; ++i) {
@@ -59,7 +70,7 @@ struct Key {
                                     glm::smoothstep(0.82f, 1.46f, h + 1.2f * (stand - 0.5f) + 0.34f * (fleck - 0.5f));
                 const V sand = glm::mix(V(0.51f, 0.394f, 0.239f), V(0.89f, 0.797f, 0.607f), fleck);
                 const V litter = glm::mix(V(0.214f, 0.156f, 0.068f), V(0.096f, 0.103f, 0.037f), stand);
-                shelf.vertices.push_back({{p.x, h, p.y}, n, {}, glm::vec4(glm::mix(sand, litter, cover), 1)});
+                shelf.vertices.push_back({{p.x, h, p.y}, n, P(0, cover), glm::vec4(glm::mix(sand, litter, cover), 1)});
                 if (i && j) {
                     const auto k = first + std::uint32_t((j - 1) * (nx + 1) + i - 1);
                     shelf.indices.insert(shelf.indices.end(), {k, k + nx + 1, k + 1, k + 1, k + nx + 1, k + nx + 2});
@@ -91,40 +102,28 @@ inline float seabed(P p, float height) {
     return height;
 }
 
-// Broad sprays on low crooked forks. The wind shader shares the same root,
-// load and individual lean with the more detailed garden trees.
-inline Plant mangrove(Random& rng) {
-    Plant tree;
-    const V wood(0.095f, 0.074f, 0.053f);
-    const V green = glm::mix(V(0.061f, 0.122f, 0.038f), V(0.196f, 0.229f, 0.064f), rng.uniform());
-    const V fork = up * rng.uniform(0.78f, 2.2f);
-    for (int j = 0; j < 6; ++j) {
-        const V out = radial(j * 2.4f + rng.uniform(-0.43f, 0.43f));
-        tree.branch(out * rng.uniform(0.43f, 1.45f) - up * 0.85f, fork, 0.089f, 0.17f, wood, 3);
-        const bool low = j % 3 == 0;
-        const V head = out * rng.uniform(low ? 2.95f : 0.68f, low ? 4.65f : 3.81f) +
-                       up * rng.uniform(low ? 1.65f : 3.4f, low ? 3.14f : 5.94f);
-        tree.branch(fork, head, 0.178f, 0.059f, wood, 4);
-        for (int k = 0; k < 6; ++k) {
-            const V face = radial(k * 2.4f + j);
-            const V right = glm::cross(up, face);
-            const V tilt = glm::normalize(up - face * rng.uniform(0.18f, 1.39f));
-            const V tip = head + face * rng.uniform(0.6f, 1.69f) + up * (0.46f * std::sin(k * 2.4f + j));
-            const V centre = glm::normalize(face * 0.7f + out + up * (low ? 0.31f : 0.85f));
-            const auto first = std::uint32_t(tree.leaves.vertices.size());
-            const float span = rng.uniform(1.62f, 2.47f);
-            for (float v : {-1.f, 1.f})
-                for (float u : {-1.f, 1.f}) {
-                    const V p = tip + (right * u + tilt * v) * span;
-                    const V n = glm::normalize(centre + right * (0.64f * u) + tilt * (0.48f * v));
-                    const V hue = green * (0.35f + 0.98f * glm::smoothstep(0.9f, 6.4f, p.y));
-                    tree.leaves.vertices.push_back({p, n, {u * 0.5f + 0.5f, v * 0.5f + 0.5f}, glm::vec4(hue, 1)});
-                }
-            join(tree.leaves, first, 2);
+// Shade and soil under the stand. The same lattice as the ground
+// avoids a separate texture on each bank.
+inline void crownShade(MeshData& shelf, std::size_t first, P q, P centre, float r) {
+    const P cell = (q / P(3.2f, 3.6f) + 0.5f) * P(Key::nx, Key::nz);
+    for (int z = std::max(0, int(cell.y) - 5); z <= std::min(Key::nz, int(cell.y) + 6); ++z)
+        for (int x = std::max(0, int(cell.x) - 5); x <= std::min(Key::nx, int(cell.x) + 6); ++x) {
+            auto& v = shelf.vertices[first + z * (Key::nx + 1) + x];
+            const P d = P(v.position.x, v.position.z) - centre;
+            const float shade = 1.f - glm::smoothstep(0.f, r * r * 26.f, glm::dot(d, d));
+            v.uv.x = std::max(v.uv.x, shade);
         }
-    }
-    return tree;
 }
+
+// A clearing between stems still lets the outer leaves mingle.
+struct Stand {
+    P centre;
+    float radius;
+    bool crowds(P p, float r) const {
+        const P d = centre - p;
+        return glm::dot(d, d) < (radius + r) * (radius + r);
+    }
+};
 
 inline bool approach(P p) {
     const P d = banks[1].centre - banks[0].centre;

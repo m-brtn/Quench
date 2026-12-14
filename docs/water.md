@@ -1063,8 +1063,9 @@ equipment. **Outer palms** (`set view palms`) looks across the water at the oute
 **Eastern sound** (`set view sound`) looks between the channel marks toward a rising
 sixteen-span crossing. `OutKeys.h` builds 26 islands on local grids with submerged
 skirts. Their profiles feed the water bed and the boat's grounding and wave queries.
-The outer groves share nine low branching meshes, with their height and density
-following the banks. Groups of palms rise above the low scrub. A shared mask leaves
+The outer groves share sixteen trees in four growth habits. Low, spreading crowns
+line the shore and taller trees grow inland. Each stem reserves space according
+to its width and sits on the triangulated ground. A shared mask leaves
 open stretches of pale sand between the groves and rocky outcrops.
 `mangroves` counts the low branching trees. `sound_depth` measures the channel
 and `key_height` the second bank, in metres relative to sea level. The bridge and
@@ -1093,6 +1094,45 @@ share a surface, with raised reflectors between the yellow lines. The gutter has
 litter and silt. Look up for the insulators and communications cables on the tapered poles.
 The hydrants, sign and street fittings are scenery without collision bodies.
 
+Around the marina, the curb mesh follows a chipped lip and a recessed joint. Sand, loose
+stone and grass run along the back of the walk. The road surface uses a 1024 × 1024
+linear texture generated once when the town loads (`roadMix`). The red and green channels
+hold the slopes of the crushed stone, blue holds its brightness and alpha holds a field of
+branching cracks. The shader samples the stone at two scales and bends the fracture field
+over a wider area. The fine detail uses mipmaps. Cracks change shading without changing
+the driving surface. A transverse split near the double yellow line crosses both paint
+and asphalt. At the storm inlet west of the hydrant the curb loses pieces of its mesh.
+The positions of the chips also guide where fragments collect in the gutter.
+
+The middle driveway leads to the marina service yard (`BoatYard.h`). Two parked
+bowriders share the launch meshes and take their transforms from their trailer stands.
+The wire fence uses one repeating diamond pattern with mipmaps. The trailers, canopy,
+fence and sign are static scenery. To inspect the entrance, use `set view street`
+then `camera -75 4 9 -10.3 2.82 -78.3` in a scenario.
+
+Across the road, the houses have doors aligned with their garden paths.
+At the quay, a glass pane stands in front of two folded curtains. A separate
+backing picks up the evening light. Farther up the island, low houses have
+the same entrance, light and windows at street level. Upper and side windows
+use the facade shader behind projecting timber casings and stone sills.
+
+The plaster, limestone and wood finishes use Serein Baths' colour, packed
+material and normal maps. The house mesh sets the grain along the long axis
+of each piece of joinery before the lot rotates. A separate tag marks cut
+ends. The balcony and its returns share corner posts. The rail carries
+slatted boxes on metal straps. In `BalconyGarden.h` seven shared hibiscus
+meshes adapt the Serein Baths flower profile to a low shrub. Each blade
+follows its twig, and the five rolled petals and pollen column move
+together. The instance supplies the flower tint. To see the boxes up close,
+use `set view street` then `camera -147 14 2.5 -23.47 6.05 -67.2`.
+
+The corner building has a café on its west return (`QuayCafe.h`). A recess behind the glazing
+holds the counter and shelves. Their warm fill is local to the material. The two
+lights under the awning and the lettering switch on with the street lamps. The
+mural uses a single set of coordinates across the joints in the plaster. These
+buildings are scenery. For a view of the terrace and mural use `set view street`
+then `camera -119 -5 11 -5.3 4.05 -64.84`.
+
 In the moonlit storm, gusts strip spray from high convex crests. Each patch scatters
 droplets across the wind and samples the moving surface again at each origin. Short
 streaks follow their projected velocities and narrow as the droplets fall.
@@ -1111,6 +1151,30 @@ the curb, leaving the junctions open. Several houses can share a frontage. Each 
 unit to face its street, with space for the roof and porch checked against roads and neighbours.
 The scenario reports the number of turning heads as `turnarounds` and the longest straight
 segment in metres as `street_run`. The inland roads follow the bend of the key.
+
+On the west side between Z = 212 and 308 m, the lane climbs a low bank.
+Its cross sections give the crown, wheel paths,
+broken asphalt lip and grassy slope their shape. The same sections place
+loose stones, grass and the poles. The distance from the lip controls the
+transition from tar to crushed stone in `sand.hlsl`. At each house a gravel
+path extends to the end of the front walk. This is scenery without a driving
+surface in the physics world. To see the lane from the road, use
+`set view street` then `camera 23 3 8 -23 3.63 282`.
+
+At inland junctions the straight runs end at common sections on either side of the
+cross street. The corners use 2.4 m kerb radii. Slab coordinates follow distance
+along the straight and around the arc. On the bank, selected larger hardwoods
+use finer twigs and individual leaves from six shared meshes.
+
+Along the two western rows of lots, low houses in rows 1 through 10 have window
+openings with recessed panes, linen and articulated blinds. Their entrance doors
+have separate rails, panels and glazing. The masonry arcades have splayed edges
+and stepped capitals. The timber houses have folded metal roofs with dormers.
+Each sheet uses coordinates in the roof frame so its material follows the raised
+seams when the house turns. In street view, try `camera 70 3 3.36 -46.7 3.12 227.72`
+for the entrance at 208 and `camera 130 11 12 -46 4.3 260` for the roof at 210.
+The numbered entrances are scenery. The glass looks into a shallow recess.
+
 The houses have recessed balconies, side wings, garden walls and gates. Some of the
 waterside lots step down to rock slopes. Others have a timber deck or an exterior
 staircase from a terrace to the pool. Worn paths cross the grass from the piers on
@@ -1121,8 +1185,12 @@ The `bank_rocks` query counts the placed stones on these slopes. Each jetty has 
 weathered boards and a landing with fenders, ropes and a life ring. Material tags on the town
 mesh distinguish timber, metal roof panels, siding, fabric, the tidal wall and fittings. Stains
 run along the slope of a panel, salt and algae follow the waterline. The blue-roof house has
-flower boxes and an inflatable bird on its garden pool. Its small drift and roll follow the
-section clock independently of the ocean. The service lines sag between neighbouring poles.
+flower boxes and an inflatable flamingo in its garden pool. In `Flamingo.h` a continuous
+surface follows the neck through the head and bill. The seams and wrinkles affect the
+normals and a single print wraps both cheeks. The float drifts and rolls on the section clock.
+The 13, 15 and 21 mm lines sag between neighbouring poles. A pressed housing
+and a ribbed glass lens surround each street lamp. The poles unwrap the Fine Grained Wood
+colour, roughness and normal scans around each taper, with the grain along its length.
 The two houses with shutters have furnished rooms behind the sliding doors and
 a gallery overlooking the channel. The western one has a projecting gable with
 a louvred vent and a cedar shake roof. Each roof course has its own joints.
@@ -1161,18 +1229,33 @@ along its west wall with a level landing between them. The foot of the stairs se
 of the worn path in the ground material.
 The cloth and service wires hang in fixed folds. The grass below moves with the wind.
 
-`Island.h` builds the palms, broadleaf trees and grasses. Each palm frond carries its crosswise
+`Island.h` builds the palms and grasses. Each palm frond carries its crosswise
 direction in the tangent and its distance along the rib in the second texture coordinate.
 The palm shader reads relative frond age from vertex alpha and restores opacity. The
 older ranks droop, turn straw yellow and brown, and lose parts of the rib. The five
 front lots grow their large specimens individually (`waterfront_specimens`). Inland
-plantings share eighteen broadleaf meshes in six branching forms and fifteen palm meshes
-with per-instance variation. The twelve coconut meshes span six growth habits. Trunk
-curvature, height and taper vary with crown pitch, spread, leaf count and curl. Three
-fan forms range from compact heads to open crowns with longer stalks.
-Each hardwood form has its own pair of mature and fresh leaf colours.
-A branch carries a common flush of growth, with occasional dry tips. Individual trees also
-vary with a coarse field over the planting. Low rosettes sit below the taller garden palms.
+plantings share thirty broadleaf meshes in six growth habits, twelve coconut palms,
+three fan palms and four shorter date palms. Date palms have flared bases and staggered
+rows of cut leaf scars. Cordylines with green, bronze and burgundy leaves fill the beds
+behind the quay walls.
+
+`Hardwood.h` grows the main limbs at different heights. For close views,
+`TreeFork.h` blends the distance fields of the root flares, trunk and first
+forks and extracts one surface with surface nets. The smaller branches use
+tapered sweeps. The bark colour and normal maps come from the same periodic
+height field. The shader blends three planes of bark across the forks.
+Up close, each shoot carries 9 to 14 individually bent leaves with a folded
+midrib. Only the distant version uses a cutout per branch tip. A separate
+random stream for each shoot group preserves the branching between levels.
+The outer banks have grass and saplings in the close meshes. Their shader
+uses the cover at the vertices to blend granular sand, turf and fallen leaves.
+
+`TreeClearance.h` bounds runs of triangles in both tree meshes. At planting time the
+town checks the swept bounds against the house volumes, stepped roof envelopes, poles,
+lamp arms and each span of hanging cable. It tries other bearings, shelter from the
+wind and smaller specimens before omitting a tree. The check covers standing trees,
+excluding the low rosettes and small ground cover. These are conservative planting
+constraints, without physical contact or a per-frame collision pass.
 
 The garden trees have two levels of detail. A second pass over the same seed keeps the
 shape and leaf age while omitting fine twigs and reducing the number of segments. A full
@@ -1182,16 +1265,16 @@ distance, field of view, specimen size and render scale. At 50 degrees and full 
 nominal distance for a unit tree is 167 m. Each threshold varies by up to 9% and the
 return threshold is 12% closer. The switch is discrete. Both meshes stay resident.
 Distant palms keep the trunk motion and 44% of the filtered frond load. Distant broadleaf
-trees keep one straight branch to each cluster and a single wider leaf spray per tip.
+trees keep a simplified branching structure and a single wider leaf spray per tip.
 They retain the main wind bend without twig flutter. Low rosettes keep one mesh pair.
 
 The demo cooks seven [Serein Baths maps](../examples/squall/materials/CREDITS.md)
-for this section. The palm trunks read colour, roughness, occlusion and normals along
+for plants, plus three each for wood, plaster and limestone. The palm trunks read colour, roughness, occlusion and normals along
 the stipe. The cutouts store coordinates along and across each blade in red and green,
 local brightness in blue and coverage in alpha. The fronds use the coconut scan.
 The scrub uses the first leaflet of the Pachira atlas. The surface fades the scanned
 colour and normal detail as the blades shrink below a pixel. The scenario value
-`plant_maps` counts resident maps.
+`plant_maps` counts the seven resident plant scans.
 
 The short turf uses two rotated scales of a filtered 512 by 512 blade texture. The
 two headlands also have windblown blades rooted on the triangles of the beach

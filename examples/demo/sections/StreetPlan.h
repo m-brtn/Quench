@@ -134,10 +134,50 @@ struct StreetPlan {
         if (z < -77.f)
             for (float gate : driveways)
                 cutback = std::max(cutback, 1.f - glm::smoothstep(1.48f, 2.45f, std::abs(x - gate)));
-        return 0.158f - cutback * 0.112f * (1.f - p.edge / 1.17f);
+        // Keep the service entrance nearly level across the full width of the walk.
+        const float ramp =
+            (1.f - glm::smoothstep(1.71f, 2.38f, std::abs(x + 12.5f))) * (1.f - glm::smoothstep(-77.7f, -77.f, z));
+        return 0.158f - cutback * 0.112f * (1.f - p.edge / 1.17f) - ramp * 0.103f * (p.edge / 1.17f);
     }
-    static void paving(MeshData& mesh, Corner a, Corner b, Corner c) {
+    // Evaluate chips from position so adjacent triangles meet even on bends.
+    static float spall(P p) {
+        const float coast = glm::smoothstep(43.f, 50.f, -p.y) * (1.f - glm::smoothstep(39.f, 46.f, std::abs(p.x)));
+        if (coast <= 0.f) return 0.f;
+        const float run = 0.56f * std::sin(p.x * 3.1f + p.y * 2.7f) + 0.44f * std::cos(p.y * 1.31f - p.x * 0.85f);
+        const float grit = std::sin(p.x * 17.6f + p.y * 23.f) * std::cos(p.y * 11.7f - p.x * 7.9f);
+        return coast * glm::smoothstep(-0.28f, 0.86f, run + 0.53f * grit);
+    }
+    // Chunks lost at the ends of the storm grate. The same centres
+    // locate fallen stone in the gutter.
+    static constexpr float breaks[] = {-18.53f, -17.37f, -16.98f};
+    static float brokenLip(P p, float edge) {
+        if (p.y > -77.f || p.y < -78.f || p.x < -19.f || p.x > -16.5f || edge >= 0.175f) return 0.f;
+        const float grain = 0.019f * std::sin(51.f * p.x - 39.f * p.y) + 0.012f * std::cos(78.f * p.y + 43.f * p.x);
+        float loss = 0.f;
+        for (float x : breaks) {
+            const float size = x == breaks[0] ? 0.151f : 0.103f;
+            const float d = std::abs(p.x - x + 0.49f * edge) * 0.81f + edge * 0.67f;
+            loss = std::max(loss, 1.f - glm::smoothstep(size * 0.37f, size, d + grain));
+        }
+        return loss * (1.f - glm::smoothstep(0.1f, 0.175f, edge)) * (0.074f + grain * 0.39f);
+    }
+    static void paving(MeshData& mesh, Corner a, Corner b, Corner c, int detail = 0) {
         constexpr float bevel = 0.032f, walk = 1.17f;
+        const float lo = std::min({a.edge, b.edge, c.edge}), hi = std::max({a.edge, b.edge, c.edge});
+        if (lo > walk) return;
+        // Only refine the narrow exposed lip at the harbour. Split in the
+        // original field, so the road boundary and the wall still coincide.
+        if (detail && lo < 0.205f && hi > 0.f) {
+            const auto middle = [](Corner u, Corner v) {
+                return Corner{(u.pos + v.pos) * 0.5f, (u.edge + v.edge) * 0.5f, (u.paint + v.paint) * 0.5f};
+            };
+            const auto ab = middle(a, b), bc = middle(b, c), ca = middle(c, a);
+            paving(mesh, a, ab, ca, detail - 1);
+            paving(mesh, ab, b, bc, detail - 1);
+            paving(mesh, ca, bc, c, detail - 1);
+            paving(mesh, ab, bc, ca, detail - 1);
+            return;
+        }
         // Run slab joints across the walk, including its cap and face.
         const P tangent = (b.pos - a.pos) * (c.edge - a.edge) - (c.pos - a.pos) * (b.edge - a.edge);
         const auto along = [&](P point) { return std::abs(tangent.x) > std::abs(tangent.y) ? point.x : point.y; };
@@ -161,7 +201,12 @@ struct StreetPlan {
             const auto top = [&](Corner p) {
                 if (!sidewalk) return 0.039f;
                 const float h = curbTop(p);
-                return h - std::max(0.f, bevel - p.edge) * glm::smoothstep(0.046f, 0.13f, h);
+                const float damage = spall(p.pos) * (1.f - glm::smoothstep(0.f, 0.179f, p.edge));
+                const float nose = std::max(0.f, bevel - p.edge);
+                const float joint = 0.008f * glm::smoothstep(41.f, 49.f, -p.pos.y) *
+                                    (1.f - glm::smoothstep(0.f, 0.012f, std::abs(p.edge - 0.19f)));
+                const float chip = std::max(0.048f * damage, brokenLip(p.pos, p.edge));
+                return h - (nose + chip + joint) * glm::smoothstep(0.06f, 0.15f, h);
             };
             for (int k = 0; k < count; ++k) {
                 const auto& p = poly[k];
@@ -189,10 +234,16 @@ struct StreetPlan {
                 mesh.indices.insert(mesh.indices.end(), {base, base + 2, base + 1, base + 1, base + 2, base + 3});
             }
         };
-        const float lo = std::min({a.edge, b.edge, c.edge}), hi = std::max({a.edge, b.edge, c.edge});
         if (lo < 0) polygon(-50, 0, false);
         if (hi > 0 && lo < bevel) polygon(0, bevel, true);
-        if (hi > bevel && lo < walk) polygon(bevel, walk, true);
+        if (std::min({a.pos.y, b.pos.y, c.pos.y}) >= -41.f) {
+            if (hi > bevel && lo < walk) polygon(bevel, walk, true);
+            return;
+        }
+        if (hi > bevel && lo < 0.178f) polygon(bevel, 0.178f, true);
+        if (hi > 0.178f && lo < 0.19f) polygon(0.178f, 0.19f, true);
+        if (hi > 0.19f && lo < 0.202f) polygon(0.19f, 0.202f, true);
+        if (hi > 0.202f && lo < walk) polygon(0.202f, walk, true);
     }
     void pave(MeshData& mesh) const {
         constexpr int side = 321, mid = side / 2;
@@ -227,8 +278,10 @@ struct StreetPlan {
             for (int i = 0; i < side - 1; ++i) {
                 const auto a = at(i, j), b = at(i + 1, j), c = at(i, j + 1), d = at(i + 1, j + 1);
                 if (std::min({a.edge, b.edge, c.edge, d.edge}) > 1.17f) continue;
-                paving(mesh, a, c, b);
-                paving(mesh, b, c, d);
+                const bool inlet = std::abs(a.pos.x + 18.f) < 2.8f && std::abs(a.pos.y + 78.f) < 1.5f;
+                const int detail = inlet ? 4 : (a.pos.y < -41.f && std::abs(a.pos.x) < 48.f ? 2 : 0);
+                paving(mesh, a, c, b, detail);
+                paving(mesh, b, c, d, detail);
             }
     }
 };

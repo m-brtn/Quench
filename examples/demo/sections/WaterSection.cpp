@@ -14,16 +14,20 @@
 // leaves a wake (Scene::addWake) and throws spray at the bow (a particle system); moored it rides the waves where it
 // lies, as the buoys do.
 
+#include "BoatYard.h"
 #include "Bowrider.h"
 #include "Coast.h"
 #include "Cruiser.h"
 #include "CruiserMenu.h"
 #include "Demo.h"
+#include "Flamingo.h"
 #include "HarbourBoat.h"
+#include "Hardwood.h"
 #include "KeeperHouse.h"
 #include "LightStation.h"
 #include "OutKeys.h"
 #include "Pier.h"
+#include "QuayCafe.h"
 #include "Reef.h"
 
 #include <quench/assets/AssetManager.h>
@@ -658,44 +662,6 @@ void append(MeshData& to, const MeshData& part, const glm::mat4& transform, cons
     for (const std::uint32_t index : part.indices) to.indices.push_back(base + index);
 }
 
-// An inflated swim ring. Sweep the neck along a bent centreline, tapering
-// below the head. All components ride the pool surface as a single mesh.
-MeshData flamingo() {
-    using namespace glm;
-    MeshData mesh;
-    const vec3 rose(0.94f, 0.046f, 0.262f), pink(1, 0.111f, 0.384f), black(0.012f, 0.007f, 0.017f);
-    append(mesh, torusMesh(0.581f, 0.204f, 48, 16), placed({0, 0.133f, 0}, {1.17f, 0.86f, 1}), rose);
-    const auto sphere = sphereMesh(1, 10, 16);
-    const auto bulb = [&](vec3 at, vec3 size, vec3 tint, float tilt = 0.f) {
-        const auto pose = rotate(placed(at), tilt, vec3(0, 0, 1)) * scale(mat4(1), size);
-        append(mesh, sphere, pose, tint);
-    };
-    bulb({-0.754f, 0.32f, 0}, {0.28f, 0.132f, 0.142f}, pink, -0.61f);
-    for (float z : {-0.557f, 0.557f}) bulb({-0.128f, 0.285f, z}, {0.414f, 0.115f, 0.117f}, pink, -0.19f);
-    const auto neck = [](float t) { return vec3(0.682f + 0.087f * std::sin(6.6f * t), 0.225f + 0.922f * t, 0); };
-    for (int j = 0; j <= 24; ++j) {
-        const float t = j / 24.f;
-        const vec3 tangent = normalize(neck(t + 0.01f) - neck(t - 0.01f));
-        const vec3 left(tangent.y, -tangent.x, 0);
-        const auto start = std::uint32_t(mesh.vertices.size());
-        for (int k = 0; k <= 16; ++k) {
-            const float a = 6.283185f * k / 16.f;
-            const vec3 n = left * std::cos(a) + vec3(0, 0, std::sin(a));
-            mesh.vertices.push_back(
-                {neck(t) + n * (0.095f + 0.101f * (1 - t) * (1 - t)), n, {}, vec4(mix(rose, pink, t), 1)});
-            if (j && k) {
-                const auto i = start + k;
-                mesh.indices.insert(mesh.indices.end(), {i - 18, i - 1, i, i - 18, i, i - 17});
-            }
-        }
-    }
-    bulb(neck(1), {0.211f, 0.157f, 0.157f}, pink);
-    bulb({0.91f, 1.119f, 0}, {0.137f, 0.085f, 0.103f}, {0.97f, 0.79f, 0.60f}, -0.36f);
-    bulb({1.012f, 1.025f, 0}, {0.112f, 0.066f, 0.066f}, black, -1.1f);
-    for (float z : {-0.144f, 0.144f}) bulb({0.756f, 1.182f, z}, vec3(0.031f), black);
-    return mesh;
-}
-
 // A closed post: a cylinder with a lid.
 void appendPost(MeshData& to, glm::vec3 foot, float radius, float height, const glm::vec3& color) {
     append(to, cylinderMesh(radius, height * 0.5f, 12), placed(foot + glm::vec3(0.0f, height * 0.5f, 0.0f)), color);
@@ -805,6 +771,96 @@ int riprap(MeshData& mesh, const island::Waterfront::Rim& rim, const std::array<
         }
     }
     return int(laid.size());
+}
+
+// One linear tile, sampled at two independent scales. RG stores signed
+// aggregate slopes, B the colour of the exposed rock and A the depth of
+// branching cracks. Wrap the splats themselves, including across corners.
+Result<TextureId> roadMix(Scene& scene) {
+    constexpr int size = 1024;
+    const auto index = [](int x, int y) { return (x & (size - 1)) + size * (y & (size - 1)); };
+    struct Grain {
+        float height, tint, depth;
+    };
+    std::vector<Grain> bed(size * size);
+    Random rng{451176u};
+    for (auto& g : bed) {
+        g.height = rng.uniform(-0.19f, 0.19f);
+        g.tint = rng.uniform(0.17f, 0.50f);
+    }
+    // Crushed, rolled rock. Each piece has a tilted top facet, clipped
+    // corners and a much steeper shoulder where it meets the tar.
+    for (int k = 0; k < 73000; ++k) {
+        const int x = int(rng.next() % size), y = int(rng.next() % size);
+        const float u = rng.uniform(), r = 1.15f + 6.6f * u * u;
+        const float a = rng.uniform(0, 6.283f), c = std::cos(a) / r, s = std::sin(a) / r;
+        const float squeeze = rng.uniform(1.05f, 2.38f), lift = rng.uniform(0.26f, 1.04f) + 0.085f * r;
+        const float tilt = rng.uniform(-0.5f, 0.5f), tint = rng.uniform(0.32f, 0.86f);
+        const int reach = int(r) + 1;
+        for (int j = -reach; j <= reach; ++j)
+            for (int i = -reach; i <= reach; ++i) {
+                const float f = c * i + s * j, g = (c * j - s * i) * squeeze;
+                const float edge =
+                    std::max({std::abs(f), std::abs(g), 0.74f * std::abs(f + g), 0.65f * std::abs(f - g)});
+                if (edge > 1.f) continue;
+                auto& p = bed[index(x + i, y + j)];
+                const float h = lift * (1.f + tilt * f - 1.87f * std::max(0.f, edge - 0.54f)) + 0.34f * p.height;
+                if (h > p.height) {
+                    p.height = h;
+                    p.tint = tint + 0.57f * (p.tint - 0.42f) - 0.25f * edge * edge;
+                }
+            }
+    }
+    // Fractures propagate in short runs, then change heading. Narrow
+    // secondary cracks start at the actual tip of a parent segment.
+    const auto fault = [&](auto&& self, glm::vec2 p, float heading, int steps, float width, int forks) -> void {
+        for (int k = 0; k < steps; ++k) {
+            heading += rng.uniform(-0.34f, 0.34f);
+            const float span = rng.uniform(3.f, 16.f);
+            const float a = heading + rng.uniform(-0.34f, 0.34f);
+            const glm::vec2 dir(std::cos(a), std::sin(a));
+            const float r = width * std::min(1.f, (steps - k) * 0.13f) * rng.uniform(0.64f, 1.26f);
+            for (int i = 0; i < int(span); ++i) {
+                p += dir;
+                const glm::vec2 at = p + glm::vec2{rng.uniform(-0.52f, 0.52f), rng.uniform(-0.52f, 0.52f)};
+                const int reach = int(r * 2.7f) + 1;
+                for (int y = int(at.y) - reach; y <= int(at.y) + reach; ++y)
+                    for (int x = int(at.x) - reach; x <= int(at.x) + reach; ++x) {
+                        auto& g = bed[index(x, y)];
+                        const float d = glm::length(glm::vec2(x, y) - at);
+                        const float cut = 0.73f * (1.f - glm::smoothstep(0.21f * r, 1.04f * r + 0.44f, d)) +
+                                          0.27f * (1.f - glm::smoothstep(r, 2.7f * r + 0.46f, d));
+                        g.depth = std::max(g.depth, cut * std::min(1.f, 1.5f * r));
+                    }
+            }
+            if (forks && rng.uniform() < 0.084f) {
+                const float side = rng.uniform() < 0.5f ? -1.f : 1.f;
+                const float turn = side * rng.uniform(0.63f, 1.43f);
+                self(self, p, heading + turn, 9 + int(rng.next() % 28), r * 0.52f, forks - 1);
+            }
+        }
+    };
+    for (int k = 0; k < 8; ++k) {
+        const glm::vec2 start{rng.uniform(0, size), rng.uniform(0, size)};
+        const float angle = rng.uniform(0, 6.283f);
+        const int length = 24 + int(rng.next() % 63);
+        const float width = rng.uniform(0.49f, 1.27f);
+        fault(fault, start, angle, length, width, 2);
+        fault(fault, start, angle + 3.14f, length / 2, width * 0.83f, 1);
+    }
+    std::vector<std::byte> pixels(size * size * 4);
+    const auto pack = [](float v) { return std::byte(int(glm::clamp(v, 0.f, 1.f) * 255.f + 0.5f)); };
+    for (int y = 0; y < size; ++y)
+        for (int x = 0; x < size; ++x) {
+            const auto& g = bed[index(x, y)];
+            auto* out = pixels.data() + index(x, y) * 4;
+            out[0] = pack(0.5f + 0.28f * (bed[index(x - 1, y)].height - bed[index(x + 1, y)].height));
+            out[1] = pack(0.5f + 0.28f * (bed[index(x, y - 1)].height - bed[index(x, y + 1)].height));
+            out[2] = pack(g.tint + 0.082f * (g.height - 0.53f));
+            out[3] = pack(g.depth);
+        }
+    return scene.addTexture(
+        {.width = size, .height = size, .pixels = pixels, .srgb = false, .name = "crushed stone and fractures"});
 }
 
 // Both finishes tile continuously. The lower frequencies come from wrapping
@@ -1011,6 +1067,7 @@ public:
         MaterialDesc groundMaterial{.surface = c.sand, .roughness = 0.92f, .name = "island"};
         island::Waterfront town;
         town.district();
+        for (auto site : town.shops) island::QuayCafe{town}.build(site);
         const MaterialId pierFinish = s.addMaterial({.surface = c.sand,
                                                      .roughness = 0.85f,
                                                      .params = {glm::vec4(0), glm::vec4(0, 0, 0, 1)},
@@ -1416,25 +1473,42 @@ public:
             desc.castsShadows = false;
             LightDesc off = desc;
             off.intensity = 0.0f;
+            InstanceId visibleBulb{};
+            if (radius > 0.f)
+                visibleBulb = s.addInstance({.mesh = *bulb,
+                                             .material = glow,
+                                             .transform = placed(desc.position, glm::vec3(radius)),
+                                             .visible = false,
+                                             .castsShadows = false});
             m_lamps.push_back({.light = s.addLight(off),
-                               .bulb = s.addInstance({.mesh = *bulb,
-                                                      .material = glow,
-                                                      .transform = placed(desc.position, glm::vec3(radius)),
-                                                      .visible = false,
-                                                      .castsShadows = false}),
+                               .bulb = visibleBulb,
                                .desc = desc,
                                .radius = radius,
                                .onBoat = onBoat,
                                .cruiserOnly = cruiserOnly});
         };
-        for (const auto& pos : m_sconces) {
+        for (const auto& site : town.shops) {
+            const glm::mat3 rot(glm::rotate(glm::mat4(1), site.yaw, island::up));
+            for (float side : {-1.f, 1.f})
+                lamp({.type = LightType::Spot,
+                      .color = kWarmLight,
+                      .intensity = 1.28f,
+                      .position = site.front + rot * island::QuayCafe::socket(side),
+                      .direction = rot * glm::normalize(glm::vec3(0, -1, -0.23f)),
+                      .range = 3.36f,
+                      .innerAngle = 0.45f,
+                      .outerAngle = 1.11f},
+                     warmGlow, 0.046f, false);
+        }
+        for (const auto& [pos, emissiveGlass] : town.sconces) {
             const bool pier = pos.y < 1.7f;
+            const float bulbRadius = pier ? 0.072f : 0.084f;
             lamp({.type = LightType::Point,
                   .color = {1.f, 0.55f, 0.245f},
                   .intensity = pier ? 1.38f : 4.7f,
                   .position = pos,
                   .range = pier ? 5.3f : 7.3f},
-                 warmGlow, pier ? 0.072f : 0.084f, false);
+                 warmGlow, emissiveGlass ? 0.f : bulbRadius, false);
         }
         lamp({.type = LightType::Point,
               .color = kWarmLight,
@@ -1988,7 +2062,7 @@ public:
         }
         if (name == "flat_depth") return -groundAt({island::axisAt(340) + 219, 340}).height;
         if (name == "inlet_depth") return -strandHeight({122, -109});
-        if (name == "shore_lamps") return double(m_sconces.size() + m_jettyLights);
+        if (name == "shore_lamps") return double(m_sconceCount + m_jettyLights);
         if (name == "homes") return double(m_homes);
         if (name == "palms") return double(m_palms);
         if (name == "thickets") return double(m_thickets);
@@ -2172,6 +2246,9 @@ public:
         m_groves.clear();
         m_trees.clear();
         m_maps.clear();
+        m_poleMaps = {};
+        m_plasterMaps = {};
+        m_pavingMaps = {};
         m_scans.reset();
         m_manager.reset();
         m_scene.reset();
@@ -2398,8 +2475,8 @@ private:
                 .ride = 0.02f};
     }
 
-    // A lamp: a light and the bulb that shows where it is. `desc` is the lamp lit; its place and direction are the
-    // world's, or the boat's own for a lamp that rides with it.
+    // Fixtures with emissive glass omit the bulb. The lit descriptor is in world
+    // space for fixed lights and in boat space for lamps that travel with it.
     struct Lamp {
         LightId light{};
         InstanceId bulb{};
@@ -2530,6 +2607,20 @@ private:
                                       .name = "island foliage"});
         };
         const auto fronds = canopy(*feather, false), leaves = canopy(*spray, true);
+        const auto shoots = scene.addMaterial({.surface = plants,
+                                               .roughness = 0.66f,
+                                               .doubleSided = true,
+                                               .textures = {TextureId{}, leaf, fold, shelter},
+                                               .params = {glm::vec4(0.48f, 2.f, 0, 1)},
+                                               .name = "individual hardwood leaves"});
+        const auto grain = island::hardwoodBark(scene);
+        if (!grain) return Error{grain.error()};
+        const auto timber = scene.addMaterial({.surface = plants,
+                                               .roughness = 0.91f,
+                                               .doubleSided = true,
+                                               .textures = {(*grain)[0], TextureId{}, (*grain)[1], shelter},
+                                               .params = {glm::vec4(0, 0, 1, 1)},
+                                               .name = "furrowed bark"});
         const auto bark = scene.addMaterial({.surface = plants,
                                              .roughness = 0.87f,
                                              .doubleSided = true,
@@ -2565,10 +2656,13 @@ private:
             if (!crown) return Error{crown.error()};
             return Species{*stem, *crown};
         };
+        std::vector<island::TreeShape> shapes;
         struct TreeMeshes {
             Species full, reduced;
+            std::size_t shape = 0;
         };
-        const auto grow = [&](Random& seed, bool palm, bool fan, int form) -> Result<TreeMeshes> {
+        const auto grow = [&](Random& seed, bool palm, bool fan, int form, bool fine = false) -> Result<TreeMeshes> {
+            shapes.emplace_back();
             const auto build = [&](Random& stream, bool distant) -> Result<Species> {
                 island::Plant plant;
                 plant.distant = distant;
@@ -2577,7 +2671,8 @@ private:
                 else if (palm)
                     plant.palm(stream, form);
                 else
-                    plant.tree(stream, form);
+                    island::hardwood(plant, stream, form, fine);
+                shapes.back().include(plant, palm);
                 return uploadPlant(plant);
             };
             auto copy = seed;
@@ -2585,27 +2680,36 @@ private:
             if (!full) return Error{full.error()};
             auto reduced = build(copy, true);
             if (!reduced) return Error{reduced.error()};
-            return TreeMeshes{*full, *reduced};
+            return TreeMeshes{*full, *reduced, shapes.size() - 1};
         };
         // Share branch topologies across the long key, with individual
         // growth and wind in the vertex shader. Generate the large specimens
         // on the five front lots separately, including their branch junctions.
         Random cultivars{18145u};
-        constexpr std::size_t coconutCount = 12, palmCount = coconutCount + 3, hardwoodCount = 18;
+        constexpr std::size_t coconutCount = 12, palmCount = coconutCount + 3, hardwoodCount = 30;
         std::array<TreeMeshes, palmCount + hardwoodCount> types;
+        constexpr std::size_t streetTrees = 6;
         for (std::size_t i = 0; i < types.size(); ++i) {
-            auto type = grow(cultivars, i < palmCount, i >= coconutCount && i < palmCount, int(i % 6));
+            auto type = grow(cultivars, i < palmCount, i >= coconutCount && i < palmCount, int(i % 6),
+                             i >= types.size() - streetTrees);
             if (!type) return Error{type.error()};
             types[i] = *type;
         }
-        // Reuse a few light branching meshes for the offshore thickets.
-        Random tide{271339};
-        std::array<Species, 9> groveTypes;
-        for (auto& tree : groveTypes) {
-            const auto plant = island::mangrove(tide);
-            auto species = uploadPlant(plant);
-            if (!species) return Error{species.error()};
-            tree = *species;
+        Random nursery{632147u};
+        std::array<TreeMeshes, 4> dates;
+        for (std::size_t i = 0; i < dates.size(); ++i) {
+            auto type = grow(nursery, true, false, 6 + int(i % 2));
+            if (!type) return Error{type.error()};
+            dates[i] = *type;
+        }
+        // Keep the scatter independent of the number of draws used
+        // to grow a tree. Both detail levels use the same branch seed.
+        Random tide{1273770393u}, groveSeed{271339};
+        std::array<TreeMeshes, 16> groveTypes;
+        for (std::size_t i = 0; i < groveTypes.size(); ++i) {
+            auto tree = grow(groveSeed, false, false, 6 + int(i % 4));
+            if (!tree) return Error{tree.error()};
+            groveTypes[i] = *tree;
         }
         m_mangroves = 0;
         MeshData shelf, bridge;
@@ -2613,7 +2717,9 @@ private:
         std::vector<island::Waterfront::Planting> offshore;
         Random cays{425127};
         for (const auto& key : island::banks) {
+            const auto bankStart = shelf.vertices.size();
             key.build(shelf, valueNoise);
+            std::vector<island::Stand> stemsAt;
             // Loose families of palms stand above the canopy, leaving the salt flats open.
             // Use the garden meshes so a boat can approach them right up to the beach.
             const int clumps = 1 + int(key.radii.x / 34.f);
@@ -2632,6 +2738,7 @@ private:
                     if (palm && key.radii.y < 13.f && k > 0) continue;
                     const float size = palm ? cays.uniform(0.78f, 1.24f) * palmScale * (k ? 0.89f : 1.26f)
                                             : cays.uniform(0.47f, 0.98f);
+                    stemsAt.push_back({p, size * 0.85f});
                     offshore.push_back({p, h - (palm ? 0.22f : 1.59f * size), size, palm});
                 }
             }
@@ -2670,19 +2777,37 @@ private:
                 const float rim = glm::smoothstep(0.18f, 1.59f, h) * (1.f - gap);
                 const float r = size * tide.uniform(0.82f, 1.43f) * (0.83f + 0.32f * rim);
                 const float height = r * (0.54f + 0.95f * stand) * (0.26f + 0.7f * rim);
-                const auto model = placed({p.x, h - 0.18f, p.y}, {r, height, r}, tide.uniform(0, 6.28f));
-                const auto tree = groveTypes[tide.next() % groveTypes.size()];
+                const float ground = island::Key::ground(shelf, bankStart, q);
+                const auto model = placed({p.x, ground - 0.039f * height, p.y}, {r, height, r}, tide.uniform(0, 6.28f));
+                const auto variant = tide.next();
+                const auto tree = groveTypes[4 * (variant % 4) + (rim < 0.42f ? 3 : (variant / 4) % 3)];
                 const glm::vec4 sway(7.f * height, 6.f, 0.03f * height, -2.f - tide.uniform());
                 const float hue = tide.uniform(0.82f, 1.23f);
-                scene.addInstance({.mesh = tree.stem, .material = bark, .transform = model, .custom = sway});
-                scene.addInstance({.mesh = tree.crown,
-                                   .material = leaves,
-                                   .transform = model,
-                                   .color = glm::vec4(hue * (1.17f - 0.27f * stand), hue, 0.76f, 1),
-                                   .custom = sway});
+                const float rootRadius = 1.28f * r;
+                if (std::any_of(stemsAt.begin(), stemsAt.end(),
+                                [&](const auto& other) { return other.crowds(p, rootRadius); }))
+                    continue;
+                if (ground < 0.16f) continue;
+                stemsAt.push_back({p, rootRadius});
+                island::crownShade(shelf, bankStart, q, p, r);
+                const auto plant = [&](Species mesh, bool full) {
+                    auto trunk = scene.addInstance(
+                        {.mesh = mesh.stem, .material = timber, .transform = model, .custom = sway, .visible = full});
+                    auto crown = scene.addInstance({.mesh = mesh.crown,
+                                                    .material = full ? shoots : leaves,
+                                                    .transform = model,
+                                                    .color = glm::vec4(hue * (1.17f - 0.27f * stand), hue, 0.76f, 1),
+                                                    .custom = sway,
+                                                    .visible = full});
+                    return TreeParts{trunk, crown};
+                };
+                m_trees.push_back(
+                    {plant(tree.full, true), plant(tree.reduced, false), vec3(p.x, h + height * 4.f, p.y), r * 0.49f});
                 ++m_mangroves;
             }
         }
+        const auto aggregate = roadMix(scene);
+        if (!aggregate) return Error{aggregate.error()};
         const auto seabanks = addMesh(scene, shelf), viaduct = addMesh(scene, bridge);
         if (!seabanks) return Error{seabanks.error()};
         if (!viaduct) return Error{viaduct.error()};
@@ -2690,7 +2815,7 @@ private:
             {.mesh = *seabanks,
              .material = scene.addMaterial({.surface = shore,
                                             .roughness = 0.93f,
-                                            .textures = {TextureId{}, turf, TextureId{}, shelter},
+                                            .textures = {TextureId{}, turf, *aggregate, shelter},
                                             .params = {glm::vec4(0), glm::vec4(0), glm::vec4(0, 0, 1, 0)},
                                             .name = "outer key shoals"}),
              .waterBed = true}));
@@ -2709,20 +2834,68 @@ private:
         m_blocks = town.buildings;
         m_turnarounds = town.courts;
         m_streetRun = town.longestRun;
-        m_sconces = town.sconces;
+        m_sconceCount = town.sconces.size();
+        m_plasterMaps = {m_scans->loadTexture("materials/plaster_color.ktx2"),
+                         m_scans->loadTexture("materials/plaster_mr.ktx2"),
+                         m_scans->loadTexture("materials/plaster_normal.ktx2")};
         if (auto r = addBlocks(scene, town.facades,
                                {.surface = shore,
                                 .roughness = 0.78f,
-                                .textures = {TextureId{}, TextureId{}, TextureId{}, shelter},
+                                .textures = {m_plasterMaps[0]->texture(), m_plasterMaps[1]->texture(),
+                                             m_plasterMaps[2]->texture(), shelter},
                                 .params = {glm::vec4(0), glm::vec4(0, 5, 0, 0)},
                                 .name = "inland facades"},
                                192.f, m_district);
             !r)
             return r;
+        island::BoatYard yard(town);
+        const auto wire = island::BoatYard::meshPattern(scene);
+        if (!wire) return Error{wire.error()};
+        if (auto r = addBlocks(scene, yard.wire,
+                               {.roughness = 0.52f,
+                                .metallic = 0.43f,
+                                .blend = BlendMode::AlphaBlend,
+                                .doubleSided = true,
+                                .shadows = ShadowMode::None,
+                                .textures = {*wire},
+                                .name = "boatyard fencing"},
+                               64.f, m_district);
+            !r)
+            return r;
+        for (auto stand : island::BoatYard::stands) {
+            const auto pose = placed(stand.origin + island::up * island::BoatYard::ride, glm::vec3(1), stand.yaw);
+            for (const auto& part : m_launch)
+                scene.addInstance({.mesh = part.mesh, .material = part.material, .transform = pose});
+        }
+        m_poleMaps = {m_scans->loadTexture("materials/wood_color.ktx2"), m_scans->loadTexture("materials/wood_mr.ktx2"),
+                      m_scans->loadTexture("materials/wood_normal.ktx2")};
+        if (auto r =
+                addBlocks(scene, town.poles,
+                          {.roughness = 0.96f,
+                           .textures = {m_poleMaps[0]->texture(), m_poleMaps[1]->texture(), m_poleMaps[2]->texture()},
+                           .name = "weathered utility poles"},
+                          112.f, m_district);
+            !r)
+            return r;
+        m_pavingMaps = {m_scans->loadTexture("materials/limestone_color.ktx2"),
+                        m_scans->loadTexture("materials/limestone_mr.ktx2"),
+                        m_scans->loadTexture("materials/limestone_normal.ktx2")};
+        const auto exterior = [&](const MeshData& mesh, const auto& maps, const char* name) {
+            return addBlocks(scene, mesh,
+                             {.surface = shore,
+                              .roughness = 1.f,
+                              .textures = {maps[0]->texture(), maps[1]->texture(), maps[2]->texture(), shelter},
+                              .params = {glm::vec4(0), glm::vec4(0, 6, 0, 0)},
+                              .name = name},
+                             112.f, m_district);
+        };
+        if (auto r = exterior(town.plaster, m_plasterMaps, "lime render"); !r) return r;
+        if (auto r = exterior(town.paving, m_pavingMaps, "limestone paving"); !r) return r;
+        if (auto r = exterior(town.siding, m_poleMaps, "painted weatherboards"); !r) return r;
         if (auto r = addBlocks(scene, town.walls,
                                {.surface = shore,
                                 .roughness = 0.76f,
-                                .textures = {TextureId{}, turf, TextureId{}, shelter},
+                                .textures = {TextureId{}, turf, *aggregate, shelter},
                                 .params = {glm::vec4(0), glm::vec4(0, 1, 0, 0)},
                                 .name = "coastal town"},
                                112.f, m_district);
@@ -2745,7 +2918,23 @@ private:
         };
         const auto vines = addMesh(scene, town.vines);
         if (!vines) return Error{vines.error()};
-        scene.addInstance({.mesh = *vines, .material = leaves});
+        scene.addInstance({.mesh = *vines, .material = shoots});
+        const auto shrub = scene.addMaterial({.surface = plants,
+                                              .roughness = 0.67f,
+                                              .doubleSided = true,
+                                              .textures = {TextureId{}, leaf, fold, shelter},
+                                              .params = {glm::vec4(0.28f, 3.f, 0, 1)},
+                                              .name = "balcony hibiscus"});
+        for (unsigned v = 0; v < island::Hibiscus::variants; ++v) {
+            const auto bush = addMesh(scene, island::Hibiscus(v).mesh);
+            if (!bush) return Error{bush.error()};
+            for (const auto& plant : town.hibiscus)
+                if (plant.variety == v)
+                    scene.addInstance({.mesh = *bush,
+                                       .material = shrub,
+                                       .transform = placed(plant.root, plant.scale, plant.yaw),
+                                       .custom = glm::vec4(plant.hue, -0.25f)});
+        }
         if (auto r = fit(town.rooms, {.surface = shore,
                                       .roughness = 0.83f,
                                       .params = {glm::vec4(0), glm::vec4(0, 4, 0, 0)},
@@ -2762,12 +2951,15 @@ private:
                                         .name = "villa glazing"});
             !r)
             return r;
-        const auto ring = addMesh(scene, flamingo());
+        const auto print = island::flamingoPrint(scene);
+        if (!print) return Error{print.error()};
+        const auto ring = addMesh(scene, island::flamingo());
         if (!ring) return Error{ring.error()};
         m_poolAnchor = town.floatAt;
-        m_poolRing = scene.addInstance({.mesh = *ring,
-                                        .material = scene.addMaterial({.roughness = 0.276f, .name = "inflated vinyl"}),
-                                        .transform = placed(m_poolAnchor)});
+        m_poolRing = scene.addInstance(
+            {.mesh = *ring,
+             .material = scene.addMaterial({.roughness = 0.246f, .textures = {*print}, .name = "inflated vinyl"}),
+             .transform = placed(m_poolAnchor)});
         const auto pools = addMesh(scene, town.pools);
         if (!pools) return Error{pools.error()};
         m_district.push_back(
@@ -2868,27 +3060,34 @@ private:
                                 (n >= mainland && palm ? 1.28f : 1.f);
             const float yaw = seed.uniform(0, 6.28f);
             const bool lowPalm = palm && size <= 0.46f && p.y < -88 && island::town(p);
-            const auto model = placed({p.x, h - (lowPalm ? 0.f : 0.11f), p.y},
-                                      lowPalm ? vec3(size * 2.6f) : vec3(width, size, width), yaw);
+            auto model = placed({p.x, h - (lowPalm ? 0.f : 0.11f), p.y},
+                                lowPalm ? vec3(size * 2.6f) : vec3(width, size, width), yaw);
             const auto cultivar = seed.next();
-            const bool fan = palm && size > 0.46f && cultivar % 5 == 0;
+            const bool courtyard = palm && !lowPalm && n < mainland && p.y > -88 && p.y < 90 && island::town(p) &&
+                                   (size < 0.89f || cultivar % 3 == 0);
+            const bool fan = !courtyard && palm && size > 0.46f && cultivar % 5 == 0;
             const auto index = fan    ? coconutCount + (cultivar / 5) % (palmCount - coconutCount)
                                : palm ? cultivar % coconutCount
                                       : palmCount + cultivar % hardwoodCount;
             TreeMeshes type = lowPalm ? TreeMeshes{rosettes[cultivar % rosettes.size()], {}} : types[index];
-            if (p.y < -88.f && island::town(p) && size > 0.56f) {
+            const bool roadside =
+                !palm && n < mainland && p.y > 141 && p.y < 387 && std::abs(p.x - island::axisAt(p.y) + 72.5f) < 27;
+            if (roadside && size >= 0.44f) type = types[types.size() - streetTrees + cultivar % streetTrees];
+            if (courtyard) type = dates[(cultivar / 3) % dates.size()];
+            const bool specimen = p.y < -88.f && island::town(p) && size > 0.56f;
+            if (specimen) {
                 Random local{cultivar};
                 auto single = grow(local, palm, fan, int(cultivar % 6));
                 if (!single) return Error{single.error()};
                 type = *single;
-                ++m_specimens;
             }
             const float growth = float(cultivar >> 8) * (1.f / 16777216.f);
-            const glm::vec4 sway(size * (lowPalm ? 5.f
-                                         : fan   ? 10.f
-                                         : palm  ? 13.f
-                                                 : 9.f),
-                                 palm ? 8.f : 6.f, palm ? 0.f : 0.052f * size, (palm ? -0.75f : -2.f) - growth);
+            glm::vec4 sway(size * (lowPalm     ? 5.f
+                                   : courtyard ? 6.f
+                                   : fan       ? 10.f
+                                   : palm      ? 13.f
+                                               : 9.f),
+                           palm ? 8.f : 6.f, palm ? 0.f : 0.052f * size, (palm ? -0.75f : -2.f) - growth);
             const float vigour = seed.uniform(0.79f, 1.17f);
             const float salt = glm::clamp(0.64f * seed.uniform() + 0.55f * valueNoise(p / 21.f) - 0.09f, 0.f, 1.f);
             const vec3 cool = fan    ? vec3(0.84f, 1.01f, 0.92f)
@@ -2901,18 +3100,26 @@ private:
             if (p.y < kHouse.y && p.y > kHouse.y - 17.f && p.x > kHill.x - 4.f && p.x < kHouse.x + 13.f) continue;
             if (!palm && glm::distance(p, vec2(149, -108)) < 7.7f) continue;
             if (n < mainland && palm && !drySite(p)) continue;
+            float windLimit = 32;
+            if (n < mainland && !lowPalm && (palm || size >= 0.32f)) {
+                if (!shapes[type.shape].fit(town.obstacles, model, sway, windLimit, palm)) continue;
+            }
+            if (specimen) ++m_specimens;
             if (fan) ++m_fanPalms;
             const auto placeTree = [&](Species mesh, bool full) {
                 auto load = sway;
                 if (!palm && !full) load.z = 0.f;
                 const auto trunk = scene.addInstance({.mesh = mesh.stem,
-                                                      .material = palm && !lowPalm ? stipe : bark,
+                                                      .material = !palm     ? timber
+                                                                  : lowPalm ? bark
+                                                                            : stipe,
                                                       .transform = model,
                                                       .custom = load,
                                                       .visible = full});
                 const auto head = scene.addInstance({.mesh = mesh.crown,
                                                      .material = fan    ? fans
                                                                  : palm ? fronds
+                                                                 : full ? shoots
                                                                         : leaves,
                                                      .transform = model,
                                                      .color = glm::vec4(leafTint, 1),
@@ -2923,9 +3130,10 @@ private:
             const auto full = placeTree(type.full, true);
             const auto reduced = lowPalm ? TreeParts{} : placeTree(type.reduced, false);
             const vec3 crown = vec3(model[3]) + vec3(0, sway.x, 0);
-            m_trees.push_back({full, reduced, crown, std::max(0.25f, size) * (0.91f + 0.18f * growth)});
+            m_trees.push_back(
+                {full, reduced, crown, std::max(0.25f, glm::length(vec3(model[1]))) * (0.91f + 0.18f * growth)});
             if (palm) {
-                m_palmWind.push_back({m_trees.size() - 1, crown, leafTint, sway});
+                m_palmWind.push_back({m_trees.size() - 1, crown, leafTint, sway, windLimit});
                 ++m_palms;
             } else
                 ++m_thickets;
@@ -2950,6 +3158,14 @@ private:
             blades[i] = *leaf;
             brush[i] = {*stem, *crown};
         }
+        Random bankSeed{15735u};
+        for (const auto& root : town.vergeTufts) {
+            const float size = bankSeed.uniform(0.18f, 0.44f);
+            scene.addInstance({.mesh = blades[bankSeed.next() % blades.size()],
+                               .material = thinLeaves,
+                               .transform = placed(root - vec3(0, 0.012f, 0), vec3(size), bankSeed.uniform(0, 6.28f)),
+                               .custom = {size, 3.8f, 0.013f * size, 0}});
+        }
         const auto shrubAt = [&](vec2 p, float h, float size, Random& seed) {
             const auto& type = brush[seed.next() % brush.size()];
             const float tint = seed.uniform(0.55f, 1.21f);
@@ -2963,6 +3179,30 @@ private:
                                .color = {tint, tint, tint, 1.f},
                                .custom = sway});
         };
+        Random border{94732u};
+        const auto wax = scene.addMaterial({.surface = plants,
+                                            .roughness = 0.52f,
+                                            .doubleSided = true,
+                                            .textures = {leaf, TextureId{}, fold, shelter},
+                                            .params = {glm::vec4(0.35f, 0, 0, 1)},
+                                            .name = "cordyline"});
+        std::array<MeshId, 6> clumps;
+        for (std::size_t i = 0; i < clumps.size(); ++i) {
+            auto mesh = addMesh(scene, island::borderPlant(border, int(i % 3)));
+            if (!mesh) return Error{mesh.error()};
+            clumps[i] = *mesh;
+        }
+        for (const auto& [p, back] : town.borders) {
+            const float size = border.uniform(0.49f, 1.07f);
+            const auto variety = border.next() % 10;
+            const auto id = (variety < 5 ? 0 : variety < 8 ? 1 : 2) + (border.next() % 2) * 3;
+            scene.addInstance({.mesh = clumps[id],
+                               .material = wax,
+                               .transform = placed({p.x, island::grade - 0.019f, p.y}, vec3(0.66f, 1.08f, 0.66f) * size,
+                                                   border.uniform(0, 6.28f)),
+                               .custom = {size, 3.8f, 0.013f * size, 0}});
+            if (variety < 6) shrubAt(p + back * 0.23f, island::grade, size * 0.71f, border);
+        }
         Random beds{7283u};
         for (const auto& at : town.beds) shrubAt(at, island::grade + 0.16f, beds.uniform(0.33f, 0.84f), beds);
         for (const auto& well : town.palmWells) {
@@ -3870,8 +4110,10 @@ private:
         const bool lit = m_lampsOn && (!l.onBoat || m_cruiser == l.cruiserOnly);
         if (!lit) d.intensity = 0.0f;
         m_scene->setLight(l.light, d);
-        m_scene->setTransform(l.bulb, placed(d.position, glm::vec3(l.radius)));
-        m_scene->setVisible(l.bulb, lit);
+        if (l.bulb) {
+            m_scene->setTransform(l.bulb, placed(d.position, glm::vec3(l.radius)));
+            m_scene->setVisible(l.bulb, lit);
+        }
     }
 
     bool coastalView() const {
@@ -4513,6 +4755,7 @@ private:
     std::unique_ptr<assets::AssetManager> m_manager;
     std::optional<SceneAssets> m_scans;
     std::vector<assets::AssetRef<TextureAsset>> m_maps;
+    std::array<assets::AssetRef<TextureAsset>, 3> m_poleMaps, m_plasterMaps, m_pavingMaps;
     struct TreeParts {
         InstanceId stem, leaves;
     };
@@ -4544,6 +4787,7 @@ private:
         std::size_t tree;
         glm::vec3 at, tint;
         glm::vec4 sway;
+        float windLimit = 32;
         bool first = true;
         std::size_t grove = 0;
     };
@@ -4585,7 +4829,7 @@ private:
         const float trunk = -std::expm1(-1.25f * dt), leaf = -std::expm1(-6.7f * dt);
         for (auto& palm : m_palmWind) {
             const auto& tree = m_trees[palm.tree];
-            const float speed = palmSpeed(palm, tree.distant);
+            const float speed = std::min(palm.windLimit, palmSpeed(palm, tree.distant));
             auto& sway = palm.sway;
             const bool snap = palm.first || speed == 0.f;
             sway.y = glm::mix(sway.y, speed, snap ? 1.f : trunk);
@@ -4614,7 +4858,7 @@ private:
     std::vector<InstanceId> m_district;
     LightId m_beacon;
     glm::vec3 m_lightBase{}, m_houseBase{}, m_beaconAxis{};
-    std::vector<glm::vec3> m_sconces;
+    std::size_t m_sconceCount = 0;
     std::size_t m_jettyLights = 0;
     int m_mangroves = 0, m_runners = 0;
     int m_bankRocks = 0, m_specimens = 0, m_slopeBlades = 0;

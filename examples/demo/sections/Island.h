@@ -29,13 +29,14 @@ inline Result<TextureId> feather(Scene& scene) {
             const float row = t * 51.f + 0.32f * std::sin(34.f * t) + (i < width / 2 ? 0.32f : 0.f);
             const float k = std::floor(row);
             const float seed = k * (i < width / 2 ? 3.17f : 1.83f);
-            const float reach = std::sqrt(std::max(0.f, 4.f * t * (1 - t))) * (0.80f + 0.19f * std::sin(seed));
+            const float reach = std::sqrt(std::max(0.f, 4.f * t * (1 - t))) * (0.83f + 0.13f * std::sin(seed * 4.32f)) *
+                                (1.f - 0.78f * glm::smoothstep(0.68f, 1.f, t));
             const float along = x / std::max(reach, 0.001f);
-            const float across = row - k - 0.5f + 0.23f * std::sin(7.4f * seed) * along;
+            const float across = row - k - 0.5f + (0.13f + 0.41f * along) * std::sin(7.4f * seed) * along;
             const float vein = std::abs(across);
             const bool spine = x < 0.043f - 0.036f * y;
             const float torn = std::sin(seed * 19.47f) > 0.86f ? 0.42f : 1.f;
-            const bool leaf = t > 0.055f && along < torn && vein < 0.362f - 0.28f * along * along;
+            const bool leaf = t > 0.076f && along < torn && vein < 0.428f - 0.31f * along * along;
             const float light = spine ? 1.f : 0.81f + 0.11f * std::cos(seed) + 0.08f * std::cos(vein * 8.f);
             auto* p = &data[std::size_t((j * width + i) * 4)];
             // RG remaps the photograph to each curved pinna. Keep the centre rib continuous.
@@ -228,38 +229,52 @@ struct Plant {
                                     {11.7f, 0.95f, 3.78f, 1.37f, 2.07f, 1.33f, 1.04f, 1.02f, 0.91f, 16},
                                     {8.52f, 1.19f, 0.81f, 1.76f, 2.03f, 1.02f, 0.82f, 1.28f, 0.11f, 25},
                                     {12.2f, 1.11f, 2.17f, 1.48f, 2.28f, 1.71f, 1.02f, 1.11f, 0.35f, 21},
-                                    {9.45f, 1.13f, 1.48f, 1.62f, 1.71f, 1.19f, 0.93f, 1.16f, 0.52f, 18}};
+                                    {9.45f, 1.13f, 1.48f, 1.62f, 1.71f, 1.19f, 0.93f, 1.16f, 0.52f, 18},
+                                    {4.81f, 1.01f, 0.29f, 1.63f, 1.56f, 1.18f, 0.61f, 0.83f, 0.039f, 28},
+                                    {5.42f, 0.87f, 0.46f, 1.49f, 1.55f, 1.01f, 0.71f, 0.91f, 0.06f, 24}};
+        const bool datePalm = form >= 6;
         const auto& habit = habits[form];
         const float lean = habit.lean * rng.uniform(0.65f, 1.15f);
         const float height = habit.height * rng.uniform(0.94f, 1.06f);
         const float crook = rng.uniform(-0.74f, 0.84f);
         const float recovery = rng.uniform(0.37f, 1.28f);
         const auto trunk = [=](float t) {
-            return V(lean * t * (1.f + recovery * (1.f - t)), height * t - 0.56f, crook * std::sin(3.14f * t) * t);
+            return V(lean * t * (1.f + recovery * (1.f - t)), height * t - 0.56f,
+                     crook * std::sin(3.14f * t) * t * (datePalm ? 0.32f : 1.f));
         };
         const auto radius = [&](float t) {
+            if (datePalm) return habit.girth * (0.255f + 0.34f * std::exp(-t * 3.86f) + 0.089f * t * t * t * t);
             return habit.girth * (0.131f + 0.16f * std::exp(-t * 15.f) + 0.12f * t * t * t * t);
         };
         // A continuous taper. Store the height before bending so the leaf scars stay attached to the stem.
-        const int sides = distant ? 5 : 9;
+        const int sides = distant ? 5 : datePalm ? 24 : 13;
         for (int i = 0; i <= 24; ++i) {
             const float t = float(i) / 24.f;
             const V axis = glm::normalize(trunk(t + 0.01f) - trunk(t - 0.01f));
             const V u = glm::normalize(glm::cross(axis, V(0, 0, 1)));
             const float tint = i < 24 ? rng.uniform(0.73f, 1.07f) : 0.66f;
             if (distant && i % 4) continue;
-            for (int k = 0; k <= sides; ++k) {
-                const float a = 6.283185f * float(k) / sides;
-                const V n = u * std::cos(a) + glm::cross(axis, u) * std::sin(a);
-                const auto idx = std::uint32_t(stem.vertices.size());
-                const float swell = 1.f + 0.043f * std::sin(3.f * a + 0.56f * i + lean);
-                const V bark = V(0.238f, 0.181f, 0.125f) * tint;
-                stem.vertices.push_back({trunk(t) + n * (radius(t) * swell),
-                                         n,
-                                         {float(k) / sides, t * height},
-                                         glm::vec4(bark, 1),
-                                         glm::vec4(glm::cross(axis, n), -1)});
-                if (i && k) join(stem, idx - sides - 2, sides + 1);
+            // Stagger the heels left by cut fronds in alternating rows.
+            const int rings = datePalm && !distant && i < 24 ? 3 : 1;
+            for (int row = 0; row < rings; ++row) {
+                const float f = t + float(row) / 72.f;
+                for (int k = 0; k <= sides; ++k) {
+                    const float a = 6.283185f * float(k) / sides;
+                    const V n = u * std::cos(a) + glm::cross(axis, u) * std::sin(a);
+                    const auto idx = std::uint32_t(stem.vertices.size());
+                    const float swell = 1.f + 0.043f * std::sin(3.f * a + 0.56f * i + lean);
+                    const float heel = 0.5f + 0.5f * std::cos(a * 8.f + i * 3.141593f);
+                    const float rim = rings > 1 ? (row == 1 ? 0.046f : row == 2 ? 0.013f : 0.f) * heel : 0.f;
+                    const float lift = rings > 1 ? 0.036f * heel : 0.f;
+                    const V bark = (datePalm ? V(0.134f, 0.091f, 0.048f) : V(0.238f, 0.181f, 0.125f)) * tint;
+                    const V normal = glm::normalize(n + up * ((row == 1 ? -0.29f : 0.46f) * rim * 23));
+                    stem.vertices.push_back({trunk(f) + n * (radius(f) * swell + rim) + up * lift,
+                                             normal,
+                                             {float(k) / sides, f * height},
+                                             glm::vec4(bark * (1 + rim * 6), 1),
+                                             glm::vec4(glm::cross(axis, n), -1)});
+                    if ((i || row) && k) join(stem, idx - sides - 2, sides + 1);
+                }
             }
         }
         const V crown = trunk(1);
@@ -267,7 +282,7 @@ struct Plant {
         for (int j = 0; !distant && j < 19; ++j) {
             const V out = radial(j * 2.4f + lean);
             const float age = j / 18.f;
-            const V heel = trunk(0.99f - 0.057f * age) + out * 0.13f;
+            const V heel = trunk(0.99f - (datePalm ? 0.17f : 0.057f) * age) + out * (datePalm ? 0.28f : 0.13f);
             branch(heel, heel + out * (0.24f + 0.067f * std::sin(j * 4.1f)) + up * (0.21f - 0.38f * age), 0.118f,
                    0.062f, V(0.211f, 0.116f, 0.044f) * (1.27f - age * 0.68f), 5);
         }
@@ -282,7 +297,7 @@ struct Plant {
             const float a = phase + float(i) * 2.39996f + rng.uniform(-0.31f, 0.31f);
             const V out = radial(a), side = glm::cross(out, up);
             const float angle = habit.pitch - spread * rank + 0.29f * std::sin(i * 3.42f + lean);
-            const float age = glm::clamp(rank + rng.uniform(-0.11f, 0.09f), 0.f, 1.f);
+            const float age = glm::clamp(rank + rng.uniform(-0.11f, 0.09f), 0.f, 1.f) * (datePalm ? 0.68f : 1.f);
             const float broken = age > 0.67f && rng.uniform() < 0.31f ? rng.uniform(0.52f, 0.86f) : 1.f;
             const float reach = habit.reach * rng.uniform(3.64f, 6.14f);
             const float split = std::sin(lean * 31.f + i * 7.13f);
@@ -307,8 +322,9 @@ struct Plant {
                     const float s = float(k);
                     const float width =
                         0.54f + 0.09f * std::sin(a * 5.f) + 0.083f * std::cos((7.f * j / ribs) * 3.73f + a);
-                    const V p =
-                        mid + side * (s * width * habit.width) + n * (s * roll - std::abs(s) * (0.29f + 0.31f * t));
+                    const V p = mid + (0.07f + 0.93f * glm::smoothstep(0.f, 0.22f, t)) *
+                                          (side * (s * width * habit.width) +
+                                           n * (s * roll - std::abs(s) * (0.29f + 0.31f * t)));
                     leaves.vertices.push_back({p,
                                                glm::normalize(n + side * (s * 0.65f - roll)),
                                                {0.5f + s * 0.5f, t},
@@ -491,122 +507,6 @@ struct Plant {
                     }
                     join(leaves, a, 2);
                     join(leaves, a + 2, 2);
-                }
-            }
-        }
-    }
-
-    void tree(Random& rng, int form = 0) {
-        // A low spreading buttonwood, a narrow upright tree, multi-stemmed
-        // sea grape, open umbrella and dense shade crown grow differently.
-        const V wood = V(0.133f, 0.091f, 0.059f) * rng.uniform(0.68f, 1.32f);
-        const float split = form == 3 ? 0.48f : form == 1 ? 1.36f : form == 4 ? 3.64f : 2.67f;
-        const V fork =
-            up * (split * rng.uniform(0.8f, 1.17f)) + radial(rng.uniform(0, 6.28f)) * rng.uniform(0.19f, 0.83f);
-        const float caliper = rng.uniform(0.21f, 0.38f);
-        branch(-up * 0.72f, fork, caliper, caliper * 0.59f, wood, 7);
-        // Pair each growth habit with a family of leaf colours. Keep hue
-        // variation coherent across a bough, even on distant mip levels.
-        constexpr V mature[] = {{0.078f, 0.143f, 0.055f}, {0.116f, 0.143f, 0.055f}, {0.059f, 0.125f, 0.081f},
-                                {0.102f, 0.164f, 0.101f}, {0.159f, 0.168f, 0.072f}, {0.072f, 0.126f, 0.053f}};
-        constexpr V fresh[] = {{0.172f, 0.244f, 0.072f}, {0.226f, 0.239f, 0.089f}, {0.122f, 0.203f, 0.129f},
-                               {0.199f, 0.269f, 0.142f}, {0.265f, 0.239f, 0.098f}, {0.142f, 0.198f, 0.092f}};
-        const float season = rng.uniform(0.04f, 0.73f);
-        const int limbs = (form == 4 ? 7 : form == 5 ? 13 : 9) + int(rng.next() % 4);
-        const float phase = rng.uniform(0, 6.28f);
-        const float spread = rng.uniform(0.83f, 1.22f);
-        for (int j = 0; j < limbs; ++j) {
-            const V axis = radial(phase + float(j) * 2.4f + rng.uniform(-0.49f, 0.49f));
-            const float r = rng.uniform(0.59f, 3.78f);
-            V centre = axis * r * spread + up * (7.94f - r * 0.74f + rng.uniform(-0.88f, 0.94f));
-            if (form == 1) centre = axis * (r * 1.45f) + up * (5.71f - r * 0.33f + rng.uniform(-0.55f, 0.36f));
-            if (form == 2) centre = axis * (r * 0.62f) + up * (10.72f - r * 1.56f) + V(0.78f, 0, 0.16f);
-            if (form == 3) centre = axis * (r * 1.02f) + up * (4.48f - r * 0.38f + rng.uniform(-0.74f, 0.54f));
-            if (form == 4) centre = axis * (r * 1.52f) + up * (8.4f - r * 0.36f);
-            if (form == 5) centre = axis * (r * 1.2f) + up * (9.6f - r * 1.22f);
-            // A windward shoulder and longer, lower boughs on the lee side.
-            centre += V(0.21f, -0.23f, 0.08f) * (centre.x + r * 0.4f);
-            centre.y += 0.47f * std::sin(centre.z + fork.x);
-            const V elbow =
-                glm::mix(fork, centre, 0.46f) + axis * 0.53f + glm::cross(up, axis) * (0.52f * std::sin(j * 3.79f));
-            const V root = fork * rng.uniform(0.48f, 1.f);
-            const V knee = glm::mix(root, elbow, 0.53f) + glm::cross(up, axis) * rng.uniform(-0.41f, 0.41f);
-            if (distant) {
-                // Keep both attachment points. The two bends are below the
-                // width of a leaf cluster by the time this mesh takes over.
-                branch(root, centre, 0.125f, 0.025f, wood, 3);
-            } else {
-                branch(root, knee, 0.125f, 0.08f, wood, 5);
-                branch(knee, elbow, 0.08f, 0.054f, wood, 5);
-                branch(elbow, centre, 0.063f, 0.022f, wood, 4);
-            }
-            const int twigs = 4 + int(rng.next() % 3);
-            for (int k = 0; k < twigs; ++k) {
-                const V d = radial(float(k) * 2.4f + float(j) + phase);
-                const V across = glm::cross(up, d);
-                const V tip = centre + d * rng.uniform(0.55f, 1.47f) + up * rng.uniform(-0.85f, 1.28f);
-                const V twig = glm::mix(elbow, centre, 0.42f + 0.082f * k);
-                branch(twig, tip, 0.035f, 0.008f, wood, 3);
-                const float extent = rng.uniform(0.84f, 1.53f) * (form == 4 ? 0.79f : 1.f);
-                const float flush = std::sin(phase * 1.72f + j * 4.3f + 0.38f * k);
-                const float exposure = glm::smoothstep(-0.88f, 1.26f, tip.y - centre.y);
-                const float age = glm::clamp(season + 0.33f * flush + 0.37f * exposure - 0.18f, 0.f, 1.f);
-                V hue = glm::mix(mature[form], fresh[form], age) * rng.uniform(0.68f, 1.29f);
-                // Sun-scorched outer clusters leave a few russet patches.
-                const float dry = glm::smoothstep(0.91f, 1.f, std::cos(phase * 6.4f + 3.72f * j + 1.12f * k));
-                hue = glm::mix(hue, V(0.233f, 0.129f, 0.049f), dry * exposure * 0.68f);
-                // A thinner fork protrudes beyond some clumps. A few have shed
-                // all their leaves. Keep the main branch layout deterministic.
-                const float habit = std::sin(k * 13.42f + j * 7.7f + phase);
-                if (!distant && habit > 0.26f) {
-                    const V spur = tip + extent * (d * 0.85f + across * (0.67f * habit) + up * (0.42f + habit * 0.37f));
-                    branch(tip, spur, 0.019f, 0.005f, wood, 3);
-                    const V bud = spur + (up * 0.34f + axis * 0.22f - across * 0.31f);
-                    branch(spur, bud, 0.008f, 0.001f, wood, 3);
-                    if (habit < 0.98f) {
-                        const V n = glm::normalize(axis + up * (1.1f - habit) + across * 0.61f);
-                        const V right = glm::normalize(glm::cross(up, n));
-                        const auto first = std::uint32_t(leaves.vertices.size());
-                        for (float v : {-1.f, 1.f})
-                            for (float u : {-1.f, 1.f}) {
-                                const V offset = right * u * 0.69f + glm::cross(n, right) * v;
-                                leaves.vertices.push_back({spur + offset * (extent * 0.55f),
-                                                           glm::normalize(n + 0.79f * offset),
-                                                           {u * 0.5f + 0.5f, v * 0.5f + 0.5f},
-                                                           glm::vec4(hue * V(1.26f, 1.08f, 0.86f), 1),
-                                                           glm::vec4(right, 1)});
-                            }
-                        join(leaves, first, 2);
-                    }
-                }
-                // Fold two sprays about each twig with different inclinations.
-                for (float side : {-1.f, 1.f}) {
-                    const V normal = glm::normalize(d + up * rng.uniform(0.25f, 1.75f) + side * across * 1.09f);
-                    // Preserve one spray per tip. Alternate its inclination
-                    // and widen it slightly to retain projected coverage.
-                    if (distant && side != ((k + j) % 2 ? -1.f : 1.f)) continue;
-                    const V right = glm::normalize(glm::cross(up, normal));
-                    const V vertical = glm::cross(normal, right);
-                    const auto first = std::uint32_t(leaves.vertices.size());
-                    // The middle ridge meets the twig. The two wings curl back,
-                    // breaking up both the outline and the cast shadow.
-                    const float curl = 0.21f + 0.15f * std::sin(j * 3.19f + k + phase);
-                    for (float v : {-1.f, 1.f})
-                        for (float u : {-1.f, 0.f, 1.f}) {
-                            if (distant && u == 0.f) continue;
-                            const V p = tip + (right * u + vertical * v * 0.91f - normal * (curl * u * u)) * extent *
-                                                  (distant ? 1.24f : 1.f);
-                            const float sun = glm::smoothstep(2.4f, form == 3 ? 5.2f : form == 1 ? 7.3f : 8.9f, p.y);
-                            const V light = glm::mix(V(0.53f, 0.61f, 0.74f), V(1.34f, 1.29f, 1.15f), sun);
-                            const V n = glm::normalize(normal + right * u * (2.f * curl) + vertical * v * 0.59f);
-                            leaves.vertices.push_back({p,
-                                                       n,
-                                                       {u * 0.5f + 0.5f, v * 0.5f + 0.5f},
-                                                       glm::vec4(hue * light, 1),
-                                                       glm::vec4(right, 1)});
-                        }
-                    join(leaves, first, distant ? 2 : 3);
-                    if (!distant) join(leaves, first + 1, 3);
                 }
             }
         }
