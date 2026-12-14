@@ -622,7 +622,9 @@ WebAssembly on the browser's WebGPU. Run so far only in Chromium on the Mac (Web
   2026-11-10; its source is not in this repository: the untracked `games/outpost` of the user's checkout, published
   by its own `tools/publish_web.sh`): <https://m-brtn.github.io/Quench/games/outpost/>. Its smoke scenario passed
   in headless Chrome on the Mac (16 checks); no report of how it plays in a browser is recorded. The engine's
-  script keeps `games/` when it replaces the site.
+  script keeps `games/` when it replaces the site. For packages over 80 MiB the script splits the
+  demo's staged data into content-named parts. The page streams them into a single buffer for
+  Emscripten's `getPreloadedPackage`. The build directory keeps the original file.
 - **Not checked.** Firefox, Chrome and Safari on other systems and on phones; touch input and the compact layout in
   a browser; sound by ear; long runs, memory growth, a lost device; resizing and fullscreen beyond the page's size
   at load.

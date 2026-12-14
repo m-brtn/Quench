@@ -7,7 +7,7 @@
 #   tools/publish_web.sh --push      # also commit the site to the gh-pages branch and push it (a normal push)
 #
 # The site: index.html (the demo's page; its arguments come from the query string, index.html?--section&sky),
-# hello.html (the sample), their .js, .wasm and .data files, the folders of their deferred assets
+# hello.html (the sample), their .js, .wasm and .data files (split above 80 MiB for the demo), the folders of their deferred assets
 # (quench-demo.assets/: the demo's music; hello.assets/),
 # LICENSE, THIRD_PARTY_LICENSES, Emscripten's licence and the licences of its system libraries in
 # licenses/emscripten/, version.txt (the version and the commit) and .nojekyll (the files are served as they are). The check starts the site's index.html in headless Chrome (no window)
@@ -86,6 +86,7 @@ cp "$EM_LICENSE" "$SITE/licenses/emscripten/LICENSE"
 [[ -f "$SITE/licenses/emscripten/libc/musl/COPYRIGHT" ]] || fail "musl's COPYRIGHT was not found in $EM_ROOT"
 printf 'Quench %s, commit %s%s\nhttps://github.com/m-brtn/Quench\n' "$VERSION" "$HASH" "$DIRTY" >"$SITE/version.txt"
 touch "$SITE/.nojekyll"
+node tools/split_web_data.mjs "$SITE" "$HASH"
 du -sh "$SITE" | awk '{print "dist/web: " $1}'
 
 step "check: the site's index.html in headless Chrome (no window)"
