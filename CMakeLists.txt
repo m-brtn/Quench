@@ -5,7 +5,7 @@ if(NOT DEFINED PROJECT_NAME AND CMAKE_HOST_APPLE AND NOT CMAKE_SYSTEM_NAME STREQ
    AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET 14.0 CACHE STRING "Minimum macOS version" FORCE)
 endif()
-project(Quench VERSION 0.24.6 LANGUAGES C CXX)
+project(Quench VERSION 0.24.7 LANGUAGES C CXX)
 if(APPLE)
     enable_language(OBJC)
     enable_language(OBJCXX)
@@ -428,7 +428,7 @@ if(NOT QUENCH_HEADLESS)
     quench_add_shaders(quench_render NAME render_water SOURCE src/render/shaders/water.hlsl
         ENTRIES water_spectrum_cs:compute water_fft_cs:compute water_resolve_fs:fragment water_copy_fs:fragment
                 water_bed_fs:fragment water_wake_fs:fragment water_under_fs:fragment
-                water_vs:vertex water_fs:fragment water_bounded_fs:fragment)
+                water_vs:vertex water_fs:fragment water_hull_fs:fragment water_bounded_fs:fragment)
     # Ray tracing (gpu::Caps::rayTracing): the rayquery entries need DXC (cmake/QuenchDxc.cmake); without it the sets
     # have the other entries only and the renderer uses the shadow maps and the sky's light.
     quench_add_shaders(quench_render NAME render_raytrace SOURCE src/render/shaders/raytrace.hlsl

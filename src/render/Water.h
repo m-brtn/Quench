@@ -156,6 +156,7 @@ private:
     gpu::TextureFormat m_hdrFormat = gpu::TextureFormat::Invalid;
     gpu::TextureFormat m_bedDepthFormat = gpu::TextureFormat::Invalid;
     gpu::GraphicsPipeline m_drawPipeline, m_resolvePipeline, m_copyPipeline, m_bedPipeline, m_wakePipeline;
+    gpu::GraphicsPipeline m_hullPipeline; // open sea with a dry interior
     gpu::GraphicsPipeline m_boundedPipeline; // m_drawPipeline for a water with an end
     gpu::GraphicsPipeline m_underPipeline;   // none: no view from under the water
     gpu::Sampler m_bedSampler;               // clamp, bilinear

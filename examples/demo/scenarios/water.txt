@@ -178,6 +178,16 @@ set rudder 0.7
 wait 2
 expect boat_yaw < -10
 expect boat_speed > 2
+# The shaft moves to starboard to turn the bow to starboard. Measure
+# its position relative to the transom even when the hull is banked.
+expect shaft_offset > 0.12
+set rudder -0.7
+wait 0.05
+expect shaft_offset < -0.12
+set rudder 0
+wait 0.05
+expect shaft_offset < 0.001
+expect shaft_offset > -0.001
 set wakes 0
 wait 0.1
 expect water_wake_map == 0
@@ -330,3 +340,64 @@ expect radar_angle < 90.01
 set freeze 0
 set sail 0
 set cruiser 0
+
+# Storm crest at the anchored yacht's swim step.
+set storm sea
+set view yacht
+set clock 18.3
+wait 0.58
+expect yacht_clearance > 0
+
+# Run the yacht through a second crest. The old short sampling cross
+# pitched the bow down over six degrees and buried the platform.
+set clock 9.8
+wait 0.2
+set model yacht
+set sail 1
+set boat_x 84
+set boat_z -352
+set boat_yaw -63
+set throttle 0.85
+wait 1.2
+expect boat_pitch > -4
+expect boat_pitch < 4
+wait 1.25
+expect yacht_clearance > 0
+expect boat_submerged > 0.25
+expect boat_submerged < 0.7
+
+# In still water the 315 t yacht displaces 307.3 cubic metres of seawater,
+# or 45.7 percent of its flotation box. Damping must not add static draft.
+set wind 0
+set swell 0
+set throttle 0
+wait 0.1
+set boat_x 84
+set boat_z -352
+wait 2
+expect boat_submerged > 0.455
+expect boat_submerged < 0.459
+expect boat_height > -0.01
+expect boat_height < 0.01
+set sail 0
+set cruiser 0
+
+# The short launch used to overshoot the crest, then lose nearly all
+# support as it dropped into the trough. Start with a fresh storm clock.
+reset_section
+set quality low
+set storm boat
+set cruiser 0
+set clock 0
+set freeze 0
+set throttle 1
+set rudder 0
+wait 3.8
+expect boat_height > -0.75
+wait 1.6
+expect boat_pitch < 7
+expect boat_pitch > -7
+wait 0.6
+expect boat_height < 1
+expect boat_submerged > 0.08
+set sail 0

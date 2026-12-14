@@ -15,6 +15,7 @@
 
 #include <quench/WaterField.h>
 
+#include <glm/mat4x4.hpp>
 #include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
 #include <glm/vec4.hpp>
@@ -93,6 +94,16 @@ struct WaterLook {
     bool operator==(const WaterLook&) const = default;
 };
 
+// A sealed interior in the rendered surface only. Rigid frame at its centre, +X across,
+// +Y up, +Z aft. Half widths in metres at the bow, quarter, middle, three quarters and
+// stern. Keep the edges inside the hull skin. Zero dimensions disable the cutout.
+struct DryHull {
+    glm::mat4 transform{1.f};
+    float halfLength = 0.f, halfHeight = 0.f;
+    std::array<float, 5> halfWidths{};
+    bool operator==(const DryHull&) const = default;
+};
+
 // The water of a scene (render::Scene::setWater): a sea at a height, endless in x and z.
 struct WaterDesc {
     float level = 0.0f; // the height of the water at rest (world y, m)
@@ -132,6 +143,7 @@ struct WaterDesc {
     // sea of a fetch that many times longer: higher by the root of it, its dominant waves longer by its power 2/3
     // (about twice as long at 3). 1 (the default): the fetch's law, a pool's ripple in ordinary weather.
     float buildUp = 1.0f;
+    DryHull dryHull{}; // follows the visible pose, independent of waves and buoyancy
     bool bounded() const { return halfExtent.x > 0.0f && halfExtent.y > 0.0f; }
     bool contains(glm::vec2 xz) const {
         return !bounded() || (std::abs(xz.x - centre.x) <= halfExtent.x && std::abs(xz.y - centre.y) <= halfExtent.y);

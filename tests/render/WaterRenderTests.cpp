@@ -264,6 +264,53 @@ QUENCH_TEST(renderer_water_leaves_what_is_above_it) {
           double(sea.g), double(sea.b));
 }
 
+// A red deck below still water. Only the moving interior should look like the dry reference.
+QUENCH_TEST(renderer_water_dry_hull_follows_pose) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::Low));
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    Result<MeshId> deck = scene.addMesh(planeMesh(glm::vec2(10.f)).desc());
+    REQUIRE(deck, "%s", deck.error().c_str());
+    const MaterialId red = scene.addMaterial({.emissive = glm::vec3(1.f, 0.f, 0.f)});
+    scene.addInstance(
+        {.mesh = *deck, .material = red, .transform = glm::translate(glm::mat4(1.f), glm::vec3(0, -2, 0))});
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    // Ten metres across the image.
+    const View view{.view = glm::lookAt(glm::vec3(0, 10, 0), glm::vec3(0), glm::vec3(0, 0, -1)),
+                    .fovY = 2.f * std::atan(0.5f),
+                    .nearPlane = 0.1f,
+                    .time = 1.0};
+    const auto dry = renderOnce(device, *renderer, scene, view, *target);
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 0;
+    desc.look.absorption = glm::vec3(3.f);
+    scene.setWater(desc);
+    const auto wet = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(glm::distance(meanAround(wet, 48, 48), meanAround(dry, 48, 48)) > 40.f, "the sea hides the red deck");
+    desc.dryHull = {.transform = glm::rotate(glm::mat4(1.f), 0.34f, glm::vec3(0, 0, 1)),
+                    .halfLength = 3.f,
+                    .halfHeight = 0.6f,
+                    .halfWidths = {0.15f, 0.8f, 1.1f, 1.1f, 1.f}};
+    scene.setWater(desc);
+    const auto first = renderOnce(device, *renderer, scene, view, *target);
+    const auto matches = [](const auto& a, const auto& b, int x, int y) {
+        return glm::distance(meanAround(a, x, y, 1), meanAround(b, x, y, 1)) < 4.f;
+    };
+    CHECK(matches(first, dry, 48, 48) && matches(first, dry, 55, 69), "floor and stern dry");
+    CHECK(matches(first, wet, 55, 24) && matches(first, wet, 62, 48), "sea beside the bow and beam");
+    desc.dryHull.transform =
+        glm::rotate(glm::translate(glm::mat4(1.f), glm::vec3(0, 0, 2)), 1.5708f, glm::vec3(0, 1, 0));
+    scene.setWater(desc);
+    const auto turned = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(matches(turned, wet, 48, 48) && matches(turned, dry, 69, 67), "no hole left behind after turning");
+    desc.dryHull.transform[3].y = 1.f;
+    scene.setWater(desc);
+    const auto raised = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(matches(raised, wet, 69, 67), "water remains under the raised hull");
+}
+
 // A lamp under the water at night: the water around it scatters its light toward the viewer, in the water's colour
 // (green in a coastal sea, whose water takes the red and some of the blue), less the farther the line of sight
 // passes it; a lamp over the water lights the water under it too.

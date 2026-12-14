@@ -7,7 +7,11 @@ namespace demo {
 // 6.4 m open bowrider. The hull, cockpit liner and bow seats follow nested
 // sections of the same mould. The centre aisle is open all the way to the bow.
 struct Bowrider : private BoatBuilder {
-    Mesh shell, trim, hardware, screen, teak, arch, wheel, needle, lever, motor, prop;
+    Mesh shell, trim, hardware, screen, teak, arch, wheel, needle, lever, motor, prop, lenses;
+    std::array<Mesh, 2> sidelights;
+    static constexpr V sidelight(float side) { return {side * 0.714f, 2.322f, 2.415f}; }
+    static constexpr V lensColor(float side) { return side < 0 ? V(1, 0.012f, 0.006f) : V(0.004f, 1, 0.21f); }
+    static constexpr V archLamp{0, 2.329f, 2.422f}, bowLamp{0, 0.785f, -3.202f}, sternLamp{-0.42f, -0.14f, 3.01f};
     static constexpr V right{1, 0, 0}, up{0, 1, 0}, aft{0, 0, 1};
     static constexpr V swivel{0, 0.48f, 3.396f}, shaft{0, -0.472f, 3.809f};
     static constexpr V hub{0.537f, 0.805f, -0.375f}, throttlePivot{0.816f, 0.62f, -0.202f};
@@ -21,6 +25,7 @@ struct Bowrider : private BoatBuilder {
             seat(side);
             tower(side);
         }
+        lamps();
         cockpit();
         helm();
         outboard();
@@ -140,11 +145,6 @@ private:
                 return centre + (0.048f * v) * V(std::cos(2 * pi * t), 0, std::sin(2 * pi * t));
             });
         }
-        // Recessed navigation light and polished bezel.
-        const V p(s * 0.57f, 0.572f, -2.83f);
-        roundPart(hardware, p, {0.057f, 0.045f, 0.083f}, 0.043f, steel);
-        roundPart(trim, p + V(s * 0.041f, 0, -0.024f), {0.022f, 0.031f, 0.049f}, 0.019f,
-                  s > 0 ? V(0.013f, 0.305f, 0.095f) : V(0.51f, 0.027f, 0.014f));
     }
 
     // Raked split screen with a continuous curved return on each side.
@@ -204,6 +204,59 @@ private:
             return curve(t) + across * 0.034f * std::cos(theta) + glm::cross(across, axis) * chord * std::sin(theta);
         });
         roundPart(arch, {s * 1.02f, 0.757f, 1.31f}, {0.061f, 0.027f, 0.208f}, 0.026f, steel);
+
+        // The two fittings sit on the shoulders of the tow arch. Each pane
+        // wraps from the forward face to its own side, with a solid back.
+        const V p = sidelight(s);
+        const auto band = [&](float lo, float hi, float r0, float r1, V tint) {
+            patch(arch, tint, 24, 1, [&](float u, float v) {
+                const float a = u * 2 * pi, r = glm::mix(r0, r1, v);
+                return p + V(r * std::cos(a), glm::mix(lo, hi, v), -0.84f * r * std::sin(a));
+            });
+        };
+        band(-0.049f, -0.021f, 0.064f, 0.057f, coal);
+        band(-0.021f, -0.016f, 0.057f, 0.053f, steel);
+        band(-0.016f, 0.016f, 0.049f, 0.049f, coal);
+        band(0.016f, 0.024f, 0.056f, 0.051f, steel);
+        band(0.024f, 0.031f, 0.051f, 0.f, pewter);
+        const auto pane = [&](Mesh& mesh, float radius, V tint) {
+            patch(mesh, tint, 12, 1, [&](float u, float v) {
+                const float a = (s < 0 ? u : 1 - u) * 0.61f * pi - 0.13f;
+                return p + V(s * radius * std::sin(a), (v - 0.5f) * 0.032f, -0.84f * radius * std::cos(a));
+            });
+        };
+        pane(arch, 0.051f, lensColor(s) * 0.29f);
+        pane(sidelights[s < 0 ? 0 : 1], 0.053f, V(1));
+    }
+
+    void lamps() {
+        // Low-profile all-round lantern on the arch. The cap and foot screen
+        // the ends of the diffuser when looking down or up at the boat.
+        const auto band = [&](Mesh& mesh, V tint, float lo, float hi, float r0, float r1) {
+            patch(mesh, tint, 24, 1, [&](float u, float v) {
+                const float a = u * 2 * pi, r = glm::mix(r0, r1, v);
+                return archLamp + V(r * std::cos(a), glm::mix(lo, hi, v), -r * std::sin(a));
+            });
+        };
+        band(arch, coal, -0.058f, -0.024f, 0.052f, 0.046f);
+        band(arch, steel, -0.024f, -0.018f, 0.046f, 0.042f);
+        band(arch, pewter, -0.018f, 0.018f, 0.038f, 0.038f);
+        band(lenses, milk, -0.018f, 0.018f, 0.04f, 0.04f);
+        band(arch, coal, 0.018f, 0.026f, 0.044f, 0.044f);
+        band(arch, steel, 0.026f, 0.034f, 0.044f, 0.f);
+
+        // A shielded docking lamp faces forward. Only its three inset panes
+        // emit light, leaving a dark gasket and a polished rim around them.
+        roundPart(hardware, bowLamp + aft * 0.064f, {0.095f, 0.039f, 0.062f}, 0.019f, steel);
+        roundPart(hardware, bowLamp, {0.079f, 0.029f, 0.008f}, 0.007f, coal);
+        for (int i = -1; i <= 1; ++i)
+            solid(lenses, bowLamp + V(i * 0.046f, 0, -0.009f), {0.020f, 0.013f, 0.002f}, milk);
+
+        // Flush transom wash, clear of the steering leg.
+        roundPart(hardware, sternLamp - aft * 0.012f, {0.079f, 0.029f, 0.021f}, 0.014f, steel);
+        roundPart(hardware, sternLamp + aft * 0.008f, {0.067f, 0.021f, 0.006f}, 0.005f, coal);
+        for (float side : {-1.f, 1.f})
+            solid(lenses, sternLamp + V(side * 0.032f, 0, 0.015f), {0.026f, 0.009f, 0.002f}, milk);
     }
 
     void cockpit() {

@@ -144,6 +144,14 @@ bool WaterRenderer::init(gpu::Device& device, TextureFormat hdrFormat, TextureFo
                                         .depthFormat = depthFormat,
                                         .name = "render water under"}))
         log::warning("render", "no view from under the water (logged)");
+    // Keep early depth rejection on open water when there is no interior to clip.
+    if (made && !make(m_hullPipeline, {.vertexShader = set.find("water_vs"),
+                                       .fragmentShader = set.find("water_hull_fs"),
+                                       .depth = {.test = true, .write = true},
+                                       .colorTargets = {&drawTarget, 1},
+                                       .depthFormat = depthFormat,
+                                       .name = "render water around hull"}))
+        log::warning("render", "water hull clipping unavailable");
     // A water with an end has a fragment shader of its own (it discards what lies outside the rectangle).
     if (made && !make(m_boundedPipeline, {.vertexShader = set.find("water_vs"),
                                           .fragmentShader = set.find("water_bounded_fs"),
@@ -859,6 +867,16 @@ void WaterRenderer::draw(gpu::RenderPass& pass, const water::WaterDesc& desc, co
     const bool wakes = m_wakeLive && m_wake[m_wakeIndex];
     if (wakes) wd.wake = glm::vec4(m_wakeCentre, 1.0f / kWakeSide, m_wakeTexel);
     if (desc.bounded()) wd.bounds = glm::vec4(desc.centre, desc.halfExtent);
+    const auto& hull = desc.dryHull;
+    const auto& pose = hull.transform;
+    if (hull.halfLength > 0 && hull.halfHeight > 0 && (desc.bounded() || m_hullPipeline)) {
+        const auto& w = hull.halfWidths;
+        wd.hullCentre = glm::vec4(glm::vec3(pose[3]), hull.halfLength);
+        wd.hullRight = glm::vec4(glm::vec3(pose[0]), w[0]);
+        wd.hullUp = glm::vec4(glm::vec3(pose[1]), hull.halfHeight);
+        wd.hullAft = glm::vec4(glm::vec3(pose[2]), 2.f / hull.halfLength);
+        wd.hullWidths = glm::vec4(w[1], w[2], w[3], w[4]);
+    }
     wd.basin.x = -1.0f;
     // A basin: what the wind's run over it leaves of each cascade, what its walls send back (water::Basin, which the
     // CPU's queries read too).
@@ -904,7 +922,7 @@ void WaterRenderer::draw(gpu::RenderPass& pass, const water::WaterDesc& desc, co
         pass.draw(3);
         stats.waterUnder = true;
     }
-    pass.bindPipeline(desc.bounded() ? m_boundedPipeline : m_drawPipeline);
+    pass.bindPipeline(desc.bounded() ? m_boundedPipeline : wd.hullCentre.w > 0 ? m_hullPipeline : m_drawPipeline);
     const gpu::TextureSamplerBinding wakeBinding =
         wakes ? gpu::TextureSamplerBinding{m_wake[m_wakeIndex], *draw.linearClamp}
               : gpu::TextureSamplerBinding{m_behind, *draw.linearClamp};

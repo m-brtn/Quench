@@ -201,6 +201,19 @@ vertex takes the displacement filtered to its spacing.
 
 Nothing here is taken from a texture file: the foam and its bubbles are procedural.
 
+### A dry cockpit
+
+A boat can sit below a crest or bank into it. Set `WaterDesc::dryHull` from the hull pose used to draw
+that frame, including interpolation, pitch and roll. The transform is rigid, centred on the dry space,
+with local X across, Y up and Z aft. Give its half length and half height in metres. The five half widths
+run at equal intervals from bow to stern. Keep this volume inside the hull skin and stop it before any
+exposed boarding platform. Reset it to `{}` when switching away from the boat.
+
+The renderer clips displaced surface points and the underwater lens against one such volume per scene.
+This leaves buoyancy, wakes, CPU height queries and `contains()` unchanged. The open sea uses
+`water_hull_fs` while the volume is enabled. Its discard can cost early depth rejection on tile GPUs.
+With no volume the sea keeps its original shader. A crest high enough to pass over the volume remains visible.
+
 ## Shores
 
 A scene says which of its instances are ground under the water: `InstanceDesc::waterBed` (or `Scene::setWaterBed`)

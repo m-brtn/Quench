@@ -94,6 +94,12 @@ struct QUENCH_ALIGN16 WaterDrawUniforms {
     // go from the mean (0..1), z: how much narrower they are across the wind than along it, w: how fast they travel (of
     // the wind's speed)
     float4 paws;
+    // DryHull: world centre, axes, half widths at the four stations after the bow.
+    float4 hullCentre; // w: half length (0: no hull)
+    float4 hullRight;  // w: half width at the bow
+    float4 hullUp;     // w: half height
+    float4 hullAft;    // w: reciprocal spacing of stations
+    float4 hullWidths;
     // Per cascade: how much of a cat's paw its waves follow (water::Basin::paws)
     float4 pawShares;
 };

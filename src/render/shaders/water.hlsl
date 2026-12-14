@@ -394,6 +394,9 @@ float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
 #define QUENCH_ENTRY_water_fs 1
 #define QUENCH_WATER_BOUNDED 1
 #define water_fs water_bounded_fs
+#elif defined(QUENCH_ENTRY_water_hull_fs)
+#define QUENCH_ENTRY_water_fs 1
+#define water_fs water_hull_fs
 #endif
 
 #if defined(QUENCH_ENTRY_water_vs) || defined(QUENCH_ENTRY_water_fs) || defined(QUENCH_ENTRY_water_under_fs)
@@ -695,6 +698,17 @@ float waterShoreRelief(float2 xz) {
 
 // Whether a world xz is outside a water with an end (WaterDrawUniforms::bounds).
 bool waterOutside(float2 xz) { return wd.bounds.z > 0.0 && any(abs(xz - wd.bounds.xy) > wd.bounds.zw); }
+
+// Use the displaced point, not the rest grid. Project onto the interpolated boat frame
+// so a heeled cockpit stays dry without cutting a world-aligned hole beside the boat.
+bool waterInHull(float3 world) {
+    const float3 p = world - wd.hullCentre.xyz;
+    const float z = dot(p, wd.hullAft.xyz);
+    if (abs(z) >= wd.hullCentre.w || abs(dot(p, wd.hullUp.xyz)) >= wd.hullUp.w) return false;
+    const float4 t = saturate(z * wd.hullAft.w + float4(2.0, 1.0, 0.0, -1.0));
+    const float width = wd.hullRight.w + dot(t, wd.hullWidths - float4(wd.hullRight.w, wd.hullWidths.xyz));
+    return abs(dot(p, wd.hullRight.xyz)) < width;
+}
 
 // How much longer the sun's light travels in the water than straight down (it enters bent toward the normal).
 float waterSunSlant() {
@@ -1328,7 +1342,9 @@ float2 waterImpactSlopes(float2 xz, float t, float rain, float2 dx, float2 dy, o
 
 float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
 #if defined(QUENCH_WATER_BOUNDED)
-    if (waterOutside(i.world.xz)) discard;
+    if (waterOutside(i.world.xz) || waterInHull(i.world)) discard;
+#elif defined(QUENCH_ENTRY_water_hull_fs)
+    if (waterInHull(i.world)) discard;
 #endif
     const float3 camera = quenchFrame.cameraPos.xyz;
     const float3 toCamera = camera - i.world;
@@ -2151,7 +2167,7 @@ float4 water_under_fs(FullscreenOut i) : SV_Target0 {
     const float cosine = max(dot(ray, quenchFrame.cameraFwd.xyz), 1e-3);
     const float3 lens = camera + ray * (wd.lens.z / cosine);
     const float over = waterSurfaceOver(lens.xz) - lens.y; // the water over this place of the lens (m)
-    if (over <= 0.0 || waterOutside(lens.xz)) discard;
+    if (over <= 0.0 || waterOutside(lens.xz) || waterInHull(lens)) discard;
 
     float3 sun = quenchFrame.sunColor.rgb * quenchFrame.sunDir.w;
     [branch] if (quenchFrame.cloudShadow.w > 0.0) {
