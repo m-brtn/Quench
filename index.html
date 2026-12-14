@@ -1,1 +1,37 @@
-<!doctypehtml><html lang=en><head><meta charset=utf-8><meta content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"name=viewport><title>Quench Demo</title><style>body,html{margin:0;height:100%;background:#101014;color:#c8c8d0;font:14px system-ui,sans-serif}body{overflow:hidden}#canvas{display:block;outline:0}#status{position:fixed;left:0;right:0;top:40%;text-align:center;white-space:pre-wrap;padding:0 2em}</style></head><body><canvas id=canvas oncontextmenu=event.preventDefault() tabindex=-1></canvas><div id=status>Loading…</div><script>var statusElement=document.getElementById("status");function showStatus(n){statusElement.textContent=n,statusElement.style.display=n?"block":"none"}var quenchLog=[];function keepLog(n,e){quenchLog.length<2e4&&quenchLog.push(n+" "+e)}["warn","error"].forEach(function(n){var e=console[n].bind(console);console[n]=function(){keepLog(n,Array.prototype.join.call(arguments," ")),e.apply(null,arguments)}});var Module={canvas:document.getElementById("canvas"),arguments:location.search.length>1?location.search.substring(1).split("&").map(decodeURIComponent):[],print:function(n){keepLog("out",n),console.log(n)},printErr:function(n){keepLog("log",n),console.info(n)},setStatus:function(n){showStatus(n)},onAbort:function(n){showStatus("The program stopped: "+n)},quenchEnded:function(n){window.quenchExit=n,Module.canvas.style.display="none",showStatus("The program ended (exit code "+n+").")}};navigator.gpu||showStatus("This browser has no WebGPU (navigator.gpu is missing).\nQuench Demo needs it."),window.addEventListener("error",function(n){showStatus("Error: "+n.message)})</script><script async src=quench-demo.js></script></body></html>
+<!doctypehtml><html lang=en><head><meta charset=utf-8><meta content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"name=viewport><title>Quench Demo</title><style>body,html{margin:0;height:100%;background:#101014;color:#c8c8d0;font:14px system-ui,sans-serif}body{overflow:hidden}#canvas{display:block;outline:0}#status{position:fixed;left:0;right:0;top:40%;text-align:center;white-space:pre-wrap;padding:0 2em}</style></head><body><canvas id=canvas oncontextmenu=event.preventDefault() tabindex=-1></canvas><div id=status>Loading…</div><script>var statusElement=document.getElementById("status");function showStatus(n){statusElement.textContent=n,statusElement.style.display=n?"block":"none"}var quenchLog=[];function keepLog(n,e){quenchLog.length<2e4&&quenchLog.push(n+" "+e)}["warn","error"].forEach(function(n){var e=console[n].bind(console);console[n]=function(){keepLog(n,Array.prototype.join.call(arguments," ")),e.apply(null,arguments)}});var Module={canvas:document.getElementById("canvas"),arguments:location.search.length>1?location.search.substring(1).split("&").map(decodeURIComponent):[],print:function(n){keepLog("out",n),console.log(n)},printErr:function(n){keepLog("log",n),console.info(n)},setStatus:function(n){showStatus(n)},onAbort:function(n){showStatus("The program stopped: "+n)},quenchEnded:function(n){window.quenchExit=n,Module.canvas.style.display="none",showStatus("The program ended (exit code "+n+").")}};navigator.gpu||showStatus("This browser has no WebGPU (navigator.gpu is missing).\nQuench Demo needs it."),window.addEventListener("error",function(n){showStatus("Error: "+n.message)})</script><script>(async function startDemo(parts, size, version) {
+    if (!navigator.gpu) return;
+    try {
+        let bytes = new Uint8Array(size);
+        let received = 0;
+        await Promise.all(parts.map(async ([file, offset, length]) => {
+            const response = await fetch(file);
+            if (!response.ok) throw new Error(file + ' HTTP ' + response.status);
+            const end = offset + length;
+            const reader = response.body.getReader();
+            while (true) {
+                const {done, value} = await reader.read();
+                if (done) break;
+                if (offset + value.length > end) throw new Error('Oversized ' + file);
+                bytes.set(value, offset);
+                offset += value.length;
+                received += value.length;
+                Module.setStatus('Loading… ' + Math.floor(100 * received / size) + '%');
+            }
+            if (offset !== end) throw new Error('Incomplete ' + file);
+        }));
+        Module.getPreloadedPackage = (name, expected) => {
+            if (name !== 'quench-demo.data' || expected !== size) throw new Error('Unexpected package ' + name);
+            const buffer = bytes.buffer;
+            bytes = null;
+            return buffer;
+        };
+        Module.locateFile = (name, prefix) => prefix + name + (name.endsWith('.wasm') ? '?v=' + version : '');
+        const script = document.createElement('script');
+        script.src = 'quench-demo.js?v=' + version;
+        script.onerror = () => Module.onAbort('Could not load the demo script.');
+        document.body.appendChild(script);
+    } catch (error) {
+        console.error(error);
+        Module.onAbort(error.message);
+    }
+})(...[[["quench-demo.data.0-52b0aa901af5441f",0,83886080],["quench-demo.data.1-ef69e8b2a8be3c40",83886080,73673664]],157559744,"3c56cc1"])</script></body></html>
