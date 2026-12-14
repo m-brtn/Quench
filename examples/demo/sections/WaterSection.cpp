@@ -2665,6 +2665,12 @@ private:
                                             scan("materials/bark_normal.ktx2"), shelter},
                                .params = {glm::vec4(0, 0, 2, 1)},
                                .name = "palm bark"});
+        const auto pinnae = scene.addMaterial({.surface = plants,
+                                               .roughness = 0.68f,
+                                               .doubleSided = true,
+                                               .textures = {TextureId{}, pinna, vein, shelter},
+                                               .params = {glm::vec4(0.55f, -2, 0, 1)},
+                                               .name = "palm leaflets"});
         const auto fans = scene.addMaterial({.surface = plants,
                                              .roughness = 0.76f,
                                              .doubleSided = true,
@@ -2852,13 +2858,19 @@ private:
         scene.addInstance(
             {.mesh = *viaduct, .material = scene.addMaterial({.roughness = 0.79f, .name = "sound crossing"})});
         Random undergrowth{952880u};
-        std::array<Species, 4> rosettes;
+        std::array<TreeMeshes, 4> rosettes;
         for (auto& tree : rosettes) {
             island::Plant plant;
+            Random copy = undergrowth;
             plant.rosette(undergrowth);
             auto species = uploadPlant(plant);
             if (!species) return Error{species.error()};
-            tree = *species;
+            island::Plant distant;
+            distant.distant = true;
+            distant.rosette(copy);
+            auto low = uploadPlant(distant);
+            if (!low) return Error{low.error()};
+            tree = {*species, *low};
         }
         m_homes = town.homes;
         m_blocks = town.buildings;
@@ -3099,7 +3111,7 @@ private:
             const auto index = fan    ? coconutCount + (cultivar / 5) % (palmCount - coconutCount)
                                : palm ? cultivar % coconutCount
                                       : palmCount + cultivar % hardwoodCount;
-            TreeMeshes type = lowPalm ? TreeMeshes{rosettes[cultivar % rosettes.size()], {}} : types[index];
+            TreeMeshes type = lowPalm ? rosettes[cultivar % rosettes.size()] : types[index];
             const bool roadside =
                 !palm && n < mainland && p.y > 141 && p.y < 387 && std::abs(p.x - island::axisAt(p.y) + 72.5f) < 27;
             if (roadside && size >= 0.44f) type = types[types.size() - streetTrees + cultivar % streetTrees];
@@ -3140,15 +3152,13 @@ private:
                 auto load = sway;
                 if (!palm && !full) load.z = 0.f;
                 const auto trunk = scene.addInstance({.mesh = mesh.stem,
-                                                      .material = !palm     ? timber
-                                                                  : lowPalm ? bark
-                                                                            : stipe,
+                                                      .material = !palm ? timber : stipe,
                                                       .transform = model,
                                                       .custom = load,
                                                       .visible = full});
                 const auto head = scene.addInstance({.mesh = mesh.crown,
                                                      .material = fan    ? fans
-                                                                 : palm ? fronds
+                                                                 : palm ? (full ? pinnae : fronds)
                                                                  : full ? shoots
                                                                         : leaves,
                                                      .transform = model,
@@ -3158,10 +3168,11 @@ private:
                 return TreeParts{trunk, head};
             };
             const auto full = placeTree(type.full, true);
-            const auto reduced = lowPalm ? TreeParts{} : placeTree(type.reduced, false);
+            const auto reduced = placeTree(type.reduced, false);
             const vec3 crown = vec3(model[3]) + vec3(0, sway.x, 0);
-            m_trees.push_back(
-                {full, reduced, crown, std::max(0.25f, glm::length(vec3(model[1]))) * (0.91f + 0.18f * growth)});
+            m_trees.push_back({full, reduced, crown,
+                               std::max(0.25f, glm::length(vec3(model[1]))) * (0.91f + 0.18f * growth) *
+                                   (palm && !fan ? 0.40f : 1.f)});
             if (palm) {
                 m_palmWind.push_back({m_trees.size() - 1, crown, leafTint, sway, windLimit});
                 ++m_palms;
@@ -3263,12 +3274,18 @@ private:
             const auto& tree = rosettes[i % rosettes.size()];
             const auto model = placed({1.82f - 2.52f * i, island::grade, -26.18f}, vec3(size), i * 2.41f);
             const glm::vec4 sway(2.f * size, 6.f, 0.f, -0.83f - i * 0.14f);
-            const auto stemId =
-                scene.addInstance({.mesh = tree.stem, .material = bark, .transform = model, .custom = sway});
-            const auto leafId =
-                scene.addInstance({.mesh = tree.crown, .material = fronds, .transform = model, .custom = sway});
+            const auto place = [&](Species mesh, bool full) {
+                const auto stemId = scene.addInstance(
+                    {.mesh = mesh.stem, .material = stipe, .transform = model, .custom = sway, .visible = full});
+                const auto leafId = scene.addInstance({.mesh = mesh.crown,
+                                                       .material = full ? pinnae : fronds,
+                                                       .transform = model,
+                                                       .custom = sway,
+                                                       .visible = full});
+                return TreeParts{stemId, leafId};
+            };
             const auto crown = vec3(model[3]) + vec3(0, sway.x, 0);
-            m_trees.push_back({{stemId, leafId}, {}, crown, size});
+            m_trees.push_back({place(tree.full, true), place(tree.reduced, false), crown, size * .4f});
             m_palmWind.push_back({m_trees.size() - 1, crown, vec3(1), sway});
         }
         // Short grass rooted on the triangles of the two coastal slopes.

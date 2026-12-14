@@ -3,6 +3,7 @@
 // Wind-blown coconut palms and broadleaf scrub for the island. Each species
 // shares its cutout and a small set of different silhouettes across the shore.
 #include "Demo.h"
+#include "Palm.h"
 #include <quench/render/MeshBuilder.h>
 
 #include <algorithm>
@@ -278,13 +279,19 @@ struct Plant {
             }
         }
         const V crown = trunk(1);
-        // Stubs of old frond bases overlap in a rough collar under the crown.
-        for (int j = 0; !distant && j < 19; ++j) {
-            const V out = radial(j * 2.4f + lean);
-            const float age = j / 18.f;
-            const V heel = trunk(0.99f - (datePalm ? 0.17f : 0.057f) * age) + out * (datePalm ? 0.28f : 0.13f);
-            branch(heel, heel + out * (0.24f + 0.067f * std::sin(j * 4.1f)) + up * (0.21f - 0.38f * age), 0.118f,
-                   0.062f, V(0.211f, 0.116f, 0.044f) * (1.27f - age * 0.68f), 5);
+        auto fibres = rng;
+        for (int j = 0; !distant && j < 24; ++j) {
+            const float age = j / 23.f;
+            const float f = 1.f - (0.10f + 0.79f * age) / height;
+            const float a = j * 2.4f + lean;
+            palm::sheath(stem, trunk(f), radial(a), radius(f), age, std::sin(j * 4.1f));
+            if (j < 11 && fibres.uniform() < 0.73f) {
+                for (int k = 0; k < 4; ++k) {
+                    const V out = radial(a + fibres.uniform(-0.15f, 0.15f));
+                    const float offset = fibres.uniform(-0.64f, 0.64f);
+                    palm::fibre(stem, trunk(f), out, radius(f), offset, fibres.uniform(0.19f, 0.73f));
+                }
+            }
         }
         // Save relative leaf age in alpha for plantSway. The oldest
         // ranks lose segments and bend under their own weight.
@@ -308,127 +315,198 @@ struct Plant {
             const V spear = glm::mix(V(0.274f, 0.372f, 0.084f), V(0.418f, 0.449f, 0.142f), flush);
             const V mature = glm::mix(V(0.052f, 0.128f, 0.053f), V(0.137f, 0.192f, 0.049f), flush);
             const V hue = glm::mix(spear, mature, glm::smoothstep(0.f, 0.64f, rank));
-            const auto first = std::uint32_t(leaves.vertices.size());
-            const int ribs = distant ? 3 : 7;
-            for (int j = 0; j <= ribs; ++j) {
-                const float t = broken * float(j) / ribs;
-                const float arc = habit.arch + 0.38f * std::cos(i * 4.3f + lean);
-                const float bend = angle - arc * t;
-                const V mid = crown + sweep * (1.9f * t * t) + side * (0.62f * split * t * t) +
-                              (out * (std::sin(angle) - std::sin(bend)) + up * (std::cos(bend) - std::cos(angle))) *
-                                  (reach / arc);
-                const V n = up * std::cos(bend) - out * std::sin(bend);
-                for (int k = -1; k <= 1; ++k) {
-                    const float s = float(k);
-                    const float width =
-                        0.54f + 0.09f * std::sin(a * 5.f) + 0.083f * std::cos((7.f * j / ribs) * 3.73f + a);
-                    const V p = mid + (0.07f + 0.93f * glm::smoothstep(0.f, 0.22f, t)) *
-                                          (side * (s * width * habit.width) +
-                                           n * (s * roll - std::abs(s) * (0.29f + 0.31f * t)));
-                    leaves.vertices.push_back({p,
-                                               glm::normalize(n + side * (s * 0.65f - roll)),
-                                               {0.5f + s * 0.5f, t},
-                                               glm::vec4(hue * (0.62f + 0.74f * t), age * 0.94f),
-                                               glm::vec4(side, 1)});
-                    if (j && k >= 0) join(leaves, first + std::uint32_t((j - 1) * 3 + k), 3);
-                }
+            const V foot = crown + out * (radius(1) * 0.60f) - up * (0.18f * rank);
+            const palm::Frond frond{foot,
+                                    out,
+                                    side,
+                                    sweep * 1.9f + side * (0.62f * split),
+                                    hue,
+                                    angle + 0.48f * rank * rank,
+                                    habit.arch + 0.38f * std::cos(i * 4.3f + lean) + 0.83f * rank * rank,
+                                    reach,
+                                    habit.width,
+                                    roll,
+                                    age,
+                                    broken};
+            if (!distant) {
+                frond.grow(leaves, rng);
+                continue;
+            }
+            distantFrond(frond, a);
+        }
+    }
+
+    void distantFrond(const palm::Frond& frond, float a) {
+        const auto first = std::uint32_t(leaves.vertices.size());
+        constexpr int ribs = 5;
+        for (int j = 0; j <= ribs; ++j) {
+            const float t = frond.end * float(j) / ribs;
+            const float bend = frond.angle - frond.arc * t;
+            const V mid = frond.centre(t);
+            const V n = up * std::cos(bend) - frond.out * std::sin(bend);
+            for (int k = -1; k <= 1; ++k) {
+                const float s = float(k);
+                const float width = 0.68f + 0.07f * std::sin(a * 5.f) + 0.083f * std::cos((7.f * j / ribs) * 3.73f + a);
+                const V p = mid + ((0.07f + 0.93f * glm::smoothstep(0.f, 0.22f, t)) *
+                                   (1 - 0.64f * glm::smoothstep(0.66f, 1.f, t))) *
+                                      (frond.side * (s * width * frond.width) +
+                                       n * (frond.width * (s * frond.roll - std::abs(s) * (0.24f + 0.21f * t))));
+                leaves.vertices.push_back({p,
+                                           glm::normalize(n + frond.side * (s * 0.65f - frond.roll)),
+                                           {0.5f + s * 0.5f, t},
+                                           glm::vec4(frond.hue * (0.62f + 0.74f * t), frond.age * 0.94f),
+                                           glm::vec4(frond.side, 1)});
+                if (j && k >= 0) join(leaves, first + std::uint32_t((j - 1) * 3 + k), 3);
             }
         }
     }
 
-    // A basal rosette for the understory. Outer ribs arch down to the
-    // soil while the central spears are still opening.
+    // The small palms have a compact crown tucked inside the old leaf bases.
     void rosette(Random& rng) {
-        branch(-up * 0.22f, up * 0.43f, 0.17f, 0.24f, V(0.138f, 0.089f, 0.042f), 7);
+        branch(-up * 0.22f, up * 0.43f, 0.17f, 0.20f, V(0.138f, 0.089f, 0.042f), 14, true);
         const int count = 15 + int(rng.next() % 8);
         for (int i = 0; i < count; ++i) {
             const float rank = float(i) / (count - 1);
-            const V axis = radial(2.4f * i + rng.uniform(-0.15f, 0.15f));
-            const V side = glm::cross(up, axis);
+            const float a = 2.4f * i + rng.uniform(-0.15f, 0.15f);
+            const V out = radial(a), side = glm::cross(out, up);
             const float len = rng.uniform(1.33f, 2.13f);
-            const float start = 1.48f - 0.82f * rank;
-            const V tint = glm::mix(V(0.262f, 0.352f, 0.064f), V(0.037f, 0.093f, 0.029f), rank);
-            const auto first = std::uint32_t(leaves.vertices.size());
-            for (int j = 0; j <= 8; ++j) {
-                const float t = j / 8.f, angle = start - 1.28f * t;
-                const V centre = up * 0.4f + (axis * (std::sin(start) - std::sin(angle)) +
-                                              up * (std::cos(angle) - std::cos(start))) *
-                                                 (len / 1.28f);
-                const V normal = up * std::cos(angle) - axis * std::sin(angle);
-                for (int k = -1; k <= 1; ++k) {
-                    const V p = centre + side * (0.39f * k) - normal * (0.17f * std::abs(k));
-                    leaves.vertices.push_back({p,
-                                               glm::normalize(normal + 0.69f * float(k) * side),
-                                               {0.5f + 0.5f * k, t},
-                                               glm::vec4(tint * (0.51f + 0.84f * t), 0.72f * rank),
-                                               glm::vec4(side, 1)});
-                    if (j && k >= 0) join(leaves, first + std::uint32_t((j - 1) * 3 + k), 3);
-                }
+            const float start = 1.49f - 0.89f * rank;
+            const V tint = glm::mix(V(0.282f, 0.372f, 0.084f), V(0.053f, 0.119f, 0.039f), rank);
+            const float skew = std::sin(a * 3.47f);
+            const V base = up * (0.405f - 0.113f * rank) + out * (0.13f * rank);
+            const palm::Frond frond{base,
+                                    out,
+                                    side,
+                                    side * (0.13f * skew),
+                                    tint,
+                                    start,
+                                    0.93f + 0.52f * rank + 0.15f * skew,
+                                    len,
+                                    0.48f + 0.06f * skew,
+                                    0.23f * skew,
+                                    rank * 0.76f,
+                                    1.f};
+            if (distant)
+                distantFrond(frond, a);
+            else {
+                palm::sheath(stem, up * (0.086f + 0.23f * rank), out, 0.188f, 1 - rank, skew);
+                frond.grow(leaves, rng, true);
             }
         }
     }
 
-    // Short, stockier fan palms. Each blade folds about a rib and splits away from its neighbours
-    // halfway along the fan. UV.y is the distance from the stem for the same wind response as a coconut.
+    // The fan carries a connected, pleated web out to the point where
+    // individual fingers part. Their tips fold down under their own weight.
     void fanPalm(Random& rng, int form) {
         const float openness = float(form % 3) * 0.5f;
-        const int blades = 30 - int(8 * openness);
+        const int blades = 33 - int(5 * openness);
         const float radius = rng.uniform(0.91f, 1.11f) * (1.08f - 0.15f * openness);
         const V crown(rng.uniform(-0.74f, 1.14f), rng.uniform(7.43f, 9.34f), rng.uniform(-0.83f, 0.71f));
-        branch(-up * 0.53f, crown, 0.32f, 0.23f, {0.146f, 0.099f, 0.046f}, 9, true);
-        branch(crown - up * 1.23f, crown, 0.24f, 0.52f, {0.117f, 0.077f, 0.043f}, 9, true);
+        const int levels = distant ? 6 : 38, sides = distant ? 7 : 22;
+        const auto spine = [&](float t) {
+            return glm::mix(-up * .53f, crown, t) + radial(crown.y) * (.31f * std::sin(t * 3.141593f));
+        };
+        const auto girth = [](float t) {
+            return .228f + .119f * std::exp(-t * 11) + .16f * glm::smoothstep(.77f, 1.f, t);
+        };
+        for (int j = 0; j <= levels; ++j) {
+            const float t = float(j) / levels;
+            const V p = spine(t);
+            const auto first = std::uint32_t(stem.vertices.size());
+            for (int k = 0; k <= sides; ++k) {
+                const float f = float(k) / sides, a = f * 6.283185f;
+                const V n = radial(a);
+                const float r = girth(t) * (1 + .024f * std::sin(5 * a + 3 * t) + .019f * std::sin(j * 3.45f));
+                stem.vertices.push_back({p + n * r,
+                                         n,
+                                         {f, p.y * .82f},
+                                         glm::vec4(V(.18f, .146f, .094f) * (.86f + .12f * std::cos(j * 3.45f)), 1),
+                                         glm::vec4(glm::cross(n, up), 1)});
+                if (j && k) join(stem, first + k - sides - 2, sides + 1);
+            }
+        }
+        if (!distant)
+            for (int j = 0; j < 39; ++j) {
+                const float age = j / 38.f, t = .995f - .247f * age;
+                const V out = radial(j * 2.39996f);
+                palm::sheath(stem, spine(t), out, girth(t), age, .53f * std::sin(j * 1.35f));
+                if (j % 3 == 0) palm::fibre(stem, spine(t), out, girth(t), .27f, .32f + age * .49f);
+            }
         for (int j = 0; j < blades; ++j) {
-            const V out = radial(j * 2.4f + rng.uniform(-0.33f, 0.33f));
-            const V side = glm::cross(out, up);
+            const V out = radial(j * 2.4f + rng.uniform(-.33f, .33f)), side = glm::cross(out, up);
             const float rank = float(j) / (blades - 1);
             const float angle =
-                1.54f - 0.32f * openness - (2.54f - 0.86f * openness) * rank + 0.13f * std::sin(j * 3.71f + crown.x);
-            const V normal = up * std::cos(angle) - out * std::sin(angle);
-            const V axis = out * std::cos(angle) + up * std::sin(angle);
-            const V hub = crown + axis * (rng.uniform(0.84f, 1.48f) + 0.51f * openness);
-            const V hue = V(0.112f, 0.19f, 0.117f) * rng.uniform(0.56f, 1.3f);
-            const float age = glm::clamp(0.79f * rank + rng.uniform(-0.11f, 0.06f), 0.f, 1.f);
-            const auto stalk = std::uint32_t(leaves.vertices.size());
-            for (float t : {0.f, 1.f})
-                for (float s : {-1.f, 1.f})
-                    leaves.vertices.push_back({glm::mix(crown, hub, t) + side * s * 0.047f,
-                                               normal,
-                                               {-1.5f, t * 0.43f},
-                                               glm::vec4(hue, age * 0.94f),
-                                               glm::vec4(side, 1)});
-            join(leaves, stalk, 2);
-            for (int i = -12; i <= 12; ++i) {
-                if (age > 0.68f && rng.uniform() < 0.13f) continue;
-                const float len = radius * rng.uniform(1.46f, 2.01f) * (age > 0.76f ? rng.uniform(0.63f, 1.f) : 1.f);
-                if (distant && i % 2) continue;
+                1.54f - .32f * openness - (2.54f - .86f * openness) * rank + .13f * std::sin(j * 3.71f + crown.x);
+            const V normal = up * std::cos(angle) - out * std::sin(angle),
+                    axis = out * std::cos(angle) + up * std::sin(angle);
+            const V base = crown + out * .19f - up * (rank * .26f);
+            const float length = rng.uniform(.68f, 1.31f) + .29f * openness;
+            const V hub = base + axis * length;
+            const V hue = glm::mix(V(.239f, .291f, .078f), V(.059f, .136f, .061f), rank) * rng.uniform(.78f, 1.23f);
+            const float age = glm::clamp(.83f * rank + rng.uniform(-.11f, .06f), 0.f, 1.f);
+            const auto vertex = [&](V p, V n, float s, float t, float tone) {
+                leaves.vertices.push_back({p,
+                                           glm::normalize(n),
+                                           {-1.5f + .5f * s, t},
+                                           glm::vec4(hue * tone, age * .94f),
+                                           glm::vec4(side, 1)});
+            };
+            const int rings = distant ? 1 : 6, facets = distant ? 3 : 7;
+            for (int k = 0; k <= rings; ++k) {
+                const float t = float(k) / rings, r = .028f + .054f * (1 - t) * (1 - t);
+                const V centre = glm::mix(base, hub, t) + normal * (.36f * t * (1 - t));
                 const auto first = std::uint32_t(leaves.vertices.size());
-                for (float t : {0.f, 0.51f, 0.79f, 1.f}) {
-                    if (distant && t == 0.79f) continue;
-                    for (float s : {-1.f, 1.f}) {
-                        const float halfWidth =
-                            distant ? (t > 0.9f ? 0.18f : 0.98f) : (t > 0.9f ? 0.031f : (t > 0.71f ? 0.34f : 0.493f));
-                        const float a = 0.096f * (i + s * halfWidth);
+                for (int l = 0; l <= facets; ++l) {
+                    const float a = l * 6.283185f / facets;
+                    const V n = side * std::cos(a) + normal * std::sin(a);
+                    vertex(centre + n * r, n, 0, t * .43f, .85f + .31f * t);
+                    if (k && l) join(leaves, first + l - facets - 2, facets + 1);
+                }
+            }
+            const int rays = distant ? 12 : 32;
+            const float arc = (2.51f - .43f * openness) * (.68f + .32f * glm::smoothstep(0.f, .22f, rank));
+            const float span = radius * (1.79f + .23f * std::sin(2.17f * j)) * (1 - .18f * age * age);
+            const int cols = distant ? 2 : 3;
+            for (int i = 0; i < rays; ++i) {
+                const float crease = std::sin(1.84f * i + j * 4.65f);
+                const bool broken = age > .56f && std::sin(i * 18.57f + j * 7.75f) > .73f;
+                const int last = broken ? 4 : 6;
+                for (int k = 0; k <= last; ++k) {
+                    if (distant && k != 0 && k != 3 && k != last) continue;
+                    const auto row = palm::fanRay[k];
+                    const float split = glm::smoothstep(.51f, .93f, row.ahead);
+                    const float t = float(k) / 6;
+                    const auto first = std::uint32_t(leaves.vertices.size());
+                    for (int l = 0; l < cols; ++l) {
+                        const float s = 2.f * l / (cols - 1) - 1;
+                        const float w = k <= 3 ? .5f : .5f * row.width / row.ahead;
+                        const float a = arc * ((i + .5f + s * w) / rays - .5f);
                         const V ray = side * std::sin(a) + axis * std::cos(a);
-                        const float crease = std::sin(1.84f * i + j * 4.65f);
-                        const V p = hub + ray * (len * t) - up * ((0.51f + crease * 0.26f) * t * t * t) +
-                                    normal * (s * 0.051f * t * (1.f - t * t * t) + crease * 0.064f * t);
-                        const V n = glm::normalize(normal + axis * (t * t * 0.91f) + side * (0.38f * s));
-                        leaves.vertices.push_back({p,
-                                                   n,
-                                                   {-1.5f + 0.5f * s, 0.43f + 0.57f * t},
-                                                   glm::vec4(hue * (0.62f + 0.51f * t + 0.22f * crease), age * 0.94f),
-                                                   glm::vec4(side, 1)});
+                        const V across = side * std::cos(a) - axis * std::sin(a);
+                        const float pleat = (1 - std::abs(s)) * (1 - split) * .045f;
+                        const float fall = age * .58f + .63f + .36f * crease;
+                        // Cup the connected web. Its side margins curl back
+                        // and the free ends droop by different amounts.
+                        const float edge = std::sin(a);
+                        const float cup = .22f * edge * edge + .084f * std::sin(j * 3.1f) * edge;
+                        const float twist = .15f * std::sin(3 * a + j * 2.7f);
+                        const float reach =
+                            row.ahead * (1 - .23f * edge * edge + .078f * std::sin(j + 4 * a) + .14f * split * crease);
+                        const float curve = (twist - cup) * reach * reach;
+                        const V p = hub + span * (ray * reach + normal * (pleat * row.ahead + curve + row.rise * .38f) +
+                                                  side * (row.span * crease) +
+                                                  up * (std::min(0.f, row.rise) * fall - .12f * reach * reach));
+                        const V n =
+                            normal + across * (s * .63f + edge * .4f) + ray * (split * fall * 1.66f - 2 * curve);
+                        vertex(p, n, s, .43f + .57f * t, (.69f + .46f * t + .11f * crease) * (1 + pleat * 6));
+                        if (k && l) join(leaves, first + l - cols - 1, cols);
                     }
                 }
-                join(leaves, first, 2);
-                join(leaves, first + 2, 2);
-                if (!distant) join(leaves, first + 4, 2);
             }
         }
     }
 
-    // Sea oats grow from a few close-set crowns. The old outer blades
-    // fold back onto the sand, younger ones shelter the flowering stems.
+    // Grass clumps with occasional flowering stems.
     void tuft(Random& rng, float straw) {
         const V seed(0.44f, 0.317f, 0.151f);
         const V green = glm::mix(V(0.058f, 0.106f, 0.039f), V(0.227f, 0.208f, 0.073f), straw);

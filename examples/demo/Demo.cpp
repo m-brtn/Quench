@@ -8,10 +8,10 @@
 #include <quench/core/FileSystem.h>
 #include <quench/core/Log.h>
 
+#include <demo_breaker_shaders.h>
 #include <demo_checker_shaders.h>
 #include <demo_hits_shaders.h>
 #include <demo_plants_shaders.h>
-#include <demo_breaker_shaders.h>
 #include <demo_sand_shaders.h>
 
 #include <glm/trigonometric.hpp>

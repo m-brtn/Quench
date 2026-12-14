@@ -56,7 +56,7 @@ inline Result<std::array<TextureId, 2>> hardwoodBark(Scene& scene) {
 // frame and accumulate arc length to keep the bark continuous through a fork.
 template <class Spine>
 inline void bough(MeshData& mesh, Spine spine, float base, float tip, V colour, int steps, int sides,
-                  bool trunk = false, float collar = 0.19f) {
+                  bool trunk = false, float collar = 0.19f, const palm::Section (*profile)[7] = nullptr) {
     V prev = spine(0.f), right(1, 0, 0);
     float v = 0;
     for (int j = 0; j <= steps; ++j) {
@@ -68,7 +68,8 @@ inline void bough(MeshData& mesh, Spine spine, float base, float tip, V colour, 
         v += glm::distance(p, prev) / std::max(0.42f, base * 5.4f);
         prev = p;
         const float foot = trunk ? std::exp(-std::max(p.y, 0.f) * 3.1f) : 0.f;
-        const float radius = glm::mix(base, tip, t) * (1 + 0.58f * foot + collar * std::exp(-t * 14));
+        const float taper = profile ? base * palm::sample(*profile, t).width : glm::mix(base, tip, t);
+        const float radius = taper * (1 + 0.58f * foot + collar * std::exp(-t * 14));
         const auto start = std::uint32_t(mesh.vertices.size());
         for (int i = 0; i <= sides; ++i) {
             const float u = float(i) / sides, a = 6.283185f * u;
@@ -88,49 +89,66 @@ inline void bough(MeshData& mesh, Spine spine, float base, float tip, V colour, 
 
 // Build each blade along its midrib. Roll the two margins independently
 // of the bend from petiole to tip. UV.x follows the scan along the vein.
-inline void blade(MeshData& mesh, V root, V direction, float length, Random& seed, V tint) {
+// A positive tangent sign carries 1 + the rest length on individual leaves.
+// plantSway uses it to bend from the petiole without moving the supporting twig.
+inline void blade(MeshData& mesh, V root, V direction, float length, Random& seed, V tint,
+                  const palm::Section* shape = palm::laurel) {
     const V lateral = glm::normalize(glm::cross(up, direction));
     const float roll = seed.uniform(-0.88f, 0.88f);
     const V side = lateral * std::cos(roll) + glm::cross(direction, lateral) * std::sin(roll);
     const V normal = glm::cross(direction, side);
-    const float width = length * seed.uniform(0.172f, 0.293f);
-    const float curl = seed.uniform(-0.18f, 0.56f);
-    const float fold = seed.uniform(0.09f, 0.38f);
-    const float twist = seed.uniform(-0.52f, 0.52f);
+    const float breadth = seed.uniform(1.02f, 1.46f);
+    const float curl = seed.uniform(-0.15f, 0.27f);
+    const float fold = seed.uniform(0.12f, 0.44f);
+    const float twist = seed.uniform(-0.54f, 0.54f);
+    // Start with a slim petiole. The two sides share a raised midrib
+    // and turn at different rates as the tip rolls away from the sky.
     const auto first = std::uint32_t(mesh.vertices.size());
-    const auto point = [&](float t, float u) {
-        const float slope = curl * (1 - 2 * t) + u * (width / length) * twist;
-        const float pitch = fold * glm::sign(u) + twist * (t - 0.5f);
+    for (int j : {0, 2, 3, 4, 5, 6}) {
+        const auto row = shape[j];
+        const float t = row.ahead;
+        const auto prev = shape[std::max(0, j - 1)], next = shape[std::min(6, j + 1)];
+        const float slope = curl * (1 - 2 * t) + (next.rise - prev.rise) / (next.ahead - prev.ahead);
         const V axis = glm::normalize(direction + normal * slope);
-        const V n = glm::normalize(glm::cross(axis, side + normal * pitch));
-        const V p = root + length * t * (direction + normal * (curl * (1 - t))) + width * u * (side + normal * pitch);
-        mesh.vertices.push_back(
-            {p, n, {t, 0.5f + 0.5f * u}, glm::vec4(tint * (0.68f + 0.46f * t), 1), glm::vec4(axis, 1)});
-    };
-    point(0, 0);
-    for (float side : {-1.f, 1.f}) point(0.145f, side * 0.64f);
-    for (float side : {-1.f, 0.f, 1.f}) point(0.36f, side);
-    for (float side : {-1.f, 0.f, 1.f}) point(0.64f, side * 0.96f);
-    for (float side : {-1.f, 1.f}) point(0.835f, side * 0.53f);
-    point(1, 0);
-    constexpr unsigned triangles[] = {0, 1, 4, 0, 4, 2, 1, 3, 4, 2, 4,  5, 3, 6,  4, 6, 7,  4,
-                                      4, 7, 5, 5, 7, 8, 6, 9, 7, 7, 10, 8, 9, 11, 7, 7, 11, 10};
-    for (auto i : triangles) mesh.indices.push_back(first + i);
+        const V spine = root + length * (direction * t + side * row.span + normal * (row.rise + curl * t * (1 - t)));
+        for (float u : {-1.f, 0.f, 1.f}) {
+            if ((j == 0 || j == 6) ? u != 0 : (j == 2 || j == 5) && u == 0) continue;
+            const float pitch = fold * u + twist * (t - 0.42f);
+            const V n = glm::normalize(glm::cross(axis, side + normal * pitch));
+            const V point = spine + length * row.width * breadth * u * (side + normal * pitch);
+            const V pigment = tint * ((0.62f + 0.51f * t) * (u == 0 ? 1.13f : 0.96f));
+            mesh.vertices.push_back(
+                {point, n, {t, 0.5f + 0.5f * u}, glm::vec4(pigment, 1), glm::vec4(axis, 1.f + length)});
+        }
+    }
+    // A single petiole and tip, with two extra ridge vertices at the widest rows.
+    for (unsigned i : {0u, 1u, 2u, 1u, 3u, 4u, 1u, 4u, 2u, 2u, 4u, 5u,  3u, 6u,  4u, 4u, 6u,  7u,
+                       4u, 7u, 5u, 5u, 7u, 8u, 6u, 9u, 7u, 7u, 9u, 10u, 7u, 10u, 8u, 9u, 11u, 10u})
+        mesh.indices.push_back(first + i);
 }
 
-inline void leafShoots(Plant& plant, Random& buds, V tip, float a, float span, V tint, bool fine = false) {
+inline void leafShoots(Plant& plant, Random& buds, V tip, float a, float span, V tint, bool fine = false,
+                       int form = 0) {
+    const bool shore = form >= 6;
+    const auto* shape = shore || form == 3 ? palm::button : form == 2 || form == 5 ? palm::lance : palm::laurel;
     if (plant.distant) {
-        const V dir = radial(a + buds.uniform(-0.42f, 0.42f));
-        const V right = glm::cross(up, dir), axis = glm::normalize(dir - up * 0.82f);
+        // Fold the distant spray along its shoot. A tapered side turned
+        // towards the sky keeps the canopy visible from above and below.
+        const V dir = radial(a + buds.uniform(-0.83f, 0.83f));
+        const V right = glm::cross(up, dir), axis = glm::normalize(dir - up * buds.uniform(0.35f, 1.56f));
         const V normal = glm::cross(axis, right);
         const auto first = std::uint32_t(plant.leaves.vertices.size());
         for (float t : {0.f, 1.f})
-            for (float u : {-1.f, 1.f}) {
-                const V p = tip + span * (right * u + axis * (2 * t - 1));
-                const V n = glm::normalize(normal + 0.43f * u * right + axis * (t - 0.41f));
-                plant.leaves.vertices.push_back({p, n, {0.5f * u + 0.5f, t}, glm::vec4(tint, 1), glm::vec4(right, -1)});
+            for (float u : {-1.f, 0.f, 1.f}) {
+                const float f = std::abs(u);
+                const V p = tip + span * (right * (u * (0.78f + 0.33f * t)) + axis * (2 * t - 1) +
+                                          normal * (0.19f - 0.54f * f));
+                const V n = glm::normalize(normal + 0.66f * u * right + axis * (t - 0.41f));
+                plant.leaves.vertices.push_back(
+                    {p, n, {0.5f * u + 0.5f, t}, glm::vec4(tint * (1.09f - 0.23f * f), 1), glm::vec4(right, -1)});
             }
-        join(plant.leaves, first, 2);
+        join(plant.leaves, first, 3);
+        join(plant.leaves, first + 1, 3);
         return;
     }
     // Short, alternating laterals give the street trees a dense interior
@@ -160,7 +178,7 @@ inline void leafShoots(Plant& plant, Random& buds, V tip, float a, float span, V
                 const auto bud = [&](float t) { return origin + reach * t * (aim + up * (hook * (1 - t))); };
                 bough(plant.stem, bud, 0.0039f, 0.001f, wood, 2, 3);
                 const int count = 6 + int(buds.next() % 4);
-                const float size = buds.uniform(0.124f, 0.206f) * glm::clamp(span, 0.72f, 1.12f);
+                const float size = buds.uniform(0.129f, 0.219f) * glm::clamp(span, 0.72f, 1.12f);
                 for (int k = 0; k < count; ++k) {
                     const float t = (k + 1.f) / count, sign = k % 2 ? 1.f : -1.f;
                     const V root = bud(t);
@@ -176,21 +194,25 @@ inline void leafShoots(Plant& plant, Random& buds, V tip, float a, float span, V
                     auto& mesh = plant.leaves;
                     const auto first = std::uint32_t(mesh.vertices.size());
                     const auto put = [&](float u, float v) {
-                        const V p = root + ray * (u * l) + across * (v * w) +
+                        const auto row = shape[u < 0.4f ? 2 : 5];
+                        const float width = w * row.width * 5.45f;
+                        const float curve = 4 * u * (1 - u);
+                        const V p = root + ray * (u * l) + across * (v * width + curve * l * row.span) +
+                                    normal * (curve * l * row.rise) +
                                     normal * (w * (0.25f * std::abs(v) - u * u * 0.55f));
                         const V n = glm::normalize(normal + 0.45f * crown - 0.33f * v * across + 0.25f * u * ray);
                         mesh.vertices.push_back({p,
                                                  n,
                                                  {u, 0.5f + 0.5f * v},
                                                  glm::vec4(pigment * (0.72f + 0.43f * u), 1),
-                                                 glm::vec4(ray, 1)});
+                                                 glm::vec4(ray, 1.f + l)});
                     };
                     put(0, 0);
-                    put(0.31f, -1);
-                    put(0.31f, 1);
+                    put(0.23f, -1);
+                    put(0.23f, 1);
                     put(0.52f, 0);
-                    put(0.72f, -0.73f);
-                    put(0.72f, 0.73f);
+                    put(0.76f, -0.85f);
+                    put(0.76f, 0.85f);
                     put(1, 0);
                     for (unsigned i : {0u, 1u, 3u, 0u, 3u, 2u, 1u, 4u, 3u, 2u, 3u, 5u, 3u, 4u, 6u, 3u, 6u, 5u})
                         mesh.indices.push_back(first + i);
@@ -199,7 +221,7 @@ inline void leafShoots(Plant& plant, Random& buds, V tip, float a, float span, V
         }
         return;
     }
-    const int count = span < 1.f ? 3 : 5;
+    const int count = span < 1.f ? 3 : (shore ? 5 : 6);
     for (int s = 0; s < count; ++s) {
         const V out = radial(a + 2.39996f * s + buds.uniform(-0.4f, 0.4f));
         const V side = glm::cross(up, out);
@@ -211,14 +233,15 @@ inline void leafShoots(Plant& plant, Random& buds, V tip, float a, float span, V
         const V hue = tint * glm::mix(V(0.73f, 0.84f, 0.92f), V(1.34f, 1.22f, 0.77f), buds.uniform());
         const int leaves = 9 + int(buds.next() % 6);
         for (int j = 0; j < leaves; ++j) {
-            const float t = (j + 1.f) / leaves;
+            // Paired, leathery blades along the mangrove shoots.
+            const float t = shore ? (2 * (j / 2) + 1.f) / (leaves + 1.f) : (j + 1.f) / leaves;
             const float sign = j % 2 ? 1.f : -1.f;
             const V along = dir + (1 - 2 * t) * bend;
             const V aim = along * buds.uniform(0.34f, 0.94f) + side * (sign * buds.uniform(0.48f, 1.24f)) +
                           up * buds.uniform(-0.69f, 0.72f);
-            const float length = glm::clamp(span, 0.57f, 1.56f) * buds.uniform(0.141f, 0.247f);
+            const float length = glm::clamp(span, 0.57f, 1.56f) * buds.uniform(0.17f, 0.266f);
             blade(plant.leaves, twig(t), glm::normalize(aim), length, buds,
-                  hue * (0.73f + 0.45f * t) * buds.uniform(0.74f, 1.26f));
+                  hue * (0.73f + 0.45f * t) * buds.uniform(0.74f, 1.26f), shape);
         }
     }
 }
@@ -326,7 +349,7 @@ inline void hardwood(Plant& plant, Random& rng, int form, bool fine = false) {
         const float neck = caliper * (1 - 0.81f * shoulder);
         forkSkin.trace([&](float t) { return trunk(t * shoulder); }, 18, caliper * 1.14f, neck, caliper * 0.49f);
         const auto leader = [&](float t) { return trunk(glm::mix(shoulder - 0.023f, 1.f, t)); };
-        bough(plant.stem, leader, neck * 0.99f, 0.018f, grain, 19, 12, false, 0);
+        bough(plant.stem, leader, neck * 0.99f, 0.018f, grain, 24, 14, false, 0);
         Random roots{rng.state};
         // Swollen scars from shed branches interrupt the long smooth bole.
         for (int i = 0; i < 3; ++i) {
@@ -350,6 +373,42 @@ inline void hardwood(Plant& plant, Random& rng, int form, bool fine = false) {
             forkSkin.trace(root, 8, caliper * 0.77f, caliper * 0.125f, caliper * 0.54f);
         }
     }
+    if (form >= 6) {
+        // Arching prop roots brace the windward trees. Fork the arches
+        // above the mud and carry the large roots through the LOD switch.
+        Random roots{rng.state};
+        const int props = 4 + int(roots.next() % 5);
+        for (int j = 0; j < props; ++j) {
+            const V out = radial(phase + j * 6.283185f / props + roots.uniform(-.45f, .45f));
+            const V side = glm::cross(up, out);
+            const float altitude = roots.uniform(.36f, form == 9 ? 1.54f : 1.04f);
+            const V start = trunk((altitude + .41f) / (h + .41f));
+            const float reach = roots.uniform(.43f, 1.02f) + altitude * .51f;
+            const float girth = caliper * roots.uniform(.46f, .81f);
+            const float turn = roots.uniform(-1.8f, 1.8f);
+            const auto prop = [&](float t) {
+                const auto row = palm::sample(palm::propRoot, t);
+                const float drift = row.span * turn + .047f * std::sin(12 * t + turn) * t;
+                const float drop = (row.rise - 1) * altitude - .31f * t * t;
+                return start + reach * (out * row.ahead + side * drift) + up * drop;
+            };
+            // Carry the root collar into the continuous trunk skin. Only
+            // the portion clear of the trunk needs its own ring sweep.
+            if (!far)
+                forkSkin.trace([&](float t) { return prop(.32f * t); }, 5, girth * 1.12f, girth * .66f, girth * .58f);
+            bough(plant.stem, prop, girth, girth * .45f, grain * .72f, far ? 3 : 16, far ? 3 : 9, false, .3f,
+                  &palm::propRoot);
+            if (!far && altitude > .64f) {
+                const V fork = prop(.46f + .11f * std::sin(j * 4.82f));
+                const auto toe = [&](float t) {
+                    const auto row = palm::sample(palm::propRoot, t);
+                    return fork + (side * (j % 2 ? .54f : -.54f) + out * .19f) * row.ahead +
+                           up * (fork.y * (row.rise - 1) - .23f * t);
+                };
+                bough(plant.stem, toe, girth * .51f, girth * .17f, grain * .65f, 10, 6);
+            }
+        }
+    }
     if (!far && (form == 2 || (form == 4 && phase < 3.14f))) {
         Random buds{unsigned(phase * 10000) + 177u};
         const float reach = (h + 0.41f) * shoulder - 0.41f;
@@ -369,10 +428,10 @@ inline void hardwood(Plant& plant, Random& rng, int form, bool fine = false) {
         // A leader grows up out of the fork, spreads towards the light,
         // then turns up again at the outside of the crown.
         const auto limb = [&](float t) {
-            const float bow = t * (1 - t);
-            return base + out * (width * (t - 0.64f * bow * (1 - t))) +
-                   up * (rise * (t + 0.76f * bow * (1 - 2 * t)) + hook * std::sin(5.5f * t) * bow * 2.7f) +
-                   side * (hook * std::sin(t * 5) + 0.12f * std::sin(12 * t) * t);
+            const auto section = palm::sample(palm::leader, t);
+            const float swing = hook * std::sin(5.5f * t) * t * (1 - t);
+            return base + out * (width * section.ahead) + up * (rise * section.rise + 2.4f * swing) +
+                   side * (section.span * width + hook * std::sin(t * 4.3f) + 0.06f * std::sin(12 * t) * t);
         };
         const float radius = caliper * (0.66f - 0.46f * rank);
         if (!far && attach < shoulder - 0.015f) {
@@ -381,9 +440,9 @@ inline void hardwood(Plant& plant, Random& rng, int form, bool fine = false) {
             forkSkin.trace([&](float t) { return limb(t * start); }, 8, radius, joint, radius * 0.87f);
             bough(
                 plant.stem, [&](float t) { return limb(glm::mix(start - 0.019f, 1.f, t)); }, joint * 0.98f, 0.012f,
-                grain, 19, 12, false, 0);
+                grain, 24, 14, false, 0);
         } else {
-            bough(plant.stem, limb, radius, 0.012f, grain, far ? 3 : 17, far ? 4 : 11);
+            bough(plant.stem, limb, radius, 0.012f, grain, far ? 5 : 22, far ? 5 : 13);
         }
         const int forks = 4 + int(rng.next() % 3);
         for (int k = 0; k < forks; ++k) {
@@ -399,7 +458,7 @@ inline void hardwood(Plant& plant, Random& rng, int form, bool fine = false) {
             const V arc = out * (0.54f + 0.24f * hook) - up * 0.26f;
             const V bend = (arc - axis * glm::dot(arc, axis)) * std::min(1.f, glm::length(end));
             const auto fork = [&](float t) { return start + end * t + bend * (t * (1 - t)); };
-            if (!far) bough(plant.stem, fork, 0.032f - 0.019f * f, 0.004f, grain, 9, 8);
+            if (!far) bough(plant.stem, fork, 0.032f - 0.019f * f, 0.004f, grain, 10, 8, false, .47f);
             const V tip = fork(1);
             const float span = rng.uniform(1.13f, 1.71f);
             const V tint =
@@ -408,13 +467,13 @@ inline void hardwood(Plant& plant, Random& rng, int form, bool fine = false) {
             // The distant clump covers the same group of shoots. Give the
             // fine shoots a private stream so the next branch cannot move.
             Random buds{rng.next()};
-            leafShoots(plant, buds, tip, a, span, tint, fine);
+            leafShoots(plant, buds, tip, a, span, tint, fine, form);
             if (!far && k % 2 == 0) {
                 const V knot = fork(buds.uniform(0.27f, 0.64f));
                 const V turn = side * (-sign * 0.48f) + up * buds.uniform(0.11f, 0.7f) + out * 0.34f;
                 const auto shoot = [&](float t) { return knot + turn * t - up * (0.32f * t * (1 - t)); };
                 bough(plant.stem, shoot, 0.012f, 0.002f, grain, 7, 6);
-                leafShoots(plant, buds, shoot(1), a + 1.9f, span * 0.57f, tint * 0.8f, fine);
+                leafShoots(plant, buds, shoot(1), a + 1.9f, span * 0.57f, tint * 0.8f, fine, form);
             }
         }
     }

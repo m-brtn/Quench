@@ -1125,9 +1125,15 @@ scene.addMaterial({.surface = checker, .params = {...}});
   `QUENCH_SURFACE_NO_SNOW` keeps it bare the same way.
 - Define `QUENCH_SURFACE_BACKLIGHT` before including `quench/Surface.hlsli` to let a thin surface
   transmit some of the direct light incident on its back. It is a scalar expression clamped to 0..1.
-  The transmitted lobe uses the surface albedo, peaks looking into the light and takes the same
-  shadowed irradiance as the front. It applies to the sun, point and spot lights in
-  `quenchDirectLight`. Area lights and path-traced hits keep their usual shading.
+  With this define, `QuenchSurface::backlightTint` multiplies the albedo of the transmitted light.
+  `quenchStandardSurface` sets the multiplier to white. Set it explicitly if building the surface
+  from scratch. The resulting transmission is clamped per channel to 0..1. It peaks looking into
+  the light and takes the same shadowed irradiance as the front. For the sun the cascade lookup
+  offsets the receiver towards the lit face, tapering to zero at grazing incidence. This keeps
+  a thin sheet from blocking its own backlight. The direct term applies to the sun, point and
+  spot lights in `quenchDirectLight`. With ambient lighting, downward-facing sheets also transmit
+  a share of the skylight from above, scaled by occlusion. Probe and per-pixel indirect lighting,
+  area lights and path-traced hits keep their usual shading.
 - Define `QUENCH_SURFACE_SUN_FILTER` before that include to name a function
   `float f(QuenchSurfaceInput i, float visibility)`. It receives the cascaded map's sun visibility
   and returns a replacement clamped to 0..1, before the translucent shadow tint. It runs only in the

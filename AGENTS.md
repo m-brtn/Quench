@@ -6,11 +6,15 @@ people who want to make games: what the engine does and where it runs; verificat
 
 ## Project overview
 
-**Current release (2026-12-14) · [0.24.5](docs/releases/v0.24.5.md).** Short wake crests dissipate faster.
+**Current release (2026-12-14) · [0.24.6](docs/releases/v0.24.6.md).** The Water demo models individual
+palm leaflets, pleated fans and mangrove roots. Wind moves leaves independently of the trunk.
+Thin leaves transmit shadowed sunlight. The release notes record the checks and limitations.
+
+**Previous release (2026-12-14) · [0.24.5](docs/releases/v0.24.5.md).** Short wake crests dissipate faster.
 The cruiser sheds drops and fine spray from a curved crest on each side. The Water demo also updates
 the marina streets and adds a pedestrian view. The maintainer requested builds and publication checks only.
 
-**Previous release (2026-12-13) · [0.24.4](docs/releases/v0.24.4.md).** Distant rain moves with the wind.
+**Earlier release (2026-12-13) · [0.24.4](docs/releases/v0.24.4.md).** Distant rain moves with the wind.
 The wake follows a single planing hull and fades towards the edges of its simulation area.
 The maintainer requested builds and publication checks only.
 

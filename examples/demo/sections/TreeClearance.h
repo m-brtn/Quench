@@ -25,7 +25,10 @@ struct TreeShape {
     void include(const Plant& plant, bool palm) {
         for (const auto* mesh : {&plant.stem, &plant.leaves}) {
             const auto& indices = mesh->indices;
-            const std::size_t step = palm ? 36 : 96;
+            // Group four neighbouring pinnae per bound. Keep shorter runs
+            // on the coarser fans and the distant cutouts.
+            const bool pinnae = palm && mesh == &plant.leaves && !indices.empty() && mesh->vertices.front().uv.x >= 2.f;
+            const std::size_t step = pinnae ? 144 : palm ? 36 : 96;
             for (std::size_t i = 0; i < indices.size(); i += step) {
                 V lo(1e4f), hi(-1e4f);
                 float freedom = 0;

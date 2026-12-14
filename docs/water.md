@@ -1239,6 +1239,16 @@ The cloth and service wires hang in fixed folds. The grass below moves with the 
 
 `Island.h` builds the palms and grasses. Each palm frond carries its crosswise
 direction in the tangent and its distance along the rib in the second texture coordinate.
+On nearby coconut palms, date palms and low rosettes, `Palm.h` grows each pinna separately from a
+tapered rib. The first texture coordinate encodes its bank (2 or 4) or the rib (6)
+plus the distance along the blade. The tangent's fourth component locates the
+vertex across the scan. The vertex shader unpacks these before interpolation.
+To edit the four pinna profiles, old leaf base, fan segment, three broadleaf
+shapes, main branch or prop root, run
+[`make_demo_palm.py`](../tools/assets/make_demo_palm.py) in a separate background
+Blender process as described in its header. Change the guide curves in
+`build/IslandProfiles.blend`, keep the five points per curve and bake again.
+The compiled demo uses only `PalmProfiles.h` and needs no Blender installation.
 The palm shader reads relative frond age from vertex alpha and restores opacity. The
 older ranks droop, turn straw yellow and brown, and lose parts of the rib. The five
 front lots grow their large specimens individually (`waterfront_specimens`). Inland
@@ -1252,8 +1262,11 @@ behind the quay walls.
 forks and extracts one surface with surface nets. The smaller branches use
 tapered sweeps. The bark colour and normal maps come from the same periodic
 height field. The shader blends three planes of bark across the forks.
-Up close, each shoot carries 9 to 14 individually bent leaves with a folded
-midrib. Only the distant version uses a cutout per branch tip. A separate
+Ordinary shoots carry 9 to 14 individually bent leaves with a folded
+midrib. The fine street crowns have shorter side shoots with 6 to 9 leaves.
+Mangroves carry paired blades with rounder tips. Their large prop roots branch
+above the ground and the collars blend into the trunk skin. The distant version
+keeps the main arches and uses a folded cutout per branch tip. A separate
 random stream for each shoot group preserves the branching between levels.
 The outer banks have grass and saplings in the close meshes. Their shader
 uses the cover at the vertices to blend granular sand, turf and fallen leaves.
@@ -1266,15 +1279,20 @@ excluding the low rosettes and small ground cover. These are conservative planti
 constraints, without physical contact or a per-frame collision pass.
 
 The garden trees have two levels of detail. A second pass over the same seed keeps the
-shape and leaf age while omitting fine twigs and reducing the number of segments. A full
-fan blade with all its rays has 152 triangles including the stalk. The distant version has
-54. A coconut frond goes from 28 to 12. Trunks and leaves switch together according to
+shape and leaf age while omitting fine twigs and reducing the number of segments.
+The fan web folds along 32 rays with free ends and a curved stalk. Its distant
+version has 12 rays. A coconut frond uses 256 triangles for its rib and 12 per
+pinna, up to 110 pinnae. The small rosettes use a lighter rib and fewer pinnae.
+Each distant pinnate frond uses a 20-triangle cutout. Trunks and leaves switch together according to
 distance, field of view, specimen size and render scale. At 50 degrees and full scale the
-nominal distance for a unit tree is 167 m. Each threshold varies by up to 9% and the
+nominal distance for a unit pinnate palm is 67 m and for a unit fan palm or street tree 167 m.
+Neighbourhood plantings stagger the thresholds by up to 9% and the
 return threshold is 12% closer. The switch is discrete. Both meshes stay resident.
 Distant palms keep the trunk motion and 44% of the filtered frond load. Distant broadleaf
 trees keep a simplified branching structure and a single wider leaf spray per tip.
-They retain the main wind bend without twig flutter. Low rosettes keep one mesh pair.
+They retain the main wind bend without individual leaf flutter.
+The [fixed tree views](../examples/demo/scenarios/water_trees.txt) cover the street,
+outer keys and waterfront in still air and at wind speeds of 7 and 17 m/s.
 
 The demo cooks seven [Serein Baths maps](../examples/squall/materials/CREDITS.md)
 for plants, plus three each for wood, plaster and limestone. The palm trunks read colour, roughness, occlusion and normals along
@@ -1284,19 +1302,33 @@ The scrub uses the first leaflet of the Pachira atlas. The surface fades the sca
 colour and normal detail as the blades shrink below a pixel. The scenario value
 `plant_maps` counts the seven resident plant scans.
 
+Look up through the crown towards the sun to see the light through individual leaflets.
+In `plants.hlsl` each leaflet folds across its midrib. The two sides share the fold, so
+the glint moves as the frond twists. The rib transmits less light than the margins.
+Sunlight through green leaves takes on a warmer tint than their reflected light.
+Dry palm tips keep more of their straw colour. Cloud and branch shadows still mask the
+direct light. The sky lights the undersides through the same shelter map as the tops.
+The [surface shader](render.md) enables backlighting by material. Bark has none.
+
 The short turf uses two rotated scales of a filtered 512 by 512 blade texture. The
 two headlands also have windblown blades rooted on the triangles of the beach
 (`slope_blades`). On the east dune, `dune_shoots` counts the tufts spreading over
 the sand. Small pieces of wrack lie in broken bands across the wash.
 
-Nearby trunks and fronds share the wind sampled at their crown. Distant palms share a
-speed sample per 24 m grove, staggered at intervals of 95 to 137 ms of weather time.
-Between 80 and 140 m from the camera the shader blends the heading toward the mean wind
-and the broadleaf motion toward a travelling gust. Beyond that it skips the local eddies.
-The same blend applies to the shadow passes. Each palm
-filters horizontal speed with the two response rates from Serein Baths (1.25 per second
-for the trunk and 6.7 for the fronds). The shader bends the stem, rolls each rib and
-flutters its tips. The scenario values
+Tree trunks bend gently along the prevailing wind. Broadleaf branches yield more
+the farther they reach from the trunk. Each leaf flexes from its petiole to its tip.
+The mesh stores one plus the blade length in the positive tangent sign and the
+distance along the blade in UV.x. The shader uses these to vary the phase and
+amplitude of the flutter and turn the leaf normal with the blade.
+
+Each palm filters horizontal speed with the two response rates from Serein Baths
+(1.25 per second for the trunk and 6.7 for the fronds). Gusts roll the fronds.
+The leaflets on either side of a rib flutter separately, with the strongest
+motion at their free ends. Fan segments flex out from their shared hub.
+Distant palms share a speed sample per 24 m grove, staggered at intervals of 95 to
+137 ms of weather time. Between 80 and 140 m from the camera the shader fades out
+local eddies and individual leaf flutter in both the main and shadow passes.
+The scenario values
 `stem_load` and `leaf_load` report the first palm's two filtered speeds in m/s. Set `wind` to zero for still air or try 4 and 17 m/s from the same view.
 The scenario value `crown_wind` samples the wind magnitude at 13 m above sea level over the
 waterfront. The demo converts the sea's ten-metre speed to the speed at cloud base with

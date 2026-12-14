@@ -117,6 +117,9 @@ struct QuenchSurface {
     // (world, made perpendicular to the normal when lit) is 1.
     float anisotropy;
     float3 anisotropyDirection;
+#ifdef QUENCH_SURFACE_BACKLIGHT
+    float3 backlightTint; // multiplier on albedo for light transmitted through the sheet
+#endif
 };
 
 #if defined(QUENCH_STAGE_FRAGMENT)
@@ -240,6 +243,9 @@ QuenchSurface quenchStandardSurface(QuenchSurfaceInput i) {
     }
     s.emissive = quenchMaterial.emissive.rgb * quenchTexture3.Sample(quenchSampler3, i.uv).rgb;
     s.occlusion = 1.0;
+#ifdef QUENCH_SURFACE_BACKLIGHT
+    s.backlightTint = float3(1.0, 1.0, 1.0);
+#endif
     s.anisotropyDirection = i.tangent.xyz;
 #if QUENCH_SURFACE_FULL
     s.anisotropy = quenchMaterial.shading.x;
@@ -334,6 +340,12 @@ float3 quenchAmbient(float3 N) {
     return lerp(quenchFrame.groundAmbient.rgb, quenchFrame.skyAmbient.rgb, N.y * 0.5 + 0.5);
 }
 
+#ifdef QUENCH_SURFACE_BACKLIGHT
+float3 quenchBacklight(QuenchSurface s) {
+    return saturate(s.albedo * s.backlightTint * saturate(QUENCH_SURFACE_BACKLIGHT));
+}
+#endif
+
 // Light from one direction L with irradiance E on a surface facing it (GGX specular, anisotropic where the surface
 // is, Lambert diffuse).
 float3 quenchDirectLight(QuenchSurface s, float3 V, float3 L, float3 E) {
@@ -345,7 +357,7 @@ float3 quenchDirectLight(QuenchSurface s, float3 V, float3 L, float3 E) {
     if (NdotL <= 0.0) {
         const float forward = saturate(-dot(L, V));
         const float phase = 0.56 + 1.36 * forward * forward * forward;
-        return E * s.albedo * (saturate(QUENCH_SURFACE_BACKLIGHT) * saturate(-dot(N, L)) * phase / QUENCH_PI);
+        return E * quenchBacklight(s) * (saturate(-dot(N, L)) * phase / QUENCH_PI);
     }
 #else
     if (NdotL <= 0.0) return float3(0.0, 0.0, 0.0);
@@ -456,14 +468,21 @@ float3 quenchShade(QuenchSurface s, QuenchSurfaceInput i) {
         color += quenchDirectLight(s, V, quenchFrame.sunDir.xyz, sun * rayMask.rgb);
         shadow = luminance(rayMask.rgb);
     } else if (quenchFrame.sunDir.w > 0.0) {
-        shadow = shadowFactor(quenchShadowMap, quenchShadowSampler, i.world, i.normal);
+        float3 receiver = i.normal;
+#ifdef QUENCH_SURFACE_BACKLIGHT
+        // Bias a thin receiver towards the incident side. Offsetting towards the viewer
+        // instead can put the lookup behind the very leaf we want to light.
+        if (QUENCH_SURFACE_BACKLIGHT > 0.0)
+            receiver *= clamp(4.0 * dot(receiver, quenchFrame.sunDir.xyz), -1.0, 1.0);
+#endif
+        shadow = shadowFactor(quenchShadowMap, quenchShadowSampler, i.world, receiver);
 #ifdef QUENCH_SURFACE_SUN_FILTER
         shadow = saturate(QUENCH_SURFACE_SUN_FILTER(i, shadow));
 #endif
         // Two calls, not one with a tinted radiance: merged, the compiler orders the products differently and frames
         // without translucent casters change by a few levels.
         [branch] if (shadow > 0.0 && quenchFrame.shadowTransmittance.x > 0.0) {
-            const float3 t = shadowTransmittance(quenchTransmittanceMap, quenchTransmittanceSampler, i.world, i.normal);
+            const float3 t = shadowTransmittance(quenchTransmittanceMap, quenchTransmittanceSampler, i.world, receiver);
             color += quenchDirectLight(s, V, quenchFrame.sunDir.xyz, sun * shadow * t);
             shadow *= luminance(t);
         } else {
@@ -596,6 +615,13 @@ float3 quenchShade(QuenchSurface s, QuenchSurfaceInput i) {
     }
     const float occlusion = (rayTraced & 2u) != 0u && !tracedIndirect ? s.occlusion * rayMask.a : s.occlusion;
     color += ambient * s.albedo * (1.0 - s.metallic) * occlusion;
+#ifdef QUENCH_SURFACE_BACKLIGHT
+    // The far side of a downward-facing leaf also receives diffuse skylight under cloud.
+    // Use the same shelter as the visible side, and leave traced indirect light alone.
+    if ((rayTraced & 48u) == 0u) {
+        color += quenchFrame.skyAmbient.rgb * quenchBacklight(s) * (0.46 * saturate(-N.y) * occlusion);
+    }
+#endif
     // Sun-shadowed areas see less of the bright sky in their reflection.
     const float3 R = reflect(-V, lobeNormal);
     const float3 sky = quenchSkyReflection(quenchSkyCube, quenchSkyCubeSampler, R, lobeRoughness);
