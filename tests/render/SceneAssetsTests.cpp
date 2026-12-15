@@ -447,6 +447,8 @@ std::vector<std::uint8_t> morphingBoxes() {
         for (const Vertex& v : box.vertices) mesh.vertices.push_back({v.position + at, v.normal, v.uv, v.color});
         mesh.indices = box.indices;
         mesh.lods.push_back({0, std::uint32_t(box.indices.size()), 0.0f});
+        // Only one part has a second level. The other must keep all its triangles.
+        if (part == 0) mesh.lods.push_back({0, 6, 0.1f});
         mesh.boundsMin = at - glm::vec3(0.5f);
         mesh.boundsMax = at + glm::vec3(0.5f);
         const auto target = [&](const char* name, float weight, glm::vec3 offset) {
@@ -519,6 +521,19 @@ QUENCH_TEST(scene_assets_blend_shapes) {
         check("slide 0, hop 1", {-2.0f, 0.0f}, {2.0f, -2.0f});
         sceneAssets.setMorphWeights(placed, std::array{1.0f});
         check("slide 1 in both parts, hop 0", {-0.5f, 0.0f}, {2.0f, 2.0f});
+
+        const auto before = model->version();
+        CHECK(!model->requestLod(0), "resident level needs no reload");
+        REQUIRE(model->requestLod(99), "request the last available level");
+        CHECK(!model->requestLod(0) && model.ready() && model->lod() == 0 && model->triangles() == 24,
+              "keep the old level and serialize requests");
+        check("during a level change", {-0.5f, 0.0f}, {2.0f, 2.0f});
+        REQUIRE(settle(manager, sceneAssets), "lower level did not load");
+        CHECK(model->version() == before + 1 && model->lod() == 1 && model->triangles() == 14,
+              "clamp per mesh and replace the whole model");
+        REQUIRE(model->requestLod(0) && settle(manager, sceneAssets), "restore full detail");
+        CHECK(model->lod() == 0 && model->triangles() == 24, "full level restored");
+        check("after a round trip", {-0.5f, 0.0f}, {2.0f, 2.0f});
 
         manager.reload(model->id());
         REQUIRE(settle(manager, sceneAssets), "the reload did not finish");

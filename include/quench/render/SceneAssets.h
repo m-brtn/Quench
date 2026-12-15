@@ -98,6 +98,9 @@ public:
     std::uint32_t triangles() const;
     std::uint32_t lod() const { return m_lod; } // the level of detail that was uploaded
     std::uint32_t lodCount() const { return m_lodCount; }
+    // Main thread. Queue a reload for every placement of this asset. Returns false if already
+    // resident, loading or unavailable. The current parts stay live until the replacement succeeds.
+    bool requestLod(std::uint32_t level);
     // The textures its materials use (loading on their own).
     std::span<const assets::AssetRef<TextureAsset>> textures() const { return m_textures; }
 
@@ -134,7 +137,7 @@ private:
     };
 
     SceneAssets& m_owner;
-    std::uint32_t m_wantedLod = 0;    // fixed at creation: decode() runs on a job
+    std::uint32_t m_wantedLod = 0;    // only changed between decode jobs
     std::optional<Pending> m_pending; // decoded on a job, uploaded by finish()
     std::vector<Part> m_parts;
     std::vector<assets::ModelSkin> m_skins;

@@ -147,6 +147,15 @@ std::uint32_t ModelAsset::triangles() const {
     return n;
 }
 
+bool ModelAsset::requestLod(std::uint32_t level) {
+    if (state() != assets::AssetState::Ready || reloading() || !m_lodCount) return false;
+    level = std::min(level, m_lodCount - 1);
+    if (level == m_lod) return false;
+    m_wantedLod = level;
+    m_owner.manager().reload(id());
+    return reloading();
+}
+
 Result<void> ModelAsset::decode(fs::Bytes bytes) {
     Result<assets::ModelData> model = assets::readModel(bytes);
     if (!model) return Error{model.error()};

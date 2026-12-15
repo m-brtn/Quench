@@ -127,7 +127,14 @@ original files or delete the app.
   the formats `gpu::Caps` allow, and one log line per `SceneAssets` says what each codec becomes on the device.
   `SceneAssetsSettings::textureSkipLevels` leaves out the largest mip levels.
 - `ModelAsset`: a `.qmodel` file: one scene mesh and material per part, its textures loaded as `TextureAsset`s.
-  `SceneAssetsSettings::modelLod` picks the cooked level of detail to upload. `addModel` places a model (any number
+  `SceneAssetsSettings::modelLod` picks the initial cooked level of detail. On the main thread,
+  `ModelAsset::requestLod(level)` queues a reload for all placements of the same path. Level zero is
+  full detail. Parts with fewer levels use their last one. The call returns false if the level is
+  current, the model is unavailable or a load is already running. Check `reloading()` before
+  re-evaluating the distance. Use separate thresholds on approach and retreat. The job reads the
+  entire file again, and the upload temporarily overlaps the old mesh. A failed reload leaves the
+  previous mesh visible. For repeated placements choose the finest level any of them needs.
+  `addModel` places a model (any number
   of times); the placed instances follow its state, and are rebuilt after a reload. Skinned parts (stage 8) become
   skinned scene meshes; `ModelAsset::skins()` names their joints and inverse bind matrices (for
   `animation::AnimationSystem::addSkin`), and `setJointPalette(instance, skin, palette)` poses them (kept across a
