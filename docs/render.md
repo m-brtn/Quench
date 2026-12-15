@@ -263,6 +263,37 @@ m), `waterReflectionSteps`, `waterCaustics`, `waterWakes`, `waterWakeSteps`, `wa
 ran. The water is not in the ray tracing
 structures or the path tracer's frames, writes no motion vectors of its own, and a scene has one.
 
+### Distant detail
+
+A game can soften distant scenery and spend less work on it independently.
+All three controls in `RenderSettings::distanceDetail` are neutral by default.
+
+```cpp
+settings.distanceDetail = {.start = 35.f, .end = 110.f, .blur = true,
+                           .lodScale = .9f, .stopMotion = true};
+```
+
+The transition uses smoothstep on depth along the camera's forward axis in metres.
+A negative start or an end at or before the start disables the range.
+With blur enabled, tone mapping reads the reversed depth and filters a 3 × 3
+neighbourhood in the HDR image. At full range the result blends 68% of the
+binomial filter with 32% of the original colour to preserve fine foliage.
+Sharper neighbours lose weight and the remaining weights are normalised. TAA sharpening fades with distance. This uses
+the existing tone mapping pass before FXAA and overlays. Sky is at infinity.
+Blended surfaces without depth writes use the depth behind them. The reference
+path tracer skips this filter. Leaving blur off selects the original shader and
+does not require keeping depth for this effect.
+
+For a mesh with an existing switch distance, call
+`detail.reduced(depth, distance, switchDistance, wasReduced)` using view depth
+and the distance to the object's centre. At full range the switch distance is
+multiplied by `lodScale` clamped to 0–1. An already reduced object returns at
+88% of the threshold to avoid oscillation. The game supplies the meshes.
+Multiply decorative motion by `detail.motion(depth)`. At zero, set the visible
+mesh to its rest pose once and skip subsequent animation work. Resume from
+the current time when returning. Keep gameplay, physics and root motion running.
+See [Water](water.md#demo-and-tests) for the tree and wind example.
+
 ### Tone mapping and HDR output
 
 `Environment::whiteBalance` sets the camera's red and blue gains relative to green in scene-linear RGB. Its default is (1, 1). SDR and HDR output apply these gains to the scene and bloom before the tone curve.

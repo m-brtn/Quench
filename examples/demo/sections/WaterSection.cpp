@@ -43,12 +43,28 @@ using namespace quench;
 using namespace quench::render;
 namespace wx = quench::weather;
 
-enum class View { Lagoon, Beach, Air, Boat, OpenSea, Low, Under, Yacht, Lighthouse, Buoy, Reef, Strand, Count };
+enum class View {
+    Lagoon,
+    Beach,
+    Air,
+    Boat,
+    OpenSea,
+    Low,
+    Under,
+    Yacht,
+    Lighthouse,
+    Buoy,
+    Reef,
+    Strand,
+    Channel,
+    Count
+};
 constexpr std::array<const char*, std::size_t(View::Count)> kViewNames{
-    "Lagoon",          "Beach", "Air",        "Boat", "Open sea", "Into the sun",
-    "Under the water", "Yacht", "Lighthouse", "Buoy", "Reef",     "Strand"};
+    "Lagoon", "Beach",      "Air",  "Boat", "Open sea", "Into the sun",      "Under the water",
+    "Yacht",  "Lighthouse", "Buoy", "Reef", "Strand",   "Across the channel"};
 constexpr std::array<std::string_view, std::size_t(View::Count)> kViewIds{
-    "lagoon", "beach", "air", "boat", "sea", "low", "under", "yacht", "lighthouse", "buoy", "reef", "strand"};
+    "lagoon", "beach",      "air",  "boat", "sea",    "low",    "under",
+    "yacht",  "lighthouse", "buoy", "reef", "strand", "channel"};
 enum class Vessel { Bowrider, Cruiser, Yacht };
 constexpr std::array<const char*, 3> kModels{"Bowrider", "Sport cruiser", "Motor yacht"};
 struct SeaPreset {
@@ -161,6 +177,7 @@ float fbm(glm::vec2 p, int octaves) {
 
 // The same shore profile feeds the mesh, CPU wave sampling and grounding forces.
 constexpr glm::vec2 kCay{0, -107};
+constexpr glm::vec2 kEast{176, -86};
 constexpr glm::vec2 kLight{-25, 3};
 constexpr glm::vec2 kEntrance{-12, -141};
 MeshData rockMesh(float seed, int rings) {
@@ -319,21 +336,58 @@ MeshData buoyMesh() {
 
 class WaterSection final : public Section {
     // tools/assets/make_demo_cay.py packs the sculpt in half-metre rows, north first.
-    static constexpr int cols = 449, rows = 353;
-    fs::Bytes m_relief;
-    float seaFloor(glm::vec2 p) const {
-        const glm::vec2 grid = (p - kCay) * 2.f + glm::vec2(cols / 2, rows / 2);
-        const auto inside = glm::clamp(grid, glm::vec2(0), glm::vec2(cols - 1, rows - 1));
-        if (grid != inside) return std::max(-80.f, -62.f - glm::length(grid - inside) * 0.45f);
-        const int x = std::min(int(grid.x), cols - 2), z = std::min(int(grid.y), rows - 2);
-        const auto h = [&](int i) { return float(m_relief[i * 2] + 256 * m_relief[i * 2 + 1]) * 0.002f - 64.f; };
-        const int i = z * cols + x;
-        // Match the diagonal drawn by cayMesh. Bilinear heights left shell
-        // fragments suspended above the hollows between two triangles.
-        const float u = grid.x - x, v = grid.y - z;
-        return u + v <= 1.f ? (1.f - u - v) * h(i) + u * h(i + 1) + v * h(i + cols)
-                            : (u + v - 1.f) * h(i + cols + 1) + (1.f - v) * h(i + 1) + (1.f - u) * h(i + cols);
+    struct Relief {
+        glm::vec2 centre;
+        int cols, rows;
+        fs::Bytes bytes{};
+        float height(glm::vec2 p) const {
+            const glm::vec2 grid = (p - centre) * 2.f + glm::vec2(cols / 2, rows / 2);
+            const auto inside = glm::clamp(grid, glm::vec2(0), glm::vec2(cols - 1, rows - 1));
+            if (grid != inside) return std::max(-80.f, -62.f - glm::length(grid - inside) * 0.45f);
+            const int x = std::min(int(grid.x), cols - 2), z = std::min(int(grid.y), rows - 2);
+            const auto h = [&](int i) { return float(bytes[i * 2] + 256 * bytes[i * 2 + 1]) * 0.002f - 64.f; };
+            const int i = z * cols + x;
+            // Match the diagonal drawn by cayMesh. Bilinear heights left shell
+            // fragments suspended above the hollows between two triangles.
+            const float u = grid.x - x, v = grid.y - z;
+            return u + v <= 1.f ? (1.f - u - v) * h(i) + u * h(i + 1) + v * h(i + cols)
+                                : (u + v - 1.f) * h(i + cols + 1) + (1.f - v) * h(i + 1) + (1.f - u) * h(i + cols);
+        }
+    };
+    Relief m_west{kCay, 449, 353}, m_east{kEast, 241, 401};
+
+    // Two limestone ridges joined by a low saddle, a sheltered indentation and
+    // a trailing spit. Bake once so hull contacts use exactly the rendered triangles.
+    void formEastCay() {
+        auto& bed = m_east;
+        bed.bytes.resize(bed.cols * bed.rows * 2);
+        for (int j = 0; j < bed.rows; ++j)
+            for (int i = 0; i < bed.cols; ++i) {
+                const glm::vec2 p = .5f * glm::vec2(i - bed.cols / 2, j - bed.rows / 2);
+                const float rough = fbm(p * .156f, 4) - .5f;
+                const float bend = 5.f * std::sin(.074f * p.y) + 6.f * (valueNoise(p * .061f) - .5f);
+                const glm::vec2 q{p.x + bend, p.y + 4.f * rough};
+                const auto bank = [&](float x, float z, float width, float length) {
+                    return width * (1.f - glm::length((q - glm::vec2(x, z)) / glm::vec2(width, length)));
+                };
+                const float inland =
+                    std::max({bank(3, -21, 18, 33), bank(5, 19, 15, 27), bank(-9, -32, 7, 23), bank(-6, 37, 8, 27)}) +
+                    2.8f * rough;
+                const float ridge = .20f + .33f * glm::smoothstep(-2.f, 14.f, inland);
+                const float land =
+                    inland * ridge + (fbm(p * .054f + 41.f, 4) - .5f) * std::min(5.f, std::max(0.f, inland));
+                const float shelf = -0.21f + .18f * inland + rough * 1.6f - 43.f * glm::smoothstep(12.f, 36.f, -inland);
+                const float edge = std::max(std::abs(p.x) / 60.f, std::abs(p.y) / 100.f);
+                const float h = glm::mix(glm::mix(shelf, land, glm::smoothstep(-4.f, 1.f, inland)), -62.f,
+                                         glm::smoothstep(.72f, 1.f, edge));
+                const int sample = int(std::round((h + 64.f) * 500.f));
+                const int k = (j * bed.cols + i) * 2;
+                bed.bytes[k] = std::uint8_t(sample);
+                bed.bytes[k + 1] = std::uint8_t(sample >> 8);
+            }
     }
+
+    float seaFloor(glm::vec2 p) const { return glm::max(m_west.height(p), m_east.height(p)); }
 
     // Carry the large-scale root distribution to the fragment shader in UV.x.
     // Fine blades and gaps are resolved there, below the terrain grid spacing.
@@ -341,20 +395,23 @@ class WaterSection final : public Section {
         return h - 1.42f + 1.31f * (valueNoise(p * .68f) - .5f) + .46f * (valueNoise(p * 1.12f) - .5f);
     }
 
-    MeshData cayMesh() const {
+    MeshData cayMesh(const Relief& bed) const {
+        const int cols = bed.cols, rows = bed.rows;
+        const auto heightAt = [&](glm::vec2 p) { return bed.height(p); };
         MeshData mesh;
-        constexpr int skirt = 12, stride = cols + 2 * skirt;
+        constexpr int skirt = 12;
+        const int stride = cols + 2 * skirt;
         const auto offset = [](int i, int half) {
             const int j = std::clamp(i, -half, half);
             return 0.5f * j + (i - j) * 3.f;
         };
         for (int z = -skirt; z < rows + skirt; ++z)
             for (int x = -skirt; x < cols + skirt; ++x) {
-                glm::vec2 at = kCay + glm::vec2(offset(x - cols / 2, cols / 2), offset(z - rows / 2, rows / 2));
-                float h = seaFloor(at);
+                glm::vec2 at = bed.centre + glm::vec2(offset(x - cols / 2, cols / 2), offset(z - rows / 2, rows / 2));
+                float h = heightAt(at);
                 const glm::vec2 dx{0.5f, 0}, dz{0, 0.5f};
                 const auto normal = glm::normalize(
-                    glm::vec3(seaFloor(at - dx) - seaFloor(at + dx), 1, seaFloor(at - dz) - seaFloor(at + dz)));
+                    glm::vec3(heightAt(at - dx) - heightAt(at + dx), 1, heightAt(at - dz) - heightAt(at + dz)));
                 glm::vec3 tint(.86f, .72f, .49f);
                 tint = glm::mix(glm::vec3(.33f, .277f, .192f), tint, glm::smoothstep(.68f, .92f, normal.y));
                 tint *= .59f + .69f * fbm(at * .41f, 4);
@@ -414,21 +471,28 @@ public:
 
         auto grid = fs::readAsset("sand-cay.r16");
         if (!grid) return Error{grid.error()};
-        if (grid->size() != cols * rows * 2) return Error{"Invalid Sand Cay height grid"};
-        m_relief = std::move(*grid);
-        auto bed = cayMesh();
-        if (auto r = shoreline(s, c.sand, bed); !r) return r;
+        if (grid->size() != std::size_t(m_west.cols * m_west.rows * 2)) return Error{"Invalid Sand Cay height grid"};
+        m_west.bytes = std::move(*grid);
+        formEastCay();
+        auto bed = cayMesh(m_west);
+        auto east = cayMesh(m_east);
+        if (auto r = shoreline(s, c.sand, bed, east); !r) return r;
+        auto eastGround = addMesh(s, east);
+        if (!eastGround) return Error{eastGround.error()};
         auto ground = addMesh(s, bed);
         if (!ground) return Error{ground.error()};
         const auto sod = island::sward(s);
         if (!sod) return Error{sod.error()};
-        const auto beach = s.addMaterial({.surface = c.sand,
-                                          .roughness = .86f,
-                                          .textures = {coastMap("cay/coast_sand_01_diff_4k.ktx2"), *sod,
-                                                       coastMap("cay/coast_sand_01_nor_gl_4k.ktx2")},
-                                          .params = {glm::vec4(kCay, 1, 0)},
-                                          .name = "sand cay"});
-        m_bed = s.addInstance({.mesh = *ground, .material = beach, .waterBed = true});
+        MaterialDesc beach{.surface = c.sand,
+                           .roughness = .86f,
+                           .textures = {coastMap("cay/coast_sand_01_diff_4k.ktx2"), *sod,
+                                        coastMap("cay/coast_sand_01_nor_gl_4k.ktx2")},
+                           .params = {glm::vec4(kCay, 1, 0)},
+                           .name = "sand cay"};
+        m_bed = s.addInstance({.mesh = *ground, .material = s.addMaterial(beach), .waterBed = true});
+        beach.params[0] = glm::vec4(kEast, 1, 0);
+        beach.name = "east cay";
+        m_eastBed = s.addInstance({.mesh = *eastGround, .material = s.addMaterial(beach), .waterBed = true});
         if (auto r = plantCay(s, c.plants); !r) return r;
         const auto hill = kCay + kLight;
         m_lightBase = {hill.x, seaFloor(hill), hill.y};
@@ -1097,6 +1161,16 @@ public:
                 if (ImGui::Selectable(kSkies[i].name, m_sky == int(i))) setSky(int(i));
             ImGui::EndCombo();
         }
+        auto& detail = settings.distanceDetail;
+        ImGui::Checkbox("Distant blur", &detail.blur);
+        ImGui::Checkbox("Reduce distant trees", &m_reduceTrees);
+        ImGui::Checkbox("Rest distant palms", &detail.stopMotion);
+        if (detail.blur || m_reduceTrees || detail.stopMotion) {
+            ImGui::SliderFloat("Sharp to", &detail.start, 0.f, detail.end - 1.f, "%.0f m",
+                               ImGuiSliderFlags_AlwaysClamp);
+            ImGui::SliderFloat("Far at", &detail.end, detail.start + 1.f, 300.f, "%.0f m",
+                               ImGuiSliderFlags_AlwaysClamp);
+        }
         ImGui::SliderFloat("Coastal grade", &m_grade, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
         ImGui::Checkbox("Clouds", &m_clouds);
         ImGui::Separator();
@@ -1243,6 +1317,9 @@ public:
         if (name == "snow") return double(int(m_stats.snow));
         if (name == "coverage") return double(m_weather.settings().coverage);
         if (name == "next_flash") return nextFlash();
+        if (name == "far_blur") return settings.distanceDetail.blur ? 1.0 : 0.0;
+        if (name == "reduced_trees") return double(m_reducedTrees);
+        if (name == "resting_palms") return double(m_restingPalms);
         if (name == "coastal_grade") return m_grade;
         if (name == "time_of_day") return double(timeOfDay()) / 60.;
         if (name == "night") return m_night ? 1.0 : 0.0;
@@ -1363,6 +1440,12 @@ public:
             m_weather.setTime(kWeatherStart + m_clock);
             for (auto& palm : m_palmWind) palm.first = true;
             for (auto& grove : m_groves) grove.next = -1;
+        } else if (name == "far_blur" && flag) {
+            settings.distanceDetail.blur = *flag;
+        } else if (name == "reduce_trees" && flag) {
+            m_reduceTrees = *flag;
+        } else if (name == "rest_palms" && flag) {
+            settings.distanceDetail.stopMotion = *flag;
         } else if (name == "coastal_grade" && number && *number >= 0.f && *number <= 1.f) {
             m_grade = *number;
         } else if (name == "time_of_day" && number && *number >= 0 && *number <= 24) {
@@ -1408,9 +1491,9 @@ public:
 
     std::string perfDetails() const override {
 
-        return std::format("water={} compute={} modes={} triangles={} hs={:.2f} culled={}", int(m_stats.water),
-                           int(m_stats.waterCompute), m_stats.waterModes, m_stats.waterTriangles,
-                           m_waves.significantHeight(), m_stats.culled);
+        return std::format("water={} compute={} modes={} triangles={} hs={:.2f} culled={} reduced={} resting={}",
+                           int(m_stats.water), int(m_stats.waterCompute), m_stats.waterModes, m_stats.waterTriangles,
+                           m_waves.significantHeight(), m_stats.culled, m_reducedTrees, m_restingPalms);
     }
 
     void shutdown(Context& c) override {
@@ -1702,7 +1785,7 @@ private:
         return m_coastMaps.back()->texture();
     }
 
-    Result<void> shoreline(Scene& scene, SurfaceId shore, const MeshData& bed) {
+    Result<void> shoreline(Scene& scene, SurfaceId shore, const MeshData& bed, const MeshData& east) {
         using glm::vec2;
         using glm::vec3;
         // The GLB contains the actual placement, scale and orientation of the Blender outcrops.
@@ -1730,8 +1813,28 @@ private:
              .name = "tidal rock"});
         m_rocks = scene.addInstance(
             {.mesh = *id, .material = limestone, .transform = placed({kCay.x, 0, kCay.y}), .waterBed = true});
+        // Broken limestone ledges concentrated at the exposed ends of the sand spits.
+        Random ledges{57931};
+        std::array<MeshData, 5> blocks;
+        for (int i = 0; i < 5; ++i) blocks[i] = rockMesh(.76f + 1.79f * i, 9);
+        MeshData headlands;
+        for (int i = 0; i < 2400; ++i) {
+            const auto local = vec2(ledges.uniform(-24, 23), ledges.uniform(-59, 61));
+            if (std::abs(local.y) < 31.f && local.x < 10.f) continue;
+            const auto p = kEast + local;
+            const float h = seaFloor(p);
+            if (h < -1.3f || h > 1.3f || valueNoise(p * .11f) < .54f) continue;
+            const float scale = .14f + 1.16f * std::pow(ledges.uniform(), 2.f);
+            append(headlands, blocks[ledges.next() % blocks.size()],
+                   placed({p.x, h - .18f * scale, p.y}, vec3(1.47f, .82f, 1.f) * scale, ledges.uniform(-.6f, .68f)),
+                   vec3(.41f, .384f, .34f) * ledges.uniform(.64f, 1.08f));
+        }
+        auto ledge = addMesh(scene, headlands);
+        if (!ledge) return Error{ledge.error()};
+        m_eastRocks = scene.addInstance({.mesh = *ledge, .material = limestone, .waterBed = true});
         island::Reef reef;
         reef.grow(bed);
+        reef.grow(east);
         m_colonies = reef.colonies;
         const auto coral = scene.addMaterial({.surface = shore,
                                               .roughness = 0.81f,
@@ -1880,7 +1983,7 @@ private:
     Result<void> plantCay(Scene& scene, SurfaceId plants) {
         using glm::vec3;
         const TextureId shelter{};
-        Random rng{0x4ab35u};
+        Random rng{0x4ab35u}, eastRng{9471u};
         const auto feather = island::feather(scene), spray = island::spray(scene);
         if (!feather) return Error{feather.error()};
         if (!spray) return Error{spray.error()};
@@ -1966,14 +2069,22 @@ private:
 
             return TreeMeshes{*full, *reduced};
         };
+        // Reuse both mesh levels across the channel. The second scatter has its
+        // own random stream so it cannot change the first cay's planting.
+        std::array<TreeMeshes, 65> nursery{};
         std::vector<glm::vec2> roots;
         Random seed{18145};
-        for (int i = 0; i < 65; ++i) {
-            const bool palm = i < 16, fan = i >= 11 && palm;
-            const float a = rng.uniform(-3.14f, 3.14f);
+        m_palms = m_fanPalms = 0;
+        for (int i = 0; i < 65 + 146; ++i) {
+            const bool east = i >= 65;
+            const int typeIndex = i % 65;
+            const bool palm = typeIndex < 16, fan = typeIndex >= 11 && palm;
+            auto& stream = east ? eastRng : rng;
+            const float a = stream.uniform(-3.14f, 3.14f);
             glm::vec2 at;
             for (int trial = 0; trial < 64; ++trial) {
-                at = kCay + glm::vec2(rng.uniform(-18.f, 36.f), rng.uniform(-11.f, 22.f));
+                at = east ? kEast + glm::vec2(stream.uniform(-18.f, 23.f), stream.uniform(-53.f, 57.f))
+                          : kCay + glm::vec2(stream.uniform(-18.f, 36.f), stream.uniform(-11.f, 22.f));
                 const float altitude = seaFloor(at);
                 if (altitude > (palm ? .83f : 1.55f) && glm::distance(at, kCay + kLight) > 7.8f &&
                     std::ranges::none_of(roots, [&](auto r) { return glm::distance(at, r) < (palm ? 3.f : 1.8f); }))
@@ -1981,17 +2092,21 @@ private:
             }
             if (seaFloor(at) < .8f || glm::distance(at, kCay + kLight) < 7.8f) continue;
             roots.push_back(at);
-            auto grown = grow(seed, palm, fan, i % 6, !palm);
-            if (!grown) return Error{grown.error()};
-            const auto& type = *grown;
-            float size = palm ? rng.uniform(0.57f, 1.05f) : rng.uniform(0.29f, 0.88f);
+            auto& type = nursery[typeIndex];
+            if (!type.full.crown) {
+                auto grown = grow(seed, palm, fan, typeIndex % 6, !palm);
+                if (!grown) return Error{grown.error()};
+                type = *grown;
+            }
+            float size = palm ? stream.uniform(0.57f, 1.05f) : stream.uniform(0.29f, 0.88f);
+            if (east) size *= palm ? 1.12f : 1.28f;
             const auto model = placed({at.x, seaFloor(at) - 0.08f, at.y}, vec3(size), a);
-            float growth = rng.uniform();
+            float growth = stream.uniform();
             glm::vec4 sway(size * (fan    ? 10.f
                                    : palm ? 13.f
                                           : 9.f),
                            palm ? 8.f : 6.f, palm ? 0.f : 0.052f * size, (palm ? -0.75f : -2.f) - growth);
-            vec3 leafTint = vec3(rng.uniform(0.8f, 1.17f), 1, 0.88f);
+            vec3 leafTint = vec3(stream.uniform(0.8f, 1.17f), 1, 0.88f);
             if (fan) ++m_fanPalms;
             const auto placeTree = [&](Species mesh, bool full) {
                 auto load = sway;
@@ -2040,15 +2155,17 @@ private:
             if (!body) return Error{body.error()};
             if (!close) return Error{close.error()};
             if (!farLeaves) return Error{farLeaves.error()};
-            for (int j = 0; j < 175; ++j) {
-                const auto p = kCay + glm::vec2(rng.uniform(-31.f, 33.f), rng.uniform(-13.f, 20.f));
+            for (int j = 0; j < 175 + 216; ++j) {
+                auto& stream = j < 175 ? rng : eastRng;
+                const auto p = j >= 175 ? kEast + glm::vec2(stream.uniform(-18, 20), stream.uniform(-53, 57))
+                                        : kCay + glm::vec2(stream.uniform(-31.f, 33.f), stream.uniform(-13.f, 20.f));
                 const float h = seaFloor(p);
                 if (h < 1.01f || h > 5.34f || coverAt(p, h) < -.21f || valueNoise(p * .21f) < .41f ||
                     glm::distance(p, kCay + kLight) < 4.4f)
                     continue;
-                const float size = rng.uniform(.39f, 1.31f) * glm::smoothstep(.46f, 1.66f, h);
+                const float size = stream.uniform(.39f, 1.31f) * glm::smoothstep(.46f, 1.66f, h);
                 const auto t =
-                    placed({p.x, h - .07f * size, p.y}, vec3(size * 1.14f, size, size), rng.uniform(0, 6.28f));
+                    placed({p.x, h - .07f * size, p.y}, vec3(size * 1.14f, size, size), stream.uniform(0, 6.28f));
                 const glm::vec4 sway(1.38f * size, 4, .012f * size, 0);
                 const auto wood =
                     scene.addInstance({.mesh = *body, .material = timber, .transform = t, .custom = sway});
@@ -2068,78 +2185,86 @@ private:
             oats.tuft(rng, .12f + .17f * variant);
             const auto tuft = addMesh(scene, oats.leaves);
             if (!tuft) return Error{tuft.error()};
-            for (int j = 0; j < 124; ++j) {
-                const auto clump = kCay + glm::vec2(rng.uniform(-34.f, 37.f), rng.uniform(-16.f, 24.f));
+            for (int j = 0; j < 124 + 132; ++j) {
+                auto& stream = j < 124 ? rng : eastRng;
+                const auto clump = j >= 124
+                                       ? kEast + glm::vec2(stream.uniform(-18, 20), stream.uniform(-53, 57))
+                                       : kCay + glm::vec2(stream.uniform(-34.f, 37.f), stream.uniform(-16.f, 24.f));
                 for (int i = 0; i < 8; ++i) {
-                    const auto p = clump + glm::vec2(rng.uniform(-1.3f, 1.3f), rng.uniform(-.85f, .85f));
+                    const auto p = clump + glm::vec2(stream.uniform(-1.3f, 1.3f), stream.uniform(-.85f, .85f));
                     const float h = seaFloor(p);
                     if (h < .59f || h > 4.5f || coverAt(p, h) < -.38f || valueNoise(p * .57f) < .36f) continue;
-                    const float size = rng.uniform(.31f, .86f) * glm::smoothstep(.12f, 1.31f, h);
+                    const float size = stream.uniform(.31f, .86f) * glm::smoothstep(.12f, 1.31f, h);
                     scene.addInstance(
                         {.mesh = *tuft,
                          .material = thinLeaves,
-                         .transform = placed({p.x, h - .021f, p.y}, vec3(size), rng.uniform(-3.14f, 3.14f)),
+                         .transform = placed({p.x, h - .021f, p.y}, vec3(size), stream.uniform(-3.14f, 3.14f)),
                          .custom = glm::vec4(size, 4, .008f, 0)});
                 }
             }
         }
         // Root the low grass blade by blade on the actual terrain triangles.
         // Small spatial batches keep the off-camera slopes out of the draw.
-        for (int z = -2; z < 3; ++z)
-            for (int x = -4; x < 4; ++x) {
-                MeshData field;
-                for (int j = 0; j < 4300; ++j) {
-                    const auto p = kCay + glm::vec2(10 * x + rng.uniform(0, 10), 10 * z + rng.uniform(0, 10));
-                    const float h = seaFloor(p);
-                    if (h < .62f || h > 5.24f || glm::distance(p, kCay + kLight) < 3.15f) continue;
-                    const float c = coverAt(p, h);
-                    const float patch = valueNoise(p * 1.84f);
-                    // Thin the understorey away from the sand. Spend the extra
-                    // vertices on arching blades silhouetted against the beach.
-                    const float fringe = 1.f - glm::smoothstep(.21f, 1.34f, c);
-                    if (rng.uniform() >
-                        glm::smoothstep(-.4f, .12f, c) * (.15f + 1.27f * patch) * (.26f + .74f * fringe))
-                        continue;
-                    const float size = rng.uniform(.058f, .23f) * (.58f + patch);
-                    const float dry = glm::clamp(.65f - .27f * c + .52f * (valueNoise(p * .48f) - .5f), .05f, .95f);
-                    const vec3 tone = glm::mix(vec3(.12f, .205f, .042f), vec3(.46f, .352f, .122f), dry);
-                    for (int k = 0; k < 6; ++k) {
-                        const vec3 d = island::radial(k * 2.4f + rng.uniform(-.56f, .56f));
-                        const vec3 side = glm::cross(d, island::up);
-                        const float width = rng.uniform(.0026f, .0062f);
-                        const auto q = p + glm::vec2(d.x, d.z) * rng.uniform(.002f, .041f);
-                        const auto root = vec3(q.x, seaFloor(q) - .009f, q.y);
-                        const float len = size * rng.uniform(.59f, 1.32f);
-                        const float arch = rng.uniform(.22f, 1.43f);
-                        const int steps = len > .125f ? 4 : 2;
-                        // Integrate a tangent that turns down towards the tip.
-                        auto v = root;
-                        for (int l = 0; l <= steps; ++l) {
-                            const float t = float(l) / steps;
-                            const float theta = .16f + arch * (t - .5f / steps) * 1.44f;
-                            if (l)
-                                v += len / steps *
-                                     (island::up * std::cos(theta) + d * std::sin(theta) + vec3(.18f * t, 0, .06f * t));
-                            const auto n = glm::normalize(island::up * (1.17f + t) - d);
-                            const auto hue = glm::vec4(tone * (.51f + .91f * t), 1);
-                            const auto a = std::uint32_t(field.vertices.size());
-                            if (l == steps) {
-                                field.vertices.push_back({v, n, {t, root.y}, hue});
-                                field.indices.insert(field.indices.end(), {a - 2, a - 1, a});
-                            } else {
-                                const auto halfWidth = (side + .39f * t * d) * width * (1.f - t * t);
-                                for (float sign : {-1.f, 1.f})
-                                    field.vertices.push_back({v + sign * halfWidth, n, {t, root.y}, hue});
-                                if (l) island::join(field, a - 2, 2);
+        for (bool east : {false, true}) {
+            auto& stream = east ? eastRng : rng;
+            for (int z = east ? -6 : -2; z < (east ? 6 : 3); ++z)
+                for (int x = east ? -2 : -4; x < (east ? 3 : 4); ++x) {
+                    MeshData field;
+                    for (int j = 0; j < (east ? 2500 : 4300); ++j) {
+                        const auto p = (east ? kEast : kCay) +
+                                       glm::vec2(10 * x + stream.uniform(0, 10), 10 * z + stream.uniform(0, 10));
+                        const float h = seaFloor(p);
+                        if (h < .62f || h > 5.24f || glm::distance(p, kCay + kLight) < 3.15f) continue;
+                        const float c = coverAt(p, h);
+                        const float patch = valueNoise(p * 1.84f);
+                        // Thin the understorey away from the sand. Spend the extra
+                        // vertices on arching blades silhouetted against the beach.
+                        const float fringe = 1.f - glm::smoothstep(.21f, 1.34f, c);
+                        if (stream.uniform() >
+                            glm::smoothstep(-.4f, .12f, c) * (.15f + 1.27f * patch) * (.26f + .74f * fringe))
+                            continue;
+                        const float size = stream.uniform(.058f, .23f) * (.58f + patch);
+                        const float dry = glm::clamp(.65f - .27f * c + .52f * (valueNoise(p * .48f) - .5f), .05f, .95f);
+                        const vec3 tone = glm::mix(vec3(.12f, .205f, .042f), vec3(.46f, .352f, .122f), dry);
+                        for (int k = 0; k < 6; ++k) {
+                            const vec3 d = island::radial(k * 2.4f + stream.uniform(-.56f, .56f));
+                            const vec3 side = glm::cross(d, island::up);
+                            const float width = stream.uniform(.0026f, .0062f);
+                            const auto q = p + glm::vec2(d.x, d.z) * stream.uniform(.002f, .041f);
+                            const auto root = vec3(q.x, seaFloor(q) - .009f, q.y);
+                            const float len = size * stream.uniform(.59f, 1.32f);
+                            const float arch = stream.uniform(.22f, 1.43f);
+                            const int steps = len > .125f ? 4 : 2;
+                            // Integrate a tangent that turns down towards the tip.
+                            auto v = root;
+                            for (int l = 0; l <= steps; ++l) {
+                                const float t = float(l) / steps;
+                                const float theta = .16f + arch * (t - .5f / steps) * 1.44f;
+                                if (l)
+                                    v += len / steps *
+                                         (island::up * std::cos(theta) + d * std::sin(theta) +
+                                          vec3(.18f * t, 0, .06f * t));
+                                const auto n = glm::normalize(island::up * (1.17f + t) - d);
+                                const auto hue = glm::vec4(tone * (.51f + .91f * t), 1);
+                                const auto a = std::uint32_t(field.vertices.size());
+                                if (l == steps) {
+                                    field.vertices.push_back({v, n, {t, root.y}, hue});
+                                    field.indices.insert(field.indices.end(), {a - 2, a - 1, a});
+                                } else {
+                                    const auto halfWidth = (side + .39f * t * d) * width * (1.f - t * t);
+                                    for (float sign : {-1.f, 1.f})
+                                        field.vertices.push_back({v + sign * halfWidth, n, {t, root.y}, hue});
+                                    if (l) island::join(field, a - 2, 2);
+                                }
                             }
                         }
                     }
+                    if (field.vertices.empty()) continue;
+                    const auto mesh = addMesh(scene, field);
+                    if (!mesh) return Error{mesh.error()};
+                    scene.addInstance({.mesh = *mesh, .material = thinLeaves, .custom = {.27f, 3.6f, .004f, 2}});
                 }
-                if (field.vertices.empty()) continue;
-                const auto mesh = addMesh(scene, field);
-                if (!mesh) return Error{mesh.error()};
-                scene.addInstance({.mesh = *mesh, .material = thinLeaves, .custom = {.27f, 3.6f, .004f, 2}});
-            }
+        }
         return {};
     }
     void setCruiser(bool on) { selectBoat(on ? Vessel::Cruiser : Vessel::Bowrider); }
@@ -2752,7 +2877,7 @@ private:
         }
     }
 
-    bool coastalView() const { return m_view == View::Yacht || m_view == View::Beach; }
+    bool coastalView() const { return m_view == View::Yacht || m_view == View::Beach || m_view == View::Channel; }
     void updateBeacon() {
         const float angle =
             float(std::fmod(sectionTime, LightStation::turn)) * (2 * LightStation::pi / LightStation::turn);
@@ -2777,6 +2902,8 @@ private:
         if (!m_scene) return;
         m_scene->setWaterBed(m_bed, on);
         m_scene->setWaterBed(m_rocks, on);
+        m_scene->setWaterBed(m_eastBed, on);
+        m_scene->setWaterBed(m_eastRocks, on);
     }
 
     int timeOfDay() const {
@@ -2907,6 +3034,7 @@ private:
         const glm::vec3 tint = look.scattering / glm::max(look.scattering + look.absorption, glm::vec3(1e-5f));
         const float light = settings.water == Water::Off ? 0.f : 1.f;
         m_scene->setInstanceColor(m_bed, glm::vec4(1), glm::vec4(light, 0, 0, 0));
+        m_scene->setInstanceColor(m_eastBed, glm::vec4(1), glm::vec4(light, 0, 0, 0));
         const auto bounce = [&](const Floater& f, float speed) {
             const float wet =
                 light *
@@ -3321,6 +3449,14 @@ private:
         camera.fovY = glm::radians(coastalView() ? 33.f : 50.f);
         switch (view) {
 
+        case View::Channel:
+            settings.distanceDetail.blur = settings.distanceDetail.stopMotion = m_reduceTrees = true;
+            camera.target = {34, 4.3f, -111};
+            camera.distance = 13.f;
+            camera.pitch = glm::radians(4.f);
+            camera.yaw = glm::radians(-97.f);
+            camera.fovY = glm::radians(35.f);
+            break;
         case View::Reef:
             camera.target = {-6, 0, -103};
             camera.distance = 158;
@@ -3417,19 +3553,32 @@ private:
         glm::vec3 crown;
         float scale;
         bool distant = false;
+        float motion = 1.f;
     };
+    bool m_reduceTrees = false;
+    int m_reducedTrees = 0, m_restingPalms = 0;
     std::vector<TreeDetail> m_trees;
     // Use projected size with a dead band and staggered thresholds. A boat
     // rocking on the boundary should not change an entire row every frame.
     void updateTreeDetail() {
+        auto& detail = settings.distanceDetail;
+        const float scale = m_reduceTrees ? 0.90f : 1.f;
+        // Toggling the bias should restore the baseline even in the hysteresis band.
+        const bool resetLod = scale != detail.lodScale;
+        detail.lodScale = scale;
+        m_reducedTrees = 0;
         const auto eye = camera.eye();
+        const auto forward = glm::normalize(camera.target - eye);
         const float range =
             78.f * std::sqrt(glm::clamp(settings.renderScale, 0.25f, 1.5f)) / std::tan(0.5f * camera.fovY);
         for (auto& tree : m_trees) {
-            if (!tree.reduced.leaves) continue;
             const auto offset = tree.crown - eye;
-            const float limit = range * tree.scale * (tree.distant ? 0.88f : 1.f);
-            const bool distant = glm::dot(offset, offset) > limit * limit;
+            const float depth = glm::dot(offset, forward);
+            tree.motion = detail.motion(depth);
+            if (!tree.reduced.leaves) continue;
+            const float limit = range * tree.scale;
+            const bool distant = detail.reduced(depth, glm::length(offset), limit, !resetLod && tree.distant);
+            if (distant) ++m_reducedTrees;
             if (distant == tree.distant) continue;
             tree.distant = distant;
             // Scrub shares a single stem mesh across the two crowns.
@@ -3446,7 +3595,7 @@ private:
         glm::vec3 at, tint;
         glm::vec4 sway;
         float windLimit = 32;
-        bool first = true;
+        bool first = true, resting = false, reduced = false;
         std::size_t grove = 0;
     };
     std::vector<PalmWind> m_palmWind;
@@ -3484,18 +3633,35 @@ private:
     // Serein Baths' two response times, applied to the load at each crown.
     // The shader takes the heading from the same wind field as the sea.
     void updatePalmWind(float dt) {
+        m_restingPalms = 0;
         const float trunk = -std::expm1(-1.25f * dt), leaf = -std::expm1(-6.7f * dt);
         for (auto& palm : m_palmWind) {
             const auto& tree = m_trees[palm.tree];
+            const auto parts = tree.distant ? tree.reduced : tree.full;
+            const bool changed = palm.reduced != tree.distant;
+            palm.reduced = tree.distant;
+            // Also initialise a newly selected mesh when crossing a LOD boundary at rest.
+            if (tree.motion == 0.f) {
+                ++m_restingPalms;
+                if (!palm.resting || changed) {
+                    auto still = palm.sway;
+                    still.y = still.z = 0.f;
+                    m_scene->setInstanceColor(parts.stem, glm::vec4(1), still);
+                    m_scene->setInstanceColor(parts.leaves, glm::vec4(palm.tint, 1), still);
+                }
+                palm.first = palm.resting = true;
+                continue;
+            }
+            palm.resting = false;
             const float speed = std::min(palm.windLimit, palmSpeed(palm, tree.distant));
             auto& sway = palm.sway;
             const bool snap = palm.first || speed == 0.f;
             sway.y = glm::mix(sway.y, speed, snap ? 1.f : trunk);
             sway.z = glm::mix(sway.z, speed, snap ? 1.f : leaf);
             palm.first = false;
-            const auto parts = tree.distant ? tree.reduced : tree.full;
             auto filtered = sway;
-            if (tree.distant) filtered.z *= 0.44f;
+            filtered.y *= tree.motion;
+            filtered.z *= tree.motion * (tree.distant ? 0.44f : 1.f);
             m_scene->setInstanceColor(parts.stem, glm::vec4(1), filtered);
             m_scene->setInstanceColor(parts.leaves, glm::vec4(palm.tint, 1), filtered);
         }
@@ -3565,7 +3731,7 @@ private:
     app::ActionId m_ahead = 0, m_astern = 0, m_port = 0, m_starboard = 0, m_relaunch = 0, m_chase = 0, m_nextCruise = 0;
     bool m_follow = false;
     std::vector<Lamp> m_lamps;
-    InstanceId m_bed, m_rocks;
+    InstanceId m_bed, m_rocks, m_eastBed, m_eastRocks;
     int m_colonies = 0;
     std::vector<assets::AssetRef<TextureAsset>> m_coastMaps;
     bool m_shores = true;

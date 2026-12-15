@@ -998,6 +998,7 @@ The yacht returns to anchor when another model is selected.
 
 | View | What to look for |
 | --- | --- |
+| Across the channel | A close palm on Sand Cay and the wooded eastern cay beyond the channel |
 | Lagoon and Air | The shallow bank, sand hook and channel by the red buoy |
 | Reef | Broken coral ridges, seagrass and channels that deepen into open water |
 | Beach and Strand | Wind in the canopy and the wash across shells, twigs and wet sand |
@@ -1006,7 +1007,20 @@ The yacht returns to anchor when another model is selected.
 | Boat and Yacht | The player vessel and the motor yacht |
 | Open sea, Into the sun and Under the water | Changing sea states, reflections and attenuation |
 
-The demo has one cay. The populated islands and the larger fleet live in the separate game.
+Choose **Across the channel** to enable the [distance controls](render.md#distant-detail).
+The nearby palm frames the opposite shore. Toggle **Distant blur**, **Reduce distant trees**
+and **Rest distant palms** independently, then adjust **Sharp to** and **Far at** in metres.
+At the far end, the reduced meshes switch in at 90% of the usual distance.
+The controls remain active when you move the camera. The [distance scenario](../examples/demo/scenarios/water_distance.txt)
+captures the comparison, approaches the second shore and checks that the palms resume moving.
+The [timing scenario](../examples/demo/scenarios/water_distance_cost.txt) measures the same
+camera at high water quality with clouds off. Compare the frame median and the GPU's
+`tonemap` range with and without blur. Compare `hdr` and `shadows` with reduced trees.
+
+The eastern cay lies about 177 m from Sand Cay, centre to centre. Its own 241 × 401
+half-metre height grid supplies the terrain, wave attenuation and grounding. The two
+islands share plant meshes and sand and limestone scans. The populated islands and
+the larger fleet live in the separate game.
 The earlier timing tables above describe the scenes used for those runs.
 
 ### Editing Sand Cay

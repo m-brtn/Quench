@@ -69,6 +69,8 @@ void plantSway(inout QuenchVertexIn v, InstanceData instance) {
     if (instance.custom.w <= -2.0 && v.uv.x < -1.5)
         v.uv = mul((float3x3)instance.model,v.position).xz - float2(32,0);
     if (quenchFrame.windSpeed.x <= 0.0) return;
+    // A settled palm still needs the static growth and leaflet UVs above.
+    [branch] if (palm && instance.custom.y == 0.0 && instance.custom.z == 0.0) return;
     // Keep the expensive eddies near the viewer. Use the same distance at
     // the foot of the stem for the crown, branches and all their shadows.
     const float3 base = mul(instance.model, float4(root,1)).xyz;

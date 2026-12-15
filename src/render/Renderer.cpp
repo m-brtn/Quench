@@ -330,7 +330,7 @@ struct RendererImpl {
     std::array<bool, 2> depthFailed{};
     gpu::ComputePipeline skinPipeline;      // empty: skinned instances are drawn in their bind pose (logged at init)
     gpu::ComputePipeline skinMorphPipeline; // blend shapes, then skinning
-    std::map<TextureFormat, gpu::GraphicsPipeline> tonemapPipelines, fxaaPipelines;
+    std::map<TextureFormat, gpu::GraphicsPipeline> tonemapPipelines, farPipelines, fxaaPipelines;
 
     gpu::Sampler shadowSampler, linearClamp, pointClamp, materialSampler;
     gpu::Texture white, dummyShadow, dummyTransmittance, areaTable, noSkyCube;
@@ -2955,7 +2955,9 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     const bool cloudsOver = !pathFrame && settings.sky && support.sampledDepth && clouds.drawsSky() &&
                             clouds.drawsOver(cameraPos.y, sceneTop);
     stats.cloudsOverScene = cloudsOver;
-    const bool keepDepth = taa || hasLaterPasses || raining || particlesDrawn;
+    const auto& detail = settings.distanceDetail;
+    const bool farBlur = !pathFrame && detail.blur && detail.valid();
+    const bool keepDepth = farBlur || taa || hasLaterPasses || raining || particlesDrawn;
     const glm::vec3 clear = settings.sky ? glm::vec3(0.0f) : settings.clearColor;
     if (pathFrame) {
         // ---- 2. The path tracer's mean in place of the HDR pass (sky, lights and materials as the hits see them)
@@ -3171,7 +3173,10 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         if (pass) {
             const shader::PostUniforms pu{glm::vec4(1.0f / float(rw), 1.0f / float(rh), float(rw), float(rh)),
                                           glm::vec4(reset ? 1.0f : 0.0f, kTaaCurrentWeight, 0.0f, 0.0f),
-                                          glm::vec4(0.0f), glm::vec4(0.0f), glm::vec4(0.0f)};
+                                          glm::vec4(0.0f),
+                                          glm::vec4(0.0f),
+                                          glm::vec4(0.0f),
+                                          glm::vec4(0.f)};
             const gpu::TextureSamplerBinding bindings[] = {{hdr, linearClamp},
                                                            {history[std::size_t(historyIndex)], linearClamp},
                                                            {velocity, pointClamp},
@@ -3305,8 +3310,11 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             if (!pass) continue;
             const shader::PostUniforms pu{
                 glm::vec4(1.0f / float(src.desc.width), 1.0f / float(src.desc.height), 0.0f, 0.0f),
-                glm::vec4(settings.bloomThreshold, 0.0f, 0.0f, i == 0 ? 1.0f : 0.0f), glm::vec4(0.0f), glm::vec4(0.0f),
-                glm::vec4(0.0f)};
+                glm::vec4(settings.bloomThreshold, 0.0f, 0.0f, i == 0 ? 1.0f : 0.0f),
+                glm::vec4(0.0f),
+                glm::vec4(0.0f),
+                glm::vec4(0.0f),
+                glm::vec4(0.f)};
             pass.bindPipeline(bloomDownPipeline);
             pass.bindSampler(kFragment, 0, {src, linearClamp});
             pass.pushUniforms(kFragment, 1, pu);
@@ -3319,8 +3327,12 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             gpu::RenderPass pass = commands.beginRenderPass(color);
             if (!pass) continue;
             const shader::PostUniforms pu{
-                glm::vec4(1.0f / float(src.desc().width), 1.0f / float(src.desc().height), 0.0f, 0.0f), glm::vec4(0.0f),
-                glm::vec4(0.0f), glm::vec4(0.0f), glm::vec4(0.0f)};
+                glm::vec4(1.0f / float(src.desc().width), 1.0f / float(src.desc().height), 0.0f, 0.0f),
+                glm::vec4(0.0f),
+                glm::vec4(0.0f),
+                glm::vec4(0.0f),
+                glm::vec4(0.0f),
+                glm::vec4(0.f)};
             pass.bindPipeline(bloomUpPipeline);
             pass.bindSampler(kFragment, 0, {src, linearClamp});
             pass.pushUniforms(kFragment, 1, pu);
@@ -3333,7 +3345,10 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     // ---- 6. Tone mapping (and FXAA) into the target, then the overlay passes
     const TextureFormat outFormat = target.desc.format;
     const TextureFormat toneFormat = fxaa ? (hdrOut ? TextureFormat::Rgba16Float : ldrFormat) : outFormat;
-    const gpu::GraphicsPipeline* tonemap = outputPipeline(tonemapPipelines, "tonemap_fs", toneFormat);
+    const gpu::GraphicsPipeline* tonemap =
+        farBlur ? outputPipeline(farPipelines, "tonemap_far_fs", toneFormat) : nullptr;
+    const bool useDepth = tonemap != nullptr;
+    if (!tonemap) tonemap = outputPipeline(tonemapPipelines, "tonemap_fs", toneFormat);
     const gpu::GraphicsPipeline* fxaaPipe = fxaa ? outputPipeline(fxaaPipelines, "fxaa_fs", outFormat) : nullptr;
     if (tonemap && (!fxaa || fxaaPipe)) {
         commands.beginTiming("tonemap");
@@ -3349,9 +3364,19 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             hdrOut
                 ? glm::vec4(std::max(output.headroom, 1.0f), std::max(output.paperWhite, 1e-3f), knee.scene, knee.slope)
                 : glm::vec4(0.0f),
+            useDepth ? glm::vec4(view.nearPlane / (detail.end - detail.start),
+                                 detail.start / (detail.end - detail.start), float(rw), float(rh))
+                     : glm::vec4(0.f),
             glm::vec4(glm::max(env.shadowGain, glm::vec3(0.f)), std::max(env.saturation, 0.f))};
         const gpu::TextureSamplerBinding bindings[] = {
             {image, linearClamp}, {bloomOn ? gpu::TextureRef(bloom[0]) : gpu::TextureRef(white), linearClamp}};
+        const auto drawTone = [&](gpu::RenderPass& pass) {
+            pass.bindPipeline(*tonemap);
+            pass.bindSamplers(kFragment, 0, bindings);
+            if (useDepth) pass.bindSampler(kFragment, 2, {depth, pointClamp});
+            pass.pushUniforms(kFragment, 1, tu);
+            pass.draw(3);
+        };
         const auto overlay = [&](gpu::RenderPass& pass) {
             PassContext ctx{commands, &pass, fu, target, depth, outFormat, TextureFormat::Invalid, ow, oh, -1, output};
             runPasses(PassStage::Overlay, ctx, fu);
@@ -3361,10 +3386,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 const gpu::ColorTarget color{.texture = ldr, .load = gpu::LoadOp::DontCare, .cycle = true};
                 gpu::RenderPass pass = commands.beginRenderPass(color);
                 if (pass) {
-                    pass.bindPipeline(*tonemap);
-                    pass.bindSamplers(kFragment, 0, bindings);
-                    pass.pushUniforms(kFragment, 1, tu);
-                    pass.draw(3);
+                    drawTone(pass);
                     pass.end();
                 }
             }
@@ -3372,8 +3394,11 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             gpu::RenderPass pass = commands.beginRenderPass(color);
             if (pass) {
                 const shader::PostUniforms pu{glm::vec4(1.0f / float(ow), 1.0f / float(oh), 0.0f, 0.0f),
-                                              glm::vec4(0.0f), glm::vec4(0.0f, 0.0f, targetMode, 0.0f), glm::vec4(0.0f),
-                                              glm::vec4(0.0f)};
+                                              glm::vec4(0.0f),
+                                              glm::vec4(0.0f, 0.0f, targetMode, 0.0f),
+                                              glm::vec4(0.0f),
+                                              glm::vec4(0.0f),
+                                              glm::vec4(0.f)};
                 pass.bindPipeline(*fxaaPipe);
                 pass.bindSampler(kFragment, 0, {ldr, linearClamp});
                 pass.pushUniforms(kFragment, 1, pu);
@@ -3385,10 +3410,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             const gpu::ColorTarget color{.texture = target, .load = gpu::LoadOp::DontCare};
             gpu::RenderPass pass = commands.beginRenderPass(color);
             if (pass) {
-                pass.bindPipeline(*tonemap);
-                pass.bindSamplers(kFragment, 0, bindings);
-                pass.pushUniforms(kFragment, 1, tu);
-                pass.draw(3);
+                drawTone(pass);
                 overlay(pass);
                 pass.end();
             }

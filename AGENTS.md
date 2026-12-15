@@ -6,11 +6,15 @@ people who want to make games: what the engine does and where it runs; verificat
 
 ## Project overview
 
-**Current release (2026-12-15) · [0.24.7](docs/releases/v0.24.7.md).** Water now features Sand Cay,
+**Current release (2026-12-15) · [0.24.8](docs/releases/v0.24.8.md).** Distance controls soften
+far scenery, reduce mesh detail and let decorative motion rest. The Water demo looks across
+a channel at a second island. The maintainer selected focused checks without a live site comparison.
+
+**Previous release (2026-12-15) · [0.24.7](docs/releases/v0.24.7.md).** Water now features Sand Cay,
 revised boat handling and navigation lights. A moving dry hull keeps waves out of the cockpit.
 The maintainer selected builds, focused checks and publication checks.
 
-**Previous release (2026-12-14) · [0.24.6](docs/releases/v0.24.6.md).** The Water demo models individual
+**Earlier release (2026-12-14) · [0.24.6](docs/releases/v0.24.6.md).** The Water demo models individual
 palm leaflets, pleated fans and mangrove roots. Wind moves leaves independently of the trunk.
 Thin leaves transmit shadowed sunlight. The release notes record the checks and limitations.
 

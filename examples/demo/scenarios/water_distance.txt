@@ -1,0 +1,49 @@
+# The same palm against the far shore. Isolate blur, then change mesh and wind work.
+section water
+windows off
+set quality high
+set clouds off
+until coast_maps == 5 12
+set wind 7
+set clock 4
+set freeze 1
+expect far_blur == 0
+set view channel
+wait 0.3
+expect far_blur == 1
+expect water_bed_instances == 4
+expect resting_palms > 0
+expect reduced_trees > 0
+capture channel.png
+set reduce_trees 0
+set rest_palms 0
+set far_blur 0
+wait 0.3
+expect resting_palms == 0
+capture sharp.png
+set far_blur 1
+wait 0.3
+capture soft.png
+# Head east. The visible palms across the channel resume swaying as the camera approaches.
+set reduce_trees 1
+set rest_palms 1
+set freeze 0
+camera -93 5 99 174 3 -91
+wait 0.3
+expect resting_palms > 0
+camera -93 5 52 174 3 -91
+wait 0.3
+expect resting_palms == 0
+camera -93 5 20 174 3 -91
+wait 0.3
+expect resting_palms == 0
+expect leaf_load > 0
+capture landfall.png
+set far_blur 0
+set reduce_trees 0
+set rest_palms 0
+set view air
+camera 178 59 213 88 0 -99
+wait 0.3
+expect far_blur == 0
+capture pair.png

@@ -1,4 +1,4 @@
-# Wind and model transitions on the sea and the only cay.
+# Wind and model transitions on the sea and the cays.
 section water
 windows off
 set quality high

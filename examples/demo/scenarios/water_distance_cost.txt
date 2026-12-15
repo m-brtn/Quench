@@ -1,0 +1,49 @@
+# Fixed camera, two seconds per mode. Reverse the order to reveal any drift.
+section water
+windows off
+set quality high
+set clouds off
+until coast_maps == 5 12
+set wind 7
+set view channel
+# Resolve the view preset once so each baseline starts by clearing LOD hysteresis.
+wait 0.2
+set reduce_trees 0
+set rest_palms 0
+set far_blur 0
+wait 0.6
+perf_begin base1
+wait 2
+perf_end
+set far_blur 1
+wait 0.35
+perf_begin blur1
+wait 2
+perf_end
+set reduce_trees 1
+set rest_palms 1
+wait 0.35
+perf_begin all1
+wait 2
+perf_end
+set far_blur 0
+wait 0.35
+perf_begin detail
+wait 2
+perf_end
+set far_blur 1
+wait 0.35
+perf_begin all2
+wait 2
+perf_end
+set reduce_trees 0
+set rest_palms 0
+wait 0.35
+perf_begin blur2
+wait 2
+perf_end
+set far_blur 0
+wait 0.35
+perf_begin base2
+wait 2
+perf_end

@@ -14,6 +14,9 @@
 #include "quench/Tonemap.hlsli"
 
 #include "PostUniforms.h"
+#if defined(QUENCH_ENTRY_tonemap_far_fs)
+#define QUENCH_ENTRY_tonemap_fs 1
+#endif
 
 float2 clipToUv(float4 c) {
     const float2 n = c.xy / c.w;
@@ -305,10 +308,49 @@ SamplerState bloomSampler : QUENCH_SAMPLER(1);
 // post.params x: sharpening, y: bloom strength, z: exposure, w: curve (0 ACES, 1 AgX); post.params2 x: vignette,
 // y: 1 = write luma to alpha (FXAA follows), z: target mode (quenchToTarget), w: dither; post.params3 (HDR output,
 // x > 0): x headroom, y paper white, z and w the knee of the HDR shoulder (scene value, slope).
+#if defined(QUENCH_ENTRY_tonemap_far_fs)
+Texture2D<float> focusDepth : QUENCH_TEXTURE(2);
+SamplerState focusSampler : QUENCH_SAMPLER(2);
+
+// Reversed perspective. A sky sample has zero depth and belongs to the far field.
+float farWeight(float2 uv) {
+    const float d = focusDepth.Load(int3(uv * post.focus.zw, 0));
+    return smoothstep(0.0, 1.0, post.focus.x / max(d, 1e-10) - post.focus.y);
+}
+
+float3 farColour(float2 uv, float3 centre, float amount) {
+    // A 3x3 binomial kernel in the HDR image. Read depth at the exact texel we add, including after
+    // upscaling. Reject sharper silhouettes and renormalise instead of smearing them over sky.
+    const float2 texel = post.texel.xy;
+    const float2 origin = (floor(uv / texel) + 0.5) * texel;
+    float3 total = centre * 4.0;
+    float weights = 4.0;
+    [unroll] for (int i = 0; i < 8; ++i) {
+        const float x = i % 2 == 0 ? 1.0 : -1.0;
+        const float y = i % 4 < 2 ? 1.0 : -1.0;
+        const float2 axis = i % 4 < 2 ? float2(x,0) : float2(0,x);
+        const float2 offset = i < 4 ? axis : float2(x,y);
+        const float2 tap = clamp(origin + texel * offset, 0.5 * texel, 1.0 - 0.5 * texel);
+        const float weight = (i < 4 ? 2.0 : 1.0) * smoothstep(0.0, amount, farWeight(tap));
+        total += weight * src.SampleLevel(srcSampler, tap, 0).rgb;
+        weights += weight;
+    }
+    return lerp(centre, total / weights, 0.68 * amount);
+}
+
+float4 tonemap_far_fs(FullscreenOut vin) : SV_Target0 {
+#else
 float4 tonemap_fs(FullscreenOut vin) : SV_Target0 {
+#endif
     const float2 uv = vin.uv;
     float3 c = src.Sample(srcSampler, uv).rgb;
-    if (post.params.x > 0.0) {
+    float sharpen = post.params.x;
+#if defined(QUENCH_ENTRY_tonemap_far_fs)
+    const float amount = farWeight(uv);
+    [branch] if (amount > 0.0) c = farColour(uv, c, amount);
+    sharpen *= 1.0 - amount;
+#endif
+    if (sharpen > 0.0) {
         // Sharpening after TAA (unsharp mask on the 4 neighbours, in the tone-mapped domain).
         const float2 t = post.texel.xy;
         const float3 n = tmap(src.Sample(srcSampler, uv + float2(0, -t.y)).rgb) +
@@ -316,7 +358,7 @@ float4 tonemap_fs(FullscreenOut vin) : SV_Target0 {
                          tmap(src.Sample(srcSampler, uv + float2(-t.x, 0)).rgb) +
                          tmap(src.Sample(srcSampler, uv + float2(t.x, 0)).rgb);
         const float3 tc = tmap(c);
-        c = itmap(clamp(tc + (tc - n * 0.25) * post.params.x, 0.0, 0.999));
+        c = itmap(clamp(tc + (tc - n * 0.25) * sharpen, 0.0, 0.999));
     }
     if (post.params.y > 0.0) c += bloomTex.Sample(bloomSampler, uv).rgb * post.params.y;
     // The vignette darkens the scene before the curve, as a lens does: after it, the white point would fall toward the

@@ -214,13 +214,13 @@ wait 0.2
 expect water_under == 0
 
 
-# The only land is the small cay. Its geometry participates in the bed map.
+# Both cays and their rocks participate in the bed map.
 set view air
 wait 0.2
 expect view == 2
-expect water_bed_instances == 2
-expect palms == 16
-expect fan_palms == 5
+expect water_bed_instances == 4
+expect palms == 63
+expect fan_palms == 20
 until plant_maps == 7 6
 set view beach
 wait 0.2

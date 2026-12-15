@@ -155,6 +155,57 @@ QUENCH_TEST(renderer_draws_surfaces_over_the_sky) {
           stats.instances, stats.draws);
 }
 
+QUENCH_TEST(renderer_distance_detail) {
+    DistanceDetail d;
+    CHECK(!d.blur && !d.reduced(150.f, 150.f, 200.f, false) && d.motion(150.f) == 1.f, "neutral defaults");
+    d = {.start = 30.f, .end = 90.f, .blur = true, .lodScale = .6f, .stopMotion = true};
+    CHECK(d.motion(20.f) == 1.f && d.motion(60.f) == .5f && d.motion(91.f) == 0.f, "smooth rest");
+    CHECK(d.reduced(150.f, 150.f, 200.f, false), "earlier mesh switch");
+    CHECK(!d.reduced(110.f, 110.f, 200.f, false) && d.reduced(110.f, 110.f, 200.f, true), "dead band");
+    d.end = d.start;
+    CHECK(!d.valid() && d.motion(150.f) == 1.f && !d.reduced(150.f, 150.f, 200.f, false), "empty range");
+}
+
+QUENCH_TEST(renderer_distance_blur_preserves_foreground) {
+    QUENCH_GPU_DEVICE(device);
+    auto settings = plainSettings();
+    settings.sky = false;
+    settings.clearColor = glm::vec3(0.f);
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    const auto panel = [&](float x, float depth, glm::vec3 emission) {
+        const auto mesh = addMesh(scene, boxMesh({0.04f * depth, 0.3f * depth, .01f}));
+        const auto mat = scene.addMaterial({.baseColor = glm::vec4(0, 0, 0, 1), .emissive = emission});
+        scene.addInstance(
+            {.mesh = mesh, .material = mat, .transform = glm::translate(glm::mat4(1), {x * depth, 0, -depth})});
+    };
+    panel(-.18f, 3.f, {1, 0, 0});
+    panel(.18f, 60.f, {0, 1, 0});
+    const View view = lookAt({0, 0, 0}, {0, 0, -1});
+    auto target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const auto sharp = renderOnce(device, *renderer, scene, view, *target);
+    settings.distanceDetail = {.start = 10.f, .end = 50.f, .blur = true};
+    renderer->setSettings(settings);
+    const auto soft = renderOnce(device, *renderer, scene, view, *target);
+    REQUIRE(sharp.size() == kSize * kSize && sharp.size() == soft.size(), "both captures");
+    int red = 0, green = 0, spill = 0, loss = 0;
+    for (int x = 0; x < int(kSize); ++x) {
+        const auto a = at(sharp, {x, 32}), b = at(soft, {x, 32});
+        if (a.r > 100) ++red;
+        if (a.g > 100) ++green;
+        if (a.g == 0 && b.g > 10) ++spill;
+        if (a.g > b.g + 5) ++loss;
+        // The entire left half, including black pixels bordering the foreground panel.
+        if (x < int(kSize / 2))
+            CHECK(a.r == b.r && a.g == b.g && a.b == b.b, "foreground changed at %d", x);
+    }
+    CHECK(red > 2 && green > 2 && spill >= 2 && loss >= 2, "visible panels %d %d, blurred edges %d %d", red, green,
+          spill, loss);
+}
+
 QUENCH_TEST(renderer_shadow_darkens_the_ground) {
     QUENCH_GPU_DEVICE(device);
     RenderSettings settings = plainSettings();

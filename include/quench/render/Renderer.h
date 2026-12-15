@@ -18,6 +18,7 @@
 #include <glm/mat4x4.hpp>
 #include <glm/vec3.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -177,6 +178,31 @@ inline constexpr int kMaxRayLocalShadows = 4;
 // Cascades of the probe grid (RenderSettings::probeCascades).
 inline constexpr int kMaxProbeCascades = 4;
 
+// Shared view-space range in metres. Only blur is automatic. The game supplies alternate
+// meshes and chooses which purely decorative animations may settle into their rest pose.
+struct DistanceDetail {
+    float start = 35.f;
+    float end = 110.f;
+    bool blur = false;
+    float lodScale = 1.f; // multiplier on a mesh's normal switch distance at the far end
+    bool stopMotion = false;
+
+    bool valid() const { return start >= 0.f && end > start; }
+    float weight(float depth) const {
+        if (!valid()) return 0.f;
+        const float t = std::clamp((depth - start) / (end - start), 0.f, 1.f);
+        return t * t * (3.f - 2.f * t);
+    }
+    bool reduced(float depth, float distance, float switchDistance, bool wasReduced) const {
+        const float scale = 1.f + (std::clamp(lodScale, 0.f, 1.f) - 1.f) * weight(depth);
+        const float limit = switchDistance * scale * (wasReduced ? 0.88f : 1.f);
+        return distance > limit;
+    }
+    float motion(float depth) const { return stopMotion ? 1.f - weight(depth) : 1.f; }
+
+    friend bool operator==(const DistanceDetail&, const DistanceDetail&) = default;
+};
+
 struct RenderSettings {
     float renderScale = 1.0f; // 3D resolution relative to the target, 0.25..1 (scaled up by `upscaling`)
     Upscaling upscaling = Upscaling::Bilinear;
@@ -311,6 +337,7 @@ struct RenderSettings {
     ToneCurve toneCurve = ToneCurve::Aces;
     float vignette = 0.28f;
     bool dither = true;
+    DistanceDetail distanceDetail{};
 
     friend bool operator==(const RenderSettings&, const RenderSettings&) = default;
 };
