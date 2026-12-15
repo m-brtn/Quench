@@ -16,6 +16,7 @@ struct QUENCH_ALIGN16 PostUniforms {
     float4 params3; // per pass
     float4 focus;   // near / range, start / range, depth buffer width and height
     float4 grade;   // tone mapping only, RGB shadow gain and saturation
+    float4 sky;     // x: how much of the distant scenery blur to skip on sky pixels
 };
 
 // One entry of the storage buffer of velocity_obj_vs: an instance that moved since the previous frame.

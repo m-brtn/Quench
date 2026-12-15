@@ -448,7 +448,25 @@ void CloudRenderer::render(gpu::CommandBuffer& commands, const RenderSettings& s
     u.params.w = highest > 0.8f ? wu.layer.y : weather.cloudTop(highest);
     u.air = wu.air;
     u.shape = glm::vec4(kShapeScale, kDetailScale, wu.shape.y, kExtinction);
-    u.sun = glm::vec4(sunColor, fu.sunDir.w > 0.0f ? 1.0f : 0.0f);
+    // A marine cloud still sees the setting sun after it drops below the waterline.
+    // Approximate the horizon dip at the middle of the deck. Use the same light in
+    // the camera march and the reflection cube, without relighting the sea surface.
+    glm::vec3 edgeLight = sunColor;
+    glm::vec3 horizonFill(0.f);
+    if (marine && fu.sunDir.w > 0.f && towardSun.y < 0.12f) {
+        const glm::vec3 horizon(fu.skyHorizon);
+        const float warmth = glm::smoothstep(0.f, 0.24f, horizon.r - horizon.b);
+        const float low = warmth * (1.f - glm::smoothstep(0.01f, 0.12f, towardSun.y)) * (1.f - cover);
+        const float height = std::max(0.f, 0.5f * (wu.layer.x + u.params.w));
+        const float dip = std::sqrt(2.f * height / kPlanetRadius);
+        const float exposed = glm::smoothstep(-dip - 0.009f, -dip + 0.009f, towardSun.y);
+        const glm::vec3 glow = horizon + 0.35f * glm::vec3(fu.sunGlow);
+        const glm::vec3 tint = glow / std::max(0.01f, glow.r);
+        const float direct = std::max(sunPeak, std::min(0.86f, fu.sunGlow.r) * exposed);
+        edgeLight = glm::mix(sunColor, tint * direct, low);
+        horizonFill = horizon * (0.32f * low);
+    }
+    u.sun = glm::vec4(edgeLight, fu.sunDir.w > 0.0f ? 1.0f : 0.0f);
     // The light on the clouds from above: the clear sky's, of which they see the whole dome and mostly its blue (the
     // palette's ambient light at a low sun is the warm glow at the horizon, which lights walls, not cloud tops: with
     // it the shadow sides of sunset clouds went brown), and the sun's light on a level top, which goes deep into a
@@ -458,7 +476,7 @@ void CloudRenderer::render(gpu::CommandBuffer& commands, const RenderSettings& s
     const glm::vec3 dome = glm::vec3(0.80f, 0.93f, 1.16f) * skyLuminance;
     u.ambientTop = glm::vec4(glm::mix(skyAmbient, dome, kDomeShare), stormSky ? 1.0f : 0.0f);
     u.sunDeep = glm::vec4(glm::mix(glm::vec3(luminance(sunColor)), sunColor, kDeepHue) * sinSun, 0.0f);
-    u.ambientBottom = glm::vec4(groundLight * glm::mix(kGroundAlbedo, kSnowAlbedo, snowCover), 0.0f);
+    u.ambientBottom = glm::vec4(groundLight * glm::mix(kGroundAlbedo, kSnowAlbedo, snowCover) + horizonFill, 0.0f);
     const int steps = std::clamp(settings.cloudSteps, 8, 256);
     const int lightSteps = steps >= 64 ? 6 : 4;
     u.march = glm::vec4(float(steps), float(lightSteps), kLongestPath, marine ? 1.0f : 0.0f);
@@ -654,7 +672,7 @@ void CloudRenderer::render(gpu::CommandBuffer& commands, const RenderSettings& s
     m_lastMode = mode;
 }
 
-void CloudRenderer::drawSky(gpu::RenderPass& pass) {
+void CloudRenderer::drawSky(gpu::RenderPass& pass, const gpu::TextureSamplerBinding& stars) {
     if (m_skyMode == Clouds::Volumetric) {
         const gpu::Texture& result = m_historyValid ? m_history[std::size_t(m_historyIndex)] : m_march;
         const gpu::TextureSamplerBinding bindings[] = {{m_weatherMap, m_weatherSampler},
@@ -670,6 +688,7 @@ void CloudRenderer::drawSky(gpu::RenderPass& pass) {
         pass.bindPipeline(m_skyLayerPipeline);
         pass.bindSamplers(kFragment, 0, bindings);
     }
+    pass.bindSampler(kFragment, m_skyMode == Clouds::Volumetric ? 5 : 2, stars);
     pass.pushUniforms(kFragment, 1, m_uniforms);
     pass.draw(3);
 }

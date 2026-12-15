@@ -128,18 +128,21 @@ struct SkyPreset {
     float cloudBase = wx::Settings{}.cloudBase;
     float cloudTop = wx::Settings{}.cloudTop;
 };
-constexpr std::array<SkyPreset, 10> kSkies{{
+constexpr std::array<SkyPreset, 13> kSkies{{
     {"Fair", "fair", 0.09f, wx::CloudType::Cumulus, 0.15f, 0.0f, 0.0f, 15.0f, 0.0f, 0.0f},
     {"Clear", "clear", 0.0f, wx::CloudType::Cumulus, 0.15f, 0.0f, 0.3f, 15.0f, 0.0f, 0.0f},
     {"Cloudy", "cloudy", 0.45f, wx::CloudType::Towering, 0.3f, 0.0f, 0.2f, 15.0f, 0.2f, 0.0f},
     {"Overcast", "overcast", 1.0f, wx::CloudType::Stratus, 0.1f, 0.0f, 0.0f, 15.0f, 0.2f, 0.0f},
     {"Rain", "rain", 1.0f, wx::CloudType::Stratus, 0.1f, 1.0f, 0.0f, 15.0f, 0.4f, 0.0f},
-    {"Thunderstorm", "storm", 0.9f, wx::CloudType::Cumulonimbus, 0.2f, 1.0f, 0.0f, 15.0f, 0.7f, 0.12f},
+    {"Rain & lightning", "storm", 0.9f, wx::CloudType::Cumulonimbus, 0.2f, 1.0f, 0.0f, 15.0f, 0.7f, 0.12f},
     {"Snow", "snow", 1.0f, wx::CloudType::Stratus, 0.1f, 1.0f, 0.0f, -4.0f, 0.3f, 0.0f},
     {"Trade winds", "trades", 0.139f, wx::CloudType::Stratus, 0.47f, 0.f, 0.62f, 25.f, 0.34f, 0.f, 910.f, 3800.f},
-    {"Moonlit storm", "tempest", 0.88f, wx::CloudType::Cumulonimbus, 0.1f, 0.85f, 0.0f, 12.0f, 0.7f, 0.12f},
+    {"Thunderstorm", "tempest", 0.88f, wx::CloudType::Cumulonimbus, 0.1f, 0.85f, 0.0f, 12.0f, 0.7f, 0.12f},
     // Keep the few clouds small in the low morning view. The fog hugs the water independently.
     {"Sea mist", "mist", 0.0065f, wx::CloudType::Stratus, 0.08f, 0.f, 0.f, 18.f, 0.08f, 0.f, 2850.f, 4200.f},
+    {"Sunrise", "sunrise", 0.063f, wx::CloudType::Stratus, 0.37f, 0.f, 0.28f, 19.f, 0.12f, 0.f, 1250.f, 3300.f},
+    {"Sunset", "sunset", 0.145f, wx::CloudType::Stratus, 0.5f, 0.f, 0.65f, 23.f, 0.22f, 0.f, 910.f, 3800.f},
+    {"Moonlight", "moonlight", 0.074f, wx::CloudType::Stratus, 0.42f, 0.f, 0.18f, 18.f, 0.1f, 0.f, 980.f, 3250.f},
 }};
 
 constexpr int skyIndex(std::string_view id) {
@@ -1063,7 +1066,7 @@ public:
                 const auto action = m_menu.input(c.app, back, minute, sky, int(kSkies.size()));
                 const bool changed = minute != timeOfDay() || sky != m_sky;
                 if (minute != timeOfDay()) setTimeOfDay(minute);
-                if (sky != m_sky) setSky(sky);
+                if (sky != m_sky) selectSky(sky);
                 if (action == CruiserMenu::Stay) {
                     sectionTime = m_clock;
                     if (changed) {
@@ -1205,7 +1208,7 @@ public:
             setTimeOfDay(minute);
         if (ImGui::BeginCombo("Weather", kSkies[std::size_t(m_sky)].name)) {
             for (std::size_t i = 0; i < kSkies.size(); ++i)
-                if (ImGui::Selectable(kSkies[i].name, m_sky == int(i))) setSky(int(i));
+                if (ImGui::Selectable(kSkies[i].name, m_sky == int(i))) selectSky(int(i));
             ImGui::EndCombo();
         }
         auto& detail = settings.distanceDetail;
@@ -1425,6 +1428,9 @@ public:
         if (name == "spindrift") return m_scene ? double(m_scene->particlesAlive(m_mist)) : 0.0;
         if (name == "cruiser") return m_cruiser ? 1.0 : 0.0;
         if (name == "marine_clouds") return settings.marineClouds && m_stats.clouds == Clouds::Volumetric ? 1.0 : 0.0;
+        if (name == "sky_scattering") return m_scene->environment().atmosphere;
+        if (name == "stars") return m_scene->environment().starIntensity;
+        if (name == "moon") return m_scene->environment().moonDisc ? 1.0 : 0.0;
         if (name == "storm_sky") return settings.stormSky && m_stats.clouds == Clouds::Volumetric ? 1.0 : 0.0;
         if (name == "sea_mist") return m_sky == skyIndex("mist") ? 1.0 : 0.0;
         if (name == "bow_sheets") return double(m_activeBreakers);
@@ -1488,7 +1494,7 @@ public:
         } else if (name == "sky") {
             const int sky = skyIndex(value);
             if (sky == int(kSkies.size())) return false;
-            setSky(sky);
+            selectSky(sky);
         } else if (name == "look") {
             const auto it = std::ranges::find(kLooks, value, &LookPreset::id);
             if (it == kLooks.end()) return false;
@@ -1920,7 +1926,11 @@ private:
     static constexpr float kTick = 1.0f / 120.0f;
 
     bool tempest() const { return m_sky == skyIndex("tempest"); }
-    bool marineSky() const { return m_sky == skyIndex("trades") || m_sky == skyIndex("mist"); }
+    bool goldenHour() const { return m_sky == skyIndex("sunrise") || m_sky == skyIndex("sunset"); }
+    bool marineSky() const {
+        return m_sky == skyIndex("trades") || m_sky == skyIndex("mist") || goldenHour() ||
+               m_sky == skyIndex("moonlight");
+    }
 
     TextureId coastMap(const char* path) {
         m_coastMaps.push_back(m_scans->loadTexture(path));
@@ -2587,10 +2597,8 @@ private:
     void nightCruise(bool drive) {
 
         setSail(false);
-        setSky(skyIndex("trades"));
-        setLamps(true);
         setView(View::Yacht);
-        setTimeOfDay(0);
+        selectSky(skyIndex("moonlight"));
         if (drive) launch({44, -371}, -99.f);
         cameraCut = true;
     }
@@ -2651,10 +2659,6 @@ private:
     void storm(bool boat) {
         setSail(false);
         m_freeze = false;
-        m_minute = -1;
-        m_clouds = m_night = true;
-        m_elevation = 16.0f;
-        m_azimuth = 350.0f;
         m_windFrom = 324.0f;
         m_swellFrom = 10.0f;
         m_wind = 19.0f;
@@ -2670,7 +2674,7 @@ private:
         m_look = 4;
         if (settings.water == Water::Off) settings.water = Water::Medium;
         applySea();
-        setSky(skyIndex("tempest"));
+        selectSky(skyIndex("tempest"));
         setView(View::OpenSea);
         camera.distance = boat ? 22.0f : 20.0f;
         camera.pitch = glm::radians(boat ? 4.0f : -5.0f);
@@ -2718,6 +2722,24 @@ private:
 
     // The weather over the sea. The wind stays the sea's (applySea); the weather is then as if it had always been
     // this one, so the island is wet or white at once.
+    void selectSky(int preset) {
+        // Set the clock once, keeping the camera, boat and wave field intact. A player
+        // can then scrub time or change the light without the preset fighting back.
+        setSky(preset);
+        if (!goldenHour() && !tempest() && m_sky != skyIndex("moonlight")) return;
+        m_clouds = true;
+        if (tempest()) {
+            m_minute = -1;
+            m_night = true;
+            m_elevation = 16.f;
+            m_azimuth = 350.f;
+            setLamps(true);
+        } else {
+            setTimeOfDay(m_sky == skyIndex("sunrise") ? 6 * 60 + 15 : m_sky == skyIndex("sunset") ? 17 * 60 + 50 : 0);
+        }
+        cameraCut = true;
+    }
+
     void setSky(int preset) {
         m_sky = preset;
         m_scene->setParticlesVisible(m_mist, tempest());
@@ -2822,6 +2844,13 @@ private:
         Daylight day = daylightFor(night ? skyDirection(-18.0f, m_azimuth) : towardSun);
         Environment& e = day.environment;
         if (night) {
+            // The moon uses the sun's light slot. The daytime air-mass model would
+            // turn that light red at grazing angles, even with no sunset left.
+            e.atmosphere = 0.f;
+            e.moonDisc = true;
+            e.starIntensity = tempest() ? 0.14f : 1.f;
+            e.skyHorizon = {0.016f, 0.027f, 0.052f};
+            e.fogColor = e.skyHorizon;
             day.sunColor = glm::vec3(0.075f, 0.095f, 0.14f);
             e.sunDisc = glm::vec3(1.5f, 1.65f, 1.9f);
             e.sunAngularRadius = glm::radians(0.8f);
@@ -2841,7 +2870,7 @@ private:
             e.whiteBalance = {1.03f, 0.97f};
             e.exposure = 0.86f;
         }
-        if (coastalView() && night && !tempest()) {
+        if ((coastalView() || m_sky == skyIndex("moonlight")) && night && !tempest()) {
             e.skyHorizon = {0.037f, 0.071f, 0.137f};
             e.skyZenith = {0.006f, 0.016f, 0.049f};
             e.fogColor = {0.055f, 0.085f, 0.141f};
@@ -2850,7 +2879,7 @@ private:
             e.groundAmbient = {0.024f, 0.029f, 0.05f};
             e.exposure = 1.14f;
         }
-        if (coastalView() && !night) {
+        if ((coastalView() || goldenHour()) && !night) {
             e.skyHorizon = {0.37f, 0.58f, 0.97f};
             e.skyZenith = {0.053f, 0.138f, 0.29f};
             e.fogColor = {0.46f, 0.56f, 0.72f};
@@ -2905,6 +2934,29 @@ private:
                 e.exposure = 0.88f;
             }
         }
+        if (goldenHour() && !night) {
+            const bool dawn = m_sky == skyIndex("sunrise");
+            const float light =
+                glm::smoothstep(-6.f, 1.f, m_elevation) * (1.f - glm::smoothstep(6.f, 18.f, m_elevation));
+            e.skyHorizon =
+                glm::mix(e.skyHorizon, dawn ? glm::vec3(1.02f, 0.64f, 0.47f) : glm::vec3(1.18f, 0.43f, 0.18f), light);
+            e.skyZenith = glm::mix(e.skyZenith,
+                                   dawn ? glm::vec3(0.06f, 0.125f, 0.23f) : glm::vec3(0.054f, 0.061f, 0.166f), light);
+            e.fogColor =
+                glm::mix(e.fogColor, dawn ? glm::vec3(0.41f, 0.395f, 0.43f) : glm::vec3(0.36f, 0.18f, 0.16f), light);
+            e.fogDensity += (dawn ? 0.0045f : 0.001f) * light;
+            e.fogFalloff = glm::mix(e.fogFalloff, dawn ? 0.09f : 0.026f, light);
+            e.fogSunScatter = glm::mix(e.fogSunScatter, 0.9f, light);
+            e.sunAngularRadius = glm::mix(e.sunAngularRadius, glm::radians(0.58f), light);
+        }
+        if (m_sky == skyIndex("moonlight") && night) {
+            day.sunColor = {0.25f, 0.355f, 0.54f};
+            e.sunDisc = {1.8f, 2.f, 2.3f};
+            e.sunGlow = {0.043f, 0.068f, 0.115f};
+            e.fogDensity = 0.00165f;
+            e.skyZenith = {0.004f, 0.009f, 0.028f};
+            e.skyHorizon = {0.031f, 0.066f, 0.119f};
+        }
         if (tempest() && night) {
             day.sunColor = {0.56f, 0.76f, 1.04f};
             e.atmosphere = 0.0f;
@@ -2918,6 +2970,10 @@ private:
             e.fogMaxAmount = 1.0f;
             e.fogSunScatter = 0.42f;
             e.exposure = 1.25f;
+        }
+        if (night) {
+            // At a high viewpoint the last water pixels also see below the sky dome.
+            e.skyGround = glm::mix(e.fogColor, e.groundAmbient, 0.5f);
         }
         const float grade = night ? 0.f : coastalGrade();
         if (grade > 0.f) {
@@ -2944,6 +3000,7 @@ private:
             const auto moon = palette(true, towardSun).environment;
             const auto blend = [&](auto member) { e.*member = glm::mix(e.*member, moon.*member, t); };
             blend(&Environment::skyHorizon);
+            blend(&Environment::skyGround);
             blend(&Environment::skyZenith);
             blend(&Environment::fogColor);
             blend(&Environment::fogDensity);
@@ -2955,12 +3012,27 @@ private:
             blend(&Environment::exposure);
             blend(&Environment::whiteBalance);
             blend(&Environment::atmosphere);
+            e.starIntensity = moon.starIntensity * glm::smoothstep(3.f, 9.f, -m_elevation);
             e.sunGlow *= 1.f - t;
         } else if (m_minute >= 0 && m_night) {
             const float rise = glm::smoothstep(8.f + 18.f * 9.f / 68.f, 13.f, m_elevation);
             day.sunColor *= rise;
             e.sunGlow *= rise;
             e.sunDisc *= rise;
+        }
+        // A low sun colours the marine haze and the light reflected in the wave slopes.
+        // Leave the zenith cool and let the existing sunset fade take over at night.
+        if (!m_night && marineSky()) {
+            const float rose =
+                glm::smoothstep(-6.f, -1.f, m_elevation) * (1.f - glm::smoothstep(0.f, 4.f, m_elevation));
+            // Keep the opposite sky cooler. The directional glow supplies the warm
+            // strip on waves whose normals reflect the sunset into the camera.
+            const float horizon = e.skyHorizon.r;
+            e.skyHorizon = glm::mix(e.skyHorizon, glm::vec3(0.52f, 0.26f, 0.32f) * horizon, rose);
+            e.skyZenith = glm::mix(e.skyZenith, glm::vec3(0.032f, 0.047f, 0.106f), 0.8f * rose);
+            e.sunGlow = glm::mix(e.sunGlow, glm::vec3(1.f, 0.32f, 0.26f) * (e.sunGlow.r + 1.65f * horizon), rose);
+            e.fogColor = glm::mix(e.fogColor, e.skyHorizon * 0.8f, 0.75f * rose);
+            e.atmosphere *= 1.f - 0.85f * rose;
         }
         m_scene->setEnvironment(e);
         m_scene->setLight(m_sun, {.type = LightType::Directional,

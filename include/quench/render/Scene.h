@@ -262,6 +262,8 @@ struct Environment {
     glm::vec2 whiteBalance{1.0f}; // linear red and blue camera gains relative to green, before tone mapping
     glm::vec3 shadowGain{1.0f};   // RGB gain at black, half strength at exposed middle grey
     float saturation = 1.0f;      // before tone mapping, 0 for greyscale
+    float starIntensity = 0.f;    // sky only, 1 for a clear night, fade through twilight
+    bool moonDisc = false;        // show a moon in the directional light's place, using sunDisc and sunAngularRadius
 };
 
 class Scene {

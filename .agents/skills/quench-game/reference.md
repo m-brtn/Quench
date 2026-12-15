@@ -340,6 +340,12 @@ Loaded the same way; `m_groundColor->basisCodec()` names the file's codec and `f
 
 ## Weather and clouds
 
+For a clear night, set `render::Environment::starIntensity` to 1 and fade it to zero
+through twilight. Enable `render::Environment::moonDisc` to place the moon along the
+directional light. Set its colour with `sunDisc`, its angular radius in radians with
+`sunAngularRadius` and use `atmosphere = 0` for the night gradient. The catalogue
+has a fixed orientation. See the night sky section in `docs/render.md`.
+
 The weather is headless (`quench_weather`, which `quench_render` links); the renderer draws its clouds and their
 shadows. It is a pure function of its settings, cells and clock, so scripted runs give the same sky every time.
 

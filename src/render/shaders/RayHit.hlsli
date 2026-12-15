@@ -62,14 +62,14 @@ StructuredBuffer<float4> rtVertices : QUENCH_STORAGE(8);
 StructuredBuffer<float4> rtSkinned : QUENCH_STORAGE(9);
 StructuredBuffer<uint> rtIndices : QUENCH_STORAGE(10);
 RaytracingAccelerationStructure rtScene : QUENCH_STORAGE(11);
-#elif QUENCH_RT_SAMPLERS == 8
-StructuredBuffer<RayInstanceData> rtInstances : QUENCH_STORAGE(8);
-StructuredBuffer<float4> rtVertices : QUENCH_STORAGE(9);
-StructuredBuffer<float4> rtSkinned : QUENCH_STORAGE(10);
-StructuredBuffer<uint> rtIndices : QUENCH_STORAGE(11);
-RaytracingAccelerationStructure rtScene : QUENCH_STORAGE(12);
+#elif QUENCH_RT_SAMPLERS == 9
+StructuredBuffer<RayInstanceData> rtInstances : QUENCH_STORAGE(9);
+StructuredBuffer<float4> rtVertices : QUENCH_STORAGE(10);
+StructuredBuffer<float4> rtSkinned : QUENCH_STORAGE(11);
+StructuredBuffer<uint> rtIndices : QUENCH_STORAGE(12);
+RaytracingAccelerationStructure rtScene : QUENCH_STORAGE(13);
 #else
-#error "QUENCH_RT_SAMPLERS: 7 or 8"
+#error "QUENCH_RT_SAMPLERS: 7 or 9"
 #endif
 
 #ifndef QUENCH_RT_SURFACES

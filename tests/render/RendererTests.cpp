@@ -1046,6 +1046,71 @@ QUENCH_TEST(renderer_tone_curves_match_the_cpu_curves) {
     }
 }
 
+QUENCH_TEST(renderer_night_sky) {
+    QUENCH_GPU_DEVICE(device);
+    auto renderer = Renderer::create(device, plainSettings());
+    auto target = makeTarget(device);
+    REQUIRE(renderer && target, "renderer and target");
+    Scene scene(device);
+    auto env = sunOnly();
+    const auto direction = skyDirection(45.f, 0.f);
+    auto view = lookAt(glm::vec3(0), direction);
+    const auto draw = [&] {
+        scene.setEnvironment(env);
+        return renderOnce(device, *renderer, scene, view, *target);
+    };
+    const auto dark = draw();
+    env.starIntensity = 1.f;
+    const auto stars = draw();
+    view.view = glm::translate(view.view, glm::vec3(170.f, 30.f, -470.f));
+    const auto moved = draw();
+    REQUIRE(dark.size() == kSize * kSize && stars.size() == dark.size() && moved.size() == dark.size(), "sky frames");
+    int points = 0, changed = 0;
+    for (std::size_t i = 0; i < stars.size(); ++i) {
+        points += sum(stars[i]) > sum(dark[i]) + 60;
+        changed += std::abs(sum(stars[i]) - sum(moved[i])) > 8;
+    }
+    CHECK(points >= 2 && points < 300 && changed == 0, "%d star pixels, %d changed on translation", points, changed);
+
+    // The three belt stars of Orion at the catalogue's latitude and sidereal time.
+    // A mirrored or random sky can pass the density check above.
+    view = lookAt(glm::vec3(0), skyDirection(28.94f, 106.52f));
+    view.fovY = 0.076f;
+    const auto orion = draw();
+    REQUIRE(orion.size() == dark.size(), "Orion frame");
+    auto distance = plainSettings();
+    distance.distanceDetail = {.start = 35.f, .end = 110.f, .blur = true};
+    renderer->setSettings(distance);
+    const auto focused = draw();
+    REQUIRE(focused.size() == dark.size(), "Orion with distance blur");
+    renderer->setSettings(plainSettings());
+    for (const auto& star :
+         {skyDirection(30.30f, 106.21f), skyDirection(28.94f, 106.52f), skyDirection(27.59f, 106.61f)}) {
+        const auto centre = pixelOf(view, star);
+        int peak = 0;
+        for (int j = -1; j <= 1; ++j)
+            for (int i = -1; i <= 1; ++i) peak = std::max(peak, sum(at(orion, centre + glm::ivec2(i, j))));
+        CHECK(peak > 60, "belt star at %d, %d has brightness %d", centre.x, centre.y, peak);
+        CHECK(std::abs(sum(at(focused, centre)) - sum(at(orion, centre))) <= 3,
+              "distance blur preserves star at %d, %d", centre.x, centre.y);
+    }
+
+    view = lookAt(glm::vec3(0), direction);
+    env.starIntensity = 0.f;
+    env.moonDisc = true;
+    env.sunDisc = glm::vec3(1.f);
+    env.sunAngularRadius = 0.05f;
+    addSun(scene, -direction);
+    view.fovY = 0.2f;
+    const auto moon = draw();
+    REQUIRE(moon.size() == dark.size(), "moon frame");
+    CHECK(sum(at(moon, {32, 32})) > 320 && sum(at(moon, {1, 1})) < 200, "localized lunar disc");
+    env.sunDisc = glm::vec3(0.f);
+    const auto faded = draw();
+    REQUIRE(faded.size() == dark.size(), "faded moon");
+    CHECK(sum(at(faded, {32, 32})) == 0, "no disc after moonset");
+}
+
 QUENCH_TEST(renderer_sun_disc_outshines_its_glow) {
     QUENCH_GPU_DEVICE(device);
     Result<Renderer> renderer = Renderer::create(device, plainSettings());

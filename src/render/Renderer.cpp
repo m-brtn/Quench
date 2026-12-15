@@ -45,6 +45,39 @@ namespace {
 using gpu::TextureFormat;
 using gpu::TextureUsage;
 
+// A sparse list in the binary, a single nearest lookup on the GPU. Repeat a star in
+// the half-texel margin of adjacent cells so a subpixel core can cross a cell edge.
+Result<gpu::Texture> makeStars(gpu::Device& device) {
+    struct Star {
+        std::uint16_t x, y;
+        std::uint8_t light, color;
+    };
+    static constexpr Star catalog[] = {
+#include "stars/Catalog.inc"
+    };
+    constexpr int size = 384;
+    std::vector<std::array<std::uint8_t, 4>> pixels(size * size);
+    for (const auto& star : catalog) {
+        for (int y = (star.y - 64) / 128; y <= (star.y + 64) / 128 && y < size; ++y) {
+            for (int x = (star.x - 64) / 128; x <= (star.x + 64) / 128 && x < size; ++x) {
+                const int u = star.x - x * 128 + 64, v = star.y - y * 128 + 64;
+                if (u > 255 || v > 255) continue;
+                auto& cell = pixels[std::size_t(y * size + x)];
+                // Preserve both cores when a bright neighbour's margin reaches a faint star.
+                const auto core = [](int a) { return a >= 64 && a < 192; };
+                if (core(cell[0]) && core(cell[1]) && !(core(u) && core(v))) continue;
+                cell = {std::uint8_t(u), std::uint8_t(v), star.light, star.color};
+            }
+        }
+    }
+    auto texture = device.createTexture(
+        {.format = TextureFormat::Rgba8Unorm, .width = size, .height = size, .name = "render stars"});
+    if (!texture) return Error{texture.error()};
+    auto upload = device.upload(gpu::TextureRegion{.texture = *texture}, std::as_bytes(std::span(pixels)));
+    if (!upload) return Error{upload.error()};
+    return texture;
+}
+
 constexpr ShaderStage kVertex = ShaderStage::Vertex;
 constexpr ShaderStage kFragment = ShaderStage::Fragment;
 constexpr int kBloomLevels = 5;
@@ -442,6 +475,8 @@ struct RendererImpl {
 
     gpu::Sampler shadowSampler, linearClamp, pointClamp, materialSampler;
     gpu::Texture white, dummyShadow, dummyTransmittance, areaTable, noSkyCube;
+    gpu::Texture stars;
+    bool starsTried = false;
 
     // Targets
     std::uint32_t renderWidth = 0, renderHeight = 0, outputWidth = 0, outputHeight = 0;
@@ -1950,10 +1985,19 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
 
     // ---- Environment and lights
     const Environment& env = scene.environment;
-    fu.skyZenith = glm::vec4(env.skyZenith, 0.0f);
+    if (env.starIntensity > 0.f && !starsTried) {
+        starsTried = true;
+        auto atlas = makeStars(*device);
+        if (atlas)
+            stars = std::move(*atlas);
+        else
+            log::warning("render", "stars unavailable: {}", atlas.error());
+    }
+    const auto& starMap = stars ? stars : white;
+    fu.skyZenith = glm::vec4(env.skyZenith, stars ? std::max(0.f, env.starIntensity) : 0.f);
     fu.skyHorizon = glm::vec4(env.skyHorizon, 0.0f);
     fu.skyGround = glm::vec4(env.skyGround, std::clamp(env.atmosphere, 0.0f, 1.0f));
-    fu.sunGlow = glm::vec4(env.sunGlow, 0.0f);
+    fu.sunGlow = glm::vec4(env.sunGlow, env.moonDisc ? 1.f : 0.f);
     fu.skyAmbient = glm::vec4(env.skyAmbient, 0.0f);
     fu.groundAmbient = glm::vec4(env.groundAmbient, 0.0f);
     fu.fogParams = glm::vec4(std::max(env.fogDensity, 0.0f), std::max(env.fogFalloff, 0.0f), env.fogBaseHeight,
@@ -3421,7 +3465,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             h.add(m.doubleSided);
         }
         const gpu::Texture& radiance = pathTracer.render(commands, rayTracing, hu, lu, h.value, settings.pathBounces,
-                                                         settings.pathSamples, pointClamp);
+                                                         settings.pathSamples, pointClamp, starMap);
         commands.blit(
             {.source = {.texture = radiance}, .destination = {.texture = hdr}, .filter = gpu::Filter::Nearest});
         stats.pathSamples = pathTracer.samples();
@@ -3480,10 +3524,11 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             PassContext ctx{commands, &pass, fu, hdr, depth, hdrFormat, depthFormat, rw, rh, -1};
             runPasses(PassStage::Opaque, ctx, fu);
             if (settings.sky && clouds.drawsSky()) {
-                clouds.drawSky(pass);
+                clouds.drawSky(pass, {starMap, pointClamp});
                 bindFrame(true); // the samplers and uniforms the sky with the clouds took
             } else if (settings.sky) {
                 pass.bindPipeline(skyPipeline);
+                pass.bindSampler(kFragment, 0, {starMap, pointClamp});
                 pass.draw(3);
             }
             bool transparentPasses = false;
@@ -3607,6 +3652,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                                           glm::vec4(0.0f),
                                           glm::vec4(0.0f),
                                           glm::vec4(0.0f),
+                                          glm::vec4(0.f),
                                           glm::vec4(0.f)};
             const gpu::TextureSamplerBinding bindings[] = {{hdr, linearClamp},
                                                            {history[std::size_t(historyIndex)], linearClamp},
@@ -3746,6 +3792,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 glm::vec4(0.0f),
                 glm::vec4(0.0f),
                 glm::vec4(0.0f),
+                glm::vec4(0.f),
                 glm::vec4(0.f)};
             pass.bindPipeline(bloomDownPipeline);
             pass.bindSampler(kFragment, 0, {src, linearClamp});
@@ -3764,6 +3811,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 glm::vec4(0.0f),
                 glm::vec4(0.0f),
                 glm::vec4(0.0f),
+                glm::vec4(0.f),
                 glm::vec4(0.f)};
             pass.bindPipeline(bloomUpPipeline);
             pass.bindSampler(kFragment, 0, {src, linearClamp});
@@ -3799,7 +3847,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             useDepth ? glm::vec4(view.nearPlane / (detail.end - detail.start),
                                  detail.start / (detail.end - detail.start), float(rw), float(rh))
                      : glm::vec4(0.f),
-            glm::vec4(glm::max(env.shadowGain, glm::vec3(0.f)), std::max(env.saturation, 0.f))};
+            glm::vec4(glm::max(env.shadowGain, glm::vec3(0.f)), std::max(env.saturation, 0.f)),
+            glm::vec4(settings.sky ? glm::smoothstep(0.f, 0.5f, fu.skyZenith.w) : 0.f, 0.f, 0.f, 0.f)};
         const gpu::TextureSamplerBinding bindings[] = {
             {image, linearClamp}, {bloomOn ? gpu::TextureRef(bloom[0]) : gpu::TextureRef(white), linearClamp}};
         const auto drawTone = [&](gpu::RenderPass& pass) {
@@ -3830,6 +3879,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                                               glm::vec4(0.0f, 0.0f, targetMode, 0.0f),
                                               glm::vec4(0.0f),
                                               glm::vec4(0.0f),
+                                              glm::vec4(0.f),
                                               glm::vec4(0.f)};
                 pass.bindPipeline(*fxaaPipe);
                 pass.bindSampler(kFragment, 0, {ldr, linearClamp});

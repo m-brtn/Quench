@@ -54,7 +54,7 @@ public:
                 shader::FrameUniforms& fu, RenderStats& stats);
     // In the HDR pass in place of the plain sky (after render() drew this frame's clouds).
     bool drawsSky() const { return m_skyMode != Clouds::Off; }
-    void drawSky(gpu::RenderPass& pass);
+    void drawSky(gpu::RenderPass& pass, const gpu::TextureSamplerBinding& stars);
     // Whether this frame's clouds can lie in front of the scene's surfaces: a camera at `cameraHeight` (m) over the
     // cloud base, or surfaces up to `sceneTop` (m) that reach it.
     bool drawsOver(float cameraHeight, float sceneTop) const;

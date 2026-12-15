@@ -1,0 +1,12 @@
+# Star positions and photometry
+
+`Catalog.inc` is adapted from [HYG 4.1](https://github.com/astronexus/HYG-Database/blob/main/hyg/README.md)
+by David Nash / Astronexus. The source data and this derived table are licensed under
+[Creative Commons Attribution-ShareAlike 4.0 International](https://creativecommons.org/licenses/by-sa/4.0/).
+
+The table excludes the Sun, objects fainter than apparent magnitude 6.3 and stars below the
+chosen horizon. It projects equatorial positions for latitude 25° N and local sidereal time
+01h48m, then quantizes positions, apparent magnitudes and B−V indices. Missing indices use 0.4.
+
+To regenerate, download [hygdata_v41.csv](https://raw.githubusercontent.com/astronexus/HYG-Database/main/hyg/CURRENT/hygdata_v41.csv)
+and run `python3 tools/star_catalog.py path/to/hygdata_v41.csv` from the repository root.

@@ -25,7 +25,7 @@ public:
     // returns it: linear radiance at the render size. The frame uniforms are pushed already.
     const gpu::Texture& render(gpu::CommandBuffer& commands, RayTracing& rays, shader::RayHitUniforms uniforms,
                                const shader::LightUniforms& lights, std::uint64_t state, int bounces, int maxSamples,
-                               const gpu::Sampler& point);
+                               const gpu::Sampler& point, const gpu::Texture& stars);
     std::uint32_t samples() const { return m_samples; }
 
 private:

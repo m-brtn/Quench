@@ -21,7 +21,7 @@
 #include "quench/Frame.hlsli"
 #include "quench/Fullscreen.hlsli"
 #include "quench/SceneUniforms.h"
-#include "quench/Sky.hlsli"
+#include "NightSky.hlsli"
 #include "quench/WeatherField.h"
 
 #include "CloudUniforms.h"
@@ -756,8 +756,12 @@ float3 stormSky(float3 dir, float4 bank, float shafts) {
     const float h = saturate(dir.y);
     const float2 high = (dir.xz * (7.5 / (h + 0.12)) + (quenchFrame.cameraPos.xz - cloud.air.xy) * 0.001);
     const float veil = 0.55 + 0.25 * valueNoise(high * 0.46) + 0.2 * valueNoise(high * 1.55);
-    const float3 beyond = quenchFrame.skyZenith.rgb * 1.3 +
+    float3 beyond = quenchFrame.skyZenith.rgb * 1.3 +
                           cloud.sun.rgb * (0.046 * exp(-angle * 6.0) + 0.88 * veil * exp(-angle * 23.0));
+#if defined(QUENCH_ENTRY_sky_clouds_fs)
+    if (quenchFrame.sunGlow.w > 0.5 || quenchFrame.skyZenith.w > 0.0)
+        beyond = quenchNightSky(beyond, dir);
+#endif
     float3 col = bank.rgb + bank.a * beyond;
     // A grazing ray through the thin edge picks up much more forward scatter than
     // either clear air or the thick core. The thickness is the march's optical depth.
@@ -950,9 +954,11 @@ float cloudHaze(float3 dir) {
 // weather map, the sky turns toward the cloud bases' grey as the cover closes (the clouds go on past the map): all of
 // it below about 3 degrees, where the map's clouds end, or a low sun's glow would show in the gap under a closed deck
 // and, through the sky cube's blur, colour every wet surface.
-float3 cloudySkyColor(float3 dir, float4 clouds, bool sunDisc) {
+float3 cloudySkyColor(float3 dir, float4 clouds) {
     float3 col = skyRadiance(dir);
-    if (sunDisc) col = quenchSunDisc(col, dir);
+#if defined(QUENCH_ENTRY_sky_clouds_fs) || defined(QUENCH_ENTRY_sky_layer_fs)
+    col = quenchVisibleSky(col, dir);
+#endif
     col = lerp(col, quenchFrame.overcast.rgb, quenchFrame.overcast.w * saturate(1.5 - abs(dir.y) * 10.0));
     // Under the cloud base the clouds are above the horizon; over it (a camera flying over a sea of clouds) below it
     // too.
@@ -1012,7 +1018,7 @@ float4 sky_clouds_fs(FullscreenOut vin) : SV_Target0 {
         return float4(stormSky(dir, bank, rays), 1.0);
     }
     const float4 clouds = cloudOver(cloudTex.SampleLevel(cloudSampler, vin.uv, 0.0), cloudCirrus(dir));
-    return float4(cloudySkyColor(dir, clouds, true), 1.0);
+    return float4(cloudySkyColor(dir, clouds), 1.0);
 }
 #endif
 
@@ -1093,7 +1099,7 @@ float4 clouds_over_layer_fs(FullscreenOut vin) : SV_Target0 {
 // The sky pass with the 2D cloud layer.
 float4 sky_layer_fs(FullscreenOut vin) : SV_Target0 {
     const float3 dir = quenchViewRay(vin.uv);
-    return float4(cloudySkyColor(dir, cloudLayer(dir), true), 1.0);
+    return float4(cloudySkyColor(dir, cloudLayer(dir)), 1.0);
 }
 #endif
 
@@ -1107,13 +1113,13 @@ float4 sky_cube_fs(FullscreenOut vin) : SV_Target0 {
         return float4(stormSky(dir, bank, 0.0), 1.0);
     }
     const float4 clouds = marchClouds(dir, 0.5, 0.5, int(cloud.march.x), int(cloud.march.y), false, where);
-    return float4(cloudySkyColor(dir, cloudOver(clouds, cloudCirrus(dir)), false), 1.0);
+    return float4(cloudySkyColor(dir, cloudOver(clouds, cloudCirrus(dir))), 1.0);
 }
 #endif
 
 #if defined(QUENCH_ENTRY_sky_cube_layer_fs)
 float4 sky_cube_layer_fs(FullscreenOut vin) : SV_Target0 {
     const float3 dir = quenchCubeDirection(int(cloud.params.y), vin.uv);
-    return float4(cloudySkyColor(dir, cloudLayer(dir), false), 1.0);
+    return float4(cloudySkyColor(dir, cloudLayer(dir)), 1.0);
 }
 #endif

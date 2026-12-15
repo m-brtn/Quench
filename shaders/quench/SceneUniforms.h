@@ -76,10 +76,10 @@ struct QUENCH_ALIGN16 FrameUniforms {
     float4 sunDir;        // xyz: unit direction towards the sun, w: 1 when the scene has a sun
     float4 sunColor;      // rgb: irradiance of the sun on a surface facing it (linear HDR)
     float4 sunDisc;       // rgb: radiance of the sun disc in the sky, w: cos of the disc's angular radius
-    float4 skyZenith;     // rgb: sky radiance overhead
+    float4 skyZenith;     // rgb: sky radiance overhead, w: star intensity
     float4 skyHorizon;    // rgb: sky radiance at the horizon
     float4 skyGround;     // rgb: radiance below the horizon, w: atmosphere (0: gradient only, 1: scattering model)
-    float4 sunGlow;       // rgb: glow and haze tint around the sun
+    float4 sunGlow;       // rgb: glow and haze tint around the sun, w: draw a lunar disc
     float4 skyAmbient;    // rgb: diffuse irradiance from the sky on a surface facing up
     float4 groundAmbient; // rgb: diffuse irradiance from below on a surface facing down
     float4 fogParams;     // x: density at the base height (1/m), y: height falloff (1/m), z: base height (m),

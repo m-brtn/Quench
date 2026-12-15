@@ -1,6 +1,6 @@
 // The passes of quench::render::Renderer around the surface shaders: shadow casters, sky, motion vectors, temporal
 // anti-aliasing, bloom, tone mapping and FXAA. Moved from TrailForge (shaders/scene.hlsl at b97883e) and generalized:
-// the game's terms (clouds, stars, moon, mountains, lens flare, grading) stay in the game.
+// the game's time of day and choice of sky stay in the game.
 //
 // Bindings: vertex and fragment uniform slot 0 hold FrameUniforms (quench/Frame.hlsli); the fullscreen passes take
 // PostUniforms in fragment slot 1 and their inputs as textures from slot 0.
@@ -10,7 +10,7 @@
 #include "quench/Frame.hlsli"
 #include "quench/Fullscreen.hlsli"
 #include "quench/SceneUniforms.h"
-#include "quench/Sky.hlsli"
+#include "NightSky.hlsli"
 #include "quench/Tonemap.hlsli"
 
 #include "PostUniforms.h"
@@ -63,7 +63,7 @@ void shadow_fs() {}
 // Behind everything: drawn with a GreaterOrEqual test at depth 0 after the opaque surfaces.
 float4 sky_fs(FullscreenOut vin) : SV_Target0 {
     const float3 dir = quenchViewRay(vin.uv);
-    float3 col = quenchSunDisc(skyRadiance(dir), dir);
+    float3 col = quenchVisibleSky(skyRadiance(dir), dir);
     // Horizon haze matches the fog color.
     if (quenchFrame.fogParams.x > 0.0) {
         const float haze = pow(1.0 - saturate(abs(dir.y)), 6.0) * 0.6 * quenchFrame.fogColor.w;
@@ -323,9 +323,7 @@ SamplerState bloomSampler : QUENCH_SAMPLER(1);
 Texture2D<float> focusDepth : QUENCH_TEXTURE(2);
 SamplerState focusSampler : QUENCH_SAMPLER(2);
 
-// Reversed perspective. A sky sample has zero depth and belongs to the far field.
-float farWeight(float2 uv) {
-    const float d = focusDepth.Load(int3(uv * post.focus.zw, 0));
+float farWeight(float d) {
     return smoothstep(0.0, 1.0, post.focus.x / max(d, 1e-10) - post.focus.y);
 }
 
@@ -342,7 +340,8 @@ float3 farColour(float2 uv, float3 centre, float amount) {
         const float2 axis = i % 4 < 2 ? float2(x,0) : float2(0,x);
         const float2 offset = i < 4 ? axis : float2(x,y);
         const float2 tap = clamp(origin + texel * offset, 0.5 * texel, 1.0 - 0.5 * texel);
-        const float weight = (i < 4 ? 2.0 : 1.0) * smoothstep(0.0, amount, farWeight(tap));
+        const float d = focusDepth.Load(int3(tap * post.focus.zw, 0));
+        const float weight = (i < 4 ? 2.0 : 1.0) * smoothstep(0.0, amount, farWeight(d));
         total += weight * src.SampleLevel(srcSampler, tap, 0).rgb;
         weights += weight;
     }
@@ -357,8 +356,12 @@ float4 tonemap_fs(FullscreenOut vin) : SV_Target0 {
     float3 c = src.Sample(srcSampler, uv).rgb;
     float sharpen = post.params.x;
 #if defined(QUENCH_ENTRY_tonemap_far_fs)
-    const float amount = farWeight(uv);
-    [branch] if (amount > 0.0) c = farColour(uv, c, amount);
+    // Zero reversed depth is sky. Keep point sources sharp through twilight
+    // without changing the filter or sharpening on distant geometry.
+    const float depth = focusDepth.Load(int3(uv * post.focus.zw, 0));
+    const float amount = farWeight(depth);
+    const float blur = depth == 0.0 ? amount * (1.0 - post.sky.x) : amount;
+    [branch] if (blur > 0.0) c = farColour(uv, c, blur);
     sharpen *= 1.0 - amount;
 #endif
     if (sharpen > 0.0) {

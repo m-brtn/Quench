@@ -76,7 +76,7 @@ void PathTracer::release() {
 
 const gpu::Texture& PathTracer::render(gpu::CommandBuffer& commands, RayTracing& rays, shader::RayHitUniforms uniforms,
                                        const shader::LightUniforms& lights, std::uint64_t state, int bounces,
-                                       int maxSamples, const gpu::Sampler& point) {
+                                       int maxSamples, const gpu::Sampler& point, const gpu::Texture& stars) {
     if (state != m_state) {
         m_state = state;
         m_samples = 0;
@@ -92,6 +92,7 @@ const gpu::Texture& PathTracer::render(gpu::CommandBuffer& commands, RayTracing&
         pass.bindPipeline(m_pipelines[surfaces ? 1 : 0][rays.normalMaps() ? 1 : 0]);
         rays.bindHits(pass, false);
         pass.bindSampler(ShaderStage::Fragment, 7, {m_accumulation[std::size_t(m_index)], point});
+        pass.bindSampler(ShaderStage::Fragment, 8, {stars, point});
         pass.pushUniforms(ShaderStage::Fragment, 1, uniforms);
         pass.pushUniforms(ShaderStage::Fragment, 2, lights);
         pass.draw(3);

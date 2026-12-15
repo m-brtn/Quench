@@ -259,6 +259,19 @@ degrees it is (25 degrees: disc 255, sky next to it 251 to 253). In HDR output t
 glow; in SDR the disc is never darker than the glow). There is no auto exposure yet (TrailForge has one), which would
 lower the exposure in front of a bright sky.
 
+### Night sky
+
+Set `Environment::starIntensity` to 1 for a clear night and fade it to zero through twilight.
+Set `moonDisc` to use the directional light as a moon. Choose a cool `sunDisc` radiance,
+`sunAngularRadius` in radians and `atmosphere = 0` for the night gradient. The terminator
+and surface pattern are procedural. The same light illuminates the waves. The visible sky
+places these sources behind clouds and haze. The reflection cube omits compact sources.
+
+The [star data](../src/render/stars/CREDITS.md) represent a fixed sky at 25° N and local sidereal
+time 01h48m. World +X is east and −Z north. The first frame with stars uploads a 384 × 384
+RGBA8 lookup (576 KiB). Each cell holds one source, so close doubles can merge. The visible
+sky samples it once per direction. The engine does not track the date or rotate the catalogue.
+
 ### Clouds
 
 Since 2026-11-07 (stage 13, part 1; [Weather](weather.md)): `Scene::setWeather(const weather::Weather&)` gives the
@@ -399,7 +412,9 @@ With blur enabled, tone mapping reads the reversed depth and filters a 3 × 3
 neighbourhood in the HDR image. At full range the result blends 68% of the
 binomial filter with 32% of the original colour to preserve fine foliage.
 Sharper neighbours lose weight and the remaining weights are normalised. TAA sharpening fades with distance. This uses
-the existing tone mapping pass before FXAA and overlays. Sky is at infinity.
+the existing tone mapping pass before FXAA and overlays. Sky pixels have zero reversed
+depth. As star intensity rises from zero to 0.5, the blur fades off those pixels.
+Distant geometry keeps the same filter.
 Blended surfaces without depth writes use the depth behind them. The reference
 path tracer skips this filter. Leaving blur off selects the original shader and
 does not require keeping depth for this effect.

@@ -9,8 +9,8 @@
 // probability of their transparency. The sky is seen without the sun disc after the first bounce (the sun comes by
 // its shadow rays), so mirrors show no sun disc. Uses ray queries: compiled by DXC.
 //
-// Bindings: those of RayHit.hlsli with QUENCH_RT_SAMPLERS 8 (raylight.hlsl includes it so for pt_fs); sampler 7 the
-// accumulation so far.
+// Bindings: those of RayHit.hlsli with QUENCH_RT_SAMPLERS 9 (raylight.hlsl includes it so for pt_fs); sampler 7 the
+// accumulation so far, 8 the star catalogue.
 
 #ifndef QUENCH_PATH_TRACE_HLSLI
 #define QUENCH_PATH_TRACE_HLSLI
@@ -18,6 +18,7 @@
 #include "quench/Fullscreen.hlsli"
 
 #include "RayHit.hlsli"
+#include "NightSky.hlsli"
 
 Texture2D<float4> accumulationTex : QUENCH_TEXTURE(7);
 SamplerState accumulationSampler : QUENCH_SAMPLER(7);
@@ -106,7 +107,7 @@ float4 pt_fs(FullscreenOut vin) : SV_Target0 {
                                          seed);
         if (!hit.hit) {
             const float3 sky = quenchCloudySky(dir);
-            radiance += throughput * (bounce == 0 ? quenchSunDisc(sky, dir) : sky);
+            radiance += throughput * (bounce == 0 ? quenchVisibleSky(sky, dir) : sky);
             break;
         }
         const RtSurface s = rtSurfaceAt(hit, origin, dir);

@@ -1016,6 +1016,15 @@ Scenarios can use `set model bowrider`, `set model cruiser` or `set model yacht`
 Changing hulls under way preserves the controls and motion and replaces the displacement and wake profile.
 The yacht returns to anchor when another model is selected.
 
+In **Weather**, choose **Sunrise**, **Sunset**, **Moonlight** or **Thunderstorm** to change
+the lighting and sky in the current view. The preset sets the clock once. Adjust **Time of day**
+afterwards to move the light. The moon uses the night gradient so the daytime atmosphere
+does not redden the horizon. For the full cloud bank use volumetric clouds at the helm.
+**Rain & lightning** keeps the current time. **Storm cruise** also changes the sea and launches
+the boat. The corresponding sky commands are `set sky sunrise`, `set sky sunset`,
+`set sky moonlight`, `set sky tempest` and `set sky storm` for rain with lightning.
+The `water_skies.txt` scenario visits all five settings.
+
 | View | What to look for |
 | --- | --- |
 | Across the channel | A close palm on Sand Cay and the wooded eastern cay beyond the channel |

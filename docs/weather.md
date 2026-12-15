@@ -223,6 +223,13 @@ direction out to 5 km. This brings the sky down to the same haze as distant wate
 fades in as the cloud base rises from three to five fog scale heights above the fog base.
 Try `set sky mist` for small, sparse clouds with a 2850 m base and no cirrus over low sea mist.
 
+At dawn and dusk, a warm horizon supplies diffuse light to the underside of marine
+clouds. The cloud layer can still see the sun after it drops below the waterline.
+The renderer estimates the dip of the horizon at the middle of the layer and uses
+the sky colour and directional glow in both the visible sky and the reflection cube.
+Cover attenuates this light. The Water demo uses the night gradient when the moon
+takes the directional light slot. Try `set sky trades` and `set time_of_day 18.07`.
+
 ### Storms seen from below
 
 For a low camera looking across open water, set `RenderSettings::clouds = Clouds::Volumetric` and

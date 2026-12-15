@@ -1,0 +1,83 @@
+section water
+reset_section
+windows off
+set view sea
+set quality high
+set clouds off
+set sky sunrise
+camera -93 5 18 -38 3 -190
+until marine_clouds == 1 4
+expect night == 0
+expect lamps == 1
+expect time_of_day == 6.25
+wait 0.6
+capture sunrise.png
+set sky sunset
+camera 87 5 18 -38 3 -190
+wait 0.6
+expect marine_clouds == 1
+expect night == 0
+expect time_of_day > 17.8
+capture sunset.png
+# The cloud march and its reflection should retain the last warm light
+# while the sea is already out of direct sun.
+set sky trades
+camera 90 2 18 -38 3 -190
+set time_of_day 18.07
+wait 0.75
+expect marine_clouds == 1
+expect night == 0
+capture afterglow.png
+camera -90 2 18 -38 3 -190
+wait 0.6
+capture opposite.png
+set clouds off
+set time_of_day 18.34
+wait 0.15
+expect stars > 0
+expect stars < 1
+expect moon == 0
+set time_of_day 0
+camera 80 -19 18 -38 10 -190
+wait 0.3
+expect stars == 1
+expect moon == 1
+capture starry.png
+set sky moonlight
+camera 95 -9 18 -38 7 -190
+wait 0.6
+expect night == 1
+expect sky_scattering == 0
+expect lamps == 1
+expect next_flash == -1
+capture moonlight.png
+set time_of_day 12
+wait 0.15
+expect stars == 0
+expect moon == 0
+expect night == 0
+expect lamps == 0
+set sky storm
+wait 0.2
+expect rain > 0
+expect night == 0
+expect next_flash >= 0
+set sky tempest
+camera 10 5 18 -38 3 -190
+until storm_sky == 1 4
+expect night == 1
+expect sky_scattering == 0
+expect lamps == 1
+expect next_flash >= 0
+expect moon == 1
+expect stars < 0.2
+wait 0.6
+capture thunderstorm.png
+set sky fair
+set time_of_day 12
+wait 0.2
+expect storm_sky == 0
+expect sky_scattering > 0
+expect night == 0
+expect next_flash == -1
+quit
