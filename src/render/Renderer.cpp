@@ -267,6 +267,31 @@ bool sphereVisible(const std::array<Plane, 5>& planes, const glm::vec3& c, float
     return true;
 }
 
+// A point in a sun shadow lies down-sun from its caster. Clip that ray against the camera slice,
+// expanding each plane by the caster's radius. An offscreen caster can still shadow a visible receiver.
+bool reachesSlice(const std::array<Plane, 5>& planes, glm::vec3 eye, glm::vec3 forward, glm::vec3 towardSun,
+                  glm::vec3 center, float radius, float start, float end) {
+    float first = 0.f, last = 1e30f;
+    const auto clip = [&](float distance, float slope) {
+        const float gap = distance + radius;
+        if (slope > 0.f)
+            last = std::min(last, gap / slope);
+        else if (slope < 0.f)
+            first = std::max(first, gap / slope);
+        else if (gap < 0.f)
+            return false;
+        return first <= last;
+    };
+    const float depth = glm::dot(center - eye, forward);
+    const float slope = glm::dot(forward, towardSun);
+    if (!clip(depth - start, slope) || !clip(end - depth, -slope)) return false;
+    for (std::size_t i = 0; i < 4; ++i) {
+        const Plane& p = planes[i];
+        if (!clip(glm::dot(p.n, center) + p.d, glm::dot(p.n, towardSun))) return false;
+    }
+    return true;
+}
+
 // Four planes through the eye and the wall edges, plus the back of the wall.
 // If a corner crosses the near plane, the clipped wall cannot guarantee cover.
 struct WallVolume {
@@ -2400,6 +2425,17 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                                       glm::length(glm::vec3(m[0][1], m[1][1], m[2][1]))};
         lightScaleZ[std::size_t(c)] = glm::length(glm::vec3(m[0][2], m[1][2], m[2][2]));
     }
+    // A custom receiver can sample outside the camera slice, even for a standard caster.
+    bool cullSun = shadow.count > 0 && settings.shadowCasterCulling;
+    if (cullSun && !settings.shadowCasterPadding) {
+        for (std::uint32_t i = 0; i < scene.materials.capacity(); ++i) {
+            const auto* material = scene.materials.slot(i);
+            if (material && material->users && material->desc.surface) {
+                cullSun = false;
+                break;
+            }
+        }
+    }
     float sceneTop = -1e30f; // the highest point of the opaque surfaces in view, by their bounding spheres (m)
     for (std::uint32_t i = 0; i < slots; ++i) {
         InstanceEntry* inst = scene.instances.slot(i);
@@ -2595,6 +2631,15 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             if (std::abs(p.x) > 1.0f + radius * s.x || std::abs(p.y) > 1.0f + radius * s.y ||
                 p.z > 1.0f + radius * lightScaleZ[std::size_t(c)])
                 continue;
+            if (cullSun && (settings.shadowCasterPadding || !deformed(*mesh))) {
+                // Normal offset, the widest PCF kernel and the bilinear footprint (also at half resolution).
+                const auto layer = std::size_t(c);
+                const float guard = (kShadowNormalOffset + 5.f) * shadow.texel[layer];
+                const float padded = radius + std::max(0.f, settings.shadowCasterPadding.value_or(0.f)) + guard;
+                const float start = c ? shadow.splits[layer - 1] : view.nearPlane;
+                if (!reachesSlice(planes, cameraPos, cameraFwd, towardSun, center, padded, start, shadow.splits[layer]))
+                    continue;
+            }
             skinnedOffset(*inst, i, *mesh); // every caster path draws the skinned vertices
             Item draw = item;
             if (settings.shadowLod && c > 0 && shadow.splits[std::size_t(c - 1)] >= settings.shadowLodMinDepth &&

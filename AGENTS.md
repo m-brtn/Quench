@@ -6,11 +6,15 @@ people who want to make games: what the engine does and where it runs; verificat
 
 ## Project overview
 
-**Current release (2026-12-15) · [0.24.9](docs/releases/v0.24.9.md).** TAA stabilizes fine edges
+**Current release (2026-12-15) · [0.24.10](docs/releases/v0.24.10.md).** Sun cascades skip rigid
+casters whose shadows cannot reach the view. Scenes with custom surfaces supply a motion and lookup
+allowance. Water uses 18 m. The comparison checkbox is available in Debug.
+
+**Previous release (2026-12-15) · [0.24.9](docs/releases/v0.24.9.md).** TAA stabilizes fine edges
 in still views. Games can limit rendering and decorative updates outside the camera view.
 The release check now compares the game skill with public API additions and the Cruiser copy.
 
-**Previous release (2026-12-15) · [0.24.8](docs/releases/v0.24.8.md).** Distance controls soften
+**Earlier release (2026-12-15) · [0.24.8](docs/releases/v0.24.8.md).** Distance controls soften
 far scenery, reduce mesh detail and let decorative motion rest. The Water demo looks across
 a channel at a second island. The maintainer selected focused checks without a live site comparison.
 

@@ -106,7 +106,7 @@ See [animation](animation.md#animation-lod), [particles](particles.md#spawning) 
 
 ## Reducing raster work
 
-The following `RenderSettings` options are independent and off by default. In the Water demo, open
+Only sun caster culling is on by default among these `RenderSettings` options. In the Water demo, open
 **Rendering optimizations** to compare terrain culling, tree shadows, static depth and wind. Measure in the
 intended view. Extra draws, buffer traffic and CPU tests can cost more than the work they save.
 
@@ -123,6 +123,18 @@ intended view. Extra draws, buffer traffic and CPU tests can cost more than the 
   supported. Walls then cull whole instances only. CPU ranges remain the fallback.
   `clusterTrianglesCulled` counts CPU skips across passes. `gpuClusters` counts groups dispatched.
   There is no GPU readback, so `shadowTriangles` is an upper bound for indirect draws.
+- **Sun caster culling.** `shadowCasterCulling` defaults to true. Rigid meshes in scenes with
+  standard materials benefit automatically. A custom surface in use can sample a shadow anywhere,
+  including one cast by an ordinary mesh. Without an explicit allowance, the renderer therefore
+  skips this optimisation for the whole scene when custom materials are in use. In standard scenes
+  it leaves skinned and morphing casters alone unless you supply that allowance.
+  The renderer follows each bounding sphere away from the sun and tests which camera slices its
+  shadow can reach. This keeps offscreen shadows and skips unused draws in the depth and transmittance
+  maps. Normal bias and filter taps have an automatic allowance. Add the maximum displacement beyond
+  the mesh bounds and any custom shadow lookup offset in world metres. Assign that sum to
+  `shadowCasterPadding` for the whole scene. Zero explicitly promises no extra displacement.
+  Set `shadowCasterCulling = false` for unbounded lookups or to measure a baseline. Compare `shadowTriangles`
+  and captures with the same camera cut, time and frame count. Local light maps and rays are unchanged.
 - **Shadow detail.** Use `Scene::setShadowMesh(mesh, proxy, texelSize)` with a smaller, aligned mesh
   inside the original bounds. `shadowLod` permits this substitute in opaque sun depth passes when one
   shadow texel spans at least `texelSize` mesh units. The first cascade and cascades starting before

@@ -347,6 +347,11 @@ struct RenderSettings {
     std::uint32_t surfaceVertexBudget = 0;
     bool cacheStaticShadows = false; // reuse unchanged rigid depth under moving casters
 
+    // Cull sun casters against camera slices. Without padding, only rigid casters in standard scenes qualify.
+    bool shadowCasterCulling = true;
+    // Explicit allowance in metres for motion beyond bounds and custom shadow lookups across the scene.
+    std::optional<float> shadowCasterPadding{};
+
     friend bool operator==(const RenderSettings&, const RenderSettings&) = default;
 };
 

@@ -44,6 +44,10 @@ using namespace quench;
 using namespace quench::render;
 namespace wx = quench::weather;
 
+// The sand shader can lift its shadow lookup by 9 m and shift the taps by up to 12 m.
+// Leave another 3 m for wind moving vertices beyond their rest bounds.
+constexpr float kShadowPadding = 18.f;
+
 enum class View {
     Lagoon,
     Beach,
@@ -433,6 +437,7 @@ class WaterSection final : public Section {
 public:
     WaterSection() {
         settings.shadowLodMinDepth = 32.f;
+        settings.shadowCasterPadding = kShadowPadding;
         settings.water = Water::Medium;
         settings.clouds = Clouds::Volumetric;
         settings.cloudResolution = 0.5f;
@@ -1257,6 +1262,9 @@ public:
                                    m_skippedMist);
             ImGui::Checkbox("Cull terrain clusters", &settings.clusterCulling);
             if (settings.clusterCulling) ImGui::Checkbox("Prefer GPU culling", &settings.gpuClusterCulling);
+#ifndef NDEBUG
+            ImGui::Checkbox("Cull unused sun shadows", &settings.shadowCasterCulling);
+#endif
             ImGui::Checkbox("Simplify distant tree shadows", &settings.shadowLod);
             ImGui::Checkbox("Cache static sun shadows", &settings.cacheStaticShadows);
             bool shared = settings.surfaceVertexBudget != 0;
@@ -1349,6 +1357,7 @@ public:
         if (name == "shared_vertices") return double(m_stats.sharedSurfaceVertices);
         if (name == "gpu_cluster_count") return double(m_stats.gpuClusters);
         if (name == "skipped_triangles") return double(m_stats.clusterTrianglesCulled);
+        if (name == "sun_triangles") return double(m_stats.shadowTriangles);
         if (name == "shadow_proxies") return double(m_stats.shadowProxies);
         if (name == "cached_casters") return double(m_stats.cachedShadowInstances);
         if (name == "simulation_lod") return m_simulationLod ? 1.0 : 0.0;
@@ -1482,6 +1491,8 @@ public:
             settings.clusterCulling = *flag;
         } else if (name == "gpu_clusters" && flag) {
             settings.gpuClusterCulling = *flag;
+        } else if (name == "shadow_culling" && flag) {
+            settings.shadowCasterCulling = *flag;
         } else if (name == "shadow_lod" && flag) {
             settings.shadowLod = *flag;
         } else if (name == "shadow_cache" && flag) {
@@ -1541,9 +1552,10 @@ public:
 
     std::string perfDetails() const override {
 
-        return std::format("water={} compute={} modes={} triangles={} hs={:.2f} culled={} reduced={} resting={}",
-                           int(m_stats.water), int(m_stats.waterCompute), m_stats.waterModes, m_stats.waterTriangles,
-                           m_waves.significantHeight(), m_stats.culled, m_reducedTrees, m_restingPalms);
+        return std::format(
+            "water={} compute={} modes={} triangles={} hs={:.2f} culled={} reduced={} resting={} sun_triangles={}",
+            int(m_stats.water), int(m_stats.waterCompute), m_stats.waterModes, m_stats.waterTriangles,
+            m_waves.significantHeight(), m_stats.culled, m_reducedTrees, m_restingPalms, m_stats.shadowTriangles);
     }
 
     void shutdown(Context& c) override {

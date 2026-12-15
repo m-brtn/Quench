@@ -11,11 +11,22 @@ set view channel
 set reduce_trees 0
 set rest_palms 0
 wait 0.3
+# Start both captures with the same camera cut and temporal history.
+set view channel
+set shadow_culling 0
+set clock 4
+until still_frames >= 48 3
 expect skipped_triangles == 0
 expect shared_vertices == 0
 expect shadow_proxies == 0
 expect cached_casters == 0
 capture full.png
+set view channel
+set shadow_culling 1
+set clock 4
+until still_frames >= 48 3
+expect sun_triangles > 0
+capture culled.png
 set shadow_lod 1
 set shadow_cache 1
 set shared_wind 1

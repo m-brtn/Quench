@@ -1018,8 +1018,12 @@ camera at high water quality with clouds off. Compare the frame median and the G
 `tonemap` range with and without blur. Compare `hdr` and `shadows` with reduced trees.
 
 Open **Rendering optimizations** for [terrain groups, sun shadows and shared wind](render.md#reducing-raster-work).
+Water always starts with sun caster culling enabled. The **Cull unused sun shadows** checkbox
+is available in Debug builds only. Water leaves 18 m for wind and the underwater
+sand shader's displaced lookups. Use `set shadow_culling 0` and `set shadow_culling 1` to compare
+`sun_triangles` at fixed detail. The separate shadow simplification option stays off by default.
 The [visibility scenario](../examples/demo/scenarios/water_visibility.txt) checks the counters in a fixed view
-and captures the original, CPU and GPU paths. It requires compute and indexed indirect draws.
+and captures the original, culled, CPU and GPU paths. It requires compute and indexed indirect draws.
 
 **Simulation LOD** in the same panel controls [offscreen updates](render.md#simulation-lod).
 It protects 18 m around the camera, adds 0.18 radians at the edges and tests a straight shadow

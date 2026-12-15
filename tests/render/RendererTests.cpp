@@ -242,9 +242,58 @@ QUENCH_TEST(renderer_occlusion_keeps_shadow_and_openings) {
     CHECK(!renderer->stats().occluded, "wall removed");
 }
 
+QUENCH_TEST(renderer_sun_caster_culling) {
+    QUENCH_GPU_DEVICE(device);
+    auto settings = shadowSettings();
+    auto renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    if (!renderer->effects().shadowCascades) QUENCH_SKIP("no shadow maps");
+    auto target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    Scene scene(device);
+    auto ground = addMesh(scene, planeMesh(glm::vec2(10)));
+    auto box = addMesh(scene, boxMesh(glm::vec3(0.5f)));
+    auto mat = scene.addMaterial({});
+    scene.addInstance({.mesh = ground, .material = mat, .castsShadows = false});
+    // Both boxes are outside the top view. Only the left one's shadow lands in view at x = -3.
+    for (float x : {-6.f, 6.f})
+        scene.addInstance({.mesh = box, .material = mat, .transform = glm::translate(glm::mat4(1), {x, 3, 0})});
+    addSun(scene, kSunDown);
+    auto frame = [&] { return renderOnce(device, *renderer, scene, kTopView, *target); };
+    const auto culled = frame();
+    const auto used = renderer->stats().shadowInstances;
+    settings.shadowCasterCulling = false;
+    renderer->setSettings(settings);
+    const auto full = frame();
+    const auto count = renderer->stats().shadowInstances;
+    CHECK(used < count, "skip the down-sun box");
+    CHECK(!std::memcmp(full.data(), culled.data(), kSize * kSize * sizeof(Rgba8)), "keep the offscreen shadow");
+    CHECK(sum(at(culled, pixelOf(kTopView, {-3, 0, 0}))) < sum(at(culled, pixelOf(kTopView, {0, 0, 0}))),
+          "shadow visible on the ground");
+    settings.shadowCasterCulling = true;
+    renderer->setSettings(settings);
+    auto surface = renderer->addSurface({.vertexShader = shaders::render_test.find("surface_vs"),
+                                         .fragmentShader = shaders::render_test.find("surface_fs")});
+    REQUIRE(surface, "custom receiver");
+    auto receiver = scene.addMaterial({.surface = *surface});
+    auto id = scene.addInstance({.mesh = ground, .material = receiver, .castsShadows = false});
+    frame();
+    CHECK(renderer->stats().shadowInstances == count, "unknown receiver footprint protects standard casters");
+    settings.shadowCasterPadding = 0.f;
+    renderer->setSettings(settings);
+    frame();
+    CHECK(renderer->stats().shadowInstances == used, "explicit allowance enables custom receivers");
+    scene.removeInstance(id);
+    settings.shadowCasterPadding = 10.f;
+    renderer->setSettings(settings);
+    frame();
+    CHECK(renderer->stats().shadowInstances == count, "motion allowance keeps both boxes");
+}
+
 QUENCH_TEST(renderer_shadow_cache_and_proxy) {
     QUENCH_GPU_DEVICE(device);
     auto settings = plainSettings();
+    settings.shadowCasterCulling = false; // exercise both cascades even where no receiver samples the first
     settings.shadowCascades = 2;
     settings.shadowDistance = 30;
     settings.shadowMapSize = 256;

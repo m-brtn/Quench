@@ -123,7 +123,8 @@ Link what the game uses beside `quench_add_game()`:
   blur. The game switches meshes and scales decorative motion. From commit `3eae311`, profile
   `occlusionCulling`, `clusterCulling`, `gpuClusterCulling`, `shadowLod`, `cacheStaticShadows` and
   `surfaceVertexBudget` separately. Supply solid panels, ordered triangles, shadow proxies or a compute
-  deformation entry as needed. See [Visibility and frame cost](reference.md#visibility-and-frame-cost).
+  deformation entry as needed. Since 0.24.10, `shadowCasterCulling` defaults to on. For custom
+  surfaces supply `shadowCasterPadding` in metres. See [Visibility and frame cost](reference.md#visibility-and-frame-cost).
 - **Temporal stability.** With `AntiAliasing::Taa` use the final unjittered view. Set `View::cut` on
   a camera jump only. Compare a frozen view over at least eight consecutive frames, a pan and a stop.
   The improved still-edge resolve is newer than `3eae311` and automatic where built in.

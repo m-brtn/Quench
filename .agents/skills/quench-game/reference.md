@@ -164,6 +164,12 @@ when disabled. Compare close silhouettes and distant foliage with blur on and of
   Enable `clusterCulling` for CPU ranges. `gpuClusterCulling` prefers compute and indirect draws when
   supported, with wall tests at instance granularity. Compare `clusterTrianglesCulled` on CPU with
   timings. `gpuClusters` counts dispatched groups and `shadowTriangles` is an upper bound on GPU.
+- **Sun caster culling (0.24.10).** `RenderSettings::shadowCasterCulling` defaults to true for rigid
+  geometry in standard scenes. For a scene using any custom material, or to include skinned and morphing
+  casters, set `shadowCasterPadding` to cover motion beyond mesh bounds plus custom lookup offsets in
+  world metres. Zero explicitly allows culling without extra motion. Compare `shadowTriangles` and captures,
+  including shadows entering from offscreen. The Water demo accepts `set shadow_culling 0` or
+  `set shadow_culling 1` and reports `sun_triangles`.
 - **Sun shadows.** Register a smaller aligned proxy inside the original bounds with
   `Scene::setShadowMesh(mesh, proxy, texelSize)`. With `shadowLod`, the first cascade and those
   starting before `shadowLodMinDepth` retain the original. Check `shadowProxies`.
