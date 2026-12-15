@@ -1051,6 +1051,15 @@ cmake/QuenchTracy.cmake pins them), link Tracy's server sources (Tracy v0.15.0, 
 - Zstandard v1.5.7 (commit f8745da6ff1ad1e7bab384bd1f9d742439278e99), its library sources: BSD-3-Clause (its
   LICENSE; dual-licensed with GPLv2 in COPYING, used under the BSD licence)
 - PPQSort 1.0.6 (commit 21c5a20ca3daf572caaf0a8522db32e27e28fa1d), header-only: MIT
+
+Star catalogue data (src/render/stars/Catalog.inc)
+---------------------------------------------------
+
+Adapted from HYG 4.1 by David Nash / Astronexus, https://github.com/astronexus/HYG-Database
+The source catalogue and adapted star data are licensed under Creative Commons Attribution-ShareAlike
+4.0 International, https://creativecommons.org/licenses/by-sa/4.0/
+The adapted table selects stars through magnitude 6.3 above a fixed horizon, projects their positions
+and quantizes their positions, apparent magnitudes and B-V indices. See src/render/stars/CREDITS.md.
 # Sand Cay
 
 The following scans from Poly Haven are [CC0](https://polyhaven.com/license).
@@ -272151,5 +272160,4 @@ iþÿ@È‰5õ©œ@Tîãºþÿ¥&%=fN»@Tî³Â|þÿ¡Ùu©ûÏÝí@ÛåÚŒþÍ¢_’w…2ÜÅeVdIÐ5ŽèÜ¶Iñ@œ©õ
 ÀX±dÛ þÿofRW’úˆ@-†*yþKúõBè¥ÀØ±´Û¼þTa¨§­¨ß@ØÐtó°þ¿XýJ¼'0fZ¨qÕV]ÏIÎD˜/ª@".Çzþÿie5öÛBå§FiÙUŠxÌÄ?l6¢Ç}ÜeiUQ‡yö1»Ààª&Riþÿù³½$‰S…>ÇQUiU±­.û^W—U’EEO9&¼ãJåNÀÖŽã þÿ !…vèzz…@•ÓœþÿGª(ìß«êÀVnäÚþq†“©Ügþß@Û/û”þÿA÷r×usåV@¡–:}þÿÃ5Ícìh¸À^V*mþi-g6SHT\¦YÕTEÑ9á}OgRÌ@ÕOôÚþÿ@ù¦r5P@¡–Byþÿ/Î‡ÞÍþ›À£í†RyþOwÌ˜íK[Àr•û°þÿ•JöG‡À›q…µþBì[ïZÀ[rµµþv©röQ“ A@ä.ÇZ…þÿQÕŠ‰˜nFbÇÛeiUU†.]áKF6a'z›µYUTA„£U:Ia÷…ÚuiTQß”¶E@¢Í–Ryþÿ/ Af¡fëÏÀ£Çbþÿ¨—™íÚï»@qe­þjV%gKrøÀ]²u¡þÿfœq¿¦´hÊÀŸò…¡þEŠ„»u¯@ßÑe¡þWQg÷‰GG›bâŽÛ•uT4]ÆÑ¦¸a@¤×z}þs˜ÂÞößÌÝÀc¯Æ2}þÿPÝJêÍšØ@äîÆB}þe ¨fùí*ßH†×¶a5E~bp¢­£8z[¦a$MgŒE6\ø‰Ö†mP%Q±é+á@âí¶b…þÿ!‡§Íû¼¬ü@žìu"uþÿ@DuFTûV•À•ë¸þ¾U!!r•@˜ÐTãœþJdTv¦¨üÀ™ðTë þÿg‹ìëÜøÀ5ëœþÿ0cíYbíšgiT&YåH‘ò_é6˜fÔµUÐdAþ<¼EF&^œø¡V‡Ñ%e Nñ;õ6åê™ÞˆÕ&e2Cj4+›@j¨’yþÿV#—»G¿h>êxn£ZÜ•A‰A+þàeÀ«3	¼½þ. "ÏþÁ@ì9³þ™örkªŒ!Àf¸']ýþÿƒîìïîÚ¬˜²
 šªx}`æ`þt]o%*Ÿ(ª˜–…Ñ]ºyxfýÀµë°þo \!<RO"@òdó˜þÿ2Qu–ü›È­`Æ]ØdI’#97
 ôö·Åß&z™¥]TI qˆàæÀÞÑU‘þÎúÛúÚ©*@$M‡ZþEg4@ª‰¼ý.ãÕe”Q–cA¡U¤×¿6`öaµQtA–ìI_!À˜¡þÿèva”¨¨6ÚÖivUÒ4Aºl:v6÷mÕ•YÑDE“D~O1 *™×veÑ$QµŒbNéT6ÜvW¦]EI¤!ß\¢$.hz•ö]…E£d$þúÀZR•­þ#!tQiUïEzæuX•YSTA4Ù·À-¶B…þÿh¯”l3^—GfSÖQOe=ÿA0]²÷ÀéLx‚uþÿUVF™þW6'r`¹YYGAí~€.·@înéºþ0JUEª{ßªÀê‰»±þÿ D)AI ž•V«¹–ãG~ÛÕaQÕÛ³@èö·léþ¤µ¥új IA@®’©Ó¡þÿî9ÕG@ahzRlŠ²d(––y}/Ò|nÀ-’©Û­þÿTUf¦–‘è6±¾¨¨^&y˜oÇ²6°Yr§×Q]U5•ô“änÀá”V,Ùþÿè¿— š%¼¯@,òH£‰þÿî‹ý[vHI@m9³…þÿY½µð\q%À+qèzuþÿNBf–@Û¯æWzœÕ]SSA€çWÀ&ð'ƒþ{ºXú ˜v@a¶Ö<õþÿ3Õeú1û`Ìv*‰¶c'–¥uìÍ á*Ú¦#H~Ú¥U	YÀ|YÊ©»º`9šÕ–uTc¾ÔÖ‘@îpY»þÿD¬B¯0¸‘ˆg˜’ rÙ”Qº^É\áÀhÈ‚qþÿ?'F@ô7@èPH›•þ6TPy4øYQV¥8¦·…˜5i›‹Y¼^À*°8«•þ
-`WÂª‚ýG@+ð8³™þÿ—'¶Dåw÷À&Íþÿ»ûUûƒujÀ*oè’þÿca`A#eTø@às,Åþ<0ºk¦¿VJ@ç‹þÿ ýÑí9¨§$@ŸÅþ£“CŸ#OÊ@ewjqþÿ E„É§¯…6W~XÅYÒSAÃéžZW¨Vž˜—}&]¨‘ì÷Àb7\ÕþøQZ'·›¦À"•F,Õþÿ¬z‡i<æÀ§ðƒ‰þ-†ZžŠ^›Z¡gzÛå]•„E­—W@ÞÖ#½þÿ!÷TFAGv9@%¯÷‚þé¹˜¬šÜªÀå®çz…þñus™Å¿IýÀ£M—jyþ51hÚšøVb—‰5mTãT™ã–^ y‚˜7jöU‘>$EO'ZÚ¢UÖ‘•àG<y(ÀšQµûÀþÅA|QF0R@sµ©þg5…@Ídþ>$è‘vm–MXä‡ÈìÀ#O÷jþGŸn…ÀÝðu­þÿõ`k¹Yd8Ï@#.×b‰þzR"Î ï@ ¶Bþ ŸsÏq¬…ˆ@an¶2yþÿV[`I3;öâö…ZuaÔI˜Vè§àN@ßÐ5™þÿ~)å@—Ç.VßØ}gaQM¶þËœÖŽÀã.çZ…þ˜`Wás3Àà‘Æ3¹þÿRùˆÿëÿûcXŠÝæmeQl7 Åvn@_¦±þÿ¨j¨7…ïµ@$Oçj‰þJd†bià5S@#/÷bþ_XµŸˆR_À!³Ö;µþ‰'¨Gê›ÊÀæ®×j…þÿXf2D „1øÀ¤Gsþl~kVfŸÀÒµ¹þÿ!Pï«ªÌZ4åW†Öe—dERÝú•À(ðkþÿ\ feXÞw™@æcþÿj¦š2þWÀh0ƒþKÇç"CÀ_óåû´þ¬ÝPÛ7©_QÀ¤·j}þÿwùT¸bÉ0†@4%ôÐþÿuÎqœÛøBdŠŠÞr‡Uå«ÛV7 @æõ‡„åþÿ™ÇñhÐùØy@-s¹Û©þÅFäHD`’Àì‘™ë©þùG¢6CLt@ìpiã¡þÿQå¢šÖZ¼Xú‘hmRæL»V˜NòÇ:çg‚ŸÅ]×CAæwû°œ'8šß•yY
-|bL$Àh¨zeþÿLI
+`WÂª‚ýG@+ð8³™þÿ—'¶Dåw÷À&Íþÿ»ûUûƒujÀ*oè’þÿca`A#eTø@às,Åþ<0ºk¦¿VJ@ç‹þÿ ýÑí9¨§$@ŸÅþ£“CŸ#OÊ@ewjqþÿ E„É§¯…6W~XÅYÒSAÃéžZW¨Vž˜—}&]¨‘ì÷Àb7\ÕþøQZ'·›¦À"•F,Õþÿ¬z‡i<æÀ§ðƒ‰þ-†ZžŠ^›Z¡gzÛå]•„E­—W@ÞÖ#½þÿ!÷TFAGv9@%¯÷‚þé¹˜¬šÜªÀå®çz…þñus™Å¿IýÀ£M—jyþ51hÚšøVb—‰5mTãT™ã–^ y‚˜7jöU‘>$EO'ZÚ¢UÖ‘•àG<y(ÀšQµûÀþÅA|QF0R@s

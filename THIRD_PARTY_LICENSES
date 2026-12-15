@@ -1011,3 +1011,12 @@ cmake/QuenchTracy.cmake pins them), link Tracy's server sources (Tracy v0.15.0, 
 - Zstandard v1.5.7 (commit f8745da6ff1ad1e7bab384bd1f9d742439278e99), its library sources: BSD-3-Clause (its
   LICENSE; dual-licensed with GPLv2 in COPYING, used under the BSD licence)
 - PPQSort 1.0.6 (commit 21c5a20ca3daf572caaf0a8522db32e27e28fa1d), header-only: MIT
+
+Star catalogue data (src/render/stars/Catalog.inc)
+---------------------------------------------------
+
+Adapted from HYG 4.1 by David Nash / Astronexus, https://github.com/astronexus/HYG-Database
+The source catalogue and adapted star data are licensed under Creative Commons Attribution-ShareAlike
+4.0 International, https://creativecommons.org/licenses/by-sa/4.0/
+The adapted table selects stars through magnitude 6.3 above a fixed horizon, projects their positions
+and quantizes their positions, apparent magnitudes and B-V indices. See src/render/stars/CREDITS.md.
