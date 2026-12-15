@@ -6,11 +6,15 @@ people who want to make games: what the engine does and where it runs; verificat
 
 ## Project overview
 
-**Current release (2026-12-15) · [0.24.11](docs/releases/v0.24.11.md).** Water shows the
+**Current release (2026-12-15) · [0.24.12](docs/releases/v0.24.12.md).** Water keeps individual
+leaves visible across the channel with a third mesh level for palms and hardwood trees.
+The distance scenario checks selection and wind as the camera approaches.
+
+**Previous release (2026-12-15) · [0.24.11](docs/releases/v0.24.11.md).** Water shows the
 bowrider's outboard, twin stern drives on the cruiser and fixed shafts and rudders on the yacht.
 Each drive leaves surface froth and a submerged jet.
 
-**Previous release (2026-12-15) · [0.24.10](docs/releases/v0.24.10.md).** Sun cascades skip rigid
+**Earlier release (2026-12-15) · [0.24.10](docs/releases/v0.24.10.md).** Sun cascades skip rigid
 casters whose shadows cannot reach the view. Scenes with custom surfaces supply a motion and lookup
 allowance. Water uses 18 m. The comparison checkbox is available in Debug.
 

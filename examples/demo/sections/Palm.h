@@ -78,6 +78,8 @@ inline void fibre(MeshData& mesh, V centre, V out, float radius, float offset, f
     }
 }
 
+enum class BladeDetail { Full, Middle, Shadow };
+
 struct Frond {
     V base, out, side, drift, hue;
     float angle, arc, length, width, roll, age, end;
@@ -92,8 +94,9 @@ struct Frond {
     // UV.y stays the distance down the rachis for both clearance and wind.
     // UV.x selects a bank (2,4) or the rib (6). The tangent sign picks the
     // side of the pinna scan. plantSway unpacks them before interpolation.
-    void grow(MeshData& mesh, Random rng, bool compact = false) const {
-        const int segments = compact ? 10 : 16, facets = compact ? 5 : 8;
+    void grow(MeshData& mesh, Random rng, bool compact = false, BladeDetail detail = BladeDetail::Full) const {
+        const bool middle = detail != BladeDetail::Full, caster = detail == BladeDetail::Shadow;
+        const int segments = middle ? 7 : compact ? 10 : 16, facets = middle ? 3 : compact ? 5 : 8;
         static_assert(std::size(open) == std::size(rising) && std::size(open) == std::size(weeping) &&
                       std::size(open) == std::size(torn));
         const auto frame = [&](float t) {
@@ -152,6 +155,9 @@ struct Frond {
                 const float pitch = rng.uniform(-0.41f, 0.41f) + 0.36f * wave;
                 const float breadth = length * spacing * 12.7f * rng.uniform(0.83f, 1.18f) * (1.f - 0.44f * t * t);
                 const V tint = hue * rng.uniform(0.59f, 0.96f) * (0.79f + 0.31f * t);
+                // Keep every blade on screen. In coarse cascades a wider strip represents
+                // neighbouring pinnae, with the original gaps and bank-specific flutter.
+                if (caster && j % 3 != 1) continue;
                 const V root = centre(t);
                 // The outer half hangs down even when the rib itself has
                 // curled below horizontal. Following its local normal there
@@ -165,6 +171,7 @@ struct Frond {
                 };
                 constexpr int last = int(std::size(open)) - 1;
                 for (int k = 0; k <= last; ++k) {
+                    if (middle && k != 0 && k != last && k != 3 && (caster || k != 5)) continue;
                     const float u = float(k) / last;
                     const V along =
                         glm::normalize(path(shape[std::min(last, k + 1)]) - path(shape[std::max(0, k - 1)]));
@@ -175,7 +182,8 @@ struct Frond {
                     const auto idx = std::uint32_t(mesh.vertices.size());
                     for (float sign : {-1.f, 1.f}) {
                         const float split = k == last && shape == torn ? 0.074f * sign * wave : 0.f;
-                        const V pos = p + across * (sign * shape[k].width * breadth) + along * split;
+                        const float radius = shape[k].width * breadth * (caster ? 2.65f : middle ? 1.07f : 1.f);
+                        const V pos = p + across * (sign * radius) + along * split;
                         mesh.vertices.push_back({pos,
                                                  n,
                                                  {(bank < 0 ? 2.f : 4.f) + u, t},

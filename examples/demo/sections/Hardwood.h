@@ -92,7 +92,9 @@ inline void bough(MeshData& mesh, Spine spine, float base, float tip, V colour, 
 // A positive tangent sign carries 1 + the rest length on individual leaves.
 // plantSway uses it to bend from the petiole without moving the supporting twig.
 inline void blade(MeshData& mesh, V root, V direction, float length, Random& seed, V tint,
-                  const palm::Section* shape = palm::laurel) {
+                  const palm::Section* shape = palm::laurel, palm::BladeDetail detail = palm::BladeDetail::Full,
+                  int index = 0) {
+    const bool middle = detail != palm::BladeDetail::Full, caster = detail == palm::BladeDetail::Shadow;
     const V lateral = glm::normalize(glm::cross(up, direction));
     const float roll = seed.uniform(-0.88f, 0.88f);
     const V side = lateral * std::cos(roll) + glm::cross(direction, lateral) * std::sin(roll);
@@ -101,10 +103,13 @@ inline void blade(MeshData& mesh, V root, V direction, float length, Random& see
     const float curl = seed.uniform(-0.15f, 0.27f);
     const float fold = seed.uniform(0.12f, 0.44f);
     const float twist = seed.uniform(-0.54f, 0.54f);
+    // Thin only after sampling the shape so that subsequent buds keep their positions.
+    if (caster && index % 3 != 1) return;
     // Start with a slim petiole. The two sides share a raised midrib
     // and turn at different rates as the tip rolls away from the sky.
     const auto first = std::uint32_t(mesh.vertices.size());
     for (int j : {0, 2, 3, 4, 5, 6}) {
+        if (middle && j != 0 && j != 3 && j != 6) continue;
         const auto row = shape[j];
         const float t = row.ahead;
         const auto prev = shape[std::max(0, j - 1)], next = shape[std::min(6, j + 1)];
@@ -113,13 +118,19 @@ inline void blade(MeshData& mesh, V root, V direction, float length, Random& see
         const V spine = root + length * (direction * t + side * row.span + normal * (row.rise + curl * t * (1 - t)));
         for (float u : {-1.f, 0.f, 1.f}) {
             if ((j == 0 || j == 6) ? u != 0 : (j == 2 || j == 5) && u == 0) continue;
+            if (middle && j == 3 && u == 0) continue;
             const float pitch = fold * u + twist * (t - 0.42f);
             const V n = glm::normalize(glm::cross(axis, side + normal * pitch));
-            const V point = spine + length * row.width * breadth * u * (side + normal * pitch);
+            const float width = length * row.width * breadth * (caster ? 2.85f : middle ? 1.33f : 1.f);
+            const V point = spine + width * u * (side + normal * pitch);
             const V pigment = tint * ((0.62f + 0.51f * t) * (u == 0 ? 1.13f : 0.96f));
             mesh.vertices.push_back(
                 {point, n, {t, 0.5f + 0.5f * u}, glm::vec4(pigment, 1), glm::vec4(axis, 1.f + length)});
         }
+    }
+    if (middle) {
+        for (unsigned i : {0u, 1u, 2u, 1u, 3u, 2u}) mesh.indices.push_back(first + i);
+        return;
     }
     // A single petiole and tip, with two extra ridge vertices at the widest rows.
     for (unsigned i : {0u, 1u, 2u, 1u, 3u, 4u, 1u, 4u, 2u, 2u, 4u, 5u,  3u, 6u,  4u, 4u, 6u,  7u,
@@ -129,6 +140,7 @@ inline void blade(MeshData& mesh, V root, V direction, float length, Random& see
 
 inline void leafShoots(Plant& plant, Random& buds, V tip, float a, float span, V tint, bool fine = false,
                        int form = 0) {
+    const bool middle = plant.detail != palm::BladeDetail::Full, caster = plant.detail == palm::BladeDetail::Shadow;
     const bool shore = form >= 6;
     const auto* shape = shore || form == 3 ? palm::button : form == 2 || form == 5 ? palm::lance : palm::laurel;
     if (plant.distant) {
@@ -164,7 +176,7 @@ inline void leafShoots(Plant& plant, Random& buds, V tip, float a, float span, V
             const float length = span * buds.uniform(0.55f, 0.92f);
             const auto twig = [&](float t) { return tip + length * t * (dir + (1 - t) * bend); };
             const V wood(0.104f, 0.085f, 0.046f);
-            bough(plant.stem, twig, 0.011f, 0.002f, wood, 5, 4);
+            bough(plant.stem, twig, 0.011f, 0.002f, wood, middle ? 2 : 5, middle ? 3 : 4);
             const V hue = tint * glm::mix(V(0.66f, 0.81f, 0.74f), V(1.43f, 1.3f, 0.81f), buds.uniform());
             const int fans = 5 + int(buds.next() % 3);
             for (int j = 0; j < fans; ++j) {
@@ -176,7 +188,7 @@ inline void leafShoots(Plant& plant, Random& buds, V tip, float a, float span, V
                 const float reach = buds.uniform(0.26f, 0.53f) * std::min(span, 1.19f);
                 const float hook = buds.uniform(-0.28f, 0.84f);
                 const auto bud = [&](float t) { return origin + reach * t * (aim + up * (hook * (1 - t))); };
-                bough(plant.stem, bud, 0.0039f, 0.001f, wood, 2, 3);
+                if (!middle) bough(plant.stem, bud, 0.0039f, 0.001f, wood, 2, 3);
                 const int count = 6 + int(buds.next() % 4);
                 const float size = buds.uniform(0.129f, 0.219f) * glm::clamp(span, 0.72f, 1.12f);
                 for (int k = 0; k < count; ++k) {
@@ -191,6 +203,8 @@ inline void leafShoots(Plant& plant, Random& buds, V tip, float a, float span, V
                     const float w = l * buds.uniform(0.19f, 0.31f);
                     const V pigment = hue * ((0.43f + 0.41f * f + 0.37f * t) * buds.uniform(0.72f, 1.3f));
                     const V crown = glm::normalize(root - tip + up * 0.43f);
+                    if (caster && (j + k) % 3 != 0) continue;
+                    if (middle && !caster && k < count / 2 && k % 2) continue;
                     auto& mesh = plant.leaves;
                     const auto first = std::uint32_t(mesh.vertices.size());
                     const auto put = [&](float u, float v) {
@@ -208,6 +222,14 @@ inline void leafShoots(Plant& plant, Random& buds, V tip, float a, float span, V
                                                  glm::vec4(ray, 1.f + l)});
                     };
                     put(0, 0);
+                    if (middle) {
+                        const float spread = caster ? 3.1f : 1.5f;
+                        put(0.49f, -spread);
+                        put(0.49f, spread);
+                        put(1, 0);
+                        for (unsigned i : {0u, 1u, 2u, 1u, 3u, 2u}) mesh.indices.push_back(first + i);
+                        continue;
+                    }
                     put(0.23f, -1);
                     put(0.23f, 1);
                     put(0.52f, 0);
@@ -229,7 +251,7 @@ inline void leafShoots(Plant& plant, Random& buds, V tip, float a, float span, V
         const V bend = up * buds.uniform(-0.28f, 0.55f) + side * buds.uniform(-0.41f, 0.41f);
         const float reach = span * buds.uniform(0.61f, 0.93f);
         const auto twig = [&](float t) { return tip + reach * t * (dir + (1 - t) * bend); };
-        bough(plant.stem, twig, 0.008f, 0.0017f, V(0.17f, 0.119f, 0.052f), 4, 3);
+        bough(plant.stem, twig, 0.008f, 0.0017f, V(0.17f, 0.119f, 0.052f), middle ? 2 : 4, 3);
         const V hue = tint * glm::mix(V(0.73f, 0.84f, 0.92f), V(1.34f, 1.22f, 0.77f), buds.uniform());
         const int leaves = 9 + int(buds.next() % 6);
         for (int j = 0; j < leaves; ++j) {
@@ -240,8 +262,8 @@ inline void leafShoots(Plant& plant, Random& buds, V tip, float a, float span, V
             const V aim = along * buds.uniform(0.34f, 0.94f) + side * (sign * buds.uniform(0.48f, 1.24f)) +
                           up * buds.uniform(-0.69f, 0.72f);
             const float length = glm::clamp(span, 0.57f, 1.56f) * buds.uniform(0.17f, 0.266f);
-            blade(plant.leaves, twig(t), glm::normalize(aim), length, buds,
-                  hue * (0.73f + 0.45f * t) * buds.uniform(0.74f, 1.26f), shape);
+            const V pigment = hue * (0.73f + 0.45f * t) * buds.uniform(0.74f, 1.26f);
+            blade(plant.leaves, twig(t), glm::normalize(aim), length, buds, pigment, shape, plant.detail, j);
         }
     }
 }
@@ -331,7 +353,8 @@ inline void hardwood(Plant& plant, Random& rng, int form, bool fine = false) {
                                {5.62f, 3.62f, 0.29f, 0.243f, 6, {0.139f, 0.194f, 0.043f}},
                                {4.73f, 3.45f, 0.25f, 0.188f, 6, {0.115f, 0.154f, 0.048f}}};
     const auto& habit = types[form];
-    const bool far = plant.distant;
+    const bool middle = plant.detail != palm::BladeDetail::Full;
+    const bool far = plant.distant || middle;
     const float h = habit.height * rng.uniform(0.91f, 1.08f), r = habit.radius * rng.uniform(0.83f, 1.14f);
     const float phase = rng.uniform(0, 6.28f), caliper = habit.caliper * rng.uniform(0.81f, 1.16f);
     const V grain = V(0.258f, 0.219f, 0.182f) * rng.uniform(0.79f, 1.31f);
@@ -344,7 +367,7 @@ inline void hardwood(Plant& plant, Random& rng, int form, bool fine = false) {
     const float split = habit.fork * (0.85f + 0.28f * std::sin(phase * 3.7f));
     const float shoulder = split + 0.185f;
     if (far) {
-        bough(plant.stem, trunk, caliper, 0.025f, grain, 6, 6, true);
+        bough(plant.stem, trunk, caliper, 0.025f, grain, middle ? 12 : 6, middle ? 9 : 6, true);
     } else {
         const float neck = caliper * (1 - 0.81f * shoulder);
         forkSkin.trace([&](float t) { return trunk(t * shoulder); }, 18, caliper * 1.14f, neck, caliper * 0.49f);
@@ -458,7 +481,9 @@ inline void hardwood(Plant& plant, Random& rng, int form, bool fine = false) {
             const V arc = out * (0.54f + 0.24f * hook) - up * 0.26f;
             const V bend = (arc - axis * glm::dot(arc, axis)) * std::min(1.f, glm::length(end));
             const auto fork = [&](float t) { return start + end * t + bend * (t * (1 - t)); };
-            if (!far) bough(plant.stem, fork, 0.032f - 0.019f * f, 0.004f, grain, 10, 8, false, .47f);
+            if (!plant.distant)
+                bough(plant.stem, fork, 0.032f - 0.019f * f, 0.004f, grain, middle ? 3 : 10, middle ? 3 : 8, false,
+                      .47f);
             const V tip = fork(1);
             const float span = rng.uniform(1.13f, 1.71f);
             const V tint =
@@ -468,11 +493,11 @@ inline void hardwood(Plant& plant, Random& rng, int form, bool fine = false) {
             // fine shoots a private stream so the next branch cannot move.
             Random buds{rng.next()};
             leafShoots(plant, buds, tip, a, span, tint, fine, form);
-            if (!far && k % 2 == 0) {
+            if (!plant.distant && k % 2 == 0) {
                 const V knot = fork(buds.uniform(0.27f, 0.64f));
                 const V turn = side * (-sign * 0.48f) + up * buds.uniform(0.11f, 0.7f) + out * 0.34f;
                 const auto shoot = [&](float t) { return knot + turn * t - up * (0.32f * t * (1 - t)); };
-                bough(plant.stem, shoot, 0.012f, 0.002f, grain, 7, 6);
+                bough(plant.stem, shoot, 0.012f, 0.002f, grain, middle ? 2 : 7, middle ? 3 : 6);
                 leafShoots(plant, buds, shoot(1), a + 1.9f, span * 0.57f, tint * 0.8f, fine, form);
             }
         }

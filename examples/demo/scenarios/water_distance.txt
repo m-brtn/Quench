@@ -14,12 +14,14 @@ expect far_blur == 1
 expect water_bed_instances == 4
 expect resting_palms > 0
 expect reduced_trees > 0
+expect middle_trees > 0
 capture channel.png
 set reduce_trees 0
 set rest_palms 0
 set far_blur 0
 wait 0.3
 expect resting_palms == 0
+expect middle_trees == 0
 capture sharp.png
 set far_blur 1
 wait 0.3
@@ -38,6 +40,7 @@ camera -93 5 20 174 3 -91
 wait 0.3
 expect resting_palms == 0
 expect leaf_load > 0
+expect middle_trees > 0
 capture landfall.png
 set far_blur 0
 set reduce_trees 0

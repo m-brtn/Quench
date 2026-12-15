@@ -1030,7 +1030,14 @@ The yacht returns to anchor when another model is selected.
 Choose **Across the channel** to enable the [distance controls](render.md#distant-detail).
 The nearby palm frames the opposite shore. Toggle **Distant blur**, **Reduce distant trees**
 and **Rest distant palms** independently, then adjust **Sharp to** and **Far at** in metres.
-At the far end, the reduced meshes switch in at 90% of the usual distance.
+With **Reduce distant trees** enabled, palms and hardwoods pass through an intermediate
+mesh with separate leaves before switching to the far crown. Mobile uses this mesh sooner.
+At 75% render scale and above, the far crown starts 85% farther out for feather palms
+and 24% farther out for fan palms and hardwoods, relative to the old two-level distances.
+The extension tapers to zero at 50%. The distance bias still multiplies the thresholds
+by 0.9 at the far end. Switching the option off skips the intermediate mesh and keeps
+the full model out to the unbiased far threshold. Scrub keeps its two crowns.
+Scenarios can query `middle_trees` and `reduced_trees` separately.
 The controls remain active when you move the camera. The [distance scenario](../examples/demo/scenarios/water_distance.txt)
 captures the comparison, approaches the second shore and checks that the palms resume moving.
 The [timing scenario](../examples/demo/scenarios/water_distance_cost.txt) measures the same

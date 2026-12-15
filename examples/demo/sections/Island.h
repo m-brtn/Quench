@@ -162,6 +162,8 @@ struct Plant {
     // Keep every random draw in the same order in both meshes. The same
     // tree must keep its branch tips and leaf age across a detail change.
     bool distant = false;
+    // The intermediate mesh and its shadow keep the close tree's branch seed.
+    palm::BladeDetail detail = palm::BladeDetail::Full;
     void branch(V from, V to, float base, float tip, V bark, int sides, bool stipe = false) {
         if (distant) {
             if (base < 0.04f) return;
@@ -183,6 +185,7 @@ struct Plant {
     }
 
     void palm(Random& rng, int form) {
+        const bool middle = detail != palm::BladeDetail::Full;
         // Vary whole growth habits. A tall open crown, a spreading canopy,
         // a wind-combed crown and a dense young palm read differently in silhouette.
         struct Habit {
@@ -212,15 +215,15 @@ struct Plant {
             return habit.girth * (0.131f + 0.16f * std::exp(-t * 15.f) + 0.12f * t * t * t * t);
         };
         // A continuous taper. Store the height before bending so the leaf scars stay attached to the stem.
-        const int sides = distant ? 5 : datePalm ? 24 : 13;
+        const int sides = distant ? 5 : middle ? 9 : datePalm ? 24 : 13;
         for (int i = 0; i <= 24; ++i) {
             const float t = float(i) / 24.f;
             const V axis = glm::normalize(trunk(t + 0.01f) - trunk(t - 0.01f));
             const V u = glm::normalize(glm::cross(axis, V(0, 0, 1)));
             const float tint = i < 24 ? rng.uniform(0.73f, 1.07f) : 0.66f;
-            if (distant && i % 4) continue;
+            if ((distant && i % 4) || (middle && i % 2)) continue;
             // Stagger the heels left by cut fronds in alternating rows.
-            const int rings = datePalm && !distant && i < 24 ? 3 : 1;
+            const int rings = datePalm && !distant && !middle && i < 24 ? 3 : 1;
             for (int row = 0; row < rings; ++row) {
                 const float f = t + float(row) / 72.f;
                 for (int k = 0; k <= sides; ++k) {
@@ -244,7 +247,7 @@ struct Plant {
         }
         const V crown = trunk(1);
         auto fibres = rng;
-        for (int j = 0; !distant && j < 24; ++j) {
+        for (int j = 0; !distant && !middle && j < 24; ++j) {
             const float age = j / 23.f;
             const float f = 1.f - (0.10f + 0.79f * age) / height;
             const float a = j * 2.4f + lean;
@@ -293,7 +296,7 @@ struct Plant {
                                     age,
                                     broken};
             if (!distant) {
-                frond.grow(leaves, rng);
+                frond.grow(leaves, rng, false, detail);
                 continue;
             }
             distantFrond(frond, a);
@@ -362,11 +365,12 @@ struct Plant {
     // The fan carries a connected, pleated web out to the point where
     // individual fingers part. Their tips fold down under their own weight.
     void fanPalm(Random& rng, int form) {
+        const bool middle = detail != palm::BladeDetail::Full;
         const float openness = float(form % 3) * 0.5f;
         const int blades = 33 - int(5 * openness);
         const float radius = rng.uniform(0.91f, 1.11f) * (1.08f - 0.15f * openness);
         const V crown(rng.uniform(-0.74f, 1.14f), rng.uniform(7.43f, 9.34f), rng.uniform(-0.83f, 0.71f));
-        const int levels = distant ? 6 : 38, sides = distant ? 7 : 22;
+        const int levels = distant ? 6 : middle ? 14 : 38, sides = distant ? 7 : middle ? 10 : 22;
         const auto spine = [&](float t) {
             return glm::mix(-up * .53f, crown, t) + radial(crown.y) * (.31f * std::sin(t * 3.141593f));
         };
@@ -389,7 +393,7 @@ struct Plant {
                 if (j && k) join(stem, first + k - sides - 2, sides + 1);
             }
         }
-        if (!distant)
+        if (!distant && !middle)
             for (int j = 0; j < 39; ++j) {
                 const float age = j / 38.f, t = .995f - .247f * age;
                 const V out = radial(j * 2.39996f);
@@ -415,7 +419,7 @@ struct Plant {
                                            glm::vec4(hue * tone, age * .94f),
                                            glm::vec4(side, 1)});
             };
-            const int rings = distant ? 1 : 6, facets = distant ? 3 : 7;
+            const int rings = distant ? 1 : middle ? 2 : 6, facets = distant ? 3 : middle ? 4 : 7;
             for (int k = 0; k <= rings; ++k) {
                 const float t = float(k) / rings, r = .028f + .054f * (1 - t) * (1 - t);
                 const V centre = glm::mix(base, hub, t) + normal * (.36f * t * (1 - t));
@@ -427,16 +431,16 @@ struct Plant {
                     if (k && l) join(leaves, first + l - facets - 2, facets + 1);
                 }
             }
-            const int rays = distant ? 12 : 32;
+            const int rays = distant ? 12 : middle ? 22 : 32;
             const float arc = (2.51f - .43f * openness) * (.68f + .32f * glm::smoothstep(0.f, .22f, rank));
             const float span = radius * (1.79f + .23f * std::sin(2.17f * j)) * (1 - .18f * age * age);
-            const int cols = distant ? 2 : 3;
+            const int cols = distant || middle ? 2 : 3;
             for (int i = 0; i < rays; ++i) {
                 const float crease = std::sin(1.84f * i + j * 4.65f);
                 const bool broken = age > .56f && std::sin(i * 18.57f + j * 7.75f) > .73f;
                 const int last = broken ? 4 : 6;
                 for (int k = 0; k <= last; ++k) {
-                    if (distant && k != 0 && k != 3 && k != last) continue;
+                    if ((distant || middle) && k != 0 && k != 3 && k != last && !(middle && k == 5)) continue;
                     const auto row = palm::fanRay[k];
                     const float split = glm::smoothstep(.51f, .93f, row.ahead);
                     const float t = float(k) / 6;
