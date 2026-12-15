@@ -614,6 +614,8 @@ struct RenderStats {
     bool waterCaustics = false;
     // The floor of a water with an end was traced this frame (WaterRefraction::RayTraced).
     bool waterFloorTraced = false;
+    // The displaced surface received ray-traced sun shadows this frame.
+    bool waterSunTraced = false;
     // The bodies that wrote into the wake map this frame, the steps the map was simulated by, and whether the surface
     // read it (it is left out again some time after the last body stopped).
     std::uint32_t waterWakes = 0;

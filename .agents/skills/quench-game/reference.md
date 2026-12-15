@@ -681,6 +681,10 @@ m_sea.stir = 0.0f;           // ripples of decimetres that pumps and eddies keep
 - **Reflections and caustics** are on at `Medium` and `High` (`RenderSettings::waterReflections`, `waterCaustics`).
   The reflection shows what is on the screen only and costs about a millisecond of a 1080p frame on an M4 Pro, also
   where it finds nothing: turn it off for an open sea. Thin things mirror cleanly with TAA only.
+- **Sun shadows on waves**. Set `RenderSettings::sunShadows = SunShadows::RayTraced` and keep
+  `shadowCascades` above zero. The sea and bounded water receive traced sunlight at the displaced surface
+  when ray queries are active. Check `renderer.stats().waterSunTraced` and the GPU range `water_sun_rays`.
+  Backends without ray queries use shadow maps. This works independently of the floor setting.
 - **A pool's floor by rays**: `RenderSettings::waterRefraction = WaterRefraction::RayTraced` (default `Screen`)
   traces what a water with an end shows of its floor where the device traces rays (the native Metal backend;
   elsewhere the frame's image, named in `Renderer::fallbacks`), so steps and walls that the deck hides from the
@@ -708,7 +712,7 @@ m_sea.stir = 0.0f;           // ripples of decimetres that pumps and eddies keep
 - `stats().waterBedInstances`, `waterBedLayers`, `waterWash` (how high the water runs up a shore in its washes, m),
   `waterReflectionSteps`, `waterCaustics`, `waterWakes`, `waterWakeMap` and `waterUnder` say what ran.
 - Not there: rivers, a current in the picture, two waters in a scene (a sea and a lake), waves that break, a splash
-  when a body falls in, the water in ray tracing.
+  when a body falls in, or waves as geometry in the acceleration structures.
   `docs/water.md`, "Limitations"; the demo's Water section (`examples/demo/sections/WaterSection.cpp`).
 
 ## Physics

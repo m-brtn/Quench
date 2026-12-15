@@ -25,6 +25,8 @@
 
 namespace quench::render::detail {
 
+class RayTracing;
+
 class WaterRenderer {
 public:
     // The cascades' textures and the copies can be rendered to and sampled.
@@ -80,11 +82,13 @@ public:
         // The camera is in the water or within a wave's reach over it: the surface is shaded from below too, and
         // the pixels whose place on the lens is under it take the water between (the frame has depth to copy).
         bool under = false;
+        RayTracing* sunRays = nullptr; // valid TLAS and sun shadow rays for this frame
+        glm::vec4 shadow{};            // RayTracingUniforms::shadow
     };
-    // In the HDR pass (color and depth, depth written), after simulate and copyBehind of this frame. The frame's
-    // uniforms are in slot 0 of both stages; it leaves its own in slot 1, the lights in the fragment's slot 2 and its
-    // textures in the vertex samplers 0 to 2 and the fragment samplers 0 to 8.
-    void draw(gpu::RenderPass& pass, const water::WaterDesc& desc, const Draw& draw, RenderStats& stats);
+    // After simulate and copyBehind, with the frame uniforms in slot 0 of both stages.
+    // The optional sun visibility pass and the HDR pass draw the same displaced mesh.
+    bool draw(gpu::CommandBuffer& commands, const gpu::Texture& hdr, const gpu::Texture& depth, bool storeDepth,
+              const water::WaterDesc& desc, const Draw& draw, RenderStats& stats);
     // Whether a camera at that height may have water on its lens: under the level, or within the reach of the
     // highest waves over it (after simulate of this frame).
     bool cameraNearSurface(const water::WaterDesc& desc, glm::vec3 camera, float nearPlane) const;
@@ -156,7 +160,7 @@ private:
     gpu::TextureFormat m_hdrFormat = gpu::TextureFormat::Invalid;
     gpu::TextureFormat m_bedDepthFormat = gpu::TextureFormat::Invalid;
     gpu::GraphicsPipeline m_drawPipeline, m_resolvePipeline, m_copyPipeline, m_bedPipeline, m_wakePipeline;
-    gpu::GraphicsPipeline m_hullPipeline; // open sea with a dry interior
+    gpu::GraphicsPipeline m_hullPipeline;    // open sea with a dry interior
     gpu::GraphicsPipeline m_boundedPipeline; // m_drawPipeline for a water with an end
     gpu::GraphicsPipeline m_underPipeline;   // none: no view from under the water
     gpu::Sampler m_bedSampler;               // clamp, bilinear

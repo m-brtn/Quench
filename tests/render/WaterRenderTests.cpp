@@ -1520,6 +1520,60 @@ QUENCH_TEST(renderer_water_traces_its_floor) {
     CHECK(!renderer->stats().waterFloorTraced, "a sea has no rectangle to trace");
 }
 
+// A caster two metres above the sea and two metres to the left of the centre casts onto
+// the centre. There is no bed or other opaque receiver at that pixel for the prepass to find.
+QUENCH_TEST(renderer_water_traces_the_sun) {
+    QUENCH_GPU_DEVICE(device);
+    auto settings = plainSettings(Water::Medium);
+    settings.shadowCascades = 2;
+    settings.shadowDistance = 32.f;
+    settings.shadowSoftness = 0.f;
+    settings.sunShadows = SunShadows::RayTraced;
+    settings.waterReflections = false;
+    auto renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    scene.addLight({.type = LightType::Directional,
+                    .color = glm::vec3(4.f),
+                    .direction = glm::normalize(glm::vec3(1.f, -1.f, 0.f))});
+    auto box = scene.addMesh(boxMesh({0.7f, 0.1f, 0.7f}).desc());
+    REQUIRE(box, "%s", box.error().c_str());
+    const auto atHeight = [](float y) { return glm::translate(glm::mat4(1.f), glm::vec3(-2.f, y, 0.f)); };
+    const auto caster = scene.addInstance({.mesh = *box, .material = scene.addMaterial({}), .transform = atHeight(2)});
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 0.f;
+    desc.look.scattering = glm::vec3(0.04f); // strong direct light signal even without a bed
+    scene.setWater(desc);
+    auto target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const View view{.view = glm::lookAt(glm::vec3(0, 9, 0), glm::vec3(0), glm::vec3(0, 0, -1)), .fovY = 0.7f};
+    const auto sample = [&] {
+        auto pixels = renderOnce(device, *renderer, scene, view, *target);
+        return meanAround(pixels, 48, 48).g;
+    };
+    const float shadow = sample();
+    const bool traced = renderer->effects().sunShadows == SunShadows::RayTraced;
+    CHECK(traced == device.caps().rayTracing, "the native ray path must run when available");
+    CHECK(renderer->stats().waterSunTraced == traced, "water follows active sun mode");
+    scene.setTransform(caster, atHeight(4));
+    const float lit = sample();
+    std::printf("  water green in shadow %.1f, out of shadow %.1f, traced %d\n", shadow, lit, int(traced));
+    CHECK(lit > shadow + 30.f, "the shadow moved off the water sample: %.1f -> %.1f", shadow, lit);
+    scene.setTransform(caster, atHeight(2));
+    desc.halfExtent = glm::vec2(2.5f);
+    scene.setWater(desc);
+    const float basin = sample();
+    CHECK(renderer->stats().waterSunTraced == traced && basin < lit - 30.f, "bounded water shadow: %.1f", basin);
+    settings.sunShadows = SunShadows::ShadowMaps;
+    renderer->setSettings(settings);
+    const float maps = sample();
+    CHECK(!renderer->stats().waterSunTraced && maps < lit - 30.f, "back to cascades: %.1f", maps);
+    settings.shadowCascades = 0;
+    renderer->setSettings(settings);
+    CHECK(sample() > shadow + 30.f, "no stale mask with shadows disabled");
+}
+
 QUENCH_TEST(effects_water_falls_back) {
     using quench::render::detail::DeviceSupport;
     using quench::render::detail::selectEffects;

@@ -5,7 +5,7 @@ if(NOT DEFINED PROJECT_NAME AND CMAKE_HOST_APPLE AND NOT CMAKE_SYSTEM_NAME STREQ
    AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET 14.0 CACHE STRING "Minimum macOS version" FORCE)
 endif()
-project(Quench VERSION 0.24.15 LANGUAGES C CXX)
+project(Quench VERSION 0.24.16 LANGUAGES C CXX)
 if(APPLE)
     enable_language(OBJC)
     enable_language(OBJCXX)
@@ -449,7 +449,8 @@ if(NOT QUENCH_HEADLESS)
     # Ray tracing (gpu::Caps::rayTracing): the rayquery entries need DXC (cmake/QuenchDxc.cmake); without it the sets
     # have the other entries only and the renderer uses the shadow maps and the sky's light.
     quench_add_shaders(quench_render NAME render_raytrace SOURCE src/render/shaders/raytrace.hlsl
-        ENTRIES rt_shadow_fs:fragment:rayquery rt_shadow_local_fs:fragment:rayquery rt_denoise_fs:fragment)
+        ENTRIES rt_shadow_fs:fragment:rayquery rt_shadow_local_fs:fragment:rayquery
+                rt_water_shadow_fs:fragment:rayquery rt_denoise_fs:fragment)
     quench_add_shaders(quench_render NAME render_raylight SOURCE src/render/shaders/raylight.hlsl
         ENTRIES rt_reflect_fs:fragment:rayquery rt_indirect_fs:fragment:rayquery rt_probe_trace_fs:fragment:rayquery
                 pt_fs:fragment:rayquery rt_reflect_maps_fs:fragment:rayquery rt_indirect_maps_fs:fragment:rayquery

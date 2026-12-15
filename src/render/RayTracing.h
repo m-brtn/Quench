@@ -161,6 +161,10 @@ public:
     // The prepass depth traced into the mask and, with uniforms.local.x > 0, the local light shadows; then filtered.
     void traceShadows(gpu::CommandBuffer& commands, const shader::RayTracingUniforms& uniforms,
                       const shader::LightUniforms& lights, const FilterInputs& inputs, RayFiltering filtering);
+    // After filtering the opaque receivers, reuse the unfiltered mask for the water.
+    gpu::RenderPass beginWaterShadows(gpu::CommandBuffer& commands, const gpu::Texture& depth,
+                                      const gpu::Texture& behindDepth, glm::vec4 shadow);
+    const gpu::Texture& waterSunMask() const { return m_raw; }
     // The probe grid's rays, then its probes' data (with relocation or classification), irradiance and distance
     // maps (a grid that moved keeps the probes it still holds). reset: drop the history of every probe; turns: trace
     // the probes in that many turns, one per frame (RenderSettings::probeUpdatePeriod). Returns the probes traced.
@@ -220,6 +224,7 @@ private:
                         std::span<const std::pair<TextureId, const gpu::Texture*>> wanted, std::vector<int>& layers);
     // The tracing pipelines of the game's set; false when one fails (logged once: the engine's from then on).
     bool ensureSurfacePipelines();
+    void bindShadowScene(gpu::RenderPass& pass, const gpu::Texture& sceneDepth);
     bool createTarget(gpu::Texture& out, gpu::TextureFormat format, std::uint32_t width, std::uint32_t height,
                       const char* name,
                       gpu::TextureUsage usage = gpu::TextureUsage::ColorTarget | gpu::TextureUsage::Sampled,
@@ -239,6 +244,8 @@ private:
     RaySamplers m_samplers;
     bool m_available = false;
     bool m_lighting = false;
+    bool m_waterShadowTried = false;
+    gpu::GraphicsPipeline m_waterShadowPipeline;
     gpu::GraphicsPipeline m_tracePipeline, m_traceLocalPipeline, m_denoisePipeline, m_denoiseInputsPipeline;
     gpu::GraphicsPipeline m_probeDataPipeline, m_probeIrradiancePipeline, m_probeDistancePipeline;
     HitVariants m_reflectPipelines, m_indirectPipelines, m_probeTracePipelines, m_waterPipelines;

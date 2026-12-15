@@ -48,6 +48,7 @@ struct QUENCH_ALIGN16 WaterDrawUniforms {
     float4 morph;
     float4 place;      // x: the water's level (world y, m), y: cascades, z: modes per side, w: the textures' last mip
     float4 patches;    // per cascade: 1 / its patch's length (1/m; 0: none)
+    // lens.w: 0 shadow maps, 1 hard traced visibility, 2 soft traced visibility
     float4 lens;       // xy: half the projection's scale (uv per unit of x / depth, y / depth), z: the near plane (m)
     float4 absorption; // rgb: what a metre of water takes from light (1/m)
     float4 scattering; // rgb: what a metre of water scatters back (1/m), w: whitecap scale

@@ -156,7 +156,7 @@ vertex takes the displacement filtered to its spacing.
 - the normal from the cascades' derivative textures (anisotropic filtering; the mips hide the waves a pixel does
   not resolve), and those waves' mean square slope as the roughness of what is drawn there (GGX), from
   `Waves::unresolvedSlopes`;
-- the sun's glitter with that roughness, under the scene's shadow maps and the clouds' shadow;
+- the sun's glitter with that roughness, under the scene's sun shadows and the clouds' shadow;
 - the sky's reflection (the sky cube with its clouds where there is one) with the mean Fresnel reflectance of a
   surface that rough (the fit of Bruneton, Neyret and Holzschuch, "Real-time realistic ocean lighting using seamless
   transitions from geometry to BRDF", 2010): a rough sea reflects much less at the horizon than a mirror would. Of
@@ -200,6 +200,23 @@ vertex takes the displacement filtered to its spacing.
 - a soft edge over the first centimetres of depth at a shore, and the scene's fog.
 
 Nothing here is taken from a texture file: the foam and its bubbles are procedural.
+
+### Ray-traced sun shadows
+
+Set `RenderSettings::sunShadows` to `SunShadows::RayTraced` and keep `shadowCascades` above zero.
+The sea and bounded water follow the active sun shadow mode at every water quality. Devices without
+ray queries keep using shadow maps. `RenderStats::waterSunTraced` reports a traced surface this frame.
+The independent `waterRefraction` setting controls the floor of a basin.
+
+The opaque depth prepass sees the bed or open sky through the water. After copying the colour and depth
+for refraction, `water_sun_rays` draws the water grid with the same wave and wake displacement, basin
+boundary and dry hull as the colour pass. Each surviving point sends `shadowRays` rays toward the sun
+using the same angular radius, softness, cut-out tests and translucent tints as opaque receivers.
+The nearest wave writes depth and RGB visibility into the renderer's existing depth and scratch mask.
+The mask's alpha holds logarithmic view depth. A soft sun uses a 3 × 3 filter that excludes missing
+samples and large changes in depth. A hard sun uses just the centre. The water reads this visibility
+on both sides of the surface, before applying direct sunlight to the glitter, foam and scattered light.
+Refraction continues to read the depth copied before the visibility pass.
 
 ### A dry cockpit
 
@@ -547,8 +564,8 @@ level, inside the water's bounds) the frame draws the view from under it (`Rende
 - The rain's streaks, splashes and shafts and the snow's flakes are not drawn while the camera is under the level.
 
 The underside is told from the top side by the triangle's facing (`SV_IsFrontFace`); it is the back face on every
-backend that has run it (below). Not built: shafts of light under water, bubbles, a change of the sound, any
-change of the sun's shadows (they are the scene's shadow maps, without the surface's waves), particles and
+backend that has run it (below). Not built: shafts of light under water, bubbles, a change of the sound, the bending
+of shadow rays through waves, particles and
 transparent surfaces dimmed by the water (they are drawn after it, as in air), and the sky cube in Snell's window
 is not bent by the waves beyond the surface's normal.
 
@@ -1203,9 +1220,9 @@ Not built (the rest of part 4 of the [Roadmap](roadmap.md), and what the parts l
   bounded water's edge is a straight cut, and its basin's walls are the rectangle's (a round or free-form pool sends
   its waves back from the rectangle around it). Its basin sends the waves back once from each wall and has no seiches
   ([Basins](#basins)).
-- **Not in ray tracing**: the water is in no acceleration structure, so traced reflections, shadows and indirect
-  light do not see it, and where the sun's shadows are traced the water itself is unshadowed. None in the path
-  tracer's frame.
+- **Ray visibility**. The water receives [traced sun shadows](#ray-traced-sun-shadows). The waves remain
+  outside the acceleration structures, so the water cannot cast ray-traced shadows or appear in traced
+  reflections, indirect lighting or the reference path tracer.
 - **The waves only fade at a shore**, the long ones first. They do not slow, steepen, turn toward a beach or roll
   over: the surf is foam drawn by the depth, the place and the time, and what a long wave loses over a shelf does
   not become a bore of white water. The waves left over a shallow bed are higher than a real sea's there (up to

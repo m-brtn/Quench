@@ -6,6 +6,7 @@
 #include <render_raydenoise_shaders.h>
 #include <render_raylight_shaders.h>
 #include <render_raytrace_shaders.h>
+#include <render_water_shaders.h>
 
 #include <glm/matrix.hpp>
 
@@ -223,8 +224,8 @@ bool RayTracing::ensureBuffer(gpu::Buffer& buffer, std::uint32_t& capacity, std:
         log::error("render", "{} needs {} bytes, exceeding the ray table limit of {}", name, bytes, limit);
         return false;
     }
-    const std::uint32_t size = sdl && bytes > step ? std::min(limit, (bytes + step - 1) & ~(step - 1))
-                                                  : grown(capacity, bytes, 256);
+    const std::uint32_t size =
+        sdl && bytes > step ? std::min(limit, (bytes + step - 1) & ~(step - 1)) : grown(capacity, bytes, 256);
     Result<gpu::Buffer> b =
         m_device->createBuffer({.usage = gpu::BufferUsage::GraphicsStorageRead, .size = size, .name = name});
     if (!b) {
@@ -818,6 +819,58 @@ void RayTracing::filter(gpu::CommandBuffer& commands, TemporalFilter& f, const g
           *m_samplers.linear);
 }
 
+void RayTracing::bindShadowScene(gpu::RenderPass& pass, const gpu::Texture& sceneDepth) {
+    std::array<gpu::TextureSamplerBinding, 1 + QUENCH_RT_ALPHA_TEXTURES> samplers{};
+    samplers[0] = {sceneDepth, *m_samplers.point};
+    for (std::size_t i = 0; i < QUENCH_RT_ALPHA_TEXTURES; ++i)
+        samplers[i + 1] = {i < m_alphaTextures.size() ? gpu::TextureRef(*m_alphaTextures[i])
+                                                      : gpu::TextureRef(*m_samplers.white),
+                           *m_samplers.material};
+    const std::array<gpu::BufferRef, 3> buffers{m_instanceTable, m_vertices, m_indices};
+    pass.bindSamplers(kFragment, 0, samplers);
+    pass.bindStorageBuffers(kFragment, 0, buffers);
+    pass.bindAccelerationStructure(kFragment, 0, m_top);
+}
+
+gpu::RenderPass RayTracing::beginWaterShadows(gpu::CommandBuffer& commands, const gpu::Texture& depth,
+                                              const gpu::Texture& behindDepth, glm::vec4 shadow) {
+    if (!m_waterShadowTried) {
+        m_waterShadowTried = true;
+        const gpu::ColorTargetDesc mask{kMaskFormat};
+        const auto* fs = shaders::render_raytrace.find("rt_water_shadow_fs");
+        if (!fs) {
+            log::warning("render", "Missing water shadow ray shader");
+            return {};
+        }
+        auto pipeline = m_device->createPipeline({.vertexShader = shaders::render_water.find("water_vs"),
+                                                  .fragmentShader = fs,
+                                                  .depth = {.test = true, .write = true},
+                                                  .colorTargets = {&mask, 1},
+                                                  .depthFormat = depth.desc().format,
+                                                  .name = "render water sun rays"});
+        if (!pipeline) {
+            log::warning("render", "Water sun rays unavailable: {}", pipeline.error());
+            return {};
+        }
+        m_waterShadowPipeline = std::move(*pipeline);
+        ++*m_pipelineCount;
+    }
+    if (!m_waterShadowPipeline) return {};
+    // The colour pass has the same vertices and GreaterOrEqual test. Only the nearest wave
+    // survives in the mask. Refraction still uses the depth copied before this pass.
+    const gpu::ColorTarget color{.texture = m_raw, .clear = {0, 0, 0, 0}};
+    const gpu::DepthTarget dt{.texture = depth, .load = gpu::LoadOp::Load, .store = gpu::StoreOp::Store};
+    auto pass = commands.beginRenderPass(color, &dt);
+    if (pass) {
+        pass.bindPipeline(m_waterShadowPipeline);
+        bindShadowScene(pass, behindDepth);
+        shader::RayTracingUniforms u{};
+        u.shadow = shadow;
+        pass.pushUniforms(kFragment, 1, u);
+    }
+    return pass;
+}
+
 void RayTracing::traceShadows(gpu::CommandBuffer& commands, const shader::RayTracingUniforms& uniforms,
                               const shader::LightUniforms& lights, const FilterInputs& inputs, RayFiltering filtering) {
     const bool local = uniforms.local.x > 0.0f && m_local;
@@ -831,17 +884,8 @@ void RayTracing::traceShadows(gpu::CommandBuffer& commands, const shader::RayTra
         gpu::ColorTarget{.texture = rawMask ? m_mask : m_raw, .load = gpu::LoadOp::DontCare, .cycle = true},
         gpu::ColorTarget{.texture = rawLocal ? m_local : m_localRaw, .load = gpu::LoadOp::DontCare, .cycle = true}};
     if (gpu::RenderPass pass = commands.beginRenderPass(std::span(targets.data(), local ? 2 : 1))) {
-        std::array<gpu::TextureSamplerBinding, 1 + QUENCH_RT_ALPHA_TEXTURES> samplers{};
-        samplers[0] = {depth(), *m_samplers.point};
-        for (std::size_t i = 0; i < QUENCH_RT_ALPHA_TEXTURES; ++i)
-            samplers[i + 1] = {i < m_alphaTextures.size() ? gpu::TextureRef(*m_alphaTextures[i])
-                                                          : gpu::TextureRef(*m_samplers.white),
-                               *m_samplers.material};
-        const std::array<gpu::BufferRef, 3> buffers{m_instanceTable, m_vertices, m_indices};
         pass.bindPipeline(local ? m_traceLocalPipeline : m_tracePipeline);
-        pass.bindSamplers(kFragment, 0, samplers);
-        pass.bindStorageBuffers(kFragment, 0, buffers);
-        pass.bindAccelerationStructure(kFragment, 0, m_top);
+        bindShadowScene(pass, depth());
         pass.pushUniforms(kFragment, 1, uniforms);
         if (local) pass.pushUniforms(kFragment, 2, lights);
         pass.draw(3);

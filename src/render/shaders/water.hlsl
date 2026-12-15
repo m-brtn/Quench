@@ -28,8 +28,8 @@
 // The draw: uniform slot 0 FrameUniforms and slot 1 WaterDrawUniforms, vertex and fragment; vertex samplers 0 the
 // displacement, 1 the bed map; fragment samplers 0 the derivatives, 1 the extra, 2 and 3 the image and the depth
 // behind the water, 4 the sun's shadow cascades, 5 the weather maps (the clouds' shadow, the rain's maps), 6 the sky
-// cube, 7 the bed map, 8 the wake map (also vertex sampler 2); fragment uniform slot 2 LightUniforms, the frame's
-// local lights (the surfaces' own).
+// cube, 7 the bed map, 8 the wake map (also vertex sampler 2), 9 the sun visibility mask, 10 the traced floor
+// (bounded water only). Fragment uniform slot 2 holds LightUniforms.
 // water_bed_fs: sampler 0 the depth of the bed instances seen from above.
 // water_wake_fs: uniform slot 1 WaterWakeUniforms, sampler 0 the wake map before the step.
 //
@@ -432,18 +432,7 @@ float4 waterBasinFollow(float gust, float paw) {
     return waterBasinGusts(gust) * (1.0 + wd.pawShares * (waterPawGain(paw) - 1.0));
 }
 
-struct WaterVaryings {
-    float4 position : SV_Position;
-    float3 world : TEXCOORD0;
-    // xy: the rest position of the water here (world xz), z: how much of the waves the rings leave (they fade out
-    // toward the last ring's rim; the skirt beyond it is flat), w: the wind's gust here along the mean wind, as a
-    // share of it (0: the mean wind, or no weather)
-    float4 rest : TEXCOORD1;
-    // x: the height of the open sea's waves here (m over the level), before a shore takes its share of them, y: how
-    // far the mesh is lifted here for the wash up a shore (m; waterWashLift), z: a basin's cat's paw here (-1: the
-    // smooth lane of a lull .. 1: the middle of a paw; 0: none)
-    float3 open : TEXCOORD2;
-};
+#include "WaterSurface.hlsli"
 
 // The water's depth over the bed at a world xz (m), from the bed map: negative on land, the deepest where no bed is
 // or the map does not reach. The finer layer takes over from the coarser one inside its square.
@@ -696,20 +685,6 @@ float waterShoreRelief(float2 xz) {
            min(wd.waves.w / 0.2, 1.0);
 }
 
-// Whether a world xz is outside a water with an end (WaterDrawUniforms::bounds).
-bool waterOutside(float2 xz) { return wd.bounds.z > 0.0 && any(abs(xz - wd.bounds.xy) > wd.bounds.zw); }
-
-// Use the displaced point, not the rest grid. Project onto the interpolated boat frame
-// so a heeled cockpit stays dry without cutting a world-aligned hole beside the boat.
-bool waterInHull(float3 world) {
-    const float3 p = world - wd.hullCentre.xyz;
-    const float z = dot(p, wd.hullAft.xyz);
-    if (abs(z) >= wd.hullCentre.w || abs(dot(p, wd.hullUp.xyz)) >= wd.hullUp.w) return false;
-    const float4 t = saturate(z * wd.hullAft.w + float4(2.0, 1.0, 0.0, -1.0));
-    const float width = wd.hullRight.w + dot(t, wd.hullWidths - float4(wd.hullRight.w, wd.hullWidths.xyz));
-    return abs(dot(p, wd.hullRight.xyz)) < width;
-}
-
 // How much longer the sun's light travels in the water than straight down (it enters bent toward the normal).
 float waterSunSlant() {
     const float y = quenchFrame.sunDir.y;
@@ -941,11 +916,34 @@ Texture2DArray<float4> bedTex : QUENCH_TEXTURE(7);
 SamplerState bedSampler : QUENCH_SAMPLER(7);
 Texture2D<float4> wakeTex : QUENCH_TEXTURE(8);
 SamplerState wakeSampler : QUENCH_SAMPLER(8);
+Texture2D<float4> waterSunMask : QUENCH_TEXTURE(9);
+SamplerState waterSunSampler : QUENCH_SAMPLER(9);
+
+// The mask has the render target's resolution. For a finite sun, average neighbouring samples
+// on the same wave only. Alpha encodes logarithmic view depth, with zero outside the water.
+float3 waterSunVisibility(float2 uv) {
+    const float4 centre = waterSunMask.SampleLevel(waterSunSampler, uv, 0.0);
+    if (centre.a == 0.0) return 1.0;
+    if (wd.lens.w < 1.5) return centre.rgb;
+    float3 sum = centre.rgb * 4.0;
+    float weight = 4.0;
+    [unroll] for (int j = -1; j <= 1; ++j) {
+        [unroll] for (int k = -1; k <= 1; ++k) {
+            if (j == 0 && k == 0) continue;
+            const float4 tap = waterSunMask.SampleLevel(waterSunSampler, uv + float2(k, j) * quenchFrame.screen.zw, 0.0);
+            const float w = abs(tap.a - centre.a) < 1.5 / 255.0 && tap.a > 0.0 ? (j * k == 0 ? 2.0 : 1.0) : 0.0;
+            sum += tap.rgb * w;
+            weight += w;
+        }
+    }
+    return sum / weight;
+}
+
 #if defined(QUENCH_WATER_BOUNDED)
 // The floor seen along rays bent at the water's level (rt_water_fs of raylight.hlsl; read with wd.shore.x == 2): rgb:
 // the light from where each pixel's ray landed, a: its way through the water (m; 0: none).
-Texture2D<float4> floorTex : QUENCH_TEXTURE(9);
-SamplerState floorSampler : QUENCH_SAMPLER(9);
+Texture2D<float4> floorTex : QUENCH_TEXTURE(10);
+SamplerState floorSampler : QUENCH_SAMPLER(10);
 #endif
 
 // The frame's local lights and the screen tiles they reach, as the surfaces have them (quench/Surface.hlsli). Of
@@ -1551,6 +1549,7 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
         const float cosIn = saturate(dot(inward, V));
         const float sinOut2 = 1.777 * (1.0 - cosIn * cosIn);
         float3 sunAbove = quenchFrame.sunColor.rgb * quenchFrame.sunDir.w;
+        [branch] if (wd.lens.w > 0.0) sunAbove *= waterSunVisibility(uv);
         [branch] if (quenchFrame.cloudShadow.w > 0.0) {
             sunAbove *= quenchCloudShadow(waterWeatherMaps, waterWeatherSampler, i.world);
         }
@@ -1615,7 +1614,9 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
     [branch] if (quenchFrame.cloudShadow.w > 0.0) {
         sun *= quenchCloudShadow(waterWeatherMaps, waterWeatherSampler, i.world);
     }
-    [branch] if (quenchFrame.sunDir.w > 0.0 && quenchFrame.shadowParams.x > 0.0) {
+    [branch] if (wd.lens.w > 0.0) {
+        sun *= waterSunVisibility(uv);
+    } else if (quenchFrame.sunDir.w > 0.0 && quenchFrame.shadowParams.x > 0.0) {
         sun *= shadowFactor(waterShadowMap, waterShadowSampler, i.world, float3(0.0, 1.0, 0.0), 1);
     }
     const float3 ambient = quenchFrame.skyAmbient.rgb;

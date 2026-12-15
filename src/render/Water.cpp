@@ -1,5 +1,6 @@
 #include "Water.h"
 
+#include "RayTracing.h"
 #include "shaders/WaterUniforms.h"
 
 #include <quench/core/Log.h>
@@ -820,10 +821,11 @@ int WaterRenderer::bedLayers() const {
     return count;
 }
 
-void WaterRenderer::draw(gpu::RenderPass& pass, const water::WaterDesc& desc, const Draw& draw, RenderStats& stats) {
+bool WaterRenderer::draw(gpu::CommandBuffer& commands, const gpu::Texture& hdr, const gpu::Texture& depth,
+                         bool storeDepth, const water::WaterDesc& desc, const Draw& draw, RenderStats& stats) {
     if (!ready() || !m_displacement || !m_behind || !m_fullIndices || !draw.linearClamp || !draw.pointClamp ||
         !draw.lights)
-        return;
+        return false;
     // The detail the mesh was made for (simulate, this frame).
     const int cells = m_cells;
 
@@ -903,6 +905,66 @@ void WaterRenderer::draw(gpu::RenderPass& pass, const water::WaterDesc& desc, co
     // Without a bed map its samplers read a texture of the right kind that the shader never looks at.
     const gpu::TextureSamplerBinding bedBinding =
         bed ? gpu::TextureSamplerBinding{m_bed, m_bedSampler} : gpu::TextureSamplerBinding{m_extra[0], m_vertexSampler};
+    const gpu::TextureSamplerBinding wakeBinding =
+        wakes ? gpu::TextureSamplerBinding{m_wake[m_wakeIndex], *draw.linearClamp}
+              : gpu::TextureSamplerBinding{m_behind, *draw.linearClamp};
+    const gpu::TextureSamplerBinding vertexTextures[] = {{m_displacement, m_vertexSampler}, bedBinding, wakeBinding};
+    const auto drawGrid = [&](gpu::RenderPass& pass, bool shadow) {
+        pass.bindSamplers(kVertex, 0, vertexTextures);
+        // The rings from the first whose vertices are not all on the next one's grid already (the camera's height).
+        const float above = kHeightTerm * std::abs(draw.camera.y - desc.level);
+        const auto endOf = [&](float cell) { return (0.5f * float(cells) - kMorphMargin) * cell; };
+        float cell = m_firstCell;
+        while (endOf(cell) <= above && cell < 4096.0f) cell *= 2.0f;
+        const glm::vec2 camera(draw.camera.x, draw.camera.z);
+        glm::vec2 centre{0.0f};
+        for (int ring = 0; ring < kRings; ++ring, cell *= 2.0f) {
+            const float snap = 2.0f * cell;
+            centre = glm::round(camera / snap) * snap;
+            const float end = endOf(cell), start = kMorphStart * end;
+            const bool last = ring == kRings - 1;
+            wd.ring = glm::vec4(centre, cell, float(cells));
+            wd.morph = glm::vec4(start, 1.0f / (end - start), above, last ? 1.0f : 0.0f);
+            pass.pushUniforms(kVertex, 1, wd);
+            if (!shadow) pass.pushUniforms(kFragment, 1, wd);
+            const std::uint32_t count = ring == 0 ? m_fullCount : m_ringCount;
+            pass.bindIndexBuffer({ring == 0 ? gpu::BufferRef(m_fullIndices) : gpu::BufferRef(m_ringIndices), 0},
+                                 gpu::IndexFormat::Uint32);
+            pass.drawIndexed(count);
+            if (!shadow) {
+                stats.waterTriangles += count / 3;
+                ++stats.waterRings;
+            }
+        }
+        // The skirt: from just inside the last ring's rim, where its waves have faded out, to far beyond the horizon.
+        const float rim = 0.5f * float(cells) * (cell * 0.5f);
+        wd.ring = glm::vec4(centre, rim * 0.96f, 3.0f);
+        wd.morph = glm::vec4(rim * 512.0f, 0.0f, 0.0f, 2.0f);
+        pass.pushUniforms(kVertex, 1, wd);
+        if (!shadow) pass.pushUniforms(kFragment, 1, wd);
+        pass.bindIndexBuffer({m_skirtIndices, 0}, gpu::IndexFormat::Uint32);
+        pass.drawIndexed(48);
+        if (!shadow) stats.waterTriangles += 16;
+    };
+    gpu::TextureRef visibility = m_behind;
+    if (draw.sunRays) {
+        commands.beginTiming("water_sun_rays");
+        if (auto mask = draw.sunRays->beginWaterShadows(commands, depth, m_behindDepth, draw.shadow)) {
+            mask.pushUniforms(kFragment, 2, wd);
+            drawGrid(mask, true);
+            mask.end();
+            visibility = draw.sunRays->waterSunMask();
+            wd.lens.w = draw.shadow.y > 0.0f ? 2.0f : 1.0f;
+            stats.waterSunTraced = true;
+        }
+        commands.endTiming();
+    }
+    const gpu::ColorTarget color{.texture = hdr, .load = gpu::LoadOp::Load};
+    const gpu::DepthTarget dt{.texture = depth,
+                              .load = gpu::LoadOp::Load,
+                              .store = storeDepth ? gpu::StoreOp::Store : gpu::StoreOp::DontCare};
+    auto pass = commands.beginRenderPass(color, &dt);
+    if (!pass) return false;
     // A camera in the water: the water between the lens and what the image shows, over the image as it is, before
     // the surface (which is then shaded from below as well). Which of a triangle's faces is the surface's underside
     // follows from the grid's winding (wd.under.y: 1 when the underside is the front face).
@@ -923,11 +985,6 @@ void WaterRenderer::draw(gpu::RenderPass& pass, const water::WaterDesc& desc, co
         stats.waterUnder = true;
     }
     pass.bindPipeline(desc.bounded() ? m_boundedPipeline : wd.hullCentre.w > 0 ? m_hullPipeline : m_drawPipeline);
-    const gpu::TextureSamplerBinding wakeBinding =
-        wakes ? gpu::TextureSamplerBinding{m_wake[m_wakeIndex], *draw.linearClamp}
-              : gpu::TextureSamplerBinding{m_behind, *draw.linearClamp};
-    const gpu::TextureSamplerBinding vertexTextures[] = {{m_displacement, m_vertexSampler}, bedBinding, wakeBinding};
-    pass.bindSamplers(kVertex, 0, vertexTextures);
     const gpu::TextureSamplerBinding textures[] = {
         {m_derivatives, m_wavesSampler},
         {m_extra[m_extraIndex], m_wavesSampler},
@@ -938,9 +995,10 @@ void WaterRenderer::draw(gpu::RenderPass& pass, const water::WaterDesc& desc, co
         draw.skyCube,
         bedBinding,
         wakeBinding,
+        {visibility, *draw.pointClamp},
         // A water with an end only (water_bounded_fs).
         {tracedFloor ? draw.tracedFloor : gpu::TextureRef(m_behind), m_floorSampler}};
-    pass.bindSamplers(kFragment, 0, std::span(textures).first(desc.bounded() ? 10 : 9));
+    pass.bindSamplers(kFragment, 0, std::span(textures).first(desc.bounded() ? 11 : 10));
     pass.pushUniforms(kFragment, 2, *draw.lights);
     const int lights = int(draw.lights->count.x);
     for (int k = 0; k < lights; ++k) {
@@ -948,38 +1006,8 @@ void WaterRenderer::draw(gpu::RenderPass& pass, const water::WaterDesc& desc, co
         if (type == 1 || type == 2) ++stats.waterLights;
     }
 
-    // The rings from the first whose vertices are not all on the next one's grid already (the camera's height).
-    const float above = kHeightTerm * std::abs(draw.camera.y - desc.level);
-    const auto endOf = [&](float cell) { return (0.5f * float(cells) - kMorphMargin) * cell; };
-    float cell = m_firstCell;
-    while (endOf(cell) <= above && cell < 4096.0f) cell *= 2.0f;
-    const glm::vec2 camera(draw.camera.x, draw.camera.z);
-    glm::vec2 centre{0.0f};
-    for (int ring = 0; ring < kRings; ++ring, cell *= 2.0f) {
-        const float snap = 2.0f * cell;
-        centre = glm::round(camera / snap) * snap;
-        const float end = endOf(cell), start = kMorphStart * end;
-        const bool last = ring == kRings - 1;
-        wd.ring = glm::vec4(centre, cell, float(cells));
-        wd.morph = glm::vec4(start, 1.0f / (end - start), above, last ? 1.0f : 0.0f);
-        pass.pushUniforms(kVertex, 1, wd);
-        pass.pushUniforms(kFragment, 1, wd);
-        const std::uint32_t count = ring == 0 ? m_fullCount : m_ringCount;
-        pass.bindIndexBuffer({ring == 0 ? gpu::BufferRef(m_fullIndices) : gpu::BufferRef(m_ringIndices), 0},
-                             gpu::IndexFormat::Uint32);
-        pass.drawIndexed(count);
-        stats.waterTriangles += count / 3;
-        ++stats.waterRings;
-    }
-    // The skirt: from just inside the last ring's rim, where its waves have faded out, to far beyond the horizon.
-    const float rim = 0.5f * float(cells) * (cell * 0.5f);
-    wd.ring = glm::vec4(centre, rim * 0.96f, 3.0f);
-    wd.morph = glm::vec4(rim * 512.0f, 0.0f, 0.0f, 2.0f);
-    pass.pushUniforms(kVertex, 1, wd);
-    pass.pushUniforms(kFragment, 1, wd);
-    pass.bindIndexBuffer({m_skirtIndices, 0}, gpu::IndexFormat::Uint32);
-    pass.drawIndexed(48);
-    stats.waterTriangles += 16;
+    drawGrid(pass, false);
+    return true;
 }
 
 } // namespace quench::render::detail

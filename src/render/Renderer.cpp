@@ -3089,6 +3089,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     };
 
     // ---- 0. Ray tracing: the camera's depth (and G-buffer) of the opaque surfaces, then the traced effects
+    glm::vec4 waterShadowRays{};
     bool waterFloorTraced = false; // RayTracing::waterFloor() holds this frame's
     shader::RayHitUniforms hu{};
     hu.params =
@@ -3126,6 +3127,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             glm::vec4(cone > 0.0f && settings.shadowRays > 0 ? float(kRayDenoiseShadowRadius) : 0.0f,
                       kRayDenoiseTolerance, rayOcclusion ? float(kRayDenoiseOcclusionRadius) : 0.0f, 0.0f),
             glm::vec4(float(localShadows), hardLocalShadows ? 1.0f : 0.0f, 0.0f, 0.0f)};
+        if (rayShadows) waterShadowRays = ru.shadow;
         const RayFiltering filtering = effects.upscaling == Upscaling::TemporalDenoised ? RayFiltering::Raw
                                        : rayTemporal                                    ? RayFiltering::Temporal
                                                                                         : RayFiltering::Spatial;
@@ -3551,9 +3553,9 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 // clouds over the scene, the transparent surfaces, TAA, the particles, sees the water).
                 pass.end();
                 commands.beginTiming("water");
-                if (water.copyBehind(commands, hdr, depth, pointClamp) && reopen(keepDepth || cloudsOver || more)) {
+                if (water.copyBehind(commands, hdr, depth, pointClamp) &&
                     water.draw(
-                        pass, *scene.water,
+                        commands, hdr, depth, keepDepth || cloudsOver || more, *scene.water,
                         {.camera = cameraPos,
                          .proj = proj,
                          .nearPlane = view.nearPlane,
@@ -3569,8 +3571,10 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                          .caustics = waterCaustics ? 1.0f : 0.0f,
                          .rain = raining,
                          .gusts = static_cast<bool>(scene.weather),
-                         .under = water.cameraNearSurface(*scene.water, cameraPos, view.nearPlane)},
-                        stats);
+                         .under = water.cameraNearSurface(*scene.water, cameraPos, view.nearPlane),
+                         .sunRays = waterShadowRays.x > 0.0f ? &rayTracing : nullptr,
+                         .shadow = waterShadowRays},
+                        stats)) {
                     stats.water = waterMode;
                     stats.waterCompute = effects.waterCompute;
                     stats.waterBedLayers = std::uint32_t(water.bedLayers());
@@ -3579,7 +3583,6 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                     stats.waterCaustics = waterCaustics;
                     stats.waterFloorTraced = waterFloorTraced;
                     stats.waterWakeMap = water.wakeMap();
-                    pass.end();
                 }
                 commands.endTiming();
                 if (!cloudsOver && more && reopen(keepDepth)) bindFrame(true);

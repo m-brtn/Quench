@@ -732,6 +732,9 @@ and the area lights' LTC use a bent normal and the mean roughness instead (appro
 
 ### Ray-traced shadows and ambient occlusion
 
+[Water receives traced sun shadows](water.md#ray-traced-sun-shadows) in a separate pass on the displaced
+waves. It shares the scene's acceleration structure and the sun's sampling settings.
+
 `RenderSettings::sunShadows = SunShadows::RayTraced` and `ambientOcclusion = AmbientOcclusion::RayTraced` run where
 `gpu::Caps::rayTracing` holds and the build has the ray query shaders (`cmake/QuenchDxc.cmake`): today the native
 Metal backend (the default on Apple platforms since 2026-11-07) on a GPU with ray tracing: the Mac's M4 Pro and the

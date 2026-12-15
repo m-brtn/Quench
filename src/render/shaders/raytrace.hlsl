@@ -1,6 +1,6 @@
 // Ray-traced shadows and ambient occlusion of quench::render::Renderer (docs/render.md, "Ray-traced shadows").
-// rt_shadow_fs and rt_shadow_local_fs use ray queries and are compiled by DXC (gpu::Caps::rayTracing); rt_denoise_fs
-// by glslang.
+// DXC compiles the ray queries. glslang compiles rt_denoise_fs.
+// rt_water_shadow_fs runs on water_vs with the copied opaque depth at t0 and WaterDrawUniforms in slot 2.
 //
 // rt_shadow_fs traces from the depth of a prepass: per pixel, rays toward the sun's disc and, with ambient
 // occlusion, rays over the hemisphere of the normal reconstructed from the depth. Opaque instances end a ray. For
@@ -29,7 +29,7 @@ cbuffer RayTracingBlock : QUENCH_UNIFORM(1) {
     RayTracingUniforms rt;
 };
 
-#if defined(QUENCH_ENTRY_rt_shadow_fs) || defined(QUENCH_ENTRY_rt_shadow_local_fs)
+#if defined(QUENCH_ENTRY_rt_shadow_fs) || defined(QUENCH_ENTRY_rt_shadow_local_fs) || defined(QUENCH_ENTRY_rt_water_shadow_fs)
 Texture2D<float> depthTex : QUENCH_TEXTURE(0);
 SamplerState depthSampler : QUENCH_SAMPLER(0);
 Texture2D<float4> alpha0 : QUENCH_TEXTURE(1);
@@ -143,29 +143,52 @@ float traceDistance(float3 origin, float3 direction, float tMax) {
     return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? q.CommittedRayT() : tMax;
 }
 
-float4 traceSunAndOcclusion(float2 position, float3 P, float3 N, float3 origin) {
-    // Per pixel and frame: TAA and the denoise pass average the samples.
-    const float rotation = 6.2831853 * ign(position + float(uint(quenchFrame.options.y) & 63u) * 5.588238);
-
-    float4 result = float4(1.0, 1.0, 1.0, 1.0);
+float3 traceSun(float3 origin, float rotation) {
     const uint sunRays = uint(rt.shadow.x);
     const float3 sun = quenchFrame.sunDir.xyz;
-    if (sunRays > 0u && quenchFrame.sunDir.w > 0.0) {
-        if (dot(N, sun) <= -0.05) {
+    const float3 T = rtPerpendicular(sun);
+    const float3 B = cross(sun, T);
+    float3 sum = float3(0.0, 0.0, 0.0);
+    for (uint i = 0u; i < sunRays; ++i) {
+        // Vogel disc over the sun's cone.
+        const float r = sqrt((float(i) + 0.5) / float(sunRays));
+        const float a = float(i) * 2.3999632 + rotation;
+        const float3 dir = normalize(sun + (T * cos(a) + B * sin(a)) * (r * rt.shadow.y));
+        sum += traceVisibility(origin, dir, rt.shadow.z);
+    }
+    return sum / float(sunRays);
+}
+
+float sunRotation(float2 position) {
+    return 6.2831853 * ign(position + float(uint(quenchFrame.options.y) & 63u) * 5.588238);
+}
+
+#if defined(QUENCH_ENTRY_rt_water_shadow_fs)
+#include "WaterUniforms.h"
+cbuffer WaterDrawBlock : QUENCH_UNIFORM(2) {
+    WaterDrawUniforms wd;
+};
+#include "WaterSurface.hlsli"
+
+float4 rt_water_shadow_fs(WaterVaryings i) : SV_Target0 {
+    // Reject covered fragments before traversal even on devices with late depth testing for discard.
+    if (i.position.z < depthTex.Load(int3(int2(i.position.xy), 0)) ||
+        waterOutside(i.world.xz) || waterInHull(i.world)) discard;
+    // The waves are receivers only. Start at the surface itself to retain contact with a hull.
+    const float3 visibility = traceSun(i.world, sunRotation(i.position.xy));
+    const float depth = max(quenchViewDepth(i.world), 0.01);
+    return float4(visibility, clamp((log2(depth) + 7.0) / 24.0, 1.0 / 255.0, 1.0));
+}
+#endif
+
+float4 traceSunAndOcclusion(float2 position, float3 P, float3 N, float3 origin) {
+    const float rotation = sunRotation(position);
+    float4 result = float4(1.0, 1.0, 1.0, 1.0);
+    if (rt.shadow.x > 0.0 && quenchFrame.sunDir.w > 0.0) {
+        if (dot(N, quenchFrame.sunDir.xyz) <= -0.05)
             result.rgb = float3(0.0, 0.0, 0.0); // facing away: unlit anyway
-        } else {
-            const float3 T = rtPerpendicular(sun);
-            const float3 B = cross(sun, T);
-            float3 sum = float3(0.0, 0.0, 0.0);
-            for (uint i = 0u; i < sunRays; ++i) {
-                // Vogel disc over the sun's cone.
-                const float r = sqrt((float(i) + 0.5) / float(sunRays));
-                const float a = float(i) * 2.3999632 + rotation;
-                const float3 dir = normalize(sun + (T * cos(a) + B * sin(a)) * (r * rt.shadow.y));
-                sum += traceVisibility(origin, dir, rt.shadow.z);
-            }
-            result.rgb = sum / float(sunRays);
-        }
+        else
+            result.rgb = traceSun(origin, rotation);
     }
 
     const uint aoRays = uint(rt.occlusion.x);
