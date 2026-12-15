@@ -9,6 +9,7 @@
 #include "Reef.h"
 #include "YachtRide.h"
 
+#include <quench/SimulationLod.h>
 #include <quench/assets/AssetManager.h>
 #include <quench/assets/Model.h>
 #include <quench/core/FileSystem.h>
@@ -1097,6 +1098,14 @@ public:
                                                        : 1.0f),
                                       m_boat.position.y);
 
+        // Follow camera is now at its final pose, including abrupt turns.
+        updateSimulationView(c);
+        if (m_simulationLod) {
+            for (Floater& buoy : m_buoys)
+                if (sampleMoored(buoy)) place(buoy);
+            shadeBoats();
+            if (m_mistDt > 0) spindrift(m_mistDt);
+        }
         updateTreeDetail();
         updatePalmWind(m_freeze ? 0.f : float(std::min(frameDt, 0.1)));
     }
@@ -1242,6 +1251,10 @@ public:
             ImGui::SliderFloat("Rudder", &m_rudder, -1.0f, 1.0f, "%.2f");
         }
         if (ImGui::TreeNode("Rendering optimizations")) {
+            ImGui::Checkbox("Simulation LOD", &m_simulationLod);
+            if (m_simulationLod)
+                ImGui::TextWrapped("Skipped wind samples %d, moorings %d, spray probes %d", m_heldWind, m_heldFloaters,
+                                   m_skippedMist);
             ImGui::Checkbox("Cull terrain clusters", &settings.clusterCulling);
             if (settings.clusterCulling) ImGui::Checkbox("Prefer GPU culling", &settings.gpuClusterCulling);
             ImGui::Checkbox("Simplify distant tree shadows", &settings.shadowLod);
@@ -1338,6 +1351,10 @@ public:
         if (name == "skipped_triangles") return double(m_stats.clusterTrianglesCulled);
         if (name == "shadow_proxies") return double(m_stats.shadowProxies);
         if (name == "cached_casters") return double(m_stats.cachedShadowInstances);
+        if (name == "simulation_lod") return m_simulationLod ? 1.0 : 0.0;
+        if (name == "held_wind") return double(m_heldWind);
+        if (name == "held_floaters") return double(m_heldFloaters);
+        if (name == "skipped_mist") return double(m_skippedMist);
         if (name == "far_blur") return settings.distanceDetail.blur ? 1.0 : 0.0;
         if (name == "reduced_trees") return double(m_reducedTrees);
         if (name == "resting_palms") return double(m_restingPalms);
@@ -1471,6 +1488,8 @@ public:
             settings.cacheStaticShadows = *flag;
         } else if (name == "shared_wind" && flag) {
             settings.surfaceVertexBudget = *flag ? 262144 : 0;
+        } else if (name == "simulation_lod" && flag) {
+            m_simulationLod = *flag;
         } else if (name == "far_blur" && flag) {
             settings.distanceDetail.blur = *flag;
         } else if (name == "reduce_trees" && flag) {
@@ -1560,7 +1579,38 @@ private:
         float height = 0.0f; // where it is now (m over the water's level), and its tilt (degrees)
         float tilt = 0.0f;
         glm::mat4 transform{1.0f};
+        SimulationClock sample{};
     };
+    bool m_simulationLod = false;
+    SimulationView m_simView;
+    glm::vec3 m_shadowRay{};
+    int m_heldWind = 0, m_heldFloaters = 0, m_skippedMist = 0;
+    double m_mistDt = 0;
+
+    // Include the mirror image and the sun shadow down to the lower shore.
+    bool affectsView(glm::vec3 center, float radius) const {
+        const float reach = std::max(0.f, center.y + radius - m_desc.level + 3.f);
+        if (m_simView.relevant(center, radius, m_shadowRay * reach)) return true;
+        center.y = 2.f * m_desc.level - center.y;
+        return m_simView.relevant(center, radius + 3.f);
+    }
+
+    bool sampleMoored(Floater& f) {
+        if (!m_simulationLod || m_freeze) return true;
+        const glm::vec3 center(f.position.x, m_desc.level + 1.f, f.position.y);
+        const bool active = affectsView(center, 2.f * f.halfLength + 4.f);
+        if (f.sample.due(sectionTime, active, 6.0)) return true;
+        ++m_heldFloaters;
+        return false;
+    }
+
+    void updateSimulationView(Context& c) {
+        const float aspect = float(c.app.pixelWidth()) / float(std::max(1u, c.app.pixelHeight()));
+        m_simView = m_simulationLod ? SimulationView(camera.view(), camera.fovFor(aspect), aspect, 0.18f, 18.f)
+                                    : SimulationView{};
+        m_heldWind = m_heldFloaters = m_skippedMist = 0;
+    }
+
     struct Anchorage {
         Floater boat;
         HarbourBoat::Type type;
@@ -1644,7 +1694,7 @@ private:
                 m_scene->setTransform(a.boat.instance, m_boat.transform);
                 for (auto part : a.boat.fittings)
                     if (part) m_scene->setTransform(part, m_boat.transform);
-            } else
+            } else if (a.type == HarbourBoat::Yacht || sampleMoored(a.boat))
                 place(a.boat, a.type == HarbourBoat::Yacht ? &a.ride : nullptr);
             const auto& pose = a.boat.transform;
             const auto world = [&](glm::vec3 p) { return glm::vec3(pose * glm::vec4(p, 1)); };
@@ -2799,6 +2849,7 @@ private:
 
     void applySun() {
         const auto towardSun = skyDirection(m_night ? std::max(m_elevation, 8.f) : m_elevation, m_azimuth);
+        m_shadowRay = tempest() ? glm::vec3(0.f) : -towardSun / std::max(towardSun.y, 0.01f);
         auto day = palette(m_night, towardSun);
         auto& e = day.environment;
         // Let the sky and indirect light pass through twilight before changing the shadow direction.
@@ -3037,6 +3088,11 @@ private:
             const float distance = 4 + gridNoise({index, 13}) * 61;
             const float angle = 6.283185f * gridNoise({index, 59});
             const glm::vec2 p = centre + distance * glm::vec2(std::cos(angle), std::sin(angle));
+            // Keep the sample sequence. Allow drift during a drop's lifetime, and let live drops finish.
+            if (m_simulationLod && !m_simView.relevant({p.x, m_desc.level, p.y}, 24.f)) {
+                ++m_skippedMist;
+                continue;
+            }
             const float height = m_surface.height(p);
             if (height < high || height < 0.12f) continue;
             const float curvature =
@@ -3120,8 +3176,10 @@ private:
             place(m_boat, isYacht() ? &m_yachtRide : nullptr);
         fitDryHull(m_desc);
         m_scene->setWater(m_desc);
-        for (Floater& buoy : m_buoys) place(buoy);
-        shadeBoats();
+        if (!m_simulationLod) {
+            for (Floater& buoy : m_buoys) place(buoy);
+            shadeBoats();
+        }
 
         // The boat's wake and its spray follow its speed through the water: the body's when it is one, else what its
         // place changed by over the section's clock (a script that moves it).
@@ -3129,7 +3187,8 @@ private:
         const double passed = sectionTime - m_trailTime;
         const bool jumped =
             passed < -1e-5 || passed > 0.5 || m_trailTime < 0.0 || glm::distance(m_boat.position, m_trailFrom) > 3.0f;
-        if (tempest() && settings.water != Water::Off && passed > 0 && !jumped) spindrift(passed);
+        m_mistDt = tempest() && settings.water != Water::Off && passed > 0 && !jumped ? passed : 0;
+        if (!m_simulationLod && m_mistDt > 0) spindrift(m_mistDt);
         if (!m_sail && (passed > 1e-5 || jumped))
             m_boatSpeed = jumped ? 0.0f : glm::dot(m_boat.position - m_trailFrom, heading) / float(passed);
         m_trailTime = sectionTime;
@@ -3632,7 +3691,7 @@ private:
         glm::vec3 at, tint;
         glm::vec4 sway;
         float windLimit = 32;
-        bool first = true, resting = false, reduced = false;
+        bool first = true, resting = false, reduced = false, initialized = false;
         std::size_t grove = 0;
     };
     std::vector<PalmWind> m_palmWind;
@@ -3689,12 +3748,20 @@ private:
                 palm.first = palm.resting = true;
                 continue;
             }
+            // Initialise both levels even behind the camera. Resume from the current wind on re-entry.
+            if (m_simulationLod && !m_freeze && !changed && !palm.resting && palm.initialized &&
+                !affectsView(palm.at, 10.f)) {
+                ++m_heldWind;
+                palm.first = true;
+                continue;
+            }
             palm.resting = false;
             const float speed = std::min(palm.windLimit, palmSpeed(palm, tree.distant));
             auto& sway = palm.sway;
             const bool snap = palm.first || speed == 0.f;
             sway.y = glm::mix(sway.y, speed, snap ? 1.f : trunk);
             sway.z = glm::mix(sway.z, speed, snap ? 1.f : leaf);
+            palm.initialized = true;
             palm.first = false;
             auto filtered = sway;
             filtered.y *= tree.motion;

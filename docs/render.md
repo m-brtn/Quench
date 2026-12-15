@@ -78,6 +78,32 @@ camera that jumped more than 6 m or turned more than about 25 degrees) restarts 
 shaders' per-frame noise and the probe rays' rotation, so a frame depends only on the frames since the last cut, not
 on how many were rendered before it (in a scripted run, the frames spent waiting for loads in real time).
 
+## Simulation LOD
+
+The renderer culls draws. A game can separately schedule cosmetic work with
+[`quench::SimulationView` and `SimulationClock`](../include/quench/SimulationLod.h). Construct the
+view once from the final rigid camera matrix, vertical field of view in radians and frame aspect.
+A default view keeps everything active. A positive angle widens each side of the frustum, and
+the near range protects objects close to the eye in every direction.
+
+```cpp
+// Keep one clock per decoration, across frames.
+quench::SimulationView visible(cameraView, fovY, aspect, 0.18f, 18.f);
+bool active = visible.relevant(center, radius, shadowOffset);
+if (decoration.clock.due(simulationSeconds, active, 6.0))
+    decoration.sample(simulationSeconds);
+```
+
+The optional world-space offset tests the sweep from the sphere to its translated position.
+Include any additional views, reflections and interactions in the active decision before calling
+`due`. This is a conservative frustum test with no occlusion or depth readback. The first call,
+a backwards clock and re-entry request a sample immediately. Offscreen, zero Hz holds the last
+sample and positive rates limit sampling. Sample at the current absolute time. Keep authoritative
+motion, collisions, and gameplay on their fixed tick, independent of the camera.
+
+See [animation](animation.md#animation-lod), [particles](particles.md#spawning) and
+[the Water demo](water.md) for uses and limits.
+
 ## Reducing raster work
 
 The following `RenderSettings` options are independent and off by default. In the Water demo, open
@@ -144,7 +170,13 @@ intended view. Extra draws, buffer traffic and CPU tests can cost more than the 
 3. **Motion vectors and TAA**: camera motion from the depth, moved instances drawn again into an `Rg16Float` target
    (cut-out ones only where the depth is their own, so their holes keep what is behind them);
    TAA with a Halton (2, 3) jitter over 8 frames, the history clipped to the variance box of the 3 x 3 neighbourhood
-   (YCoCg), then sharpening. Render scale below 1 renders the 3D part smaller; tone mapping scales it to the target,
+   (YCoCg), then sharpening. Stationary silhouettes use a wider box and a longer history to keep fine lines
+   steady as their pixel coverage changes. The resolve uses depth samples already read for motion and reads a
+   single history texel at zero velocity. When the unjittered camera matrices match, the renderer clears
+   camera velocity to zero and still draws the motion vectors of moving objects.
+   At a quarter pixel per frame and above it uses the usual moving
+   weights and clipping. A cut or target change restarts accumulation. This adds no buffer or pass.
+   Render scale below 1 renders the 3D part smaller. Tone mapping scales it to the target,
    or MetalFX does (below), whose temporal upscaler takes the place of TAA's resolve.
 4. With rain, its streaks and splashes, with snow its flakes, on the anti-aliased (and upscaled) HDR image; then the
    scene's particle systems and trails ([Particles](particles.md#in-the-frame): stepped by compute or on the CPU,

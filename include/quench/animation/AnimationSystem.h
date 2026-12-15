@@ -13,6 +13,7 @@
 //
 // Main thread only, except the ground query, which runs on the job system's threads.
 
+#include <quench/SimulationLod.h>
 #include <quench/animation/Clip.h>
 #include <quench/animation/Graph.h>
 #include <quench/animation/Skeleton.h>
@@ -134,6 +135,8 @@ struct CharacterDesc {
     std::optional<LookAtDesc> lookAt;
     bool events = true;  // collect the clip events this character passes
     float height = 1.8f; // m above its origin: its size on the screen for animation LOD
+    // Positive: allow quarter-rate sampling outside a SimulationView. World radius around the body's centre.
+    float offscreenRadius = 0.f;
 };
 
 // One event a character passed during the last update.
@@ -195,6 +198,7 @@ struct AnimationStats {
     // pose), and the characters at each rate (every frame, every 2nd, every 4th).
     std::uint32_t evaluated = 0;
     std::uint32_t lodRates[3] = {};
+    std::uint32_t offscreen = 0; // opted-in characters outside the guarded view
 };
 
 // Animation LOD: a character's height on the screen (a fraction of the view's height, from setLodView) picks how
@@ -257,6 +261,7 @@ public:
     void setLod(const AnimationLod& lod);
     const AnimationLod& lod() const { return m_settings.lod; }
     void setLodView(const glm::vec3& eye, float fovY);
+    void setLodView(const SimulationView& view);
     void clearLodView();
     // Moves the first layer's current state to a normalized time (spreads a crowd's phases); takes effect once bound.
     void setPhase(CharacterId character, float normalizedTime);
@@ -325,6 +330,7 @@ private:
     struct LodView {
         glm::vec3 eye{0.0f};
         float fovY = 1.0f;
+        SimulationView visibility{};
     };
     std::optional<LodView> m_lodView;
     std::uint64_t m_frame = 0;

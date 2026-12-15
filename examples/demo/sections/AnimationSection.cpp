@@ -368,7 +368,11 @@ public:
         m_assets->update();
         const glm::vec2 window = windowSize(c);
         m_anim->setLod({.enabled = m_lod, .interpolate = m_lodInterpolate});
-        m_anim->setLodView(camera.eye(), camera.fovFor(window.x / std::max(window.y, 1.0f)));
+        const float aspect = window.x / std::max(window.y, 1.0f);
+        if (m_offscreenLod)
+            m_anim->setLodView(SimulationView(camera.view(), camera.fovFor(aspect), aspect, 0.16f, 3.f));
+        else
+            m_anim->setLodView(camera.eye(), camera.fovFor(aspect));
         m_anim->update(dt);
         m_skinnedReused = c.renderer.stats().skinnedReused; // of the frame before
         m_recentUpdateMs[m_recentNext] = float(m_anim->stats().updateMs);
@@ -437,6 +441,7 @@ public:
         ImGui::SameLine();
         ImGui::BeginDisabled(!m_lod);
         ImGui::Checkbox("Interpolate", &m_lodInterpolate);
+        ImGui::Checkbox("Slow offscreen animation", &m_offscreenLod);
         ImGui::EndDisabled();
         ImGui::SeparatorText("2D blend space");
         ImGui::Checkbox("Steer by itself", &m_autoSteer);
@@ -554,6 +559,7 @@ public:
         // Animation LOD: the characters updated in the last update, at each rate, and the skinned instances the
         // renderer reused in the frame before.
         if (name == "anim_evaluated") return double(stats.evaluated);
+        if (name == "anim_offscreen") return double(stats.offscreen);
         if (name == "anim_lod_rate1") return double(stats.lodRates[0]);
         if (name == "anim_lod_rate2") return double(stats.lodRates[1]);
         if (name == "anim_lod_rate4") return double(stats.lodRates[2]);
@@ -647,6 +653,8 @@ public:
             setCrowd(std::clamp(int(*number), 0, kMaxCrowd));
         } else if (name == "lod" && flag) {
             m_lod = *flag;
+        } else if (name == "offscreen_lod" && flag) {
+            m_offscreenLod = *flag;
         } else if (name == "lod_interpolate" && flag) {
             m_lodInterpolate = *flag;
         } else if (name == "dual_quaternion" && flag) {
@@ -809,6 +817,7 @@ private:
             desc.lookAt = animation::LookAtDesc{
                 .joints = {"head", "neck", "chest"}, .offset = glm::vec3(0.0f, 0.11f, 0.1f), .maxAngle = 1.2f};
         desc.events = hero;
+        if (!feet && !hero) desc.offscreenRadius = 1.6f;
         return m_anim->addCharacter(std::move(desc));
     }
 
@@ -1150,7 +1159,7 @@ private:
     int m_footsteps = 0, m_landings = 0;
     int m_view = 0;
     bool m_autoSteer = true;
-    bool m_lod = false, m_lodInterpolate = true;
+    bool m_lod = false, m_lodInterpolate = true, m_offscreenLod = false;
     Skinning m_skinning = Skinning::Linear;
     std::uint32_t m_skinnedReused = 0;
     float m_steerAngle = 0.0f;

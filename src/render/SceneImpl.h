@@ -102,6 +102,9 @@ struct ParticleEntry {
     particles::ParticleUniforms uniforms{}; // the desc's parts (particles::uniformsOf)
     std::uint32_t offset = 0;               // its first slot in the scene's pool
     bool visible = true;
+    glm::vec3 simulationCenter{};
+    float simulationRadius = 0.f;
+    bool paused = false;
     ParticleHome home = ParticleHome::None;
     std::unique_ptr<particles::Simulation> cpu;
 };

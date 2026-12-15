@@ -5,7 +5,7 @@ description: >-
   engine (FetchContent and the local override), the quench::app::Game interface and fixed-step loop,
   quench_add_game, input actions, ImGui, the retained render::Scene, cooked assets (quench_cook_assets,
   SceneAssets), weather, clouds, rain, snow, wind and lightning, particles and trails, physics, audio, animation,
-  navigation, jobs,
+  navigation, jobs, water, visibility, TAA, mesh and simulation LOD, predictive streaming,
   quench::fs, iOS builds, scripted offscreen checks with captures and golden images, and Tracy profiles recorded without its GUI. Use when creating a
   game on Quench, working in a repository whose CMakeLists.txt fetches Quench or calls quench_add_game, or when the
   user asks how to make a game with the engine.
@@ -119,6 +119,18 @@ Link what the game uses beside `quench_add_game()`:
   (`Renderer::addPass`). Define `QUENCH_SURFACE_BACKLIGHT` for direct light through leaves or
   `QUENCH_SURFACE_SUN_FILTER` to filter cascaded visibility on a receiver before including
   `quench/Surface.hlsli` (see `docs/render.md`, "Surface shaders").
+- **Distance and visibility.** Quench 0.24.8 has `RenderSettings::distanceDetail`. The renderer handles
+  blur. The game switches meshes and scales decorative motion. From commit `3eae311`, profile
+  `occlusionCulling`, `clusterCulling`, `gpuClusterCulling`, `shadowLod`, `cacheStaticShadows` and
+  `surfaceVertexBudget` separately. Supply solid panels, ordered triangles, shadow proxies or a compute
+  deformation entry as needed. See [Visibility and frame cost](reference.md#visibility-and-frame-cost).
+- **Temporal stability.** With `AntiAliasing::Taa` use the final unjittered view. Set `View::cut` on
+  a camera jump only. Compare a frozen view over at least eight consecutive frames, a pan and a stop.
+  The improved still-edge resolve is newer than `3eae311` and automatic where built in.
+- **Simulation LOD.** On checkouts with `include/quench/SimulationLod.h`, use `SimulationView` and
+  one `SimulationClock` per decoration. Keep physics, collisions, interactions and timing-critical
+  animation running. See [Offscreen work](reference.md#offscreen-work) for `setLodView` and
+  `setParticleSimulationBounds`. Both require newer sources than `3eae311`.
 - **Assets.** Sources are cooked at build time by `quench_cook_assets()` (`cmake/QuenchCook.cmake`: `TEXTURES`,
   `DATA_TEXTURES`, `MODELS`, `SOUNDS`, `SKELETONS`, `ANIMATIONS`, `NAVMESHES`, `FILES`) and merged into the game's
   assets by `quench_add_game(... COOKED_ASSETS <name>)`; `ASSETS <dir>` copies files as they are;
@@ -130,6 +142,8 @@ Link what the game uses beside `quench_add_game()`:
   again. Textures are BC7 on the Mac and ASTC 4x4 in iOS builds by default (`TEXTURE_FORMAT auto`);
   `TEXTURE_FORMAT basis` cooks one Basis Universal set for every device, transcoded at load time (smaller with
   `BASIS_CODEC etc1s`, lower quality; slower to cook). `docs/assets.md`, "Basis Universal".
+  For moving loads, `assets::StreamingGrid::updateAhead` (from `3eae311`) anticipates the path.
+  Budget extra active cells and keep processing uploads asynchronously.
 - **Weather and clouds.** `weather::Weather` (`include/quench/weather/Weather.h`, headless, linked with
   `quench_render`): `Settings` (coverage, cloud type, wind, evolution, precipitation, cirrus), `Cell`s a game places
   (a single raining cloud), `update(dt)` in `Game::update`, then `scene.setWeather(weather)` every frame (a copy).
@@ -178,6 +192,9 @@ Link what the game uses beside `quench_add_game()`:
   tunes crest foam separately from the wake. Set `WakeDesc::planing` to 1 for a fast boat's spreading wash.
   Use `scene.setWakeWithBowContact(id, position, forwardXz, speed, contact)` to scale the bow wave
   with immersion (0 clear, 1 fully engaged). The ordinary `setWake` call assumes full contact.
+  Use `Scene::setWakeWithLoads` for asymmetric foam. For a cockpit use `WaterDesc::dryHull`
+  (0.24.7) with the interpolated visual pose. It clips the rendered water only. See
+  [Water](reference.md#water) for dimensions and wake limits.
   A shore: mark the ground under the water (`InstanceDesc{.waterBed = true}`: a seabed, an island, rocks; not a pier
   or a boat) and the waves fade over the shallows and surf washes up the beach. At `Medium` and `High` the water
   mirrors what stands over it and the sun's caustics lie on the bed (`RenderSettings::waterReflections`,
@@ -430,8 +447,9 @@ demo; a template game in headless Chrome). What differs there:
 
 ## Keeping this skill current
 
-The source is `.agents/skills/quench-game/` in the engine repository; games get a copy from `tools/new_game.py`.
-In the engine, a change to what a game builds on (public API, `quench_add_game()`, `cmake/QuenchGame.cmake`,
-`cmake/QuenchCook.cmake`, `templates/game/`, `tools/new_game.py`, common flags, scenario commands, asset cooking)
-updates this skill in the same commit, and `tools/check_skill.py` checks the paths and names it uses. In a game,
-copy the skill again from the engine source when the engine pin moves.
+Edit both documents in the engine's `.agents/skills/quench-game/` with changes to public APIs, game
+templates, flags, scenario commands, cooking or build rules. Run `tools/check.sh step skill` in the
+engine before release, including a shortened release. Review behaviour and examples by hand too.
+New games get a copy through `tools/new_game.py`. Refresh existing copies when updating the engine.
+If the skill describes newer features than the pin, check the selected headers and the CMake cache
+before using them. A local override can expose APIs missing from a clean build.

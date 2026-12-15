@@ -170,6 +170,14 @@ its height) times `2 tan(fovY / 2)`: the fraction of the view's height it covers
 | below `half` | every 2nd frame | on down to `ik` (0.1) |
 | below `quarter` (0.06) | every 4th frame | off below `ik` |
 
+For background actors, give `CharacterDesc::offscreenRadius` a positive world-space radius covering
+the pose around mid-height. Pass a [SimulationView](render.md#simulation-lod) to `setLodView` each
+frame. Outside this expanded view those actors use quarter-rate sampling without IK. Re-entry
+restores the size-based decision, including its own hysteresis. Interpolation can still be finishing
+the previous sample. `AnimationStats::offscreen` counts these actors. Leave the radius at zero for
+characters with timing-critical contacts, events or root motion. The original eye and FOV overload
+selects size alone. In the demo enable **Animation LOD** and **Slow offscreen animation** to compare.
+
 With a 50 degree view a 1.8 m character updates every frame within 12.9 m, every 4th frame past 32 m, and leaves out
 foot placement and look-at past 19 m. A finer rate (and IK again) only once the size is past its threshold by
 `hysteresis` (15 %), so a character on a threshold does not switch back and forth. The characters at one rate are
@@ -459,9 +467,8 @@ characters that use the asset and keeps their parameters.
   (the demo's check mode has an item). Float channels are blended linearly (no other curve between keys at run
   time), ignore layer masks, and are found by name per character (a linear search when the clips bind, none per
   update).
-- **Animation LOD** has three rates (1, 2, 4) by screen size only (no visibility: a character outside the view or in
-  a shadow only still updates at its size's rate), interpolation still poses every frame, and its look in motion
-  was not seen by a person (the demo's check mode has an item).
+- **Animation LOD** has three rates (1, 2, 4). The optional view test uses one camera and ignores
+  walls and shadow projections. Interpolation still poses every frame. Motion needs a visual check.
 - **One `SceneAssets` per `AssetManager`** (stage 6): a second scene needs a second manager (the demo's section has
   one).
 - **Foot placement** is per leg on a single ray; no prediction of the next footfall, no toe or heel separation.

@@ -10,6 +10,7 @@
 #include "SceneImpl.h"
 
 #include <quench/SceneUniforms.h>
+#include <quench/SimulationLod.h>
 #include <quench/gpu/CommandBuffer.h>
 #include <quench/gpu/Device.h>
 #include <quench/particles/Particles.h>
@@ -45,6 +46,7 @@ public:
         glm::mat4 proj{1.0f};
         glm::mat4 invView{1.0f};
         float nearPlane = 0.1f;
+        SimulationView simulationView{};
     };
     // Outside passes: steps the systems, builds the trails and draws both; returns the image they were drawn into.
     gpu::TextureRef render(gpu::CommandBuffer& commands, SceneImpl& scene, const Frame& frame,

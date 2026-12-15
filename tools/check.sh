@@ -10,7 +10,8 @@
 #       release run them). The changed files are those that differ from HEAD (from REF with --base) and the untracked ones. A
 #       change to a shared foundation (core, gpu, app, the build) is reported: it needs the full gate; so is a change
 #       to other CMake files: it needs the step xcode, and one to a headless module: it needs the step wasm.
-#   tools/check.sh full         the steps format debug release asan tsan wasm ios xcode new-game: the gate at the end
+#   tools/check.sh step skill   check the game skill, release API coverage and any configured downstream copy
+#   tools/check.sh full         the steps skill format debug release asan tsan wasm ios xcode new-game: the gate at the end
 #                               of a stage and for a change to a shared foundation
 #   tools/check.sh release      full, then the step package (tools/package_demo.sh, macOS): before a release
 #   tools/check.sh step NAME... single steps, in the order given: format, debug, release, asan and tsan (build and
@@ -53,13 +54,29 @@ build_and_test() {
     echo "$preset: $(elapsed "$t") s"
 }
 
+check_game_skill() {
+    if [[ ${SKILL_CHECKED:-0} == 1 ]]; then return; fi
+    step "quench-game skill and release API coverage"
+    local -a args=(--release)
+    if [[ -n ${QUENCH_SKILL_COPY:-} ]]; then
+        args+=(--copy "$QUENCH_SKILL_COPY")
+    elif [[ -f ../cruiser/CMakeLists.txt ]] && grep -qi '^project(Cruiser ' ../cruiser/CMakeLists.txt; then
+        args+=(--copy ../cruiser/.agents/skills/quench-game)
+    fi
+    python3 tools/check_skill.py "${args[@]}" || fail "update the quench-game skill before release"
+    SKILL_CHECKED=1
+}
+
+SKILL_CHECKED=0
 run_step() {
     case "$1" in
+    skill) check_game_skill ;;
     format)
         step "format"
         tools/format.sh --check
         ;;
-    debug | release | asan | tsan) build_and_test "$1" ;;
+    release) check_game_skill; build_and_test "$1" ;;
+    debug | asan | tsan) build_and_test "$1" ;;
     wasm)
         local t
         t="$(now)"
@@ -229,7 +246,7 @@ run_step() {
         local t dir
         t="$(now)"
         step "new game from templates/game, built against this checkout and started once; the quench-game skill"
-        python3 tools/check_skill.py || fail "check_skill.py: update .agents/skills/quench-game"
+        check_game_skill
         dir="$(mktemp -d -t quench_new_game)"
         local status=0 copied=0
         python3 tools/new_game.py "Check Game" "$dir/check-game" || status=$?
@@ -248,7 +265,7 @@ run_step() {
             tools/package_demo.sh
         fi
         ;;
-    *) fail "unknown step: $1 (format, debug, release, asan, tsan, wasm, ios, xcode, new-game, package, web)" ;;
+    *) fail "unknown step: $1 (skill, format, debug, release, asan, tsan, wasm, ios, xcode, new-game, package, web)" ;;
     esac
 }
 
@@ -377,7 +394,7 @@ case "${1:-}" in
 quick) shift; quick "$@" ;;
 full | release)
     [[ $# -eq 1 ]] || fail "$1 takes no arguments"
-    STEPS=(format debug release asan tsan wasm ios xcode new-game)
+    STEPS=(skill format debug release asan tsan wasm ios xcode new-game)
     [[ $1 == full ]] || STEPS+=(package)
     ;;
 step)

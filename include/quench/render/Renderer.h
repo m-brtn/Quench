@@ -581,6 +581,7 @@ struct RenderStats {
     // (every slot of a drawn system runs the vertex shader), the particles spawned, the trails drawn and their strips'
     // vertices.
     std::uint32_t particleSystems = 0;
+    std::uint32_t pausedParticleSystems = 0;
     std::uint32_t particles = 0;
     std::uint32_t particleSlots = 0;
     std::uint32_t particleSpawns = 0;

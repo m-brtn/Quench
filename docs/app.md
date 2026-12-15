@@ -502,6 +502,24 @@ also copies the agent skill `.agents/skills/quench-game/` into the game: how to 
 modules, cooked assets, scenarios, captures and golden images, iOS builds, pitfalls), for coding agents in the
 game's repository.
 
+### Checking the game skill
+
+Run `tools/check.sh step skill` from the engine before a shortened release. The full and release
+commands run this check first. It reads both Markdown files, validates the names and paths in them,
+and compares common public C++ declarations, app options and scenario commands against the latest
+reachable version tag. The comparison includes working tree changes and new headers. Use a checkout
+with version tags. To check several releases at once, run `python3 tools/check_skill.py --base v0.24.3`.
+
+When Cruiser is checked out beside the engine as `../cruiser`, the gate also compares both skill
+files with its copy. Set `QUENCH_SKILL_COPY` to a different skill directory to check that copy instead.
+An engine checkout without the game can run the gate independently. To compare several copies,
+pass `--copy PATH` once per directory to `python3 tools/check_skill.py --release`.
+
+Document new names in inline code or examples. The checker recognises common declarations in Quench's
+header style. It cannot verify overloads, changed behaviour or the meaning of examples. Review these
+alongside the selected engine revision. Keep references to features newer than a game pin conditional.
+The check never writes files, advances a game pin or publishes anything.
+
 ## Shader hot reload
 
 With `--hot-reload` on a desktop, the app calls `gpu::Device::enableShaderHotReload()` and polls it every frame:

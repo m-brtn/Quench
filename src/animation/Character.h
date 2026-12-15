@@ -123,6 +123,8 @@ struct AnimationSystem::Character {
     std::vector<ChannelSet> channelSets;
 
     // Animation LOD, decided by AnimationSystem::update before the characters update.
+    int lodSizeLevel = 0;
+    bool lodSizeIk = true;
     int lodLevel = 0;          // rate 1 << lodLevel
     int lodEvaluatedLevel = 0; // at the last evaluation
     bool lodIk = true;

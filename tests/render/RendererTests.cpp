@@ -2042,6 +2042,50 @@ QUENCH_TEST(renderer_snow_shafts_from_afar) {
     CHECK(hidden < rain * 0.1, "snow drawn as rain from afar: %.3f", hidden);
 }
 
+// A one-pixel rail straddles two columns. Jitter moves its coverage between them. Measure both the
+// variation over one full cycle and the contrast with the adjacent background after convergence.
+QUENCH_TEST(renderer_taa_still_rail) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    settings.antiAliasing = AntiAliasing::Taa;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    if (renderer->effects().antiAliasing != AntiAliasing::Taa) QUENCH_SKIP("no TAA on this device");
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    Scene scene(device);
+    Environment dark = sunOnly();
+    dark.fogColor = glm::vec3(0.f); // Keep the horizon black below the rail too.
+    scene.setEnvironment(dark);
+    View view = lookAt(glm::vec3(0, 0, 4), glm::vec3(0));
+    const float pixel = 8.f * std::tan(view.fovY * 0.5f) / float(kSize);
+    const MeshId rail = addMesh(scene, boxMesh({0.52f * pixel, 1.f, 0.001f}));
+    const MaterialId lit = scene.addMaterial({.emissive = glm::vec3(0.5f)});
+    const InstanceId post = scene.addInstance({.mesh = rail, .material = lit});
+    constexpr int mid = int(kSize / 2);
+    int lo = 255, hi = 0;
+    for (int i = 0; i < 40; ++i) {
+        const auto frame = renderOnce(device, *renderer, scene, view, *target);
+        if (i < 32) continue;
+        const int value = at(frame, {mid, mid}).r;
+        lo = std::min(lo, value);
+        hi = std::max(hi, value);
+        CHECK(at(frame, {mid + 1, mid}).r < 5, "crisp edge at frame %d: %d", i, at(frame, {mid + 1, mid}).r);
+    }
+    CHECK(lo > 80 && hi - lo < 12, "still rail brightness %d..%d", lo, hi);
+    scene.setTransform(post, glm::translate(glm::mat4(1.f), {8.f * pixel, 0.f, 0.f}));
+    const auto moved = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(at(moved, {mid, mid}).r < 5, "no trail on the uncovered background: %d", at(moved, {mid, mid}).r);
+    CHECK(at(moved, {mid + 8, mid}).r > 80, "object velocity follows the rail with a still camera");
+    const glm::vec3 pan(4.f * pixel, 0.f, 0.f);
+    const View shifted = lookAt(glm::vec3(0, 0, 4) + pan, pan);
+    const auto panned = renderOnce(device, *renderer, scene, shifted, *target);
+    CHECK(at(panned, {mid + 4, mid}).r > 80, "camera velocity follows the stationary rail");
+    view.cut = true;
+    const auto cut = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(at(cut, {mid + 8, mid}).r > 160, "cut starts from current coverage");
+}
+
 QUENCH_TEST(renderer_taa_motion_vectors_and_render_scale) {
     QUENCH_GPU_DEVICE(device);
     RenderSettings settings = plainSettings();

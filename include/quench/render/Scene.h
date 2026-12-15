@@ -381,6 +381,9 @@ public:
     void setParticlesEmitting(ParticleSystemId system, bool emitting);
     // Hidden: neither drawn nor stepped (its particles wait where they are).
     void setParticlesVisible(ParticleSystemId system, bool visible);
+    // Decorative systems only. Enclose all live particles in world space. Outside the padded view,
+    // pause the simulation and discard new spawns. A nonpositive radius disables this policy.
+    void setParticleSimulationBounds(ParticleSystemId system, glm::vec3 center, float radius);
     void burstParticles(ParticleSystemId system, std::uint32_t count);
     // One particle at each world position at the next frame, with `velocity` plus the desc's start velocity.
     void emitParticles(ParticleSystemId system, std::span<const glm::vec3> positions,

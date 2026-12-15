@@ -1047,6 +1047,50 @@ glm::mat4 at(float distance) { return glm::translate(glm::mat4(1.0f), {0.0f, 0.0
 
 } // namespace
 
+QUENCH_TEST(simulation_visibility_and_clock) {
+    const SimulationView view(glm::mat4(1.f), glm::radians(90.f), 1.f, 0.1f, 2.f);
+    CHECK(view.relevant({11, 0, -10}, 0), "angular guard");
+    CHECK(!view.relevant({15, 0, -10}, 0), "outside");
+    CHECK(view.relevant({15, 0, -10}, 3), "overlapping sphere");
+    CHECK(!view.relevant({0, 0, 10}, 1), "behind");
+    CHECK(view.relevant({0, 0, 1}, 0), "nearby");
+    CHECK(view.relevant({0, 0, 10}, 1, {0, 0, -15}), "shadow crosses the view");
+    CHECK(SimulationView{}.relevant({0, 0, 20}, 0), "disabled");
+    SimulationClock clock;
+    CHECK(clock.due(3, false, 4), "initialise offscreen");
+    CHECK(!clock.due(3.1, false, 4), "hold");
+    CHECK(clock.due(3.25, false, 4), "reduced rate");
+    CHECK(!clock.due(10, false, 0), "pause");
+    CHECK(clock.due(10, true, 0), "wake immediately");
+    CHECK(clock.due(0, false, 0), "clock reset");
+}
+
+QUENCH_TEST(lod_offscreen_opt_in) {
+    Rig rig("anim_view");
+    rig.writeData();
+    rig.anim.setLod({.enabled = true});
+    CharacterDesc desc;
+    desc.transform = at(-5.f);
+    const auto hero = rig.add(oneState("walk"), desc);
+    desc.offscreenRadius = 1.2f;
+    const auto extra = rig.add(oneState("walk"), desc);
+    rig.load();
+    rig.anim.setLodView(
+        SimulationView(glm::lookAt(kLodEye, kLodEye + glm::vec3(0, 0, -1), glm::vec3(0, 1, 0)), kLodFov, 1.6f));
+    for (int i = 0; i < 8; i++) rig.step(1.f / 60);
+    CHECK(rig.anim.state(hero).lodRate == 1, "protected actor");
+    CHECK(rig.anim.stats().offscreen == 1 && rig.anim.state(extra).lodRate == 4 && !rig.anim.state(extra).lodIk,
+          "offscreen");
+    rig.anim.setLodView(
+        SimulationView(glm::lookAt(kLodEye, kLodEye + glm::vec3(0, 0, 1), glm::vec3(0, 1, 0)), kLodFov, 1.6f));
+    rig.step(1.f / 60);
+    CHECK(rig.anim.stats().offscreen == 0 && rig.anim.state(extra).lodRate == 1 && rig.anim.state(extra).lodIk,
+          "turned around");
+    rig.anim.setLodView(kLodEye, kLodFov);
+    rig.step(1.f / 60);
+    CHECK(rig.anim.state(extra).lodRate == 1, "legacy size only");
+}
+
 QUENCH_TEST(lod_rates_by_screen_size) {
     for (const bool interpolate : {false, true}) {
         Rig rig("anim_lod_rates");

@@ -1,0 +1,18 @@
+section animation
+windows off
+until anim_ready == 1 5
+set crowd 128
+set lod 1
+until anim_ready == 1 5
+expect anim_offscreen == 0
+set offscreen_lod 1
+camera 0 5 5 0 1 -40
+wait 0.3
+expect anim_offscreen > 0
+expect anim_lod_rate4 > 0
+camera 180 5 5 0 1 -40
+wait 0.1
+expect anim_offscreen == 0
+set offscreen_lod 0
+wait 0.1
+expect anim_offscreen == 0

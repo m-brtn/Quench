@@ -7,6 +7,8 @@ Code for the modules in [SKILL.md](SKILL.md), as a game uses them. Names come fr
 
 - CMake
 - A lit scene with the renderer (and own surface shading)
+- [Visibility and frame cost](#visibility-and-frame-cost)
+- [Offscreen work](#offscreen-work)
 - Cooked assets in the scene
 - Weather and clouds
 - Particles and trails
@@ -133,6 +135,86 @@ private:
   teleport = true)` for a respawn (no motion blur from the old place).
 - `render::reversedPerspective(fovY, aspect, near)` is the renderer's projection, for picking and projecting points
   (`scenarioPoint`).
+
+### Visibility and frame cost
+
+Check the selected checkout. Quench 0.24.8 includes distance controls. Commit `3eae311` also
+includes the visibility, shadow, wind and streaming options below. Use the same camera, scale,
+time and quality settings to compare one change at a time. See `docs/render.md`.
+
+```cpp
+// DistanceDetail uses forward depth in metres. The game keeps wasReduced for each object.
+settings.distanceDetail = {.start = 35.f, .end = 110.f, .blur = true, .lodScale = .9f, .stopMotion = true};
+const auto& detail = settings.distanceDetail;
+wasReduced = detail.reduced(depth, distanceToCenter, switchDistance, wasReduced);
+const float windAmount = detail.motion(depth);
+```
+
+Use `DistanceDetail::weight(depth)` for the same smooth transition in custom effects. A negative start
+or an end at or before the start disables the range. Only blur runs automatically.
+Supply the reduced meshes, put decorative motion at rest once
+at zero and sample the current time on return. Leave the controls at their neutral defaults
+when disabled. Compare close silhouettes and distant foliage with blur on and off.
+
+- **Walls.** Supply world-space `render::Occluder` panels to `Scene::setOccluders` and enable
+  `RenderSettings::occlusionCulling`. Keep the panel spanned by `center`, `halfU` and `halfV` inside opaque walls,
+  split around doors and windows and replace the list when walls move. `RenderStats::occluded`
+  counts skipped camera instances. Offscreen objects can still cast shadows.
+- **Rigid meshes.** Set `MeshDesc::clusterTriangles` before upload (try 512 on spatially ordered terrain).
+  Enable `clusterCulling` for CPU ranges. `gpuClusterCulling` prefers compute and indirect draws when
+  supported, with wall tests at instance granularity. Compare `clusterTrianglesCulled` on CPU with
+  timings. `gpuClusters` counts dispatched groups and `shadowTriangles` is an upper bound on GPU.
+- **Sun shadows.** Register a smaller aligned proxy inside the original bounds with
+  `Scene::setShadowMesh(mesh, proxy, texelSize)`. With `shadowLod`, the first cascade and those
+  starting before `shadowLodMinDepth` retain the original. Check `shadowProxies`.
+  `cacheStaticShadows` spends an extra depth map per repeating cascade. Watch `cachedShadowInstances`
+  while moving the camera and sun. Disable caching when reuse is rare.
+- **Shared wind.** Compile `surface_deform_cs:compute` with both surface vertex entries.
+  Supply `SurfaceDesc::deformShader`, opt meshes into `MeshDesc::computeDeformation` before upload
+  and set a nonzero `surfaceVertexBudget` in vertices (64 bytes each). Use a pass-independent
+  deformation. Check `sharedSurfaceVertices` and draw counts. Splitting batches can cost more than it saves.
+- **Predictive streaming.** With `include/quench/assets/StreamingGrid.h`, call
+  `assets::StreamingGrid::updateAhead(focus, velocity, seconds, maxLead)` once per update.
+  Use world XZ and metres per second. Cap the lookahead distance to fit memory. Submit the returned
+  load and unload lists as for `update`. Current distance sets priority. Zero lead restores a single focus.
+
+**TAA.** Select `render::AntiAliasing::Taa` and check the effective mode. Supply an unjittered
+camera and mark discontinuities with `View::cut`. Teleport instances on respawn. The built-in
+resolve after `3eae311` reuses more history on still silhouettes and restores moving weights
+by 0.25 pixels per frame. A stationary camera still needs moving object vectors. Temporal MetalFX
+uses its own resolve. Compare the brightness range and edge contrast over an eight-frame jitter
+cycle after settling, then pan and stop to check trails. Time the TAA pass and the whole frame.
+
+### Offscreen work
+
+This opt-in path needs sources newer than `3eae311`. For a game supporting both, guard the
+include and all uses with `__has_include(<quench/SimulationLod.h>)`. Keep ordinary updates on
+the older pin. The camera test schedules cosmetic work independently of draw culling.
+
+```cpp
+#include <quench/SimulationLod.h>
+// Keep a quench::SimulationClock per decoration across frames.
+quench::SimulationView visible(view.view, view.fovY, aspect, 0.18f, 18.f);
+bool active = visible.relevant(center, radius, shadowOffset) || visibleInReflection;
+if (decoration.clock.due(simulationSeconds, active, 6.0))
+    decoration.sample(simulationSeconds);
+```
+
+Use the final rigid camera, radians and frame aspect. The example guards 18 metres in all
+directions and widens the view by 0.18 radians. Include motion, shadows, reflections and other
+views. A default view keeps everything active. Check `SimulationView::enabled` before using its
+`eye` and `fovY`. Keep each `SimulationClock` alive between frames so `initialized` and `last`
+track the most recent sample. Absolute time makes first samples, rewinds and re-entry immediate. Zero background Hz
+holds the last sample. Keep gameplay, collisions and authoritative physics on their fixed tick.
+
+- Enable `AnimationLod::enabled`, give background actors a positive `CharacterDesc::offscreenRadius`
+  covering the pose at mid-height and call `AnimationSystem::setLodView` with the guarded view
+  before each update. Outside it, actors sample every fourth frame without IK. Check
+  `AnimationStats::offscreen`. Leave critical events and root motion at zero radius.
+- Call `Scene::setParticleSimulationBounds(system, center, radius)` with a world sphere enclosing
+  the entire effect including drift. Update it when moving. Outside the guarded camera, CPU and GPU
+  systems hold ages and positions and skip drawing. `Emitter::pauseFrame` drops pending bursts and
+  travel. Check `pausedParticleSystems`. Leave trails and unbounded effects at zero radius.
 
 ### Own surface shading
 
@@ -572,9 +654,18 @@ m_sea.stir = 0.0f;           // ripples of decimetres that pumps and eddies keep
   traces what a water with an end shows of its floor where the device traces rays (the native Metal backend;
   elsewhere the frame's image, named in `Renderer::fallbacks`), so steps and walls that the deck hides from the
   camera show whole. A few milliseconds of a 1080p frame on an M4 Pro; `stats().waterFloorTraced` says when it ran.
-- **Wakes** (`RenderSettings::waterWakes`): up to 16 bodies near the camera, in a map of 128 m around it; a body
-  slower than 0.05 m/s leaves the water alone, foam starts at 0.6 m/s. `WakeDesc::foam` scales the foam. Spray is
-  the game's particles (a system that spawns by distance moved at the bow).
+- **Wakes.** With `RenderSettings::waterWakes` up to 16 nearby bodies share a 128 m square centred
+  32 m ahead of the camera by default. For a single planing hull the centre shifts toward 18 m
+  astern between 1 and 4 m/s forward speed. Set `WakeDesc::foam` and `WakeDesc::planing` on creation.
+  Call `Scene::setWakeWithLoads(id, position, forwardXz, speed, bowContact, chineLoads)` each frame
+  for independent port and starboard foam loads (0 dry, 1 nominal, up to 1.5 on impact).
+  Airborne spray uses game particles. Check decay after stopping.
+- **Dry cockpit.** From 0.24.7, fill `WaterDesc::dryHull` with one `water::DryHull` before
+  `Scene::setWater` each frame. Its rigid transform follows the interpolated visual pose with
+  pitch and roll, centred on the interior, X across, Y up, Z aft. Give half length and half height
+  in metres and five `halfWidths` evenly spaced from bow to stern. Keep the volume inside the hull
+  and clear of open platforms. Reset it to `{}` when switching boats. Test in turns and on crests.
+  This clips water and the underwater lens. CPU queries, buoyancy and wakes stay unchanged.
 - **Buoyancy** floats the bodies a game adds, by the shape's volume and the body's mass (`BodyDesc::buoyancy = 0`),
   or by a factor the game names (2 floats half under). Give a hull a `footprint` of about half its length and some
   damping of its own (the water's drag is quadratic and leaves a slow bobbing). Thrust, keel and rudder are the

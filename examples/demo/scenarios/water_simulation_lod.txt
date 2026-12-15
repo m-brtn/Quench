@@ -1,0 +1,24 @@
+section water
+windows off
+set view channel
+set clouds off
+until coast_maps == 5 12
+set clock 4
+set wind 7
+set rest_palms 0
+set simulation_lod 1
+camera 0 5 16 0 3 -300
+wait 0.23
+expect held_wind > 0
+expect held_floaters > 0
+camera 180 5 16 0 3 -300
+wait 0.1
+expect held_wind == 0
+set sky tempest
+wait 0.22
+expect skipped_mist > 0
+set simulation_lod 0
+wait 0.1
+expect held_wind == 0
+expect held_floaters == 0
+expect skipped_mist == 0

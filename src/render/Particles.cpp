@@ -170,6 +170,12 @@ void ParticleRenderer::step(SceneImpl& scene, const Frame& frame, RenderStats& s
     for (std::uint32_t i = 0; i < scene.particleSystems.capacity(); ++i) {
         ParticleEntry* e = scene.particleSystems.slot(i);
         if (!e || !e->visible) continue;
+        e->paused = e->simulationRadius > 0 && !frame.simulationView.relevant(e->simulationCenter, e->simulationRadius);
+        if (e->paused) {
+            e->emitter.pauseFrame();
+            ++stats.pausedParticleSystems;
+            continue;
+        }
         const std::uint32_t capacity = e->emitter.capacity();
         // A system that moves to the other simulation starts again there.
         if (e->home != home) {
@@ -338,7 +344,7 @@ gpu::TextureRef ParticleRenderer::render(gpu::CommandBuffer& commands, SceneImpl
     const glm::vec3 camera(frame.invView[3]);
     for (std::uint32_t i = 0; i < scene.particleSystems.capacity(); ++i) {
         const ParticleEntry* e = scene.particleSystems.slot(i);
-        if (!e || !e->visible || e->home == ParticleHome::None) continue;
+        if (!e || !e->visible || e->paused || e->home == ParticleHome::None) continue;
         const std::uint32_t alive = e->emitter.alive();
         if (alive == 0) continue;
         ++stats.particleSystems;

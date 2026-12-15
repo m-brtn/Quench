@@ -1021,6 +1021,14 @@ Open **Rendering optimizations** for [terrain groups, sun shadows and shared win
 The [visibility scenario](../examples/demo/scenarios/water_visibility.txt) checks the counters in a fixed view
 and captures the original, CPU and GPU paths. It requires compute and indexed indirect draws.
 
+**Simulation LOD** in the same panel controls [offscreen updates](render.md#simulation-lod).
+It protects 18 m around the camera, adds 0.18 radians at the edges and tests a straight shadow
+and a flat-water mirror as approximations. It can hold palm wind inputs, sample distant buoy
+motion at up to 6 Hz, and omit spray probes beyond a 24 m drift allowance. The player hull
+and stateful yacht ride keep their normal updates. Existing spray lives out its lifetime.
+The [turn scenario](../examples/demo/scenarios/water_simulation_lod.txt) checks re-entry and
+disabling the policy.
+
 The eastern cay lies about 177 m from Sand Cay, centre to centre. Its own 241 × 401
 half-metre height grid supplies the terrain, wave attenuation and grounding. The two
 islands share plant meshes and sand and limestone scans. The populated islands and

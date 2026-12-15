@@ -187,7 +187,7 @@ float3 historyCatmullRom(float2 uv, float2 size) {
 }
 
 // The jittered current frame blended into the reprojected history, clipped to the variance box of the 3 x 3
-// neighbourhood (YCoCg, tone-mapped domain). post.params x: 1 = reset the history, y: weight of the current frame.
+// neighbourhood (YCoCg, tone-mapped domain). post.params x: reset, y: normal weight, z: settled edge weight.
 float4 taa_fs(FullscreenOut vin) : SV_Target0 {
     const float2 uv = vin.uv;
     const float2 t = post.texel.xy;
@@ -197,10 +197,12 @@ float4 taa_fs(FullscreenOut vin) : SV_Target0 {
     // the nearest has the largest value.
     int2 best = pixel;
     float nearest = depthTex.Load(int3(pixel, 0));
+    float farthest = nearest;
     const int2 offs[4] = {int2(-1, -1), int2(1, -1), int2(-1, 1), int2(1, 1)};
-    for (int i = 0; i < 4; ++i) {
+    [unroll] for (int i = 0; i < 4; ++i) {
         const int2 o = clamp(pixel + offs[i], int2(0, 0), last);
         const float d = depthTex.Load(int3(o, 0));
+        farthest = min(farthest, d);
         if (d > nearest) {
             nearest = d;
             best = o;
@@ -209,9 +211,10 @@ float4 taa_fs(FullscreenOut vin) : SV_Target0 {
     const float2 vel = velocityTex.Load(int3(best, 0)).xy;
     float3 m1 = ((float3)(0.0)), m2 = ((float3)(0.0));
     float3 center = ((float3)(0.0));
-    for (int y = -1; y <= 1; ++y) {
-        for (int x = -1; x <= 1; ++x) {
-            const float3 c = rgbToYCoCg(tmap(current.SampleLevel(currentSampler, uv + float2(x, y) * t, 0).rgb));
+    [unroll] for (int y = -1; y <= 1; ++y) {
+        [unroll] for (int x = -1; x <= 1; ++x) {
+            const int2 p = clamp(pixel + int2(x, y), int2(0, 0), last);
+            const float3 c = rgbToYCoCg(tmap(current.Load(int3(p, 0)).rgb));
             if (x == 0 && y == 0) center = c;
             m1 += c;
             m2 += c * c;
@@ -221,15 +224,23 @@ float4 taa_fs(FullscreenOut vin) : SV_Target0 {
     if (post.params.x > 0.5 || any(huv < 0.0) || any(huv > 1.0)) return float4(itmap(yCoCgToRgb(center)), 1.0);
     const float3 mu = m1 / 9.0;
     const float3 sigma = sqrt(abs(m2 / 9.0 - mu * mu));
-    const float3 bmin = mu - sigma * 1.1, bmax = mu + sigma * 1.1;
-    float3 h = rgbToYCoCg(tmap(historyCatmullRom(huv, 1.0 / t)));
-    // Clip toward the box centre (not a per-channel clamp: keeps the hue).
-    const float3 hc = 0.5 * (bmax + bmin), he = 0.5 * (bmax - bmin) + 1e-5;
-    const float3 dv = (h - hc) / he;
-    const float ma = max(abs(dv.x), max(abs(dv.y), abs(dv.z)));
-    if (ma > 1.0) h = hc + (h - hc) / ma;
+    // Motion excludes projection jitter. A stationary sample already sits at the history texel centre.
     const float speed = length(vel / t);
-    const float a = lerp(post.params.y, 0.3, saturate(speed / 40.0));
+    float3 previous;
+    [branch] if (speed == 0.0) previous = history.Load(int3(pixel, 0)).rgb;
+    else previous = historyCatmullRom(huv, post.texel.zw);
+    float3 h = rgbToYCoCg(tmap(previous));
+    // Preserve thin features when the jitter changes their coverage. Restore the tight box on motion.
+    // Reserve the longest history for silhouettes. Shading can move across a continuous surface
+    // even with zero velocity (for example, specular highlights on waves).
+    const float edge = saturate(64.0 * (nearest - farthest) / max(nearest, 1e-8));
+    const float still = saturate(1.0 - speed * 4.0) * lerp(0.5, 1.0, edge);
+    // At a nearly neutral edge a tiny chroma variance can clip the entire colour toward the mean.
+    const float3 he = sigma * lerp(1.1, 2.2, still) + float3(0, 0.1, 0.1) * (sigma.x * still) + 1e-5;
+    const float3 dv = (h - mu) / he;
+    const float ma = max(abs(dv.x), max(abs(dv.y), abs(dv.z)));
+    if (ma > 1.0) h = mu + (h - mu) / ma;
+    const float a = lerp(lerp(post.params.y, post.params.z, still), 0.3, saturate(speed / 40.0));
     return float4(max(itmap(yCoCgToRgb(lerp(h, center, a))), 0.0), 1.0);
 }
 #endif

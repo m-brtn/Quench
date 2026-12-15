@@ -178,6 +178,13 @@ void AnimationSystem::setLod(const AnimationLod& lod) { m_settings.lod = lod; }
 
 void AnimationSystem::setLodView(const glm::vec3& eye, float fovY) { m_lodView = LodView{eye, fovY}; }
 
+void AnimationSystem::setLodView(const SimulationView& view) {
+    if (view.enabled())
+        m_lodView = LodView{view.eye(), view.fovY(), view};
+    else
+        clearLodView();
+}
+
 void AnimationSystem::clearLodView() { m_lodView.reset(); }
 
 void AnimationSystem::setPhase(CharacterId id, float normalizedTime) {
@@ -506,6 +513,7 @@ void AnimationSystem::update(float dt) {
         m_active.push_back(slot.character.get());
     }
     ++m_frame;
+    std::uint32_t offscreen = 0;
     const AnimationLod& lod = m_settings.lod;
     const bool lodOn = lod.enabled && m_lodView;
     const float viewScale = lodOn ? 2.0f * std::tan(std::max(m_lodView->fovY, 1e-3f) * 0.5f) : 1.0f;
@@ -520,8 +528,19 @@ void AnimationSystem::update(float dt) {
             const float size = distance > 1e-3f ? c.desc.height / (distance * viewScale) : 1e9f;
             const auto levelAt = [&](float scale) { return size < lod.quarter * scale ? 2 : size < lod.half * scale; };
             level = int(levelAt(1.0f));
-            if (level < c.lodLevel) level = std::min(c.lodLevel, int(levelAt(1.0f + lod.hysteresis)));
-            ik = size >= lod.ik * (c.lodIk ? 1.0f : 1.0f + lod.hysteresis);
+            if (level < c.lodSizeLevel) level = std::min(c.lodSizeLevel, int(levelAt(1.0f + lod.hysteresis)));
+            ik = size >= lod.ik * (c.lodSizeIk ? 1.0f : 1.0f + lod.hysteresis);
+        }
+        // Keep size hysteresis independent of visibility. A turn must restore the prior size-based rate.
+        c.lodSizeLevel = level;
+        c.lodSizeIk = ik;
+        if (lodOn && c.bound && c.lodShown && c.desc.offscreenRadius > 0) {
+            const glm::vec3 center(c.desc.transform * glm::vec4(0.f, c.desc.height * 0.5f, 0.f, 1.f));
+            if (!m_lodView->visibility.relevant(center, c.desc.offscreenRadius)) {
+                ++offscreen;
+                level = 2;
+                ik = false;
+            }
         }
         c.lodLevel = level;
         c.lodIk = ik;
@@ -554,6 +573,7 @@ void AnimationSystem::update(float dt) {
 
     m_events.clear();
     m_stats = {};
+    m_stats.offscreen = offscreen;
     m_stats.threads = m_jobs.threadCount();
     for (Character* c : m_active) {
         ++m_stats.characters;

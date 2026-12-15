@@ -129,6 +129,14 @@ void Scene::setParticlesVisible(ParticleSystemId system, bool visible) {
         e->visible = visible;
 }
 
+void Scene::setParticleSimulationBounds(ParticleSystemId system, glm::vec3 center, float radius) {
+    if (ParticleEntry* e =
+            lookup(m_impl->particleSystems, system, "setParticleSimulationBounds: unknown particle system")) {
+        e->simulationCenter = center;
+        e->simulationRadius = radius;
+    }
+}
+
 void Scene::burstParticles(ParticleSystemId system, std::uint32_t count) {
     if (ParticleEntry* e = lookup(m_impl->particleSystems, system, "burstParticles: unknown particle system"))
         e->emitter.burst(count);

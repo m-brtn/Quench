@@ -97,6 +97,34 @@ ParticleSystemId add(Scene& scene, const particles::ParticleDesc& desc, glm::vec
 
 } // namespace
 
+QUENCH_TEST(renderer_particle_simulation_bounds) {
+    QUENCH_GPU_DEVICE(device);
+    for (auto mode : {ParticleSimulation::Cpu, ParticleSimulation::Gpu}) {
+        auto renderer = Renderer::create(device, blackSettings(mode));
+        REQUIRE(renderer, "%s", renderer.error().c_str());
+        auto target = makeTarget(device);
+        REQUIRE(target, "%s", target.error().c_str());
+        Scene scene(device);
+        scene.setEnvironment(dark());
+        const auto glow = add(scene, stillGlow());
+        scene.setParticleSimulationBounds(glow, {}, 1.f);
+        scene.burstParticles(glow, 1);
+        renderOnce(device, *renderer, scene, viewAt(0), *target);
+        auto away = viewAt(0.1);
+        away.view = glm::lookAt(glm::vec3(0, 0, 4), glm::vec3(0, 0, 5), glm::vec3(0, 1, 0));
+        scene.burstParticles(glow, 4);
+        renderOnce(device, *renderer, scene, away, *target);
+        CHECK(renderer->stats().pausedParticleSystems == 1 && renderer->stats().particleSystems == 0, "paused");
+        const auto image = renderOnce(device, *renderer, scene, viewAt(0.2), *target);
+        CHECK(renderer->stats().particleSpawns == 0 && scene.particlesAlive(glow) == 1, "no delayed burst");
+        CHECK(sum(at(image, {32, 32})) > 0, "resumed");
+        scene.setParticleSimulationBounds(glow, {}, 0);
+        away.time = 0.3;
+        renderOnce(device, *renderer, scene, away, *target);
+        CHECK(renderer->stats().particleSystems == 1 && renderer->stats().pausedParticleSystems == 0, "opt out");
+    }
+}
+
 QUENCH_TEST(renderer_particles_glow_on_gpu_and_cpu) {
     QUENCH_GPU_DEVICE(device);
     Result<Renderer> renderer = Renderer::create(device, blackSettings());

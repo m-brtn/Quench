@@ -49,6 +49,7 @@ constexpr ShaderStage kVertex = ShaderStage::Vertex;
 constexpr ShaderStage kFragment = ShaderStage::Fragment;
 constexpr int kBloomLevels = 5;
 constexpr float kTaaCurrentWeight = 0.1f;
+constexpr int kTaaEdgeSamples = 32;         // four cycles of the eight jitter positions
 constexpr float kShadowNormalOffset = 1.6f; // in shadow texels of the cascade
 constexpr std::uint32_t kVariants = 18;     // 3 blend modes x single / double sided x 3 Shading
 // The transmittance maps of translucent casters have 1 / kTransmittanceScale of the shadow map size per side: their
@@ -525,7 +526,7 @@ struct RendererImpl {
     glm::vec3 prevCameraPos{0.0f}, prevCameraFwd{0.0f, 0.0f, -1.0f};
     bool prevValid = false;
     int historyIndex = 0;
-    bool historyValid = false;
+    int historyFrames = 0;
 
     Result<void> init();
     void applySettings();
@@ -1213,7 +1214,7 @@ bool RendererImpl::ensureTargets(std::uint32_t rw, std::uint32_t rh, std::uint32
     history = {};
     bloom = {};
     bloomLevels = 0;
-    historyValid = false;
+    historyFrames = 0;
     upscaled = {};
     upscaler = {};
     upscalerReset = true;
@@ -2951,12 +2952,18 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     bool velocityDrawn = false;
     const auto drawVelocity = [&](const gpu::Texture& depthTexture) {
         {
-            const gpu::ColorTarget color{.texture = velocity, .cycle = true};
+            // Equal unjittered projections give zero camera velocity at every depth. The clear
+            // supplies it, and moved meshes still overwrite their pixels in the passes below.
+            const bool cameraMoved = fu.viewProjStable != fu.prevViewProj;
+            const gpu::ColorTarget color{
+                .texture = velocity, .load = cameraMoved ? gpu::LoadOp::DontCare : gpu::LoadOp::Clear, .cycle = true};
             gpu::RenderPass pass = commands.beginRenderPass(color);
             if (pass) {
-                pass.bindPipeline(velocityPipeline);
-                pass.bindSampler(kFragment, 0, {depthTexture, pointClamp});
-                pass.draw(3);
+                if (cameraMoved) {
+                    pass.bindPipeline(velocityPipeline);
+                    pass.bindSampler(kFragment, 0, {depthTexture, pointClamp});
+                    pass.draw(3);
+                }
                 pass.end();
             }
         }
@@ -3537,14 +3544,16 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     if (taa) {
         commands.beginTiming("taa");
         if (!velocityDrawn) drawVelocity(depth);
-        const bool reset = cut || !historyValid;
+        if (cut) historyFrames = 0;
         const int write = historyIndex ^ 1;
         const gpu::ColorTarget color{
             .texture = history[std::size_t(write)], .load = gpu::LoadOp::DontCare, .cycle = true};
         gpu::RenderPass pass = taaResolve ? commands.beginRenderPass(color) : gpu::RenderPass{};
         if (pass) {
+            // Average the first jitter cycles after a cut so the first sample cannot dominate a still edge.
+            const float edgeWeight = 1.f / float(std::min(historyFrames + 1, kTaaEdgeSamples));
             const shader::PostUniforms pu{glm::vec4(1.0f / float(rw), 1.0f / float(rh), float(rw), float(rh)),
-                                          glm::vec4(reset ? 1.0f : 0.0f, kTaaCurrentWeight, 0.0f, 0.0f),
+                                          glm::vec4(historyFrames == 0 ? 1.f : 0.f, kTaaCurrentWeight, edgeWeight, 0.f),
                                           glm::vec4(0.0f),
                                           glm::vec4(0.0f),
                                           glm::vec4(0.0f),
@@ -3562,11 +3571,11 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         commands.endTiming();
         if (taaResolve) {
             historyIndex = write;
-            historyValid = true;
+            historyFrames = std::min(historyFrames + 1, kTaaEdgeSamples);
             image = history[std::size_t(write)];
         }
     } else {
-        historyValid = false;
+        historyFrames = 0;
     }
     if (upscaling) {
         gpu::UpscaleDesc u{.color = image, .output = upscaled};
@@ -3651,7 +3660,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                                   .viewProjStable = viewProjStable,
                                   .proj = proj,
                                   .invView = invView,
-                                  .nearPlane = view.nearPlane},
+                                  .nearPlane = view.nearPlane,
+                                  .simulationView = SimulationView(view.view, view.fovY, aspect)},
                                  pointClamp, fu, stats);
     }
 

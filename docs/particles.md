@@ -67,6 +67,14 @@ where they are), `burstParticles`, `emitParticles` (particles at world positions
 
 ### Spawning
 
+For a bounded decorative effect, call `Scene::setParticleSimulationBounds(system, center, radius)`
+with a world-space sphere enclosing all live particles and their travel. Update the bounds when
+the effect moves. A positive radius opts into pausing CPU or GPU steps and drawing outside the
+camera's expanded view. The particles hold their ages and positions. The emitter drops requests
+and travel accumulated during skipped frames, avoiding catch-up bursts. A nonpositive radius
+restores normal updates. `RenderStats::pausedParticleSystems` counts systems held this frame.
+This is unsuitable for trails, gameplay events, or emitters with an unknown range.
+
 `particles::Emitter` (headless) makes a system's spawns on the CPU every frame: `rate` per second while emitting,
 `ratePerMeter` per metre the emitter moves, bursts and particles placed by the game (`emitAt`; trails shed their
 sparkles this way). Each spawn is made at its own time within the frame and at the emitter's place at that time,

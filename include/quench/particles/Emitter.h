@@ -50,6 +50,13 @@ public:
     // (uniformsOf) and the wind; at most maxParticles spawns (the newest).
     void step(float dt, float time, ParticleUniforms& u, std::vector<Particle>& spawns);
 
+    // Hold existing particles and drop this frame's requests and emitter travel.
+    void pauseFrame() {
+        m_burst = 0;
+        m_queued.clear();
+        m_moved = false;
+    }
+
     // Forgets the particles: the next step clears every slot.
     void restart();
     // Spawns so far (also the next spawn's index).

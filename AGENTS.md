@@ -6,11 +6,15 @@ people who want to make games: what the engine does and where it runs; verificat
 
 ## Project overview
 
-**Current release (2026-12-15) · [0.24.8](docs/releases/v0.24.8.md).** Distance controls soften
+**Current release (2026-12-15) · [0.24.9](docs/releases/v0.24.9.md).** TAA stabilizes fine edges
+in still views. Games can limit rendering and decorative updates outside the camera view.
+The release check now compares the game skill with public API additions and the Cruiser copy.
+
+**Previous release (2026-12-15) · [0.24.8](docs/releases/v0.24.8.md).** Distance controls soften
 far scenery, reduce mesh detail and let decorative motion rest. The Water demo looks across
 a channel at a second island. The maintainer selected focused checks without a live site comparison.
 
-**Previous release (2026-12-15) · [0.24.7](docs/releases/v0.24.7.md).** Water now features Sand Cay,
+**Earlier release (2026-12-15) · [0.24.7](docs/releases/v0.24.7.md).** Water now features Sand Cay,
 revised boat handling and navigation lights. A moving dry hull keeps waves out of the cockpit.
 The maintainer selected builds, focused checks and publication checks.
 
@@ -1077,11 +1081,15 @@ are built:
 - The agent skill `.agents/skills/quench-game/` says how to build a game on the engine, and `tools/new_game.py`
   copies it into every new game: a change that affects how a game is built (public API, `quench_add_game()` and
   `cmake/QuenchGame.cmake`, the template, `tools/new_game.py`, common flags, scenario commands, asset cooking)
-  updates the skill in the same commit. `tools/check.sh step new-game` checks that the paths, flags and names it uses
-  still exist (`tools/check_skill.py`) and that a new game gets it.
+  updates the skill in the same commit. `tools/check.sh step skill` checks the skill's references, new public
+  names, options and scenario commands since the latest reachable version tag, and the sibling Cruiser copy
+  when present. Review behaviour, examples and overloads manually. See `docs/app.md` for copy selection.
+  `tools/check.sh step new-game` also verifies that a new game receives the same files.
 
 ## Versioning and releases
 
+- Run `tools/check.sh step skill` before tagging even on a shortened release. The full and release commands
+  run it automatically before building. Fix stale copies and missing coverage in the release changes.
 - The version is set in `project(Quench VERSION x.y.z)`. While it is 0.x: minor for a finished stage or a breaking
   change, patch for fixes only.
 - A release is a git tag `v<version>` with notes in `docs/releases/v<version>.md`: what changed, what was verified
