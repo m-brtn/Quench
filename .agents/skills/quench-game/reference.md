@@ -184,6 +184,19 @@ when disabled. Compare close silhouettes and distant foliage with blur on and of
   Use world XZ and metres per second. Cap the lookahead distance to fit memory. Submit the returned
   load and unload lists as for `update`. Current distance sets priority. Zero lead restores a single focus.
 
+- **Procedural mesh streaming.** When `quench/render/MeshStream.h` is available, create
+  `render::MeshStream stream(scene, app.jobs(), {.preload = 5, .keep = 12})` alongside the scene.
+  Keep the stream next to its scene. Its copy constructor and assignment `operator=` are deleted.
+  Register one `MeshStream::Build` per shape and level with `stream.add`. Share the returned
+  `MeshStream::Id` across placements in that stream. Read `MeshStream::Stats` on the scene
+  thread after the update. Each builder returns a vector of
+  `MeshStream::Part` owning each part's `MeshData`. Capture seeds by value, as jobs can
+  finish after teardown. Submit `stream.request(id, distance - switchDistance)` for every
+  placement, then `stream.update()` once. The closest request wins. Keep a fallback while
+  `stream.meshes(id)` is empty. Remove unused instances, including hidden ones, to allow
+  eviction. Track `stats().bytes`, `pending`, `evictions` and `failures`. Test a camera cut,
+  a shared shape and a return trip. See `docs/render.md`, “Streaming procedural meshes”.
+
 **TAA.** Select `render::AntiAliasing::Taa` and check the effective mode. Supply an unjittered
 camera and mark discontinuities with `View::cut`. Teleport instances on respawn. The built-in
 resolve after `3eae311` reuses more history on still silhouettes and restores moving weights

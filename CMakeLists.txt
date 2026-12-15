@@ -5,7 +5,7 @@ if(NOT DEFINED PROJECT_NAME AND CMAKE_HOST_APPLE AND NOT CMAKE_SYSTEM_NAME STREQ
    AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET 14.0 CACHE STRING "Minimum macOS version" FORCE)
 endif()
-project(Quench VERSION 0.24.12 LANGUAGES C CXX)
+project(Quench VERSION 0.24.13 LANGUAGES C CXX)
 if(APPLE)
     enable_language(OBJC)
     enable_language(OBJCXX)
@@ -379,6 +379,7 @@ if(NOT QUENCH_HEADLESS)
         src/render/Renderer.cpp
         src/render/Scene.cpp
         src/render/SceneAssets.cpp
+        src/render/MeshStream.cpp
         src/render/SceneParticles.cpp
         src/render/ScreenSpace.cpp
         src/render/TemporalFilter.cpp

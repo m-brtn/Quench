@@ -1232,9 +1232,14 @@ bool RendererImpl::ensureTargets(std::uint32_t rw, std::uint32_t rh, std::uint32
     depth = {};
     velocity = {};
     ldr = {};
-    shadowMap = {};
-    shadowCache = {};
-    transmittanceMap = {};
+    // Sun maps are independent of camera resolution. Replacing them during a scale
+    // change would keep two sets alive while the preceding frame is still in flight.
+    // Cached depth already checks the projection, scene and casters on every use.
+    if (targetShadowSize != settings.shadowMapSize || targetEffects.shadowCascades != effects.shadowCascades) {
+        shadowMap = {};
+        shadowCache = {};
+        transmittanceMap = {};
+    }
     transmittanceFailed = false;
     history = {};
     bloom = {};
@@ -1336,7 +1341,7 @@ bool RendererImpl::ensureTargets(std::uint32_t rw, std::uint32_t rh, std::uint32
             bloomLevels = i + 1;
         }
     }
-    if (effects.shadowCascades > 0 &&
+    if (effects.shadowCascades > 0 && !shadowMap &&
         !create(shadowMap, {.type = gpu::TextureType::Texture2DArray,
                             .format = shadowFormat,
                             .usage = TextureUsage::DepthStencilTarget | TextureUsage::Sampled,

@@ -6,11 +6,15 @@ people who want to make games: what the engine does and where it runs; verificat
 
 ## Project overview
 
-**Current release (2026-12-15) · [0.24.12](docs/releases/v0.24.12.md).** Water keeps individual
+**Current release (2026-12-15) · [0.24.13](docs/releases/v0.24.13.md).** The renderer reuses sun
+maps across resolution changes. Games can stream shared procedural meshes with `render::MeshStream`
+and keep a lightweight silhouette ready. See [the rendering guide](docs/render.md#streaming-procedural-meshes).
+
+**Previous release (2026-12-15) · [0.24.12](docs/releases/v0.24.12.md).** Water keeps individual
 leaves visible across the channel with a third mesh level for palms and hardwood trees.
 The distance scenario checks selection and wind as the camera approaches.
 
-**Previous release (2026-12-15) · [0.24.11](docs/releases/v0.24.11.md).** Water shows the
+**Earlier release (2026-12-15) · [0.24.11](docs/releases/v0.24.11.md).** Water shows the
 bowrider's outboard, twin stern drives on the cruiser and fixed shafts and rudders on the yacht.
 Each drive leaves surface froth and a submerged jet.
 

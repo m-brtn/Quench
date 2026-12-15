@@ -104,6 +104,44 @@ motion, collisions, and gameplay on their fixed tick, independent of the camera.
 See [animation](animation.md#animation-lod), [particles](particles.md#spawning) and
 [the Water demo](water.md) for uses and limits.
 
+## Streaming procedural meshes
+
+Use `render::MeshStream` from `quench/render/MeshStream.h` for rigid geometry that can be
+rebuilt from a small recipe. A scene and the application's job system must outlive the stream.
+Keep a coarse mesh available while the finer level loads. For cooked models see
+[SceneAssets](assets.md).
+
+```cpp
+// Once, at scene creation. Register one recipe per shared shape and detail level.
+render::MeshStream stream(scene, app.jobs(), {.preload = 5, .keep = 12});
+auto shape = stream.add([radius] {
+    std::vector<render::MeshStream::Part> parts;
+    parts.push_back({render::sphereMesh(radius)});
+    return parts;
+});
+
+// Each frame before drawing, request the shape for every placement that might use it.
+stream.request(shape, distance - switchDistance);
+stream.update();
+auto meshes = stream.meshes(shape);
+```
+
+The smallest signed distance in metres wins. Subtract a bounded travel allowance for a fast
+camera. The stream schedules the closest requests first, limits pending groups and uploads
+complete groups within `uploadBytes` per frame. A single oversized group can progress. A group
+can contain a stem and a crown with different permanent shadow proxies. Keep builders
+self-contained and safe on workers, even after the stream is destroyed. Without workers, pump
+`JobSystem::runFor` as the app's asset manager does.
+
+An empty span means use the fallback. Once the group is ready, create the instances at the
+chosen detail. Remove them when switching away. Even invisible instances hold a mesh reference.
+After all users leave the keep range and release their instances, the next update can free the
+group. Outstanding jobs that finish outside the preload range drop their results. Remove instances
+before destroying the stream or the scene retains the referenced group. Treat the returned span as
+borrowed until the next update. `stats().bytes` counts resident vertex and index payload only.
+Also measure process memory to account for worker scratch space, allocator padding and GPU frames
+still in flight. Preload and keep distances bound the area, with no hard cap on resident bytes.
+
 ## Reducing raster work
 
 Only sun caster culling is on by default among these `RenderSettings` options. In the Water demo, open
@@ -144,6 +182,8 @@ intended view. Extra draws, buffer traffic and CPU tests can cost more than the 
   The scene, light projection, rigid caster meshes and transforms must match. The renderer copies the
   saved depth and draws moving, cut-out and animated casters over it. Watch `cachedShadowInstances`
   while moving the camera or sun. When few frames reuse a map, leave this off.
+  Changing render scale keeps the sun and transmittance textures when shadow resolution and
+  cascade count stay the same. Cached depth still requires a matching projection and casters.
 - **Shared vertex animation.** For a surface using `QUENCH_SURFACE_VERTEX`, compile
   `surface_deform_cs:compute` alongside `surface_vs` and `surface_shadow_vs`. Register the compute
   entry in `SurfaceDesc::deformShader`, set `MeshDesc::computeDeformation` before upload and give

@@ -145,6 +145,9 @@ Link what the game uses beside `quench_add_game()`:
   `BASIS_CODEC etc1s`, lower quality; slower to cook). `docs/assets.md`, "Basis Universal".
   For moving loads, `assets::StreamingGrid::updateAhead` (from `3eae311`) anticipates the path.
   Budget extra active cells and keep processing uploads asynchronously.
+  For procedural rigid meshes, check for `quench/render/MeshStream.h` (after 0.24.12).
+  Register shared recipes once, submit signed distances each frame and keep a permanent
+  silhouette until the detailed group is ready. Remove old instances so their meshes can unload.
 - **Weather and clouds.** `weather::Weather` (`include/quench/weather/Weather.h`, headless, linked with
   `quench_render`): `Settings` (coverage, cloud type, wind, evolution, precipitation, cirrus), `Cell`s a game places
   (a single raining cloud), `update(dt)` in `Game::update`, then `scene.setWeather(weather)` every frame (a copy).

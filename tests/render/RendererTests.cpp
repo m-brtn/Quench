@@ -325,6 +325,25 @@ QUENCH_TEST(renderer_shadow_cache_and_proxy) {
     CHECK(renderer->stats().cachedShadowInstances == 4 && renderer->stats().shadowInstances == 2,
           "two static and one cutout per cascade");
     CHECK(!std::memcmp(baseline.data(), cached.data(), kSize * kSize * sizeof(Rgba8)), "static and live shadows");
+    settings.renderScale = 0.75f;
+    renderer->setSettings(settings);
+    frame();
+    CHECK(renderer->stats().cachedShadowInstances == 4, "camera resize keeps independent sun maps");
+    settings.renderScale = 1.f;
+    renderer->setSettings(settings);
+    auto restored = frame();
+    CHECK(renderer->stats().cachedShadowInstances == 4 &&
+              !std::memcmp(restored.data(), cached.data(), kSize * kSize * sizeof(Rgba8)),
+          "scale round trip preserves shadows");
+    settings.shadowMapSize = 512;
+    renderer->setSettings(settings);
+    frame();
+    CHECK(!renderer->stats().cachedShadowInstances, "new sun map size invalidates cached depth");
+    settings.shadowMapSize = 256;
+    renderer->setSettings(settings);
+    frame();
+    frame();
+    frame();
     scene.setTransform(moving, glm::translate(glm::mat4(1), {-2, 1.5f, 0}));
     auto changed = frame();
     CHECK(!renderer->stats().cachedShadowInstances, "transform invalidation");

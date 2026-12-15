@@ -93,6 +93,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT CMAKE_CROSSCOMPILING_EMULATOR)
             gpu/ShaderReloadTests.cpp
             gpu/VolumeTests.cpp
             gpu/WindowTests.cpp
+            render/MeshStreamTests.cpp
             render/ParticleTests.cpp
             render/RenderMathTests.cpp
             render/RendererTests.cpp
@@ -432,6 +433,7 @@ if(NOT QUENCH_HEADLESS)
     quench_add_test_executable(quench_render_tests PREFIX render LABEL render
         SOURCES
             gpu/GpuTest.cpp
+            render/MeshStreamTests.cpp
             render/ParticleTests.cpp
             render/RenderMathTests.cpp
             render/RendererTests.cpp
