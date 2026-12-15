@@ -1,2 +1,2 @@
-Quench 0.24.9, commit 97fb2a0
+Quench 0.24.10, commit f4ccca5
 https://github.com/m-brtn/Quench
