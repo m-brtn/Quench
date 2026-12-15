@@ -159,7 +159,7 @@ struct QUENCH_ALIGN16 InstanceData {
 
 struct QUENCH_ALIGN16 DrawUniforms {
     // x: first instance of the draw in the instance buffer, y: shadow cascade (shadow passes), z: 1 in shadow passes
-    // (surface_vs projects with the cascade instead of the camera)
+    // (surface_vs projects with the cascade instead of the camera), w: 1 for pre-deformed vertices
     float4 info;
 };
 

@@ -78,6 +78,42 @@ camera that jumped more than 6 m or turned more than about 25 degrees) restarts 
 shaders' per-frame noise and the probe rays' rotation, so a frame depends only on the frames since the last cut, not
 on how many were rendered before it (in a scripted run, the frames spent waiting for loads in real time).
 
+## Reducing raster work
+
+The following `RenderSettings` options are independent and off by default. In the Water demo, open
+**Rendering optimizations** to compare terrain culling, tree shadows, static depth and wind. Measure in the
+intended view. Extra draws, buffer traffic and CPU tests can cost more than the work they save.
+
+- **Walls.** Pass world-space `Occluder` panels to `Scene::setOccluders` and enable `occlusionCulling`.
+  Each panel spans its centre plus or minus its two half axes. Keep it inside an opaque surface, split
+  around openings and replace the list when walls move or disappear. The camera considers up to 16 panels
+  ranked by apparent area. Only bounds completely behind and inside one panel's projected outline qualify.
+  Casters and ray geometry remain in the scene. `RenderStats::occluded` counts whole instances skipped.
+- **Triangle groups.** Set `MeshDesc::clusterTriangles` before upload for large, spatially ordered rigid meshes
+  (try 512 for terrain). With `clusterCulling`, the CPU joins neighbouring visible groups into index ranges.
+  It tests the opaque camera pass against the frustum and any walls, and plain depth casters against each
+  sun cascade. Multi-instance batches stay intact. Keep vertices within the supplied mesh bounds.
+  `gpuClusterCulling` prefers compute and indexed indirect draws for frustum and cascade tests where
+  supported. Walls then cull whole instances only. CPU ranges remain the fallback.
+  `clusterTrianglesCulled` counts CPU skips across passes. `gpuClusters` counts groups dispatched.
+  There is no GPU readback, so `shadowTriangles` is an upper bound for indirect draws.
+- **Shadow detail.** Use `Scene::setShadowMesh(mesh, proxy, texelSize)` with a smaller, aligned mesh
+  inside the original bounds. `shadowLod` permits this substitute in opaque sun depth passes when one
+  shadow texel spans at least `texelSize` mesh units. The first cascade and cascades starting before
+  `shadowLodMinDepth` metres retain the full mesh. Removing the proxy restores the original. Check
+  `shadowProxies` and look for changes in distant shadows. Camera geometry stays the same.
+- **Static depth.** `cacheStaticShadows` allocates an extra depth map per repeating sun cascade.
+  The scene, light projection, rigid caster meshes and transforms must match. The renderer copies the
+  saved depth and draws moving, cut-out and animated casters over it. Watch `cachedShadowInstances`
+  while moving the camera or sun. When few frames reuse a map, leave this off.
+- **Shared vertex animation.** For a surface using `QUENCH_SURFACE_VERTEX`, compile
+  `surface_deform_cs:compute` alongside `surface_vs` and `surface_shadow_vs`. Register the compute
+  entry in `SurfaceDesc::deformShader`, set `MeshDesc::computeDeformation` before upload and give
+  `surfaceVertexBudget` a nonzero vertex count (64 bytes each, capped at 2,097,152). Use a pass-independent
+  function of the input vertex, instance and frame data such as wind and time. Instances used in multiple
+  opaque or sun passes get priority. This may split instanced draws. Unselected instances and devices
+  without compute use the vertex shader. `sharedSurfaceVertices` reports actual use.
+
 ## The frame
 
 `Renderer::render` records, in this order:

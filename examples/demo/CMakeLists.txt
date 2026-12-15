@@ -231,7 +231,8 @@ if(QUENCH_DEMO_CRUISER)
 endif()
 quench_add_ray_hits(quench_demo NAME demo_hits SURFACES shaders/checker.hlsl)
 quench_add_shaders(quench_demo NAME demo_plants SOURCE shaders/plants.hlsl
-    ENTRIES surface_vs:vertex surface_fs:fragment surface_basic_fs:fragment surface_shadow_vs:vertex)
+    ENTRIES surface_vs:vertex surface_fs:fragment surface_basic_fs:fragment surface_shadow_vs:vertex
+            surface_deform_cs:compute)
 quench_add_shaders(quench_demo NAME demo_breaker SOURCE shaders/breaker.hlsl
     ENTRIES surface_vs:vertex surface_fs:fragment surface_basic_fs:fragment surface_local_shadows_fs:fragment)
 quench_add_shaders(quench_demo NAME demo_sand SOURCE shaders/sand.hlsl

@@ -338,6 +338,14 @@ struct RenderSettings {
     float vignette = 0.28f;
     bool dither = true;
     DistanceDetail distanceDetail{};
+    bool occlusionCulling = false;  // camera only, against Scene::setOccluders
+    bool gpuClusterCulling = false; // prefer compute and indexed indirect draws when clusterCulling is enabled
+    bool clusterCulling = false;    // MeshDesc::clusterTriangles
+    float shadowLodMinDepth = 0.f;  // protect all cascades starting closer than this view depth in metres
+    bool shadowLod = false;         // Scene::setShadowMesh, sun cascades beyond the first
+    // Vertex budget for surface_deform_cs (64 bytes per vertex, capped at 2M). Zero uses vertex shaders only.
+    std::uint32_t surfaceVertexBudget = 0;
+    bool cacheStaticShadows = false; // reuse unchanged rigid depth under moving casters
 
     friend bool operator==(const RenderSettings&, const RenderSettings&) = default;
 };
@@ -417,6 +425,7 @@ struct SurfaceDesc {
     const ShaderTable* rayHitShaders = nullptr;
     std::uint32_t rayHit = 0;
     std::string_view name{};
+    const ShaderBlob* deformShader = nullptr; // surface_deform_cs, compiled alongside both vertex entries
 };
 
 enum class PassStage : std::uint8_t {
@@ -471,6 +480,13 @@ struct RenderStats {
     std::uint32_t draws = 0;           // draw calls of scene surfaces in the HDR pass
     std::uint32_t shadowInstances = 0; // instances drawn into the cascades' depth (summed over cascades)
     std::uint32_t shadowDraws = 0;
+    std::uint32_t occluded = 0;               // in the frustum, completely behind a wall
+    std::uint32_t sharedSurfaceVertices = 0;  // animated once for multiple raster passes
+    std::uint32_t shadowProxies = 0;          // per instance and cascade
+    std::uint32_t cachedShadowInstances = 0;  // static casters skipped across the cascades
+    std::uint32_t gpuClusters = 0;            // groups submitted to compute (no visibility readback)
+    std::uint64_t clusterTrianglesCulled = 0; // triangles skipped across passes
+    std::uint64_t shadowTriangles = 0;        // submitted to the sun depth maps
     std::uint32_t transmittanceInstances = 0; // translucent casters drawn into the transmittance maps (summed)
     std::uint32_t transmittanceDraws = 0;
     std::uint32_t movedInstances = 0; // instances drawn into the motion vectors

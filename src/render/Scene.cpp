@@ -70,6 +70,19 @@ Result<MeshId> Scene::addMesh(const MeshDesc& desc) {
     const bool morphed = desc.morphTargetCount > 0;
 
     MeshEntry mesh;
+    if (desc.clusterTriangles && !skinned && !morphed && desc.clusterTriangles < desc.indices.size() / 3) {
+        const auto group = std::size_t(desc.clusterTriangles) * 3;
+        for (std::size_t first = 0; first < desc.indices.size(); first += group) {
+            const auto part = desc.indices.subspan(first, std::min(group, desc.indices.size() - first));
+            glm::vec3 low = desc.vertices[part.front()].position, high = low;
+            for (auto k : part) {
+                low = glm::min(low, desc.vertices[k].position);
+                high = glm::max(high, desc.vertices[k].position);
+            }
+            mesh.clusters.push_back(
+                {(low + high) * 0.5f, (high - low) * 0.5f, std::uint32_t(first), std::uint32_t(part.size())});
+        }
+    }
     glm::vec3 lo(desc.vertices[0].position), hi(lo);
     for (const Vertex& v : desc.vertices) {
         lo = glm::min(lo, v.position);
@@ -131,10 +144,22 @@ Result<MeshId> Scene::addMesh(const MeshDesc& desc) {
         mesh.morphs = std::move(*mb);
         mesh.morphTargetCount = desc.morphTargetCount;
     }
+    if (!mesh.clusters.empty() && device.caps().computeShaders && device.caps().indirectDraw) {
+        static_assert(sizeof(detail::MeshCluster) == 32);
+        const auto bounds = std::as_bytes(std::span(mesh.clusters));
+        auto b = device.createBuffer({.usage = gpu::BufferUsage::ComputeStorageRead,
+                                      .size = std::uint32_t(bounds.size()),
+                                      .name = "render cluster bounds"});
+        if (b && device.upload(*b, 0, bounds))
+            mesh.clusterBounds = std::move(*b);
+        else
+            log::warning("render", "{}: using CPU cluster bounds", name);
+    }
     const std::span<const std::byte> vertexBytes = std::as_bytes(desc.vertices);
     const std::span<const std::byte> indexBytes = std::as_bytes(desc.indices);
-    const gpu::BufferUsage vertexUsage =
-        skinned || morphed ? gpu::BufferUsage::Vertex | gpu::BufferUsage::ComputeStorageRead : gpu::BufferUsage::Vertex;
+    const gpu::BufferUsage vertexUsage = skinned || morphed || (desc.computeDeformation && device.caps().computeShaders)
+                                             ? gpu::BufferUsage::Vertex | gpu::BufferUsage::ComputeStorageRead
+                                             : gpu::BufferUsage::Vertex;
     Result<gpu::Buffer> vb =
         device.createBuffer({.usage = vertexUsage, .size = std::uint32_t(vertexBytes.size()), .name = name});
     if (!vb) return Error{std::format("mesh '{}': {}", name, vb.error())};
@@ -158,6 +183,15 @@ Result<MeshId> Scene::addMesh(const MeshDesc& desc) {
     mesh.indices = std::move(*ib);
     mesh.indexCount = std::uint32_t(desc.indices.size());
     return m_impl->meshes.add(std::move(mesh));
+}
+
+void Scene::setOccluders(std::span<const Occluder> walls) { m_impl->occluders.assign(walls.begin(), walls.end()); }
+
+void Scene::setShadowMesh(MeshId mesh, MeshId proxy, float texelSize) {
+    auto* entry = lookup(m_impl->meshes, mesh, "setShadowMesh: stale or null mesh");
+    if (!entry) return;
+    entry->shadowProxy = proxy;
+    entry->proxyTexelSize = texelSize;
 }
 
 void Scene::removeMesh(MeshId mesh) {

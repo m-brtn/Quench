@@ -16,6 +16,7 @@
 #include <quench/render/Cascades.h>
 #include <quench/render/Projection.h>
 
+#include <render_clusters_shaders.h>
 #include <render_frame_shaders.h>
 #include <render_raylight_shaders.h>
 #include <render_raytrace_shaders.h>
@@ -151,6 +152,7 @@ gpu::RasterizerState shadowRasterizer(const gpu::Caps& caps, bool biased = true)
 }
 
 struct SurfaceEntry {
+    gpu::ComputePipeline deform;
     const ShaderBlob* vertex = nullptr;
     const ShaderBlob* fragment = nullptr;
     const ShaderBlob* basicFragment = nullptr;       // null: fragment draws the basic variants too
@@ -196,6 +198,9 @@ struct Batch {
     gpu::BufferBinding previous{};                // skinned motion vectors: the previous frame's vertices
     const gpu::GraphicsPipeline* depth = nullptr; // the ray tracing prepass; null: not drawn there
     bool depthMaterial = false;                   // the prepass pipeline reads the material (cut-outs)
+    bool sharedVertices = false;
+    bool fixedShadow = false;
+    std::uint32_t indirect = 0; // 1 + byte offset into clusterDraws
 };
 
 // The pose of one deformed instance (skinned, with blend shapes, or both) in the skinning pass.
@@ -234,6 +239,7 @@ struct Item {
     bool material = true;                         // the pipeline reads the material
     const gpu::GraphicsPipeline* depth = nullptr; // the ray tracing prepass; null: not drawn there
     bool depthMaterial = false;
+    MeshId proxy{};
 };
 
 struct Plane {
@@ -259,6 +265,82 @@ bool sphereVisible(const std::array<Plane, 5>& planes, const glm::vec3& c, float
         if (glm::dot(p.n, c) + p.d < -r) return false;
     return true;
 }
+
+// Four planes through the eye and the wall edges, plus the back of the wall.
+// If a corner crosses the near plane, the clipped wall cannot guarantee cover.
+struct WallVolume {
+    std::array<Plane, 5> faces;
+    float score;
+
+    bool hides(glm::vec3 p, float radius) const {
+        for (const Plane& plane : faces)
+            if (!(glm::dot(plane.n, p) + plane.d > radius + 0.002f)) return false;
+        return true;
+    }
+};
+
+struct Occlusion {
+    std::array<WallVolume, 16> volumes;
+    std::size_t count = 0;
+
+    void add(const Occluder& wall, glm::vec3 eye, const std::array<Plane, 5>& planes) {
+        const auto [p, u, v] = wall;
+        if (!sphereVisible(planes, p, glm::length(u) + glm::length(v))) return;
+        const auto& nearPlane = planes.back();
+        if (glm::dot(nearPlane.n, p) + nearPlane.d <=
+            std::abs(glm::dot(nearPlane.n, u)) + std::abs(glm::dot(nearPlane.n, v)) + 0.002f)
+            return;
+        const auto toWall = p - eye;
+        const auto normal = glm::cross(u, v);
+        const float area = glm::length(normal);
+        const float facing = glm::dot(normal, toWall);
+        if (!(std::abs(facing) > area * 0.002f)) return;
+        const float distance = glm::length(toWall);
+        const float score = std::abs(facing) / (distance * distance * distance);
+        if (count == volumes.size() && score <= volumes[count - 1].score) return;
+        WallVolume volume;
+        volume.score = score;
+        const glm::vec3 axis = normal * (facing > 0 ? 1.f : -1.f) / area;
+        volume.faces[0] = {axis, -glm::dot(axis, p)};
+        const glm::vec3 corner[] = {toWall - u - v, toWall + u - v, toWall + u + v, toWall - u + v};
+        for (int i = 0; i < 4; ++i) {
+            glm::vec3 n = glm::normalize(glm::cross(corner[i], corner[(i + 1) % 4]));
+            if (glm::dot(n, toWall) < 0) n = -n;
+            volume.faces[i + 1] = {n, -glm::dot(n, eye)};
+        }
+        count = std::min(count + 1, volumes.size());
+        std::size_t k = count - 1;
+        while (k && volumes[k - 1].score < score) {
+            volumes[k] = volumes[k - 1];
+            --k;
+        }
+        volumes[k] = volume;
+    }
+    bool hidden(glm::vec3 center, float radius) const {
+        for (std::size_t i = 0; i < count; ++i)
+            if (volumes[i].hides(center, radius)) return true;
+        return false;
+    }
+};
+
+// Bound a transformed box even under shear.
+float boxRadius(const glm::mat4& model, glm::vec3 half) {
+    return glm::length(glm::abs(glm::vec3(model[0])) * half.x + glm::abs(glm::vec3(model[1])) * half.y +
+                       glm::abs(glm::vec3(model[2])) * half.z);
+}
+
+struct StaticCaster {
+    MeshId mesh;
+    glm::mat4 transform;
+    bool operator==(const StaticCaster&) const = default;
+};
+struct ShadowCache {
+    gpu::Texture depth;
+    std::uint64_t scene = 0;
+    glm::mat4 projection{0};
+    std::vector<StaticCaster> previous, current;
+    bool ready = false, failed = false;
+};
 
 float maxScale(const glm::mat4& m) {
     return std::sqrt(std::max({glm::dot(glm::vec3(m[0]), glm::vec3(m[0])), glm::dot(glm::vec3(m[1]), glm::vec3(m[1])),
@@ -341,6 +423,7 @@ struct RendererImpl {
     std::uint32_t targetShadowSize = 0;
     TextureFormat targetLdrFormat = TextureFormat::Invalid;
     gpu::Texture hdr, depth, velocity, ldr, shadowMap;
+    std::array<ShadowCache, kMaxCascades> shadowCache;
     gpu::Texture transmittanceMap; // made when a frame first has translucent casters
     gpu::Texture upscaled;         // Upscaling::Spatial and Temporal: the output-size image
     gpu::Upscaler upscaler;
@@ -356,6 +439,14 @@ struct RendererImpl {
     gpu::TransferBuffer transfer;
     std::uint32_t instanceCapacity = 0, velocityCapacity = 0;
     std::vector<shader::InstanceData> instanceData;
+    gpu::Buffer clusterDraws;
+    gpu::ComputePipeline clusterPipeline;
+    bool clusterFailed = false;
+    void cullClusters(gpu::CommandBuffer& commands, const glm::mat4& camera, const Cascades& shadow);
+    gpu::Buffer surfaceVertices;
+    std::vector<std::uint32_t> surfaceOffsets;
+    std::vector<unsigned char> surfaceUses;
+    void deformSurfaces(const SceneImpl& scene, gpu::CommandBuffer& commands, const shader::FrameUniforms& frame);
     std::vector<shader::VelocityInstance> velocityData;
     std::vector<glm::mat4> normalMatrices;
     std::vector<std::uint8_t> drawable;
@@ -1116,6 +1207,7 @@ bool RendererImpl::ensureTargets(std::uint32_t rw, std::uint32_t rh, std::uint32
     velocity = {};
     ldr = {};
     shadowMap = {};
+    shadowCache = {};
     transmittanceMap = {};
     transmittanceFailed = false;
     history = {};
@@ -1551,16 +1643,161 @@ void RendererImpl::runPasses(PassStage stage, PassContext& context, const shader
 }
 
 // Sorted items -> instance data and batches of equal pipeline, material and mesh.
+// Dispatch one work item per group. No CPU readback or previous-frame visibility state.
+void RendererImpl::cullClusters(gpu::CommandBuffer& commands, const glm::mat4& camera, const Cascades& shadow) {
+    if (!settings.clusterCulling || !settings.gpuClusterCulling || !device->caps().computeShaders ||
+        !device->caps().indirectDraw || clusterFailed) {
+        clusterDraws = {};
+        return;
+    }
+    if (!clusterPipeline) {
+        auto p = device->createComputePipeline(
+            {.shader = shaders::render_clusters.find("clusters_cs"), .name = "render cluster culling"});
+        if (!p) {
+            log::warning("render", "cluster culling: {}; using CPU", p.error());
+            clusterFailed = true;
+            return;
+        }
+        clusterPipeline = std::move(*p);
+    }
+    struct Job {
+        Batch* batch;
+        const glm::mat4* projection;
+    };
+    constexpr std::uint32_t stride = 20; // indexed indirect arguments
+    constexpr std::uint32_t limit = 1u << 20;
+    std::uint32_t count = 0;
+    std::vector<Job> jobs;
+    auto collect = [&](std::vector<Batch>& batches, const glm::mat4& vp, bool sun) {
+        for (auto& batch : batches) {
+            if (batch.count != 1 || !batch.mesh->clusterBounds || batch.mesh->clusters.size() > limit - count) continue;
+            const auto* surface = batch.material ? surfaces.get(batch.material->desc.surface) : nullptr;
+            if (sun ? batch.pipeline != &shadowPipeline : (surface && surface->shadowVertex)) continue;
+            jobs.push_back({&batch, &vp});
+            count += std::uint32_t(batch.mesh->clusters.size());
+        }
+    };
+    collect(opaqueBatches, camera, false);
+    for (int c = 0; c < shadow.count; ++c)
+        collect(shadowBatches[std::size_t(c)], shadow.viewProj[std::size_t(c)], true);
+    if (!count) return;
+    if (!clusterDraws || clusterDraws.desc().size < count * stride) {
+        auto b = device->createBuffer({.usage = gpu::BufferUsage::Indirect | gpu::BufferUsage::ComputeStorageWrite,
+                                       .size = std::bit_ceil(count) * stride,
+                                       .name = "render cluster draws"});
+        if (!b) {
+            clusterFailed = true;
+            log::warning("render", "cluster arguments: {}; using CPU", b.error());
+            return;
+        }
+        clusterDraws = std::move(*b);
+    }
+    const gpu::StorageBufferWrite write{.buffer = clusterDraws, .cycle = true};
+    auto pass = commands.beginComputePass({&write, 1});
+    if (!pass) return;
+    pass.bindPipeline(clusterPipeline);
+    for (const auto& job : jobs) {
+        auto& batch = *job.batch;
+        const gpu::BufferRef bounds(batch.mesh->clusterBounds);
+        const auto n = std::uint32_t(batch.mesh->clusters.size());
+        batch.indirect = 1 + stats.gpuClusters * stride;
+        struct Params {
+            glm::mat4 clip;
+            glm::uvec4 range;
+        };
+        pass.bindStorageBuffers(0, {&bounds, 1});
+        pass.pushUniforms(0, Params{*job.projection * instanceData[batch.first].model, {stats.gpuClusters, n, 0, 0}});
+        pass.dispatch((n + 63) / 64);
+        stats.gpuClusters += n;
+    }
+}
+
+// Share animated vertices only when the camera and/or several cascades draw the same source mesh.
+// A shadow proxy has different topology and always evaluates its own vertex shader.
+void RendererImpl::deformSurfaces(const SceneImpl& scene, gpu::CommandBuffer& commands,
+                                  const shader::FrameUniforms& frame) {
+    surfaceOffsets.clear();
+    const auto budget = std::min(settings.surfaceVertexBudget, 2u * 1024 * 1024);
+    if (!budget || !device->caps().computeShaders) {
+        surfaceVertices = {};
+        return;
+    }
+    const auto slots = scene.instances.capacity();
+    surfaceUses.assign(slots, 0);
+    for (const auto& item : opaque) ++surfaceUses[item.slot];
+    for (const auto& list : shadowItems)
+        for (const auto& item : list)
+            if (!item.proxy) ++surfaceUses[item.slot];
+    struct Job {
+        const gpu::ComputePipeline* pipeline;
+        const MeshEntry* mesh;
+        std::uint32_t slot, offset;
+    };
+    std::vector<Job> jobs;
+    std::uint32_t used = 0;
+    for (int n = kMaxCascades + 1; n >= 2; --n) {
+        for (std::uint32_t i = 0; i < slots; ++i) {
+            if (surfaceUses[i] != n) continue;
+            const auto& desc = scene.instances.slot(i)->desc;
+            const auto* surf = surfaces.get(scene.materials.get(desc.material)->desc.surface);
+            if (!surf || !surf->deform) continue;
+            const auto* mesh = scene.meshes.get(desc.mesh);
+            if (deformed(*mesh) || mesh->vertexCount > budget - used ||
+                (mesh->vertices.desc().usage & gpu::BufferUsage::ComputeStorageRead) == gpu::BufferUsage::None)
+                continue;
+            jobs.push_back({&surf->deform, mesh, i, used});
+            used += mesh->vertexCount;
+        }
+    }
+    if (!used) return;
+    const auto bytes = budget * std::uint32_t(sizeof(Vertex));
+    if (!surfaceVertices || surfaceVertices.desc().size != bytes) {
+        auto buffer = device->createBuffer({.usage = gpu::BufferUsage::Vertex | gpu::BufferUsage::ComputeStorageWrite,
+                                            .size = bytes,
+                                            .name = "render shared surface vertices"});
+        if (!buffer) {
+            log::warning("render", "surface vertices: {}; using vertex shaders", buffer.error());
+            return;
+        }
+        surfaceVertices = std::move(*buffer);
+    }
+    const gpu::StorageBufferWrite write{.buffer = surfaceVertices, .cycle = true};
+    auto pass = commands.beginComputePass({&write, 1});
+    if (!pass) return;
+    surfaceOffsets.assign(slots, kNotSkinned);
+    for (const Job& job : jobs) {
+        const auto& d = scene.instances.slot(job.slot)->desc;
+        const gpu::BufferRef rest(job.mesh->vertices);
+        pass.bindPipeline(*job.pipeline);
+        pass.bindStorageBuffers(0, {&rest, 1});
+        pass.pushUniforms(0, frame);
+        struct Params {
+            shader::InstanceData instance;
+            glm::uvec4 range;
+        };
+        pass.pushUniforms(1, Params{{d.transform, normalMatrices[job.slot], d.color, d.custom},
+                                    {job.mesh->vertexCount, job.offset, 0, 0}});
+        pass.dispatch((job.mesh->vertexCount + 63) / 64);
+        surfaceOffsets[job.slot] = job.offset;
+    }
+    stats.sharedSurfaceVertices = used;
+}
+
 void RendererImpl::buildBatches(const SceneImpl& scene, std::vector<Item>& items, std::vector<Batch>& batches) {
     batches.clear();
     for (const Item& item : items) {
         const InstanceEntry& inst = *scene.instances.slot(item.slot);
-        const MeshEntry* mesh = scene.meshes.get(inst.desc.mesh);
+        const MeshEntry* mesh = scene.meshes.get(item.proxy ? item.proxy : inst.desc.mesh);
         const MaterialEntry* material = item.material ? scene.materials.get(inst.desc.material) : nullptr;
-        const gpu::BufferBinding skinnedVb = skinnedVerticesOf(item.slot);
+        const bool shared = !item.proxy && !surfaceOffsets.empty() && surfaceOffsets[item.slot] != kNotSkinned;
+        const bool fixed =
+            settings.cacheStaticShadows && item.pipeline == &shadowPipeline && !inst.moved && !deformed(*mesh);
+        const auto skinnedVb =
+            shared ? gpu::BufferBinding{surfaceVertices, surfaceOffsets[item.slot] * std::uint32_t(sizeof(Vertex))}
+                   : skinnedVerticesOf(item.slot);
         Batch* last = batches.empty() ? nullptr : &batches.back();
         if (!last || last->pipeline != item.pipeline || last->mesh != mesh || last->material != material ||
-            skinnedVb.buffer || last->vertices.buffer)
+            skinnedVb.buffer || last->vertices.buffer || last->fixedShadow != fixed)
             last = &batches.emplace_back(Batch{item.pipeline,
                                                mesh,
                                                material,
@@ -1569,7 +1806,9 @@ void RendererImpl::buildBatches(const SceneImpl& scene, std::vector<Item>& items
                                                skinnedVb,
                                                {},
                                                item.depth,
-                                               item.depthMaterial});
+                                               item.depthMaterial,
+                                               shared,
+                                               fixed});
         last->count++;
         instanceData.push_back({inst.desc.transform, normalMatrices[item.slot], inst.desc.color, inst.desc.custom});
     }
@@ -1692,6 +1931,9 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     fu.options = glm::vec4(env.exposure, float(sequenceIndex % 1024), taa ? 1.0f : 0.0f, 0.0f);
 
     const std::array<Plane, 5> planes = frustumPlanes(fu.viewProj);
+    Occlusion occlusion;
+    if (settings.occlusionCulling)
+        for (const auto& wall : scene.occluders) occlusion.add(wall, cameraPos, planes);
     const LightEntry* sun = nullptr;
     struct Candidate {
         float score;
@@ -2171,7 +2413,11 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         const glm::mat4& model = inst->desc.transform;
         const glm::vec3 center(model * glm::vec4(inst->center, 1.0f));
         const float radius = inst->radius * maxScale(model);
-        const bool inView = sphereVisible(planes, center, radius);
+        const bool inFrustum = sphereVisible(planes, center, radius);
+        // Vertex programs can move geometry outside the original bounds.
+        const bool hidden = inFrustum && occlusion.count && !surface->shadowVertex && !deformed(*mesh) &&
+                            occlusion.hidden(center, boxRadius(model, mesh->halfExtent));
+        const bool inView = inFrustum && !hidden;
         const bool needNormal = inView || ((cascades > 0 || !localMaps.empty() || raining) && inst->desc.castsShadows);
         if (needNormal) normalMatrices[i] = glm::transpose(glm::inverse(model));
         if (inView) {
@@ -2216,7 +2462,10 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 if (motion && (inst->moved || (skinnedHere && inst->posed))) moved.push_back(item);
             }
         } else {
-            ++stats.culled;
+            if (hidden)
+                ++stats.occluded;
+            else
+                ++stats.culled;
         }
         const ShadowMode shadowMode = shadowModeOf(m);
         const bool caster = inst->desc.castsShadows && shadowMode != ShadowMode::None;
@@ -2346,7 +2595,18 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 p.z > 1.0f + radius * lightScaleZ[std::size_t(c)])
                 continue;
             skinnedOffset(*inst, i, *mesh); // every caster path draws the skinned vertices
-            lists[std::size_t(c)].push_back(item);
+            Item draw = item;
+            if (settings.shadowLod && c > 0 && shadow.splits[std::size_t(c - 1)] >= settings.shadowLodMinDepth &&
+                !item.material && mesh->shadowProxy && !deformed(*mesh) && mesh->proxyTexelSize > 0 &&
+                shadow.texel[std::size_t(c)] >= mesh->proxyTexelSize * maxScale(model)) {
+                const auto* proxy = scene.meshes.get(mesh->shadowProxy);
+                if (proxy && !deformed(*proxy) && proxy->indexCount < mesh->indexCount) {
+                    draw.proxy = mesh->shadowProxy;
+                    draw.key = (draw.key & ~0xffffffull) | (draw.proxy.index & 0xffffffu);
+                    ++stats.shadowProxies;
+                }
+            }
+            lists[std::size_t(c)].push_back(draw);
         }
     }
     if (!skin(commands)) std::fill(skinnedOffsets.begin(), skinnedOffsets.end(), kNotSkinned); // the bind pose
@@ -2358,6 +2618,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     std::sort(opaque.begin(), opaque.end(), [](const Item& a, const Item& b) { return a.key < b.key; });
     std::sort(transparent.begin(), transparent.end(),
               [](const Item& a, const Item& b) { return a.distance > b.distance; });
+    deformSurfaces(scene, commands, fu);
     instanceData.clear();
     buildBatches(scene, opaque, opaqueBatches);
     buildBatches(scene, transparent, transparentBatches);
@@ -2532,11 +2793,14 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     commands.pushUniforms(kFragment, 0, fu);
     commands.pushUniforms(kFragment, 1, lu);
 
+    cullClusters(commands, fu.viewProj, shadow);
     WaterRenderer::SlopeMap slopes{};
     // cascade: the shadow map layer the batches are drawn into; -1: the camera's passes. prepass: the batches'
     // depth pipelines (the ray tracing prepass). localMap: a local light's shadow map (projected as cascade 0).
+    enum class SunDepth { None, All, Static, Dynamic };
     const auto drawBatches = [&](gpu::RenderPass& pass, const std::vector<Batch>& batches, int cascade,
-                                 std::uint32_t& counter, bool prepass = false, bool localMap = false) {
+                                 std::uint32_t& counter, bool prepass = false, bool localMap = false,
+                                 SunDepth sunDepth = SunDepth::None) {
         const bool shadowPass = cascade >= 0;
         const gpu::GraphicsPipeline* pipeline = nullptr;
         const MaterialEntry* material = nullptr;
@@ -2544,6 +2808,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         for (const Batch& b : batches) {
             const gpu::GraphicsPipeline* batchPipeline = prepass ? b.depth : b.pipeline;
             if (!batchPipeline) continue;
+            if ((sunDepth == SunDepth::Static && !b.fixedShadow) || (sunDepth == SunDepth::Dynamic && b.fixedShadow))
+                continue;
             if (batchPipeline != pipeline) {
                 pass.bindPipeline(*batchPipeline);
                 pipeline = batchPipeline;
@@ -2563,11 +2829,55 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 pass.bindIndexBuffer({b.mesh->indices}, gpu::IndexFormat::Uint32);
                 mesh = b.mesh;
             }
-            const shader::DrawUniforms du{
-                glm::vec4(float(b.first), shadowPass ? float(cascade) : 0.0f, shadowPass ? 1.0f : 0.0f, 0.0f)};
+            const shader::DrawUniforms du{glm::vec4(float(b.first), shadowPass ? float(cascade) : 0.0f,
+                                                    shadowPass ? 1.0f : 0.0f, b.sharedVertices ? 1.0f : 0.f)};
             pass.pushUniforms(kVertex, 1, du);
-            pass.drawIndexed(b.mesh->indexCount, b.count);
-            ++counter;
+            if (b.indirect) {
+                const auto groups = std::uint32_t(b.mesh->clusters.size());
+                pass.drawIndexedIndirect(clusterDraws, b.indirect - 1, groups);
+                counter += groups;
+                if (sunDepth != SunDepth::None) stats.shadowTriangles += b.mesh->indexCount / 3;
+                continue;
+            }
+            const auto submit = [&](std::uint32_t first, std::uint32_t count) {
+                if (!count) return;
+                pass.drawIndexed(count, b.count, first);
+                if (sunDepth != SunDepth::None) stats.shadowTriangles += std::uint64_t(count / 3) * b.count;
+                ++counter;
+            };
+            // Only partition a single rigid instance. Keep instanced batches and custom deformation intact.
+            const bool cameraPass = &batches == &opaqueBatches;
+            const auto* custom =
+                settings.clusterCulling && b.material ? surfaces.get(b.material->desc.surface) : nullptr;
+            if (settings.clusterCulling && b.count == 1 && !b.mesh->clusters.empty() &&
+                ((cameraPass && (!custom || !custom->shadowVertex)) ||
+                 (b.pipeline == &shadowPipeline && sunDepth != SunDepth::None))) {
+                const auto& model = instanceData[b.first].model;
+                std::uint32_t first = 0, count = 0;
+                for (const auto& group : b.mesh->clusters) {
+                    const glm::vec3 center(model * glm::vec4(group.center, 1));
+                    const float r = boxRadius(model, group.halfExtent);
+                    bool skip;
+                    if (cameraPass)
+                        skip = !sphereVisible(planes, center, r) || occlusion.hidden(center, r);
+                    else {
+                        const auto k = std::size_t(cascade);
+                        const auto p = shadow.viewProj[k] * glm::vec4(center, 1);
+                        skip = std::abs(p.x) > 1 + r * lightScale[k].x || std::abs(p.y) > 1 + r * lightScale[k].y ||
+                               p.z > 1 + r * lightScaleZ[k];
+                    }
+                    if (skip) {
+                        stats.clusterTrianglesCulled += group.count / 3;
+                        submit(first, count);
+                        count = 0;
+                    } else {
+                        if (!count) first = group.first;
+                        count += group.count;
+                    }
+                }
+                submit(first, count);
+            } else
+                submit(0, b.mesh->indexCount);
         }
     };
     const gpu::BufferRef instances(instanceBuffer);
@@ -2808,17 +3118,79 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     // ---- 1. Sun shadow cascades (standard depth), then the transmittance of their translucent casters
     bool transmittanceCycled = false;
     commands.beginTiming("shadows");
+    // Only the plain position-only pipeline has a complete, time-independent key.
+    // Wait for a repeated projection before allocating a cache or splitting a pass.
+    const auto restoreStatic = [&](int c) {
+        const auto k = std::size_t(c);
+        auto& cache = shadowCache[k];
+        if (!settings.cacheStaticShadows || cache.failed) return false;
+        cache.current.clear();
+        for (const auto& item : shadowItems[k]) {
+            if (item.pipeline != &shadowPipeline || scene.instances.slot(item.slot)->moved) continue;
+            const auto& desc = scene.instances.slot(item.slot)->desc;
+            const MeshId id = item.proxy ? item.proxy : desc.mesh;
+            if (!deformed(*scene.meshes.get(id))) cache.current.push_back({id, desc.transform});
+        }
+        if (cache.current.empty() || cache.scene != scene.serial || cache.projection != shadow.viewProj[k] ||
+            cache.previous != cache.current) {
+            cache.scene = scene.serial;
+            cache.projection = shadow.viewProj[k];
+            cache.previous.swap(cache.current);
+            cache.ready = false;
+            return false;
+        }
+        if (!cache.depth) {
+            auto tex = device->createTexture({.format = shadowFormat,
+                                              .usage = TextureUsage::DepthStencilTarget | TextureUsage::Sampled,
+                                              .width = settings.shadowMapSize,
+                                              .height = settings.shadowMapSize,
+                                              .name = "render static sun depth"});
+            if (!tex) {
+                cache.failed = true;
+                log::warning("render", "static sun depth: {}; drawing all casters", tex.error());
+                return false;
+            }
+            cache.depth = std::move(*tex);
+        }
+        const bool hit = cache.ready;
+        if (!hit) {
+            const gpu::DepthTarget dt{.texture = cache.depth, .store = gpu::StoreOp::Store, .clearDepth = 1.f};
+            auto pass = commands.beginRenderPass(std::span<const gpu::ColorTarget>{}, &dt);
+            if (!pass) return false;
+            pass.bindStorageBuffers(kVertex, 0, {&instances, 1});
+            pass.bindSampler(kFragment, 0, noShadowBinding);
+            drawBatches(pass, shadowBatches[k], c, stats.shadowDraws, false, false, SunDepth::Static);
+            pass.end();
+            cache.ready = true;
+        }
+        auto copy = commands.beginCopyPass();
+        if (!copy) return false;
+        copy.copy(gpu::TextureRegion{.texture = cache.depth},
+                  gpu::TextureRegion{.texture = shadowMap, .layer = std::uint32_t(c)}, c == 0);
+        copy.end();
+        if (hit) {
+            stats.cachedShadowInstances += std::uint32_t(cache.previous.size());
+            stats.shadowInstances -= std::uint32_t(cache.previous.size());
+        }
+        return true;
+    };
+    if (!settings.cacheStaticShadows)
+        for (auto& cache : shadowCache)
+            if (cache.scene) cache = {};
     for (int c = 0; c < shadow.count; ++c) {
+        const bool restored = restoreStatic(c);
         const gpu::DepthTarget dt{.texture = shadowMap,
                                   .layer = std::uint32_t(c),
+                                  .load = restored ? gpu::LoadOp::Load : gpu::LoadOp::Clear,
                                   .store = gpu::StoreOp::Store,
                                   .clearDepth = 1.0f,
-                                  .cycle = c == 0};
+                                  .cycle = !restored && c == 0};
         gpu::RenderPass pass = commands.beginRenderPass(std::span<const gpu::ColorTarget>{}, &dt);
         if (!pass) continue;
         pass.bindStorageBuffers(kVertex, 0, {&instances, 1});
         pass.bindSampler(kFragment, 0, noShadowBinding);
-        drawBatches(pass, shadowBatches[std::size_t(c)], c, stats.shadowDraws);
+        drawBatches(pass, shadowBatches[std::size_t(c)], c, stats.shadowDraws, false, false,
+                    restored ? SunDepth::Dynamic : SunDepth::All);
         PassContext ctx{commands,
                         &pass,
                         fu,
@@ -3484,6 +3856,15 @@ Result<SurfaceId> Renderer::addSurface(const SurfaceDesc& desc) {
                                  "(a renderer takes one)",
                                  name)};
     detail::SurfaceEntry entry;
+    if (desc.deformShader && desc.shadowVertexShader && m_impl->device->caps().computeShaders) {
+        if (desc.deformShader->stage != ShaderStage::Compute)
+            return Error{"surface deformation requires a compute shader"};
+        auto pipeline = m_impl->device->createComputePipeline({.shader = desc.deformShader, .name = name});
+        if (pipeline)
+            entry.deform = std::move(*pipeline);
+        else
+            log::warning("render", "surface deformation: {}; using vertex shaders", pipeline.error());
+    }
     entry.vertex = desc.vertexShader;
     entry.fragment = desc.fragmentShader;
     entry.basicFragment = desc.basicFragmentShader;

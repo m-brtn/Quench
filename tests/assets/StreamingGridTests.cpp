@@ -76,3 +76,23 @@ QUENCH_TEST(streaming_grid_two_focuses) {
     CHECK(c.load.size() == 8 && grid.active(0, 0) && grid.active(9, 9) && grid.active(8, 9) && !grid.active(5, 5),
           "%zu loads", c.load.size());
 }
+
+QUENCH_TEST(streaming_grid_prediction) {
+    auto s = gridSettings();
+    s.loadRadius = 1;
+    s.keepRadius = 2;
+    StreamingGrid grid(s);
+    const glm::vec2 start{-35, -35};
+    auto change = grid.updateAhead(start, {100, 0}, 2, 30);
+    REQUIRE(change.load.size() == 4, "cross all four cells and respect the lead limit");
+    CHECK(change.load.front().x == 1 && change.load.back().x == 4 && change.load.back().distance == 25,
+          "nearest first");
+    CHECK(grid.updateAhead(start, {100, 0}, 2, 30).unload.empty(), "keep predicted cells");
+    change = grid.updateAhead(start, {0, 0}, 2, 30);
+    CHECK(change.unload.size() == 3 && grid.active(1, 1), "stop and release lead");
+    grid.updateAhead(start, {30, 30}, 1, 50);
+    CHECK(grid.active(3, 3) && grid.active(3, 2) && !grid.active(4, 2), "swept diagonal");
+    StreamingGrid reference(s);
+    grid.clear();
+    CHECK(grid.updateAhead(start, {40, 0}, 0, 50).load == reference.update(start).load, "zero lead");
+}

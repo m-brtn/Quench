@@ -118,6 +118,7 @@ Result<void> DemoGame::init(App& app) {
         .basicFragmentShader = shaders::demo_plants.find("surface_basic_fs"),
         .shadowVertexShader = shaders::demo_plants.find("surface_shadow_vs"),
         .name = "plants",
+        .deformShader = shaders::demo_plants.find("surface_deform_cs"),
     });
     if (surface)
         plants = *surface;

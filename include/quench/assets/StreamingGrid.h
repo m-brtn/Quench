@@ -48,6 +48,9 @@ public:
     // Activates the cells a focus came near and deactivates the cells every focus left.
     Changes update(std::span<const glm::vec2> focuses);
     Changes update(glm::vec2 focus) { return update(std::span<const glm::vec2>(&focus, 1)); }
+    // Also activate cells along a linear prediction (velocity in m/s). Distances and priorities
+    // are still measured from the current focus. Clamp the lead to a game-chosen memory horizon.
+    Changes updateAhead(glm::vec2 focus, glm::vec2 velocity, float seconds, float maxLead);
     // Deactivates every cell (returns them all as unloads).
     Changes clear();
 
@@ -62,6 +65,7 @@ public:
     const Stats& stats() const { return m_stats; }
 
 private:
+    Changes updateCells(std::span<const glm::vec2> focuses, glm::vec2 lead);
     Settings m_settings;
     std::vector<std::uint8_t> m_active;
     Stats m_stats;

@@ -2,6 +2,8 @@
 
 #include <quench/core/Assert.h>
 
+#include <glm/geometric.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -18,17 +20,49 @@ StreamingGrid::StreamingGrid(const Settings& settings) : m_settings(settings) {
     m_active.assign(std::size_t(m_settings.cellsX) * std::size_t(m_settings.cellsZ), 0);
 }
 
-StreamingGrid::Changes StreamingGrid::update(std::span<const glm::vec2> focuses) {
+StreamingGrid::Changes StreamingGrid::update(std::span<const glm::vec2> focuses) { return updateCells(focuses, {}); }
+
+StreamingGrid::Changes StreamingGrid::updateAhead(glm::vec2 focus, glm::vec2 velocity, float seconds, float maxLead) {
+    const float speed = glm::length(velocity);
+    if (!(speed > 0 && seconds > 0 && maxLead > 0) || !std::isfinite(speed)) return update(focus);
+    return updateCells({&focus, 1}, velocity * (std::min(speed * seconds, maxLead) / speed));
+}
+
+StreamingGrid::Changes StreamingGrid::updateCells(std::span<const glm::vec2> focuses, glm::vec2 lead) {
+    const float length2 = glm::dot(lead, lead);
+    const auto alongPath = [&](int x, int z, float nearest) {
+        if (!(length2 > 0) || nearest <= m_settings.loadRadius) return nearest;
+        // Exact segment to rectangle distance. The separating axes are X, Z and the path normal.
+        // For disjoint shapes a closest pair includes an endpoint or a rectangle corner.
+        const auto start = focuses.front();
+        const auto delta = cellCenter(x, z) - start;
+        const float h = m_settings.cellSize * 0.5f;
+        const glm::vec2 mid = glm::abs(delta - lead * 0.5f);
+        const auto reach = glm::abs(lead) * 0.5f + h;
+        if (mid.x <= reach.x && mid.y <= reach.y &&
+            std::abs(delta.x * lead.y - delta.y * lead.x) <= h * (std::abs(lead.x) + std::abs(lead.y)))
+            return 0.f;
+        float d = std::min(nearest, distance(x, z, start + lead));
+        float best = d * d;
+        for (float u : {-h, h})
+            for (float v : {-h, h}) {
+                const auto corner = delta + glm::vec2(u, v);
+                const auto gap = corner - lead * std::clamp(glm::dot(lead, corner) / length2, 0.f, 1.f);
+                best = std::min(best, glm::dot(gap, gap));
+            }
+        return std::sqrt(best);
+    };
     Changes changes;
     for (int z = 0; z < m_settings.cellsZ; ++z)
         for (int x = 0; x < m_settings.cellsX; ++x) {
             float nearest = std::numeric_limits<float>::infinity();
             for (glm::vec2 focus : focuses) nearest = std::min(nearest, distance(x, z, focus));
             std::uint8_t& active = m_active[std::size_t(z) * std::size_t(m_settings.cellsX) + std::size_t(x)];
-            if (!active && nearest <= m_settings.loadRadius) {
+            const float swept = alongPath(x, z, nearest);
+            if (!active && swept <= m_settings.loadRadius) {
                 active = 1;
                 changes.load.push_back({x, z, nearest});
-            } else if (active && nearest > m_settings.keepRadius) {
+            } else if (active && swept > m_settings.keepRadius) {
                 active = 0;
                 changes.unload.push_back({x, z, nearest});
             }

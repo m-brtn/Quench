@@ -85,6 +85,15 @@ struct MeshDesc {
     // the renderer adds the weighted offsets to the vertices on the GPU before skinning, in the same pass.
     std::span<const MorphVertex> morphs{};
     std::uint32_t morphTargetCount = 0;
+    // Optional contiguous triangle groups for large, spatially ordered static meshes. 0 disables.
+    std::uint32_t clusterTriangles = 0;
+    bool computeDeformation = false; // allow surface_deform_cs to read these vertices
+};
+
+// A solid, opaque parallelogram in world space (centre +/- each half axis).
+// Keep it inside an actual opaque wall. Split it around doors and windows.
+struct Occluder {
+    glm::vec3 center{}, halfU{}, halfV{};
 };
 
 // RGBA8 pixel data, rows tightly packed, top row first.
@@ -271,6 +280,11 @@ public:
     Result<MeshId> addMesh(const MeshDesc& desc);
     // Instances that use the mesh must be removed first.
     void removeMesh(MeshId mesh);
+    // Weak link to a cheaper rigid mesh inside the original bounds. Use the same vertex conventions.
+    // Switch when a cascade texel covers at least this much in object space. Null clears the link.
+    void setShadowMesh(MeshId mesh, MeshId proxy, float texelSize);
+    // Replaces the scene's world-space occluders. The game must remove them when opening or moving a wall.
+    void setOccluders(std::span<const Occluder> walls);
 
     Result<TextureId> addTexture(const TextureData& data);
     // Pixel data with its mip levels (cooked KTX2 textures), in a format the device can sample.

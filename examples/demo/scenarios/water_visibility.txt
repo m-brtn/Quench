@@ -1,0 +1,32 @@
+# Optional renderer paths on a compute device with indexed indirect draws.
+section water
+windows off
+set quality high
+set clouds off
+until coast_maps == 5 12
+set wind 7
+set clock 4
+set freeze 1
+set view channel
+set reduce_trees 0
+set rest_palms 0
+wait 0.3
+expect skipped_triangles == 0
+expect shared_vertices == 0
+expect shadow_proxies == 0
+expect cached_casters == 0
+capture full.png
+set shadow_lod 1
+set shadow_cache 1
+set shared_wind 1
+set cluster_culling 1
+wait 0.3
+expect skipped_triangles > 0
+expect shared_vertices > 0
+expect shadow_proxies > 0
+expect cached_casters > 0
+capture cpu.png
+set gpu_clusters 1
+wait 0.3
+expect gpu_cluster_count > 0
+capture gpu.png

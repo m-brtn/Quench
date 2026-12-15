@@ -431,6 +431,7 @@ class WaterSection final : public Section {
 
 public:
     WaterSection() {
+        settings.shadowLodMinDepth = 32.f;
         settings.water = Water::Medium;
         settings.clouds = Clouds::Volumetric;
         settings.cloudResolution = 0.5f;
@@ -477,9 +478,11 @@ public:
         auto bed = cayMesh(m_west);
         auto east = cayMesh(m_east);
         if (auto r = shoreline(s, c.sand, bed, east); !r) return r;
-        auto eastGround = addMesh(s, east);
+        auto eastDesc = east.desc(), bedDesc = bed.desc();
+        eastDesc.clusterTriangles = bedDesc.clusterTriangles = 512;
+        auto eastGround = s.addMesh(eastDesc);
         if (!eastGround) return Error{eastGround.error()};
-        auto ground = addMesh(s, bed);
+        auto ground = s.addMesh(bedDesc);
         if (!ground) return Error{ground.error()};
         const auto sod = island::sward(s);
         if (!sod) return Error{sod.error()};
@@ -1238,6 +1241,19 @@ public:
             ImGui::SliderFloat("Throttle", &m_throttle, -0.4f, 1.0f, "%.2f");
             ImGui::SliderFloat("Rudder", &m_rudder, -1.0f, 1.0f, "%.2f");
         }
+        if (ImGui::TreeNode("Rendering optimizations")) {
+            ImGui::Checkbox("Cull terrain clusters", &settings.clusterCulling);
+            if (settings.clusterCulling) ImGui::Checkbox("Prefer GPU culling", &settings.gpuClusterCulling);
+            ImGui::Checkbox("Simplify distant tree shadows", &settings.shadowLod);
+            ImGui::Checkbox("Cache static sun shadows", &settings.cacheStaticShadows);
+            bool shared = settings.surfaceVertexBudget != 0;
+            if (ImGui::Checkbox("Share wind across passes", &shared))
+                settings.surfaceVertexBudget = shared ? 262144 : 0;
+            ImGui::TextWrapped("GPU clusters %u, shadow proxies %u, cached casters %u, shared vertices %u",
+                               m_stats.gpuClusters, m_stats.shadowProxies, m_stats.cachedShadowInstances,
+                               m_stats.sharedSurfaceVertices);
+            ImGui::TreePop();
+        }
         ImGui::PopItemWidth();
     }
 
@@ -1317,6 +1333,11 @@ public:
         if (name == "snow") return double(int(m_stats.snow));
         if (name == "coverage") return double(m_weather.settings().coverage);
         if (name == "next_flash") return nextFlash();
+        if (name == "shared_vertices") return double(m_stats.sharedSurfaceVertices);
+        if (name == "gpu_cluster_count") return double(m_stats.gpuClusters);
+        if (name == "skipped_triangles") return double(m_stats.clusterTrianglesCulled);
+        if (name == "shadow_proxies") return double(m_stats.shadowProxies);
+        if (name == "cached_casters") return double(m_stats.cachedShadowInstances);
         if (name == "far_blur") return settings.distanceDetail.blur ? 1.0 : 0.0;
         if (name == "reduced_trees") return double(m_reducedTrees);
         if (name == "resting_palms") return double(m_restingPalms);
@@ -1440,6 +1461,16 @@ public:
             m_weather.setTime(kWeatherStart + m_clock);
             for (auto& palm : m_palmWind) palm.first = true;
             for (auto& grove : m_groves) grove.next = -1;
+        } else if (name == "cluster_culling" && flag) {
+            settings.clusterCulling = *flag;
+        } else if (name == "gpu_clusters" && flag) {
+            settings.gpuClusterCulling = *flag;
+        } else if (name == "shadow_lod" && flag) {
+            settings.shadowLod = *flag;
+        } else if (name == "shadow_cache" && flag) {
+            settings.cacheStaticShadows = *flag;
+        } else if (name == "shared_wind" && flag) {
+            settings.surfaceVertexBudget = *flag ? 262144 : 0;
         } else if (name == "far_blur" && flag) {
             settings.distanceDetail.blur = *flag;
         } else if (name == "reduce_trees" && flag) {
@@ -2041,7 +2072,9 @@ private:
             MeshId stem, crown;
         };
         const auto uploadPlant = [&](const island::Plant& plant) -> Result<Species> {
-            auto stem = addMesh(scene, plant.stem), crown = addMesh(scene, plant.leaves);
+            auto trunk = plant.stem.desc(), leavesDesc = plant.leaves.desc();
+            trunk.computeDeformation = leavesDesc.computeDeformation = true;
+            auto stem = scene.addMesh(trunk), crown = scene.addMesh(leavesDesc);
             if (!stem) return Error{stem.error()};
             if (!crown) return Error{crown.error()};
             return Species{*stem, *crown};
@@ -2067,6 +2100,10 @@ private:
             auto reduced = build(copy, true);
             if (!reduced) return Error{reduced.error()};
 
+            if (!palm) {
+                scene.setShadowMesh(full->stem, reduced->stem, 0.075f);
+                scene.setShadowMesh(full->crown, reduced->crown, 0.095f);
+            }
             return TreeMeshes{*full, *reduced};
         };
         // Reuse both mesh levels across the channel. The second scatter has its

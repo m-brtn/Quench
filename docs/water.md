@@ -1017,6 +1017,10 @@ The [timing scenario](../examples/demo/scenarios/water_distance_cost.txt) measur
 camera at high water quality with clouds off. Compare the frame median and the GPU's
 `tonemap` range with and without blur. Compare `hdr` and `shadows` with reduced trees.
 
+Open **Rendering optimizations** for [terrain groups, sun shadows and shared wind](render.md#reducing-raster-work).
+The [visibility scenario](../examples/demo/scenarios/water_visibility.txt) checks the counters in a fixed view
+and captures the original, CPU and GPU paths. It requires compute and indexed indirect draws.
+
 The eastern cay lies about 177 m from Sand Cay, centre to centre. Its own 241 × 401
 half-metre height grid supplies the terrain, wave attenuation and grounding. The two
 islands share plant meshes and sand and limestone scans. The populated islands and

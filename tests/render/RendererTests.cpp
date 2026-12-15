@@ -199,11 +199,140 @@ QUENCH_TEST(renderer_distance_blur_preserves_foreground) {
         if (a.g == 0 && b.g > 10) ++spill;
         if (a.g > b.g + 5) ++loss;
         // The entire left half, including black pixels bordering the foreground panel.
-        if (x < int(kSize / 2))
-            CHECK(a.r == b.r && a.g == b.g && a.b == b.b, "foreground changed at %d", x);
+        if (x < int(kSize / 2)) CHECK(a.r == b.r && a.g == b.g && a.b == b.b, "foreground changed at %d", x);
     }
     CHECK(red > 2 && green > 2 && spill >= 2 && loss >= 2, "visible panels %d %d, blurred edges %d %d", red, green,
           spill, loss);
+}
+
+QUENCH_TEST(renderer_occlusion_keeps_shadow_and_openings) {
+    QUENCH_GPU_DEVICE(device);
+    auto settings = plainSettings();
+    settings.shadowCascades = 2;
+    settings.shadowMapSize = 256;
+    auto renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    auto target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    Scene scene(device);
+    auto wall = addMesh(scene, boxMesh({1, 1, 0.05f}));
+    auto box = addMesh(scene, boxMesh(glm::vec3(0.2f)));
+    auto mat = scene.addMaterial({});
+    scene.addInstance({.mesh = wall, .material = mat});
+    auto move = [&](float x, float z) { return glm::translate(glm::mat4(1), {x, 0, z}); };
+    scene.addInstance({.mesh = box, .material = mat, .transform = move(0, -2)});
+    scene.addInstance({.mesh = box, .material = mat, .transform = move(1.35f, -2)});
+    scene.addInstance({.mesh = box, .material = mat, .transform = move(0, 1)});
+    addSun(scene, {0, -1, 0});
+    const auto view = lookAt({0, 0, 5}, {0, 0, 0});
+    const Occluder panel{{0, 0, 0}, {0.99f, 0, 0}, {0, 0.99f, 0}};
+    scene.setOccluders({&panel, 1});
+    auto original = renderOnce(device, *renderer, scene, view, *target);
+    const auto casters = renderer->stats().shadowInstances;
+    settings.occlusionCulling = true;
+    renderer->setSettings(settings);
+    auto pixels = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(renderer->stats().occluded == 1 && renderer->stats().instances == 3, "only the hidden box");
+    CHECK(renderer->stats().shadowInstances == casters, "camera occlusion does not change casters");
+    CHECK(!std::memcmp(original.data(), pixels.data(), kSize * kSize * sizeof(Rgba8)), "identical pixels");
+    renderOnce(device, *renderer, scene, lookAt({0, 0, 0.06f}, {0, 0, -1}), *target);
+    CHECK(!renderer->stats().occluded, "wall crossed near plane");
+    scene.setOccluders({});
+    renderOnce(device, *renderer, scene, view, *target);
+    CHECK(!renderer->stats().occluded, "wall removed");
+}
+
+QUENCH_TEST(renderer_shadow_cache_and_proxy) {
+    QUENCH_GPU_DEVICE(device);
+    auto settings = plainSettings();
+    settings.shadowCascades = 2;
+    settings.shadowDistance = 30;
+    settings.shadowMapSize = 256;
+    auto renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    if (!renderer->effects().shadowCascades) QUENCH_SKIP("no shadow maps");
+    auto target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    Scene scene(device);
+    auto ground = addMesh(scene, planeMesh(glm::vec2(10)));
+    auto box = addMesh(scene, boxMesh(glm::vec3(0.5f)));
+    auto proxy = addMesh(scene, planeMesh(glm::vec2(0.5f)));
+    auto mat = scene.addMaterial({});
+    scene.addInstance({.mesh = ground, .material = mat});
+    const auto moving =
+        scene.addInstance({.mesh = box, .material = mat, .transform = glm::translate(glm::mat4(1), {0, 1.5f, 0})});
+    auto cutout = scene.addMaterial({.alphaCutoff = 0.5f});
+    scene.addInstance({.mesh = box, .material = cutout, .transform = glm::translate(glm::mat4(1), {2, 1.5f, 0})});
+    addSun(scene, glm::normalize(glm::vec3(1, -1, 0)));
+    const auto view = lookAt({0, 9, 0}, {0, 0, 0}, {0, 0, -1});
+    auto frame = [&] { return renderOnce(device, *renderer, scene, view, *target); };
+    auto baseline = frame();
+    const auto triangles = renderer->stats().shadowTriangles;
+    settings.cacheStaticShadows = true;
+    renderer->setSettings(settings);
+    frame();
+    frame();
+    auto cached = frame();
+    CHECK(renderer->stats().cachedShadowInstances == 4 && renderer->stats().shadowInstances == 2,
+          "two static and one cutout per cascade");
+    CHECK(!std::memcmp(baseline.data(), cached.data(), kSize * kSize * sizeof(Rgba8)), "static and live shadows");
+    scene.setTransform(moving, glm::translate(glm::mat4(1), {-2, 1.5f, 0}));
+    auto changed = frame();
+    CHECK(!renderer->stats().cachedShadowInstances, "transform invalidation");
+    CHECK(std::memcmp(changed.data(), cached.data(), kSize * kSize * sizeof(Rgba8)) != 0, "new position visible");
+    scene.setShadowMesh(box, proxy, 0.001f);
+    settings.shadowLod = true;
+    settings.cacheStaticShadows = false;
+    renderer->setSettings(settings);
+    frame();
+    CHECK(renderer->stats().shadowProxies == 1 && renderer->stats().shadowTriangles < triangles,
+          "only far opaque shadow");
+    settings.shadowLodMinDepth = 30.f;
+    renderer->setSettings(settings);
+    frame();
+    CHECK(!renderer->stats().shadowProxies, "protect receiver depth");
+    settings.shadowLodMinDepth = 0.f;
+    renderer->setSettings(settings);
+    scene.removeMesh(proxy);
+    frame();
+    CHECK(!renderer->stats().shadowProxies && renderer->stats().shadowTriangles == triangles, "stale proxy falls back");
+}
+
+QUENCH_TEST(renderer_cluster_index_ranges) {
+    QUENCH_GPU_DEVICE(device);
+    auto settings = plainSettings();
+    auto renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    auto target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    Scene scene(device);
+    MeshData data;
+    for (float x : {-1.f, 30.f, 1.f}) {
+        auto box = boxMesh(glm::vec3(0.25f));
+        for (auto i : box.indices) data.indices.push_back(i + std::uint32_t(data.vertices.size()));
+        for (auto v : box.vertices) {
+            v.position.x += x;
+            data.vertices.push_back(v);
+        }
+    }
+    auto desc = data.desc();
+    desc.clusterTriangles = 12;
+    auto made = scene.addMesh(desc);
+    REQUIRE(made, "%s", made.error().c_str());
+    scene.addInstance({.mesh = *made, .material = scene.addMaterial({})});
+    auto view = lookAt({0, 0, 5}, {0, 0, 0});
+    auto original = renderOnce(device, *renderer, scene, view, *target);
+    settings.clusterCulling = true;
+    renderer->setSettings(settings);
+    auto pixels = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(renderer->stats().clusterTrianglesCulled == 12, "only the middle group");
+    CHECK(!std::memcmp(original.data(), pixels.data(), kSize * kSize * sizeof(Rgba8)), "unchanged visible ranges");
+    settings.gpuClusterCulling = true;
+    renderer->setSettings(settings);
+    pixels = renderOnce(device, *renderer, scene, view, *target);
+    if (device.caps().computeShaders && device.caps().indirectDraw)
+        CHECK(renderer->stats().gpuClusters == 3, "GPU cluster arguments");
+    CHECK(!std::memcmp(original.data(), pixels.data(), kSize * kSize * sizeof(Rgba8)), "identical indirect draws");
 }
 
 QUENCH_TEST(renderer_shadow_darkens_the_ground) {
@@ -630,12 +759,18 @@ QUENCH_TEST(renderer_wind_sways_plants) {
         renderer->addSurface({.vertexShader = shaders::render_sway.find("surface_vs"),
                               .fragmentShader = shaders::render_sway.find("surface_fs"),
                               .shadowVertexShader = shaders::render_sway.find("surface_shadow_vs"),
-                              .name = "sway"});
+                              .name = "sway",
+                              .deformShader = shaders::render_sway.find("surface_deform_cs")});
     REQUIRE(surface, "%s", surface.error().c_str());
     Scene scene(device);
     MaterialDesc material{.surface = *surface};
     material.params[0] = glm::vec4(0.0f, 4.0f, 0.0f, 0.0f);
-    scene.addInstance({.mesh = addMesh(scene, boxMesh(glm::vec3(0.1f, 0.5f, 0.1f))),
+    auto stem = boxMesh(glm::vec3(0.1f, 0.5f, 0.1f));
+    auto stemDesc = stem.desc();
+    stemDesc.computeDeformation = true;
+    auto stemId = scene.addMesh(stemDesc);
+    REQUIRE(stemId, "%s", stemId.error().c_str());
+    scene.addInstance({.mesh = *stemId,
                        .material = scene.addMaterial(material),
                        .transform = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 10.0f, 0.0f)),
                        .custom = glm::vec4(0.5f, 1.0f, 0.0f, 0.0f)});
@@ -659,6 +794,16 @@ QUENCH_TEST(renderer_wind_sways_plants) {
         windy.wind = {.direction = {side, 0.0f}, .speed = 20.0f};
         scene.setWeather(weather::Weather(windy));
         pixels = renderOnce(device, *renderer, scene, view, *target);
+        settings.surfaceVertexBudget = 1024;
+        renderer->setSettings(settings);
+        const auto shared = renderOnce(device, *renderer, scene, view, *target);
+        if (device.caps().computeShaders && renderer->effects().shadowCascades)
+            CHECK(renderer->stats().sharedSurfaceVertices == stem.vertices.size(), "deform once for both passes");
+        CHECK(!std::memcmp(pixels.data(), shared.data(), kSize * kSize * sizeof(Rgba8)), "same wind with compute");
+        settings.surfaceVertexBudget = 1;
+        renderer->setSettings(settings);
+        renderOnce(device, *renderer, scene, view, *target);
+        CHECK(!renderer->stats().sharedSurfaceVertices, "over budget uses vertex path");
         const Rgba8 top = at(pixels, upright), bent = at(pixels, bentAt(side)), other = at(pixels, bentAt(-side));
         CHECK(!green(top) && green(bent) && !green(other),
               "wind toward %+.0f x: upright place %d %d %d, downwind %d %d %d, upwind %d %d %d", double(side), top.r,

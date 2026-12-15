@@ -23,12 +23,16 @@ cbuffer QuenchDrawBlock : QUENCH_UNIFORM(1) {
 InstanceData quenchInstance(uint instance) { return quenchInstances[uint(quenchDraw.info.x) + instance]; }
 #endif
 
+#if defined(QUENCH_ENTRY_surface_deform_cs)
+#include "quench/SurfaceDeform.hlsli"
+#endif
+
 #if defined(QUENCH_ENTRY_surface_vs)
 // In the cascades' passes (cut-out and translucent casters) the position is the shadow map's.
 QuenchVaryings surface_vs(QuenchVertexIn v, uint instance : SV_InstanceID) {
     const InstanceData inst = quenchInstance(instance);
 #ifdef QUENCH_SURFACE_VERTEX
-    QUENCH_SURFACE_VERTEX(v, inst);
+    [branch] if (quenchDraw.info.w == 0.0) QUENCH_SURFACE_VERTEX(v, inst);
 #endif
     QuenchVaryings o;
     const float4 world = mul(inst.model, float4(v.position, 1.0));
@@ -51,7 +55,7 @@ QuenchVaryings surface_vs(QuenchVertexIn v, uint instance : SV_InstanceID) {
 float4 surface_shadow_vs(QuenchVertexIn v, uint instance : SV_InstanceID) : SV_Position {
     const InstanceData inst = quenchInstance(instance);
 #ifdef QUENCH_SURFACE_VERTEX
-    QUENCH_SURFACE_VERTEX(v, inst);
+    [branch] if (quenchDraw.info.w == 0.0) QUENCH_SURFACE_VERTEX(v, inst);
 #endif
     return mul(quenchFrame.shadowViewProj[int(quenchDraw.info.y)], mul(inst.model, float4(v.position, 1.0)));
 }

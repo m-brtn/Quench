@@ -23,7 +23,16 @@
 
 namespace quench::render::detail {
 
+struct MeshCluster {
+    glm::vec3 center, halfExtent;
+    std::uint32_t first, count;
+};
+
 struct MeshEntry {
+    std::vector<MeshCluster> clusters;
+    gpu::Buffer clusterBounds;
+    MeshId shadowProxy{};
+    float proxyTexelSize = 0;
     gpu::Buffer vertices; // skinned meshes: in the bind pose, also read by the skinning pass
     gpu::Buffer indices;
     std::uint32_t indexCount = 0;
@@ -159,6 +168,7 @@ struct SceneImpl {
     gpu::Device* device = nullptr;
     // Unique per scene in the process: handles of two scenes can be equal, caches keyed by them need it too.
     std::uint64_t serial = 0;
+    std::vector<Occluder> occluders;
     SlotMap<MeshId, MeshEntry> meshes;
     SlotMap<TextureId, TextureEntry> textures;
     SlotMap<MaterialId, MaterialEntry> materials;

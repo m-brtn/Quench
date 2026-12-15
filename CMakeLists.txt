@@ -395,6 +395,7 @@ if(NOT QUENCH_HEADLESS)
     quench_add_shaders(quench_render NAME render_standard SOURCE src/render/shaders/standard.hlsl
         ENTRIES surface_vs:vertex surface_fs:fragment surface_basic_fs:fragment surface_local_shadows_fs:fragment
                 surface_shadow_fs:fragment surface_transmittance_fs:fragment surface_gbuffer_fs:fragment)
+    quench_add_shaders(quench_render NAME render_clusters SOURCE src/render/shaders/clusters.hlsl ENTRIES clusters_cs:compute)
     quench_add_shaders(quench_render NAME render_skin SOURCE src/render/shaders/skin.hlsl ENTRIES skin_cs:compute skin_morph_cs:compute)
     # The screen-space effects (ambient occlusion and reflections where nothing is traced, or where a game asks for
     # them).

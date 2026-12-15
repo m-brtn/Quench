@@ -146,6 +146,12 @@ holds is the game's, typically `AssetRef`s loaded with the distance as priority,
 priorities and budgets apply. Generalized from TrailForge's `TerrainTiles` (streamed physics terrain tiles); no
 synchronous loads.
 
+For a moving focus, call `updateAhead(focus, velocity, seconds, maxLead)` instead of `update`.
+The grid applies both radii along the straight path from the focus to its predicted position, capped at
+`maxLead` world units. The current position still determines load priority. Zero velocity, time or lead
+reduces to a single focus. Send the returned requests through the same asynchronous asset manager and
+budget for the extra cells that can be active along the path.
+
 ## Cooked formats
 
 - **Textures**: KTX 2.0 files of one 2D image with its mip chain, without supercompression, in RGBA8, BC7 (both
