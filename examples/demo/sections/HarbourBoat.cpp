@@ -866,11 +866,11 @@ void HarbourBoat::transom() {
         for (int strip = 0; strip < 3; ++strip) {
             constexpr float inset[] = {border, 0.095f, 0.08f, 0.069f};
             constexpr float depth[] = {0, -0.009f, -0.009f, 0};
-            const auto trim = [&](float u, float v) {
+            const auto trimStrip = [&](float u, float v) {
                 const float x = glm::mix(inset[strip], inset[strip + 1], v);
                 return face(side * (width - x), u, glm::mix(depth[strip], depth[strip + 1], v));
             };
-            patch(mesh, strip == 1 ? rubber : white, 24, 1, trim);
+            patch(mesh, strip == 1 ? rubber : white, 24, 1, trimStrip);
             finish(Paint);
         }
         for (float end : {0.f, 1.f}) {
@@ -1205,8 +1205,8 @@ void HarbourBoat::dining(V centre, float w, float d, bool chairs) {
             upholstered(p + up * 0.414f, {0.23f, 0.055f, 0.23f}, 0.138f, linen);
             for (float a : {-1.f, 1.f})
                 for (float b : {-1.f, 1.f}) {
-                    const V leg = (a * across + b * aft) * 0.17f;
-                    bar(p + leg * 1.19f - up * 0.011f, p + leg + up * 0.414f, 0.019f);
+                    const V legOffset = (a * across + b * aft) * 0.17f;
+                    bar(p + legOffset * 1.19f - up * 0.011f, p + legOffset + up * 0.414f, 0.019f);
                 }
             wicker(p + up * 0.379f, back, false);
         }
@@ -1369,34 +1369,34 @@ void HarbourBoat::terraceSteps() {
 
 // Follow a rounded rectangle in the local deck plane. Equal intervals
 // for straights and bends keep vertices on both ends of each tangent.
-void HarbourBoat::upholstered(V centre, V half, float radius, V cloth) {
+void HarbourBoat::upholstered(V centre, V extent, float radius, V cloth) {
     const auto rim = [&](float t, float inset, float y) {
         const float f = t * 8;
         const int j = std::min(7, int(f));
         const float a = (j / 2 + (j % 2 ? f - j : 0)) * pi * 0.5f;
-        const float x = half.x - radius, z = half.z - radius;
+        const float x = extent.x - radius, z = extent.z - radius;
         const V corners[] = {{x, 0, -z}, {x, 0, z}, {-x, 0, z}, {-x, 0, -z}, {x, 0, -z}};
         return centre + glm::mix(corners[j / 2], corners[j / 2 + 1], j % 2 ? 1.f : f - j) + up * y +
                (radius - inset) * V(std::cos(a), 0, std::sin(a));
     };
-    const float r = std::min(radius * 0.68f, half.y * 0.63f);
+    const float r = std::min(radius * 0.68f, extent.y * 0.63f);
     const auto edge = [&](float t, float v) {
         const float a = glm::clamp((v - 0.5f) * 1.5f, -0.5f, 0.5f) * pi;
-        return rim(t, r * (1 - std::cos(a)), (half.y - r) * glm::clamp((v - 0.5f) * 6.f, -1.f, 1.f) + r * std::sin(a));
+        return rim(t, r * (1 - std::cos(a)), (extent.y - r) * glm::clamp((v - 0.5f) * 6.f, -1.f, 1.f) + r * std::sin(a));
     };
     patch(mesh, cloth, 32, 6, [&](float u, float v) { return edge(1 - u, v); });
     for (float sign : {-1.f, 1.f}) {
         const auto first = mesh.vertices.size();
         patch(mesh, cloth, 32, 3, [&](float u, float v) {
-            const V p = rim(sign > 0 ? 1 - u : u, r, sign * half.y);
-            return glm::mix(p, centre + up * (sign * half.y), v) + up * (sign * 0.009f * v * (2 - v));
+            const V p = rim(sign > 0 ? 1 - u : u, r, sign * extent.y);
+            return glm::mix(p, centre + up * (sign * extent.y), v) + up * (sign * 0.009f * v * (2 - v));
         });
         // The triangle fan collapses at the crown. Its normal there is vertical.
         for (auto i = first + 3 * 33; i < mesh.vertices.size(); ++i) mesh.vertices[i].normal = up * sign;
     }
     finish(Canvas);
     closeDetail([&] {
-        tube(mesh, cloth * 0.66f, 0.0048f, 32, [&](float t) { return rim(t, -0.001f, half.y - r); });
+        tube(mesh, cloth * 0.66f, 0.0048f, 32, [&](float t) { return rim(t, -0.001f, extent.y - r); });
         finish(Canvas);
     });
 }

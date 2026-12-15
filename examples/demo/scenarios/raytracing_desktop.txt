@@ -1,0 +1,28 @@
+# Hardware ray queries without a platform upscaler.
+section raytracing
+set dither 0
+until rt_ready == 1 5
+set upscaling bilinear
+set scale 1
+windows off
+wait 0.3
+expect sun_shadows == 1
+expect ambient_occlusion == 1
+expect local_shadows == 2
+expect reflections == 1
+expect indirect == 1
+expect ray_instances >= 19
+expect skinned_instances == 1
+expect hit_textures >= 1
+expect fallbacks == 0
+capture traced.png
+set path_tracer 1
+until path_samples >= 64 5
+expect path_tracer == 1
+expect aa == 0
+capture path.png
+set path_tracer 0
+wait 0.1
+expect path_tracer == 0
+expect reflections == 1
+quit

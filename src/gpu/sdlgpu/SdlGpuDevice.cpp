@@ -186,6 +186,10 @@ Result<std::unique_ptr<DeviceImpl>> createSdlGpuDevice(const DeviceDesc& desc) {
     if (shaderFormat == SDL_GPU_SHADERFORMAT_INVALID)
         return Error{std::format("GPU driver '{}' accepts none of the shader formats built in", caps.driver)};
     caps.shaderFormat = format;
+#if defined(QUENCH_WIN_RAY_QUERIES)
+    caps.rayTracing = caps.driver == "direct3d12" && format == ShaderFormat::Dxil && impl->supportsDxr();
+    if (caps.driver == "vulkan" && format == ShaderFormat::Spirv) caps.rayTracing = impl->supportsVkRay();
+#endif
 
     const bool metal = caps.driver == "metal";
     const bool vulkan = caps.driver == "vulkan";
@@ -243,7 +247,11 @@ void SdlGpuDevice::release(Kind kind, void* native) noexcept {
         break;
     }
     case Kind::AccelerationStructure:
-    case Kind::Upscaler: QUENCH_ASSERT(false, "SDL GPU creates no acceleration structures or upscalers"); break;
+#if defined(QUENCH_WIN_RAY_QUERIES)
+        releaseStructure(native);
+        break;
+#endif
+    case Kind::Upscaler: QUENCH_ASSERT(false, "unsupported SDL GPU resource"); break;
     }
 }
 
@@ -273,10 +281,15 @@ Result<SDL_GPUShader*> SdlGpuDevice::createShader(const ShaderBlob& blob) {
     info.stage = sdl::toSdl(blob.stage);
     info.num_samplers = blob.resources.samplers;
     info.num_storage_textures = blob.resources.storageTextures;
-    info.num_storage_buffers = blob.resources.storageBuffers;
+    info.num_storage_buffers = blob.resources.storageBuffers + blob.resources.accelerationStructures;
     info.num_uniform_buffers = blob.resources.uniformBuffers;
     const NameProps props(blob.entry, SDL_PROP_GPU_SHADER_CREATE_NAME_STRING);
     info.props = props.id();
+    if (caps.driver == "vulkan" && blob.resources.accelerationStructures) {
+        if (blob.stage != ShaderStage::Fragment || blob.resources.accelerationStructures != 1)
+            return Error{"Vulkan ray queries require a single scene in a fragment shader"};
+        SDL_SetBooleanProperty(info.props, "quench.scene", true);
+    }
     SDL_GPUShader* shader = SDL_CreateGPUShader(m_device, &info);
     if (!shader) return sdlError(std::format("cannot create shader '{}'", blob.entry));
     return shader;
@@ -429,6 +442,8 @@ Result<void*> SdlGpuDevice::createComputePipeline(const ComputePipelineDesc& des
         return Error{
             std::format("shader '{}' has no {} code in this build", blob.entry, shaderFormatName(caps.shaderFormat))};
     const ShaderResources& r = blob.resources;
+    if (r.accelerationStructures && (caps.driver == "vulkan" || r.accelerationStructures != 1))
+        return Error{"unsupported compute ray query layout"};
     SDL_GPUComputePipelineCreateInfo info{};
     info.code = code.data;
     info.code_size = code.size;
@@ -436,7 +451,7 @@ Result<void*> SdlGpuDevice::createComputePipeline(const ComputePipelineDesc& des
     info.format = m_shaderFormat;
     info.num_samplers = r.samplers;
     info.num_readonly_storage_textures = r.storageTextures;
-    info.num_readonly_storage_buffers = r.storageBuffers;
+    info.num_readonly_storage_buffers = r.storageBuffers + r.accelerationStructures;
     info.num_readwrite_storage_textures = r.readWriteStorageTextures;
     info.num_readwrite_storage_buffers = r.readWriteStorageBuffers;
     info.num_uniform_buffers = r.uniformBuffers;

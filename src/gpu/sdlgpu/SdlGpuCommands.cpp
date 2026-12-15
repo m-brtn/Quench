@@ -198,20 +198,35 @@ void SdlGpuDevice::insertDebugLabel(void* commands, const char* text) {
 
 Result<void> SdlGpuDevice::submit(void* commands) {
     forgetCommandBuffer(commands);
+#if defined(QUENCH_WIN_RAY_QUERIES)
+    auto batch = takeBatch(commands);
+#endif
     if (!SDL_SubmitGPUCommandBuffer(nativeCommands(commands)))
         return Error{std::string("SDL_SubmitGPUCommandBuffer: ") + SDL_GetError()};
+#if defined(QUENCH_WIN_RAY_QUERIES)
+    finishBatch(batch);
+#endif
     return {};
 }
 
 Result<void*> SdlGpuDevice::submitWithFence(void* commands) {
     forgetCommandBuffer(commands);
+#if defined(QUENCH_WIN_RAY_QUERIES)
+    auto batch = takeBatch(commands);
+#endif
     SDL_GPUFence* fence = SDL_SubmitGPUCommandBufferAndAcquireFence(nativeCommands(commands));
     if (!fence) return Error{std::string("SDL_SubmitGPUCommandBufferAndAcquireFence: ") + SDL_GetError()};
+#if defined(QUENCH_WIN_RAY_QUERIES)
+    finishBatch(batch);
+#endif
     return static_cast<void*>(fence);
 }
 
 void SdlGpuDevice::cancel(void* commands) {
     forgetCommandBuffer(commands);
+#if defined(QUENCH_WIN_RAY_QUERIES)
+    takeBatch(commands);
+#endif
     SDL_CancelGPUCommandBuffer(nativeCommands(commands));
 }
 

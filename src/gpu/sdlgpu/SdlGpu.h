@@ -24,6 +24,25 @@ public:
     SdlGpuDevice(SDL_GPUDevice* device, SDL_GPUShaderFormat shaderFormat)
         : m_device(device), m_shaderFormat(shaderFormat) {}
     ~SdlGpuDevice() override;
+#if defined(QUENCH_WIN_RAY_QUERIES)
+    bool supportsDxr() const;
+    bool supportsVkRay() const;
+    Result<void*> createAccelerationStructure(const AccelerationStructureDesc&) override;
+    void releaseStructure(void*) noexcept;
+    std::uint64_t accelerationStructureBytes(void*) const override;
+    void* beginAccelerationStructurePass(void* commands) override { return commands; }
+    void buildBottomLevel(void*, void*, const RayGeometry&, bool) override;
+    void buildTopLevel(void*, void*, std::span<const RayInstance>, bool) override;
+    void queryCompactedSize(void*, void*) override;
+    void copyAndCompact(void*, void*, void*) override;
+    std::optional<std::uint32_t> compactedSize(void*) const override;
+    struct DxrBatch;
+    std::mutex dxrMutex;
+    std::unordered_map<void*, std::shared_ptr<DxrBatch>> dxrBatches;
+    std::shared_ptr<DxrBatch> takeBatch(void*);
+    void finishBatch(const std::shared_ptr<DxrBatch>&);
+    void bindAccelerationStructure(void*, ShaderStage, std::uint32_t, void*) override;
+#endif
 
     bool supportsFormat(TextureFormat format, TextureType type, TextureUsage usage) const override;
     bool supportsSampleCount(TextureFormat format, std::uint32_t sampleCount) const override;

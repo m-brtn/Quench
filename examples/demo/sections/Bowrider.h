@@ -58,12 +58,12 @@ private:
     // sweeps back to meet the keel, with more deadrise in the forward sections.
     static V contour(float t, float s, float radius, float height, float run) {
         const float z = -std::cos(pi * t);
-        const float fore = std::max(-z, 0.f), aft = std::max(z, 0.f);
+        const float fore = std::max(-z, 0.f), stern = std::max(z, 0.f);
         const float w = std::sqrt(std::max(0.f, 1.f - fore * fore * fore)) *
-                        std::pow(std::max(0.f, 1.f - std::pow(aft, 19.f)), 0.245f);
-        const float rake = std::max(0.f, 0.62f - height);
-        return {s * w * radius, height + 0.112f * fore * fore - 0.035f * aft + rake * fore * fore * 0.39f,
-                z * run + rake * (0.62f * fore * fore * fore - 0.11f * aft)};
+                        std::pow(std::max(0.f, 1.f - std::pow(stern, 19.f)), 0.245f);
+        const float hullRake = std::max(0.f, 0.62f - height);
+        return {s * w * radius, height + 0.112f * fore * fore - 0.035f * stern + hullRake * fore * fore * 0.39f,
+                z * run + hullRake * (0.62f * fore * fore * fore - 0.11f * stern)};
     }
     void hull(float s) {
         struct Ring {
@@ -309,7 +309,7 @@ private:
         struct Station {
             float y, x, z, centre, rake;
         };
-        constexpr Station rings[] = {{-0.737f, 0.009f, 0.06f, 3.72f, 0},       {-0.50f, 0.018f, 0.15f, 3.633f, 0},
+        static constexpr Station rings[] = {{-0.737f, 0.009f, 0.06f, 3.72f, 0},       {-0.50f, 0.018f, 0.15f, 3.633f, 0},
                                      {-0.248f, 0.050f, 0.16f, 3.61f, 0},       {-0.145f, 0.079f, 0.222f, 3.635f, 0},
                                      {0.219f, 0.108f, 0.185f, 3.599f, 0},      {0.414f, 0.126f, 0.216f, 3.59f, 0},
                                      {0.477f, 0.168f, 0.289f, 3.624f, 0.018f}, {0.56f, 0.242f, 0.362f, 3.668f, 0.043f},

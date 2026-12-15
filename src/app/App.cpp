@@ -953,13 +953,15 @@ SDL_AppResult iterate(AppState& s) {
     const Uint64 now = SDL_GetPerformanceCounter();
     const double frequency = double(SDL_GetPerformanceFrequency());
     const double realDt = double(now - s.lastCounter) / frequency;
-    if (QUENCH_PLATFORM_WEB && !s.offscreen) {
+#if QUENCH_PLATFORM_WEB
+    if (!s.offscreen) {
         // Every callback counts, also the ones that pass without a frame below.
         if (s.lastCallback != 0 && s.refreshEstimate.callback(double(now - s.lastCallback) / frequency))
             log::info("app", "display refresh about {:.0f} Hz (by the cadence of the browser's frames)",
                       s.refreshEstimate.rate());
         s.lastCallback = now;
     }
+#endif
     // Under a frame rate limit a refresh that comes early passes without a frame (iOS calls on every refresh of its
     // display link: App::setMaxFrameRate). Three quarters of the interval, so that a refresh a little early by jitter
     // still renders: 60 Hz on a 120 Hz display renders every second refresh.

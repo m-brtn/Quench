@@ -84,8 +84,9 @@ QUENCH_TEST(ray_tracing_caps) {
     std::printf("  rayTracing %d, spatialUpscaling %d, temporalUpscaling %d, denoisedUpscaling %d\n", caps.rayTracing,
                 caps.spatialUpscaling, caps.temporalUpscaling, caps.denoisedUpscaling);
     if (caps.backend == Backend::SdlGpu)
-        CHECK(!caps.rayTracing && !caps.spatialUpscaling && !caps.temporalUpscaling && !caps.denoisedUpscaling,
-              "SDL GPU with ray tracing or upscaling");
+        CHECK((!caps.rayTracing || caps.driver == "direct3d12" || caps.driver == "vulkan") && !caps.spatialUpscaling &&
+                  !caps.temporalUpscaling && !caps.denoisedUpscaling,
+              "unexpected SDL GPU ray tracing or upscaling capability");
     // The Mac's GPU (Apple silicon) has both; the iOS Simulator has neither (no MetalFX in its SDK).
     if (caps.backend == Backend::Metal && QUENCH_PLATFORM_MACOS)
         CHECK(caps.rayTracing && caps.spatialUpscaling && caps.temporalUpscaling, "no ray tracing or MetalFX");

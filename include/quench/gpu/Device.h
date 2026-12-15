@@ -68,8 +68,8 @@ struct Caps {
     bool bcTextures = false;   // BC1-BC7 can be sampled
     bool astcTextures = false; // ASTC 4x4 can be sampled
     bool etc2Textures = false; // ETC2 RGB8 and RGBA8 can be sampled (native Metal backend only; not in SDL GPU)
-    // Acceleration structures and ray queries in fragment and compute shaders (native Metal backend on GPUs with
-    // ray tracing; not on SDL GPU, which has no acceleration structures).
+    // Acceleration structures and ray queries. Windows SDL extensions support the renderer's single
+    // fragment-stage scene on Vulkan and Direct3D 12. Metal and DXR also support compute queries.
     bool rayTracing = false;
     bool spatialUpscaling = false;  // UpscalerType::Spatial (MetalFX on the native Metal backend)
     bool temporalUpscaling = false; // UpscalerType::Temporal (MetalFX on the native Metal backend)

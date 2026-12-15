@@ -1,0 +1,64 @@
+// Quench extension to the pinned SDL D3D12 backend. The driver's private types stay in this translation unit.
+#include "@d3d_source@"
+
+ID3D12Device *quenchDxrDevice(SDL_GPUDevice *device)
+{
+    return ((D3D12Renderer *)device->driverData)->device;
+}
+
+ID3D12CommandQueue *quenchDxrQueue(SDL_GPUDevice *device)
+{
+    return ((D3D12Renderer *)device->driverData)->commandQueue;
+}
+
+ID3D12GraphicsCommandList *quenchDxrCommands(D3D12CommandBuffer *cmd)
+{
+    return cmd->graphicsCommandList;
+}
+
+// Reuse SDL's staging descriptor and deferred destruction for a native AS allocation.
+void quenchDxrInstall(SDL_GPUBuffer *buffer, ID3D12Resource *resource)
+{
+    D3D12Buffer *b = ((D3D12BufferContainer *)buffer)->activeBuffer;
+    ID3D12Resource_Release(b->handle);
+    b->handle = resource;
+    b->transitioned = true;
+    b->virtualAddress = ID3D12Resource_GetGPUVirtualAddress(resource);
+}
+
+SIZE_T quenchDxrDescriptor(SDL_GPUBuffer *buffer)
+{
+    return ((D3D12BufferContainer *)buffer)->activeBuffer->srvDescriptor.cpuHandle.ptr;
+}
+
+ID3D12Resource *quenchDxrUse(D3D12CommandBuffer *cmd, D3D12BufferContainer *buffer)
+{
+    D3D12Buffer *b = buffer->activeBuffer;
+    D3D12_INTERNAL_TrackBuffer(cmd, b);
+    if (!b->transitioned && buffer->type == D3D12_BUFFER_TYPE_GPU) {
+        D3D12_INTERNAL_BufferBarrier(cmd, D3D12_RESOURCE_STATE_COMMON, D3D12_INTERNAL_DefaultBufferResourceState(b), b);
+    }
+    return b->handle;
+}
+
+void quenchDxrGeometryState(D3D12CommandBuffer *cmd, D3D12BufferContainer *buffer, bool restore)
+{
+    D3D12Buffer *b = buffer->activeBuffer;
+    if (D3D12_INTERNAL_DefaultBufferResourceState(b) & D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) return;
+    if (restore)
+        D3D12_INTERNAL_BufferTransitionToDefaultUsage(cmd, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, b);
+    else
+        D3D12_INTERNAL_BufferTransitionFromDefaultUsage(cmd, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, b);
+}
+
+SDL_GPUCommandBuffer *quenchDxrPass(Pass *pass, int stage, Uint32 *count)
+{
+    D3D12CommandBuffer *cmd = (D3D12CommandBuffer *)pass->command_buffer;
+    if (stage == 2) {
+        *count = cmd->currentComputePipeline->header.numReadonlyStorageBuffers;
+    } else {
+        *count = stage == 0 ? cmd->currentGraphicsPipeline->header.num_vertex_storage_buffers
+                            : cmd->currentGraphicsPipeline->header.num_fragment_storage_buffers;
+    }
+    return pass->command_buffer;
+}

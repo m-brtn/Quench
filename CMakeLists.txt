@@ -265,6 +265,16 @@ if(NOT QUENCH_HEADLESS)
         target_link_options(quench_gpu INTERFACE --use-port=emdawnwebgpu)
     else()
         target_sources(quench_gpu PRIVATE src/gpu/sdlgpu/SdlGpuCommands.cpp src/gpu/sdlgpu/SdlGpuDevice.cpp)
+        if(WIN32 AND MSVC)
+            # Compile the pinned SDL driver once with private accessors. Leave its checkout untouched.
+            set(d3d_source "${sdl3_SOURCE_DIR}/src/gpu/d3d12/SDL_gpu_d3d12.c")
+            set_source_files_properties("${d3d_source}" TARGET_DIRECTORY SDL3-static PROPERTIES HEADER_FILE_ONLY TRUE)
+            configure_file(src/gpu/sdlgpu/DxrBridge.c.in "${CMAKE_CURRENT_BINARY_DIR}/DxrBridge.c" @ONLY)
+            target_sources(SDL3-static PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/DxrBridge.c")
+            include(cmake/patches/SdlRayQuery.cmake)
+            target_sources(quench_gpu PRIVATE src/gpu/sdlgpu/WindowsRayQueries.cpp)
+            target_compile_definitions(quench_gpu PRIVATE QUENCH_WIN_RAY_QUERIES=1)
+        endif()
     endif()
     if(APPLE)
         # Objective-C++ with ARC (quench_configure_target): the Metal objects are strong members of plain C++ structs.
@@ -386,6 +396,10 @@ if(NOT QUENCH_HEADLESS)
         src/render/ToneMap.cpp
         src/render/Water.cpp)
     quench_configure_target(quench_render)
+    if(MSVC)
+        # stable_sort needs aligned temporary storage for the renderer's light candidates.
+        target_compile_definitions(quench_render PRIVATE _ENABLE_EXTENDED_ALIGNED_STORAGE)
+    endif()
     target_link_libraries(quench_render PUBLIC quench_core quench_assets quench_gpu quench_gpu_shaders quench_glm
                                                quench_particles quench_weather quench_water)
     quench_add_shaders(quench_render NAME render_frame SOURCE src/render/shaders/frame.hlsl

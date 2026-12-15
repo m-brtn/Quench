@@ -362,10 +362,10 @@ private:
                 return p + V(s * 0.033f * c, 0, -0.17f * u * std::sin(v * pi));
             };
             for (float edgeSide : {0.f, 1.f}) {
-                const auto panel = [&](float u, float v) { return post(u, v) - V(s * edgeSide * 0.105f, 0, 0); };
-                patch(paint, edgeSide == 0 ? graphite : deep, 16, 24, panel);
+                const auto sidePanel = [&](float u, float v) { return post(u, v) - V(s * edgeSide * 0.105f, 0, 0); };
+                patch(paint, edgeSide == 0 ? graphite : deep, 16, 24, sidePanel);
                 patch(paint, graphite, 16, 8,
-                      [&](float u, float v) { return panel(u, 0) + V(0, -0.589f * v, -0.079f * v * v); });
+                      [&](float u, float v) { return sidePanel(u, 0) + V(0, -0.589f * v, -0.079f * v * v); });
             }
             patch(paint, deep, 8, 24, [&](float u, float v) { return post(0, v) - V(s * 0.105f * u, 0, 0); });
             patch(paint, graphite, 14, 36, [&](float u, float v) {

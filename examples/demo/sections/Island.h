@@ -175,11 +175,11 @@ struct Plant {
             const float a = 6.283185f * float(i) / float(sides);
             const V n = u * std::cos(a) + glm::cross(u, axis) * std::sin(a);
             const auto idx = std::uint32_t(stem.vertices.size());
-            const float u = stipe ? float(i) / sides : 0.f;
+            const float texU = stipe ? float(i) / sides : 0.f;
             const glm::vec4 tangent(glm::cross(n, axis), 1);
-            stem.vertices.push_back({from + base * n, n, {u, 0}, glm::vec4(bark * 0.68f, 1), tangent});
+            stem.vertices.push_back({from + base * n, n, {texU, 0}, glm::vec4(bark * 0.68f, 1), tangent});
             stem.vertices.push_back(
-                {to + tip * n, n, {u, stipe ? glm::length(to - from) : 0.f}, glm::vec4(bark, 1), tangent});
+                {to + tip * n, n, {texU, stipe ? glm::length(to - from) : 0.f}, glm::vec4(bark, 1), tangent});
             if (i) join(stem, idx - 2, 2);
         }
     }

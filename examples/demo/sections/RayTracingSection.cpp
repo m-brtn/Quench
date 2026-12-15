@@ -79,8 +79,8 @@ public:
         return "Ray-traced sun and lamp shadows (soft, through the fence's holes, tinted by the glass, from the "
                "walking character), ambient occlusion, reflections (the mirror, the gold spheres from smooth to "
                "rough), indirect light (the red and green corner, the glowing panel), the engine's denoisers, "
-               "MetalFX upscaling and denoising, and a reference path tracer: the native Metal backend on a GPU "
-               "with ray queries. Elsewhere: cascaded shadow maps, no occlusion and the sky's reflections (or "
+               "and a reference path tracer on GPUs with ray queries. MetalFX is available on supported Apple GPUs. "
+               "Without ray queries: cascaded shadow maps, no occlusion and the sky's reflections (or "
                "screen-space occlusion and reflections, an option), unshadowed lamps (or their shadow maps, an "
                "option), the sky's ambient light, bilinear scaling.";
     }

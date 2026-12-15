@@ -1720,7 +1720,7 @@ private:
                             .type = kind,
                             .registration = registration};
                 a.lamp = scene.addLight({.intensity = 0.f});
-                if (kind == HarbourBoat::Yacht) {
+                if constexpr (kind == HarbourBoat::Yacht) {
                     a.boat.fittings[1] = scene.addInstance({.mesh = trim, .material = paint, .visible = false});
                     for (auto& id : a.wash) id = scene.addLight({.intensity = 0.f});
                     a.bar = scene.addLight({.intensity = 0.f});

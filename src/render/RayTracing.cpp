@@ -214,7 +214,17 @@ bool RayTracing::ensureSurfacePipelines() {
 
 bool RayTracing::ensureBuffer(gpu::Buffer& buffer, std::uint32_t& capacity, std::uint32_t bytes, const char* name) {
     if (buffer && capacity >= bytes) return true;
-    const std::uint32_t size = grown(capacity, bytes, 256);
+    // Rounding the Saltmarsh vertex table to 1 GiB made both Windows drivers return zeroes on reads.
+    // Grow large buffers in 64 MiB steps and keep the descriptor below that boundary.
+    constexpr std::uint32_t step = 64u << 20;
+    constexpr std::uint32_t limit = (1u << 30) - 256u;
+    const bool sdl = m_device->caps().backend == gpu::Backend::SdlGpu;
+    if (sdl && bytes > limit) {
+        log::error("render", "{} needs {} bytes, exceeding the ray table limit of {}", name, bytes, limit);
+        return false;
+    }
+    const std::uint32_t size = sdl && bytes > step ? std::min(limit, (bytes + step - 1) & ~(step - 1))
+                                                  : grown(capacity, bytes, 256);
     Result<gpu::Buffer> b =
         m_device->createBuffer({.usage = gpu::BufferUsage::GraphicsStorageRead, .size = size, .name = name});
     if (!b) {
@@ -345,6 +355,11 @@ bool RayTracing::updateTables(gpu::CommandBuffer& commands, std::uint64_t scene,
         meshes.end());
     std::uint32_t vertices = 0, indices = 0;
     for (TableMesh& m : meshes) {
+        if (std::uint64_t(vertices) + m.mesh->vertexCount > UINT32_MAX / sizeof(Vertex) ||
+            std::uint64_t(indices) + m.mesh->indexCount > UINT32_MAX / sizeof(std::uint32_t)) {
+            log::error("render", "ray geometry exceeds the buffer address range");
+            return false;
+        }
         m.firstVertex = vertices;
         m.firstIndex = indices;
         vertices += m.mesh->vertexCount;

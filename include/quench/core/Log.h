@@ -52,7 +52,7 @@ void info(std::string_view category, std::format_string<Args...> format, Args&&.
 }
 
 template <class... Args>
-void debug(std::string_view category, std::format_string<Args...> format, Args&&... args) {
+void debug(std::string_view category, std::format_string<Args...> format, [[maybe_unused]] Args&&... args) {
     if constexpr (kDebugEnabled) {
         if (enabled(Level::Debug)) write(Level::Debug, category, std::format(format, std::forward<Args>(args)...));
     }
