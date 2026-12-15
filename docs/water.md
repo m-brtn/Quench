@@ -462,8 +462,28 @@ inside its reach and released 30 s after the last one did (`RenderStats::waterWa
 The map's waves all travel at one speed, so a wake is a wedge like a ship's at a boat's speeds but not Kelvin's
 pattern, and they do not lift what floats (the physics does not read the map). Displacement, surface slope,
 foam and aeration fade together over the last 24 m at each map edge. The renderer discards the track
-outside the square and releases the whole map after half a minute without motion. The demo uses its own
-particles for spray and emits them by distance moved at the bow above 2.2 m/s.
+outside the square and releases the whole map after half a minute without motion.
+
+In the Water demo, when the bowrider exceeds 1.6 m/s, each side of the bow sheds drops
+outwards as it meets waves. The outboard produces froth on the surface and a stream of bubbles underwater
+as soon as the player opens the throttle. The stream turns with the motor, changes direction in
+reverse and fades as the propeller leaves the water. Each underwater parcel keeps its exit
+direction as it spreads, slows down and rises. The [wash shader](../examples/demo/shaders/propwash.hlsl)
+samples the density of air at three points along each viewing ray through the parcel.
+Turning off wakes disables both effects. Crossing the surface restarts the layers for the new view.
+[The outboard scenario](../examples/demo/scenarios/water_outboard.txt) exercises these transitions.
+
+The [twin drives](../examples/demo/sections/TwinDrive.h) use the same local hub transforms for
+the propellers and their jets. The sport cruiser steers both stern drives, each carrying two
+counter-rotating propellers. The 40 m yacht has two inclined shafts with five-blade propellers.
+Its rudders turn independently of the shafts. In forward gear, each jet bends once it reaches
+the rudder. The hull uses one throttle, combined thrust and assisted yaw. The two streams
+are visual effects and apply no additional force.
+
+Each jet keeps up to 40 parcels, sampled every 20 ms while viewed underwater. Above water,
+foam surfaces aft of the swim platform. Switching boats clears the old wash.
+[The twin-drive scenario](../examples/demo/scenarios/water_drives.txt) checks idle, rotation,
+both jets, surface foam, reverse and the wakes switch.
 
 ## Buoyancy
 

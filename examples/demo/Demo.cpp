@@ -12,6 +12,7 @@
 #include <demo_checker_shaders.h>
 #include <demo_hits_shaders.h>
 #include <demo_plants_shaders.h>
+#include <demo_propwash_shaders.h>
 #include <demo_sand_shaders.h>
 
 #include <glm/trigonometric.hpp>
@@ -144,7 +145,17 @@ Result<void> DemoGame::init(App& app) {
         .name = "bow wave",
     });
     if (!surface) log::warning("demo", "bow wave surface: {}", surface.error());
-    m_context.emplace(Context{app, *m_renderer, checker, plants, sand, surface ? *surface : render::SurfaceId{}});
+    const auto breaker = surface ? *surface : render::SurfaceId{};
+    surface = m_renderer->addSurface({
+        .vertexShader = shaders::demo_propwash.find("surface_vs"),
+        .fragmentShader = shaders::demo_propwash.find("surface_fs"),
+        .basicFragmentShader = shaders::demo_propwash.find("surface_basic_fs"),
+        .localShadowFragmentShader = shaders::demo_propwash.find("surface_local_shadows_fs"),
+        .name = "propeller wash",
+    });
+    if (!surface) log::warning("demo", "propeller wash surface: {}", surface.error());
+    m_context.emplace(
+        Context{app, *m_renderer, checker, plants, sand, breaker, surface ? *surface : render::SurfaceId{}});
     m_emptyScene.emplace(app.device());
 
     for (const SectionFactory make :

@@ -1,0 +1,72 @@
+section water
+windows off
+set quality medium
+set clouds off
+set sea calm
+set view boat
+set model cruiser
+set clock 4
+set sail 1
+set follow 1
+set boat_x -60
+set boat_z -520
+set boat_yaw 0
+set throttle 0
+camera 4 -19 11
+wait 0.25
+expect prop_jet == 0
+expect prop_phase == 0
+capture idle.png
+set throttle 0.78
+wait 0.7
+expect prop_port > 0
+expect prop_starboard > 0
+expect prop_phase > 0
+capture twin.png
+expect spray == 0
+set rudder 0.8
+camera 18 -13 12
+wait 0.6
+capture helm.png
+camera 12 20 17
+wait 0.5
+expect prop_foam > 0
+capture top.png
+# A model switch should clear the surface layer.
+set model yacht
+set boat_yaw 0
+set throttle 0
+set rudder 0
+camera -18 -14 33
+wait 0.85
+expect prop_jet == 0
+capture yacht.png
+set throttle 0.91
+wait 0.9
+expect prop_port > 0
+expect prop_starboard > 0
+expect prop_phase > 0
+capture sail.png
+camera -27 -16 32
+set rudder -0.75
+wait 0.8
+capture steered.png
+camera 2 28 62
+wait 0.4
+expect prop_foam > 0
+capture sea.png
+camera 6 -18 31
+set rudder 0
+set throttle 0
+wait 0.9
+expect prop_jet == 0
+set throttle -0.4
+wait 0.6
+expect prop_port > 0
+expect prop_starboard > 0
+capture astern.png
+set wakes 0
+wait 0.1
+expect prop_jet == 0
+expect prop_foam == 0
+quit

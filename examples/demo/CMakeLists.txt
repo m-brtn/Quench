@@ -235,6 +235,8 @@ quench_add_shaders(quench_demo NAME demo_plants SOURCE shaders/plants.hlsl
             surface_deform_cs:compute)
 quench_add_shaders(quench_demo NAME demo_breaker SOURCE shaders/breaker.hlsl
     ENTRIES surface_vs:vertex surface_fs:fragment surface_basic_fs:fragment surface_local_shadows_fs:fragment)
+quench_add_shaders(quench_demo NAME demo_propwash SOURCE shaders/propwash.hlsl
+    ENTRIES surface_vs:vertex surface_fs:fragment surface_basic_fs:fragment surface_local_shadows_fs:fragment)
 quench_add_shaders(quench_demo NAME demo_sand SOURCE shaders/sand.hlsl
     ENTRIES surface_vs:vertex surface_fs:fragment surface_basic_fs:fragment surface_local_shadows_fs:fragment)
 quench_add_shaders(quench_demo NAME demo_markers SOURCE shaders/markers.hlsl ENTRIES marker_vs:vertex marker_fs:fragment)

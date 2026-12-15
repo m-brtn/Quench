@@ -6,7 +6,7 @@
 
 <p align="center">
   A game engine designed for making games entirely with AI coding agents.<br>
-  Version 0.24.10 · macOS and iOS · MIT
+  Version 0.24.11 · macOS and iOS · MIT
 </p>
 
 <p align="center">

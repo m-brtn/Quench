@@ -1,0 +1,97 @@
+# A stationary propeller, acceleration, crossing the surface, a turn and reverse.
+section water
+windows off
+set quality medium
+set clouds off
+set sea calm
+set view boat
+set model bowrider
+set clock 4
+set sail 1
+set follow 1
+set boat_yaw 0
+set throttle 0
+camera 18 19 10
+wait 0.2
+expect prop_foam == 0
+expect spray == 0
+set throttle 1
+wait 0.25
+expect prop_foam > 0
+expect prop_bubbles == 0
+expect prop_jet == 0
+expect spray == 0
+wait 0.4
+capture launch.png
+camera 23 -16 8.5
+wait 0.7
+expect prop_bubbles > 0
+expect prop_jet > 0
+expect prop_foam == 0
+expect spray == 0
+capture plume.png
+set time_of_day 17.5
+camera -30 32 6
+wait 1.6
+expect boat_speed > 3
+expect prop_bubbles == 0
+expect prop_jet == 0
+expect prop_foam > 0
+expect spray > 0
+capture cockpit.png
+set rudder 0.8
+camera -18 50 8
+wait 0.8
+expect prop_foam > 0
+capture turn.png
+set throttle 0
+wait 0.75
+expect prop_foam == 0
+camera -17 -20 7
+wait 0.2
+expect prop_bubbles == 0
+expect prop_jet == 0
+set throttle -0.4
+wait 0.5
+expect prop_bubbles > 0
+expect prop_jet > 0
+expect spray == 0
+expect prop_foam == 0
+capture reverse.png
+# Water already ejected disperses after the propeller stops.
+set throttle 0
+wait 0.12
+expect prop_jet > 0
+wait 0.7
+expect prop_jet == 0
+set throttle 0.8
+wait 0.3
+expect prop_jet > 0
+set wakes 0
+wait 0.05
+expect prop_bubbles == 0
+expect prop_jet == 0
+set wakes 1
+wait 0.2
+expect prop_bubbles > 0
+expect prop_jet > 0
+set throttle 0
+set model cruiser
+wait 0.1
+expect prop_bubbles == 0
+expect prop_jet == 0
+expect prop_foam == 0
+# Storm spray must also stay in the air as the camera crosses a crest.
+set storm boat
+set model bowrider
+set follow 1
+camera 20 30 14
+until spindrift > 0 3
+camera 20 -35 14
+wait 0.1
+expect spindrift == 0
+expect spray == 0
+expect prop_foam == 0
+camera 20 30 14
+until spindrift > 0 3
+quit
