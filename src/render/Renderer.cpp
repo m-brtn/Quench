@@ -1,6 +1,7 @@
 #include <quench/render/Renderer.h>
 
 #include "Clouds.h"
+#include "ClusterDepth.h"
 #include "Effects.h"
 #include "Particles.h"
 #include "PathTracer.h"
@@ -16,12 +17,17 @@
 #include <quench/render/Cascades.h>
 #include <quench/render/Projection.h>
 
+#include <render_cluster_lod_shaders.h>
 #include <render_clusters_shaders.h>
+#ifndef __EMSCRIPTEN__
+#include <render_driven_shaders.h>
+#endif
 #include <render_frame_shaders.h>
 #include <render_raylight_shaders.h>
 #include <render_raytrace_shaders.h>
 #include <render_skin_shaders.h>
 #include <render_standard_shaders.h>
+#include <render_visibility_shaders.h>
 
 #include <glm/common.hpp>
 #include <glm/geometric.hpp>
@@ -235,6 +241,11 @@ struct Batch {
     bool sharedVertices = false;
     bool fixedShadow = false;
     std::uint32_t indirect = 0; // 1 + byte offset into clusterDraws
+    std::size_t lodFirst = 0, lodCount = 0;
+    bool adaptive = false, lodGpu = false;
+    bool afterHistory = false;
+    MeshId meshId{};
+    float lodScale = 0;
 };
 
 // The pose of one deformed instance (skinned, with blend shapes, or both) in the skinning pass.
@@ -500,6 +511,112 @@ struct RendererImpl {
     gpu::TransferBuffer transfer;
     std::uint32_t instanceCapacity = 0, velocityCapacity = 0;
     std::vector<shader::InstanceData> instanceData;
+    gpu::Buffer lodIndices, lodArguments, lodGeometry, lodJobs;
+    gpu::TransferBuffer lodTransfer;
+    ClusterDepth lodDepth;
+    std::vector<Batch> lodBatches;
+    struct LodJob {
+        glm::mat4 model;
+        glm::uvec4 source, output;
+    };
+    static_assert(sizeof(LodJob) == 96);
+    std::vector<LodJob> lodWork;
+    std::vector<glm::uvec4> lodSpans;
+    gpu::ComputePipeline lodPipeline;
+    gpu::ComputePipeline drivenSelect, drivenMeasure, drivenScan, drivenPack, drivenDepth, drivenReduce;
+    gpu::Buffer drivenRanges, drivenZ;
+    gpu::Texture visibilityIds;
+    gpu::GraphicsPipeline ownerPipeline[2];
+    gpu::ComputePipeline ownerReset, ownerMark, ownerFilter;
+    bool prepareOwners();
+    bool resolveOwners(gpu::CommandBuffer& commands);
+    std::uint64_t ownerBytes() const {
+        return visibilityIds ? std::uint64_t(visibilityIds.desc().width) * visibilityIds.desc().height * 4 : 0;
+    }
+    bool drivenFailed = false, drivenReady = false;
+    std::uint32_t drivenBase = 0;
+    struct LodCamera {
+        glm::vec4 eyeNear, forwardTolerance;
+        glm::uvec4 visibility;
+        glm::mat4 vp;
+        glm::vec4 rowLength;
+        glm::vec4 faces[85];
+        glm::uvec4 dirty[4];
+        glm::uvec4 cache;
+    } drivenCamera{}, packedCamera{};
+    // Immutable prefix of lodIndices. Only the tail is scratch. A scene-local
+    // slot may be recycled, hence the generation check on every lookup.
+    struct Resident {
+        std::uint32_t generation = 0, tree = 0, indices = 0, length = 0;
+        std::uint64_t lastUse = ~0ull;
+    };
+    std::vector<Resident> residents;
+    std::uint64_t residentScene = 0;
+    std::vector<LodJob> packedJobs;
+    std::uint32_t packedBudget = 0;
+    gpu::Buffer refinedArgs, refinedRanges;
+    bool refined = false;
+    const gpu::Buffer& listArgs() const { return refined ? refinedArgs : lodArguments; }
+    void resetArena() {
+        residents.clear();
+        packedJobs.clear();
+        drivenBase = 0;
+        refinedArgs = {};
+        refinedRanges = {};
+    }
+    void releaseWorkspace() {
+        resetArena();
+        drivenZ = {};
+        drivenRanges = {};
+        lodIndices = {};
+        lodArguments = {};
+        lodGeometry = {};
+        lodJobs = {};
+        lodTransfer = {};
+        probe = {};
+        visibilityIds = {};
+    }
+    static std::uint32_t capacity(const auto& buffer) { return buffer ? buffer.desc().size : 0u; }
+    std::uint64_t workspace() const {
+        return std::uint64_t(capacity(lodIndices)) + capacity(lodJobs) + capacity(lodArguments) +
+               capacity(lodGeometry) + capacity(lodTransfer) + capacity(drivenZ) + capacity(drivenRanges) +
+               capacity(refinedArgs) + capacity(refinedRanges) + capacity(probe.data) + ownerBytes();
+    }
+    struct DepthProbe {
+        gpu::TransferBuffer data;
+        gpu::Fence fence;
+        std::uint32_t count = 0;
+        std::uint64_t scene = 0, next = 0;
+        glm::vec3 eye{}, forward{};
+        glm::mat4 projection{};
+        bool bypass = false;
+        float savings = -1.f;
+    } probe;
+    bool skipDepth(bool, bool, std::uint64_t, glm::vec3, glm::vec3, const glm::mat4&);
+    void sampleDepth(gpu::CommandBuffer&, std::uint32_t);
+    bool encodeDriven(gpu::CommandBuffer&, bool, bool prepareList = true);
+    bool buildDrivenDepth(gpu::CommandBuffer&, const gpu::Texture&);
+    // Snapshot in scene-slot order. Removed objects have no current transform, so keep
+    // their previous world bounds as well as the identity of the geometry they drew.
+    struct DepthCaster {
+        std::uint32_t slot;
+        MeshId mesh;
+        MaterialId material;
+        glm::mat4 model;
+        glm::vec4 sphere;
+        SurfaceId surface;
+        bool twoSided;
+    };
+    std::vector<DepthCaster> depthCasters, nextCasters;
+    glm::mat4 historyVP{}, historyProjection{};
+    std::uint64_t historyScene = 0;
+    bool historyReady = false;
+    float historyMotion = 0;
+    glm::uvec4 dirtyRows[4]{};
+    void invalidateDepth(const glm::vec4& sphere);
+    bool lodFailed = false;
+    void selectClusterLod(gpu::CommandBuffer&, const std::array<Plane, 5>&, const Occlusion&, glm::vec3, glm::vec3,
+                          float, float, const glm::mat4&);
     gpu::Buffer clusterDraws;
     gpu::ComputePipeline clusterPipeline;
     bool clusterFailed = false;
@@ -513,6 +630,11 @@ struct RendererImpl {
     std::vector<std::uint8_t> drawable;
     std::vector<Item> opaque, transparent, moved;
     std::array<std::vector<Item>, kMaxCascades> shadowItems, transmittanceItems;
+    struct LodRange {
+        std::uint32_t first, count;
+        bool operator==(const LodRange&) const = default;
+    };
+    std::vector<LodRange> lodRanges;
     std::vector<Batch> opaqueBatches, transparentBatches, velocityBatches, velocityCutoutBatches;
     std::array<std::vector<Batch>, kMaxCascades> shadowBatches, transmittanceBatches;
     // Local light shadow maps (RenderSettings::localShadowMapSize, without ray tracing): one layer each.
@@ -1071,6 +1193,7 @@ const gpu::GraphicsPipeline* RendererImpl::surfacePipeline(SurfaceEntry& surface
         .depth = {.test = true, .write = blend == BlendMode::Opaque},
         .colorTargets = {&color, 1},
         .depthFormat = depthFormat,
+        .indexedCommandLists = blend == BlendMode::Opaque && !surface.shadowVertex,
         .name = name,
     });
     if (!p) {
@@ -1192,6 +1315,7 @@ const gpu::GraphicsPipeline* RendererImpl::surfaceDepthPipeline(SurfaceEntry& su
         .rasterizer = {.cull = doubleSided ? gpu::CullMode::None : gpu::CullMode::Back},
         .depth = {.test = true, .write = true},
         .depthFormat = depthFormat,
+        .indexedCommandLists = !custom,
         .name = name,
     });
     if (!p) {
@@ -1220,6 +1344,7 @@ const gpu::GraphicsPipeline* RendererImpl::surfaceGbufferPipeline(SurfaceEntry& 
         .depth = {.test = true, .write = true},
         .colorTargets = colors,
         .depthFormat = depthFormat,
+        .indexedCommandLists = !surface.shadowVertex,
         .name = name,
     });
     if (!p) {
@@ -1711,7 +1836,882 @@ void RendererImpl::runPasses(PassStage stage, PassContext& context, const shader
     }
 }
 
-// Sorted items -> instance data and batches of equal pipeline, material and mesh.
+// Compare actual post-budget draws against their unoccluded per-instance
+// counts. One outstanding sample at most, never wait on the frame fence.
+void RendererImpl::sampleDepth(gpu::CommandBuffer& commands, std::uint32_t count) {
+    if (probe.count || frameIndex < probe.next) return;
+    const auto bytes = count * 28;
+    if (!probe.data || probe.data.desc().size < bytes) {
+        auto buffer = device->createTransferBuffer(
+            {.direction = gpu::TransferDirection::Download, .size = bytes, .name = "Hi-Z benefit"});
+        if (!buffer) return;
+        probe.data = std::move(*buffer);
+    }
+    auto copy = commands.beginCopyPass();
+    if (!copy) return;
+    copy.download(refinedArgs, 0, bytes, probe.data, 0);
+    copy.end();
+    probe.fence = commands.completionFence();
+    if (probe.fence) probe.count = count;
+}
+
+bool RendererImpl::skipDepth(bool enabled, bool cut, std::uint64_t scene, glm::vec3 eye, glm::vec3 forward,
+                             const glm::mat4& projection) {
+    if (!enabled) {
+        if (probe.scene || probe.data) probe = {};
+        return false;
+    }
+    // A changed view should not inherit another view's decision. A cooldown
+    // also expires in a static view so that streamed occluders get a trial.
+    if (cut || probe.scene != scene || probe.projection != projection || glm::length(eye - probe.eye) > 3.f ||
+        glm::dot(forward, probe.forward) < .96f) {
+        probe = {};
+        probe.scene = scene;
+        probe.projection = projection;
+        probe.eye = eye;
+        probe.forward = forward;
+    }
+    if (probe.count && device->isSignaled(probe.fence)) {
+        auto bytes = probe.data.map(false);
+        if (!bytes.empty()) {
+            const auto word = [&](std::uint32_t index) {
+                std::uint32_t value;
+                std::memcpy(&value, bytes.data() + index * 4, 4);
+                return value;
+            };
+            std::uint64_t before = 0, after = 0;
+            for (std::uint32_t i = 0; i < probe.count; ++i) {
+                before += word(probe.count * 5 + i * 2 + 1);
+                after += std::uint64_t(word(i * 5)) * word(i * 5 + 1);
+            }
+            probe.data.unmap();
+            probe.savings = before && after < before ? float(before - after) / float(before) : 0.f;
+            // Hysteresis: require a larger win to leave the low-coverage state.
+            probe.bypass = probe.savings < (probe.bypass ? .06f : .04f);
+            probe.next = frameIndex + (probe.bypass ? 180 : 60);
+        }
+        probe.count = 0;
+        probe.fence = {};
+    }
+    stats.clusterDepthSavings = probe.savings;
+    return probe.bypass && frameIndex < probe.next;
+}
+
+// GPU list production keeps the initial cut alive through the opaque pass. A
+// refined list may refer to those same indices if visibility was unchanged.
+bool RendererImpl::encodeDriven(gpu::CommandBuffer& commands, bool refine, bool prepareList) {
+    const auto count = std::uint32_t(lodWork.size());
+    // Refinement only appends scratch, leaving the baseline intact for reuse.
+    // Copy the per-instance fallback offsets and scratch cursor, not the indices.
+    auto& output = refine ? refinedArgs : lodArguments;
+    if (refine) {
+        auto copy = commands.beginCopyPass();
+        if (!copy) return false;
+        copy.copy(lodArguments, count * 20, output, count * 20, count * 8 + 4, true);
+        copy.end();
+    }
+    auto& ranges = refine ? refinedRanges : drivenRanges;
+    const gpu::StorageBufferWrite spans{.buffer = ranges};
+    auto select = commands.beginComputePass({&spans, 1});
+    if (!select) return false;
+    select.bindPipeline(drivenSelect);
+    select.pushUniforms(0, drivenCamera);
+    const gpu::BufferRef reads[] = {lodJobs, lodIndices, drivenZ};
+    select.bindStorageBuffers(0, reads);
+    select.dispatch(count);
+    select.end();
+    ++stats.clusterLodDispatches;
+
+    const glm::uvec4 layout(count, drivenBase, stats.clusterLodReservedBytes / 4, refine ? 1u : 0u);
+    const gpu::BufferRef inputs[] = {lodJobs, ranges};
+    const gpu::StorageBufferWrite args{.buffer = output};
+    for (bool scan : {false, true}) {
+        auto pass = commands.beginComputePass({&args, 1});
+        if (!pass) return false;
+        pass.bindPipeline(scan ? drivenScan : drivenMeasure);
+        pass.pushUniforms(0, layout);
+        if (!scan) pass.bindStorageBuffers(0, inputs);
+        pass.dispatch(scan ? 1u : (count + 63) / 64);
+        pass.end();
+        ++stats.clusterLodDispatches;
+    }
+    const gpu::StorageBufferWrite writes[] = {{.buffer = lodIndices}, {.buffer = output}};
+    auto pack = commands.beginComputePass(writes);
+    if (!pack) return false;
+    pack.bindPipeline(drivenPack);
+    pack.pushUniforms(0, layout);
+
+    pack.bindStorageBuffers(0, inputs);
+    pack.dispatch(count);
+    pack.end();
+    ++stats.clusterLodDispatches;
+    refined = refine;
+    if (prepareList) drivenReady = commands.prepareIndexedList(output, lodIndices, count);
+    return true;
+}
+
+// A changed caster makes the old depth unreliable only where it used to be.
+// Rasterize a conservative projected sphere onto a 32 x 16 tile mask.
+void RendererImpl::invalidateDepth(const glm::vec4& sphere) {
+    const auto h = historyVP * glm::vec4(glm::vec3(sphere), 1);
+    const float r = sphere.w;
+    if (h.w <= r) {
+        for (auto& rows : dirtyRows) rows = glm::uvec4(~0u);
+        return;
+    }
+    const auto rows = glm::transpose(historyVP);
+    const auto d = r * glm::vec2(glm::length(glm::vec3(rows[0])), glm::length(glm::vec3(rows[1])));
+    const auto a = glm::vec2(h) - d, b = glm::vec2(h) + d;
+    const auto lo = glm::min(a / (h.w - r), a / (h.w + r));
+    const auto hi = glm::max(b / (h.w - r), b / (h.w + r));
+    const auto tile = [](glm::vec2 v) {
+        return glm::ivec2(glm::clamp((v + 1.f) * glm::vec2(16, 8), glm::vec2(0), glm::vec2(31, 15)));
+    };
+    const auto l = tile(lo - .0001f), u = tile(hi + .0001f);
+    const auto bits = (~0u << l.x) & (~0u >> (31 - u.x));
+    for (int y = l.y; y <= u.y; ++y) dirtyRows[y / 4][y % 4] |= bits;
+}
+
+bool RendererImpl::prepareOwners() {
+    constexpr auto format = TextureFormat::R32Float;
+    constexpr auto usage = TextureUsage::ColorTarget | TextureUsage::Sampled;
+    if (!device->supportsFormat(format, gpu::TextureType::Texture2D, usage)) return false;
+    const gpu::ColorTargetDesc color{format};
+    for (unsigned i = 0; i < 2; ++i) {
+        if (ownerPipeline[i]) continue;
+        auto p = createPipeline({
+            .vertexShader = shaders::render_visibility.find("visibility_vs"),
+            .fragmentShader = shaders::render_visibility.find("visibility_fs"),
+            .vertexBuffers = {&kVertexLayout, 1},
+            .vertexAttributes = kPositionAttribute,
+            .rasterizer = {.cull = i ? gpu::CullMode::None : gpu::CullMode::Back},
+            .depth = {.test = true, .write = true},
+            .colorTargets = {&color, 1},
+            .depthFormat = depthFormat,
+            .indexedCommandLists = true,
+            .name = "cluster owners",
+        });
+        if (!p) return false;
+        ownerPipeline[i] = std::move(*p);
+    }
+    const auto make = [&](gpu::ComputePipeline& pipeline, const char* entry) {
+        if (pipeline) return true;
+        auto p = device->createComputePipeline({.shader = shaders::render_visibility.find(entry), .name = entry});
+        if (!p) return false;
+        pipeline = std::move(*p);
+        return true;
+    };
+    if (!make(ownerReset, "visibility_reset_cs") || !make(ownerMark, "visibility_mark_cs") ||
+        !make(ownerFilter, "visibility_filter_cs"))
+        return false;
+    if (!visibilityIds) {
+        auto image = device->createTexture(
+            {.format = format, .usage = usage, .width = renderWidth, .height = renderHeight, .name = "cluster owners"});
+        if (!image) return false;
+        visibilityIds = std::move(*image);
+    }
+    return true;
+}
+
+bool RendererImpl::resolveOwners(gpu::CommandBuffer& commands) {
+    const auto n = stats.clusterLodCommands;
+    auto copy = commands.beginCopyPass();
+    if (!copy) return false;
+    copy.copy(lodArguments, 0, refinedArgs, 0, n * 20);
+    copy.end();
+    const glm::uvec4 layout(renderWidth, renderHeight, n, 0);
+    const gpu::StorageBufferWrite output{.buffer = refinedArgs};
+    for (const auto* pipeline : {&ownerReset, &ownerMark, &ownerFilter}) {
+        auto pass = commands.beginComputePass({&output, 1});
+        if (!pass) return false;
+        pass.bindPipeline(*pipeline);
+        pass.pushUniforms(0, layout);
+        if (pipeline == &ownerMark) {
+            pass.bindSampler(0, {visibilityIds, pointClamp});
+            pass.dispatch((renderWidth + 7) / 8, (renderHeight + 7) / 8);
+        } else {
+            pass.dispatch((n + 63) / 64);
+        }
+        pass.end();
+        ++stats.clusterLodDispatches;
+    }
+    refined = true;
+    drivenReady = commands.prepareIndexedList(refinedArgs, lodIndices, n);
+    return true;
+}
+
+bool RendererImpl::buildDrivenDepth(gpu::CommandBuffer& commands, const gpu::Texture& z) {
+    if (z.desc().width != renderWidth || z.desc().height != renderHeight) return false;
+    std::uint32_t w = renderWidth, h = renderHeight, from = 0, to = 0;
+    do {
+        const gpu::StorageBufferWrite write{.buffer = drivenZ};
+        auto pass = commands.beginComputePass({&write, 1});
+        if (!pass) return false;
+        pass.bindPipeline(to ? drivenReduce : drivenDepth);
+        if (!to) pass.bindSampler(0, {z, pointClamp});
+        // The temporal guard assumes every accepted blocker is at least
+        // one metre from the previous eye. A clear sample poisons its tile.
+        const float maxZ = stats.clusterDepthTemporal ? drivenCamera.eyeNear.w : 1.f;
+        const glm::uvec4 level[] = {{w, h, from, to}, {std::bit_cast<std::uint32_t>(maxZ), 0, 0, 0}};
+        pass.pushUniforms(0, level);
+        w = (w + 1) / 2;
+        h = (h + 1) / 2;
+        from = to;
+        to += w * h;
+        pass.dispatch((w + 7) / 8, (h + 7) / 8);
+        pass.end();
+        ++stats.clusterDepthLevels;
+    } while (w > 1 || h > 1);
+    return true;
+}
+
+void RendererImpl::selectClusterLod(gpu::CommandBuffer& commands, const std::array<Plane, 5>& planes,
+                                    const Occlusion& occlusion, glm::vec3 eye, glm::vec3 forward, float nearPlane,
+                                    float pixels, const glm::mat4& vp) {
+    refined = false;
+    lodRanges.clear();
+    lodWork.clear();
+    lodSpans.clear();
+    lodBatches.clear();
+    if (!settings.clusterVisibilityBuffer ||
+        (visibilityIds && (visibilityIds.desc().width != renderWidth || visibilityIds.desc().height != renderHeight)))
+        visibilityIds = {};
+    const std::uint64_t capBytes = settings.clusterWorkspaceBytes ? settings.clusterWorkspaceBytes : 96u << 20;
+    stats.clusterWorkspaceLimit = capBytes;
+    if (!settings.gpuClusterLod || !(settings.clusterLodErrorPixels > 0) || lodFailed || workspace() > capBytes) {
+        releaseWorkspace();
+        stats.clusterDepthReused = false;
+    }
+    if (!(settings.clusterLodErrorPixels > 0)) return;
+
+    // The automatic budget allows three source triangles per pixel. Allocate
+    // only the high-water mark, bounded even on very large render targets.
+    const auto automatic =
+        std::clamp<std::uint64_t>(std::uint64_t(renderWidth) * renderHeight * 36, 4u << 20, 128u << 20);
+    const auto budget = settings.clusterLodBudgetBytes ? std::min(settings.clusterLodBudgetBytes, 128u << 20)
+                                                       : std::uint32_t(automatic);
+    stats.clusterLodBudgetBytes = budget;
+    const auto limit = budget / 4;
+    struct Source {
+        std::uint32_t tree, indices;
+    };
+    std::map<const MeshEntry*, Source> sources;
+    std::uint32_t words = 0, reserved = 0;
+    const auto scaleOf = [&](const glm::mat4& model) {
+        const auto gram = glm::transpose(glm::mat3(model)) * glm::mat3(model);
+        float stretch2 = 0;
+        for (int i = 0; i < 3; ++i) stretch2 = std::max(stretch2, glm::dot(glm::abs(gram[i]), glm::vec3(1)));
+        return pixels * std::sqrt(stretch2);
+    };
+
+    // The exact cut is also the compatibility key for repeated instances. Comparing
+    // ordered ranges protects boundaries, holes and per-instance projected errors.
+    struct Cut {
+        std::size_t first, count;
+        std::uint32_t culled, hiZ, drawn, proxies;
+    };
+    auto select = [&](const Batch& b) {
+        Cut cut{lodRanges.size(), 0, 0, 0, 0, 0};
+        const auto& model = instanceData[b.first].model;
+        const auto visit = [&](auto&& self, std::uint32_t index) -> void {
+            const auto& node = b.mesh->lodNodes[index];
+            const glm::vec3 center(model * glm::vec4(node.center, 1));
+            const float radius = boxRadius(model, node.halfExtent);
+            if (settings.clusterCulling) {
+                if (!sphereVisible(planes, center, radius) || occlusion.hidden(center, radius)) {
+                    cut.culled += node.fullCount / 3;
+                    return;
+                }
+                if (lodDepth.hidden(center, radius)) {
+                    cut.culled += node.fullCount / 3;
+                    cut.hiZ += node.fullCount / 3;
+                    return;
+                }
+            }
+            const float depth = glm::dot(center - eye, forward) - radius;
+            if (node.left && (!node.count || depth <= nearPlane ||
+                              node.error * b.lodScale > settings.clusterLodErrorPixels * depth)) {
+                self(self, node.left);
+                self(self, node.right);
+                return;
+            }
+            cut.drawn += node.count / 3;
+            if (node.left) ++cut.proxies;
+            if (lodRanges.size() > cut.first && lodRanges.back().first + lodRanges.back().count == node.first)
+                lodRanges.back().count += node.count;
+            else
+                lodRanges.push_back({node.first, node.count});
+        };
+        visit(visit, 0);
+        cut.count = lodRanges.size() - cut.first;
+        return cut;
+    };
+    const auto account = [&](const Batch& b, const Cut& cut) {
+        const std::uint64_t n = b.count;
+        stats.clusterLodInput += n * (b.mesh->indexCount / 3);
+        stats.clusterLodCulled += n * cut.culled;
+        stats.clusterLodHiZCulled += n * cut.hiZ;
+        stats.clusterLodDrawn += n * cut.drawn;
+        stats.clusterLodProxies += b.count * cut.proxies;
+    };
+
+    // One command slot per rigid instance. Leave dynamic vertex streams and
+    // custom displacement in their original pipelines, including the Z pass.
+    const auto prepareDriven = [&]() -> bool {
+        if (!settings.gpuDrivenClusters || !settings.gpuClusterLod || !device->caps().indexedCommandLists ||
+            lodFailed || drivenFailed)
+            return false;
+#ifdef __EMSCRIPTEN__
+        return false;
+#else
+        const auto make = [&](gpu::ComputePipeline& pipeline, const char* entry) {
+            if (pipeline) return true;
+            auto next = device->createComputePipeline({.shader = shaders::render_driven.find(entry), .name = entry});
+            if (!next) {
+                log::warning("render", "{} unavailable: {}", entry, next.error());
+                drivenFailed = true;
+                return false;
+            }
+            pipeline = std::move(*next);
+            return true;
+        };
+        if (!make(drivenSelect, "driven_select_cs") || !make(drivenMeasure, "driven_measure_cs") ||
+            !make(drivenScan, "driven_scan_cs") || !make(drivenPack, "driven_pack_cs") ||
+            !make(drivenDepth, "driven_depth_cs") || !make(drivenReduce, "driven_reduce_cs"))
+            return false;
+#endif
+        // A single synthetic leaf also subjects ordinary rigid meshes to
+        // scene-depth occlusion. No mesh preprocessing is required for these.
+        std::uint32_t spans = 0, simple = 0;
+        lodGeometry = {}; // portable source storage never coexists with the native arena
+        const auto maxWords = std::uint32_t(std::min<std::uint64_t>(32u << 20, capBytes / 4));
+        // A variable-size page is a tree and its contiguous source index range.
+        // Mark every page before eviction so instance sort order cannot evict a later draw.
+        const auto eligible = [&](const Batch& b) {
+            if (!b.material || b.vertices.buffer || deformed(*b.mesh)) return false;
+            const auto& m = b.material->desc;
+            if (settings.clusterVisibilityBuffer && (m.surface || m.alphaCutoff > 0)) return false;
+            const auto* custom = surfaces.get(m.surface);
+            return !(custom && custom->shadowVertex) && !(b.mesh->lodTree && m.alphaCutoff > 0);
+        };
+        const auto nodeWords = [](const MeshEntry& mesh) { return mesh.lodTree ? mesh.lodTree.desc().size / 4 : 12u; };
+        std::uint64_t active = 0, missing = 0;
+        for (const auto& b : opaqueBatches) {
+            if (!eligible(b)) continue;
+            const auto id = b.meshId;
+            if (id.index >= residents.size()) residents.resize(id.index + 1);
+            auto& page = residents[id.index];
+            if (page.lastUse == frameIndex) continue;
+            if (page.generation != id.generation) {
+                if (page.length) ++stats.clusterPageEvictions;
+                page = {};
+                missing += nodeWords(*b.mesh) + b.mesh->indices.desc().size / 4;
+            } else {
+                active += page.length;
+            }
+            page.lastUse = frameIndex;
+        }
+        if (active + missing > maxWords) {
+            stats.clusterMemoryLimited = true;
+            return false;
+        }
+        // Prefer useful scratch over cold geometry. Above the soft target keep
+        // some slack for motion and release the least recently seen pages first.
+        const auto targetWords = std::min<std::uint64_t>(maxWords, std::max(capBytes / 12, active + missing));
+        std::multimap<std::uint32_t, std::uint32_t> holes;
+        words = drivenBase;
+        if (drivenBase + missing > std::min<std::uint64_t>(maxWords, targetWords + (1u << 20))) {
+            std::vector<Resident*> live;
+            std::uint64_t used = missing;
+            for (auto& page : residents) {
+                if (!page.length) continue;
+                used += page.length;
+                live.push_back(&page);
+            }
+            std::sort(live.begin(), live.end(), [](auto* a, auto* b) {
+                return a->lastUse == b->lastUse ? a->tree < b->tree : a->lastUse < b->lastUse;
+            });
+            for (auto* page : live) {
+                if (used <= targetWords || page->lastUse == frameIndex) break;
+                used -= page->length;
+                *page = {};
+                ++stats.clusterPageEvictions;
+            }
+            std::sort(live.begin(), live.end(), [](auto* a, auto* b) { return a->tree < b->tree; });
+            words = 0;
+            for (auto* page : live) {
+                if (!page->length) continue;
+                if (page->tree > words) holes.emplace(page->tree - words, words);
+                words = page->tree + page->length;
+            }
+            // A fragmented prefix can pin a long unused tail. Rebuild only the visible
+            // pages when the largest possible append would exceed the target.
+            if (words + missing > targetWords + (1u << 20) || words + missing > maxWords) {
+                for (auto& page : residents) {
+                    if (page.length && page.lastUse != frameIndex) ++stats.clusterPageEvictions;
+                    page = {};
+                }
+                holes.clear();
+                words = 0;
+            }
+            if (words != drivenBase) {
+                drivenBase = words;
+                packedJobs.clear();
+            }
+        }
+        std::uint64_t total = 0;
+        for (auto& b : opaqueBatches) {
+            if (!eligible(b)) continue;
+            auto* mesh = b.mesh;
+            const bool tree = bool(mesh->lodTree);
+            const auto leaves = tree ? std::uint32_t((mesh->lodNodes.size() + 1) / 2) : 1u;
+            if (leaves > 512 || lodWork.size() + b.count > 65535 || spans + leaves * b.count > (8u << 20)) return false;
+            const auto id = b.meshId;
+            auto& src = residents[id.index];
+            if (src.generation != id.generation) {
+                const auto nodes = nodeWords(*mesh);
+                const auto length = nodes + mesh->indices.desc().size / 4;
+                auto offset = words;
+                if (const auto it = holes.lower_bound(length); it != holes.end()) {
+                    offset = it->second;
+                    if (it->first > length) holes.emplace(it->first - length, offset + length);
+                    holes.erase(it);
+                } else {
+                    words += length;
+                }
+                src = {id.generation, offset, offset + nodes, length, frameIndex};
+                sources.emplace(mesh, Source{src.tree, src.indices});
+                stats.clusterGeometryUploadBytes += length * 4;
+                if (!tree) ++simple;
+            }
+            auto& out = lodBatches.emplace_back(b);
+            out.adaptive = out.lodGpu = true;
+            out.lodFirst = lodWork.size();
+            if (tree) total += std::uint64_t(b.count) * mesh->indexCount;
+            for (std::uint32_t i = 0; i < b.count; ++i) {
+                const auto& model = instanceData[b.first + i].model;
+                lodWork.push_back(
+                    {model,
+                     {std::bit_cast<std::uint32_t>(scaleOf(model)), src.tree, src.indices, mesh->indexCount},
+                     {spans, leaves, i, b.count}});
+                spans += leaves;
+            }
+        }
+        // Two passes can reserve up to twice the adaptive input. Avoid any
+        // possibility of prefix sums wrapping on exceptionally large views.
+        if (lodWork.empty() || total > 0x7fffffffu) return false;
+        // Preserve the first cut while the refined one is being assembled.
+        const bool refineDepth = !settings.clusterVisibilityBuffer && settings.clusterLodHiZ &&
+                                 settings.clusterCulling && support.sampledDepth;
+        const auto cuts = refineDepth ? 2u : 1u;
+        if (!settings.clusterLodBudgetBytes) stats.clusterLodBudgetBytes = std::min(budget * cuts, 128u << 20);
+        reserved = std::uint32_t(std::min<std::uint64_t>(stats.clusterLodBudgetBytes / 4, cuts * total));
+        const auto jobs = std::uint32_t(lodWork.size());
+        const auto bytes = jobs * std::uint32_t(sizeof(LodJob));
+        const auto upload = bytes + simple * 48 + 4;
+        std::uint64_t cells = 0;
+        const bool ids = settings.clusterVisibilityBuffer;
+        if (refineDepth) {
+            std::uint32_t w = renderWidth, h = renderHeight;
+            do {
+                w = (w + 1) / 2;
+                h = (h + 1) / 2;
+                cells += std::uint64_t(w) * h;
+            } while (w > 1 || h > 1);
+        }
+        if (cells > (32u << 20)) return false;
+        // Count actual retained capacities, including uploads and the largest pending readback.
+        // Leave the immutable prefix intact and shorten scratch first. Overflow draws the
+        // original index range, never a partial mesh. Avoid cycling large device-local writes.
+        if (!cells) {
+            if (!ids) refinedArgs = {};
+            refinedRanges = {};
+            drivenZ = {};
+        }
+        const auto drawBytes = (jobs * 7 + 1) * 4;
+        const auto aux =
+            std::uint64_t(std::max(capacity(lodJobs), bytes)) + std::max(capacity(lodTransfer), std::bit_ceil(upload)) +
+            std::max(capacity(lodArguments), drawBytes) + std::max(capacity(drivenRanges), spans * 8) +
+            std::max(capacity(drivenZ), std::max(1u, std::uint32_t(cells)) * 4) +
+            std::max(capacity(probe.data), settings.clusterLodAdaptiveHiZ ? jobs * 28 : 0u) +
+            (ids ? std::uint64_t(renderWidth) * renderHeight * 4 + std::max(capacity(refinedArgs), drawBytes) : 0) +
+            (cells ? std::max(capacity(refinedArgs), drawBytes) + std::max(capacity(refinedRanges), spans * 8) : 0u);
+        if (aux + words * 4 > capBytes) {
+            stats.clusterMemoryLimited = true;
+            return false;
+        }
+        // Quantise the ceiling as well as growth. A few new instance records
+        // should not cause an almost full arena to be relocated every frame.
+        const auto freeWords = std::uint32_t((capBytes - aux) / 4);
+        constexpr auto bucket = 1u << 18; // 1 MiB in uints
+        const auto available = freeWords >= words + bucket ? freeWords / bucket * bucket : freeWords;
+        if (reserved > available - words) {
+            reserved = available - words;
+            stats.clusterMemoryLimited = true;
+        }
+        using U = gpu::BufferUsage;
+        const auto ensure = [&](gpu::Buffer& buffer, U usage, std::uint32_t size, const char* name) {
+            if (buffer && buffer.desc().size >= size && (buffer.desc().usage & usage) == usage) return true;
+            auto next = device->createBuffer({.usage = usage, .size = size, .name = name});
+            if (!next) return false;
+            buffer = std::move(*next);
+            return true;
+        };
+        // Preserve the immutable prefix on growth. A replacement buffer
+        // invalidates all scratch offsets and the saved cut.
+        gpu::Buffer oldArena;
+        if (lodIndices && (lodIndices.desc().size < (words + reserved) * 4 || capacity(lodIndices) > available * 4 ||
+                           (lodIndices.desc().usage & U::ComputeStorageRead) != U::ComputeStorageRead))
+            oldArena = std::move(lodIndices);
+        const auto required = words + reserved;
+        // Allow small views to stay small. A growing scene gets at most 25% spare capacity.
+        const auto growth = std::min(required / 4, 2u << 20);
+        const auto arenaWords = oldArena ? std::min(available, required + growth) : required;
+        if (!ensure(lodIndices, U::Index | U::ComputeStorageWrite | U::ComputeStorageRead, arenaWords * 4,
+                    "scene indices and scratch") ||
+            !ensure(lodJobs, U::ComputeStorageRead, bytes, "scene instances") ||
+            !ensure(lodArguments, U::Indirect | U::ComputeStorageWrite, (jobs * 7 + 1) * 4, "scene draws") ||
+            ((cells || ids) &&
+             !ensure(refinedArgs, U::Indirect | U::ComputeStorageWrite, (jobs * 7 + 1) * 4, "refined draws")) ||
+            (cells &&
+             !ensure(refinedRanges, U::ComputeStorageRead | U::ComputeStorageWrite, spans * 8, "refined cuts")) ||
+            !ensure(drivenRanges, U::ComputeStorageRead | U::ComputeStorageWrite, spans * 8, "scene cuts") ||
+            !ensure(drivenZ, U::ComputeStorageRead | U::ComputeStorageWrite, std::max(1u, std::uint32_t(cells)) * 4,
+                    "scene Hi-Z"))
+            return false;
+        if (ids && !prepareOwners()) return false;
+        drivenCamera = {};
+        drivenCamera.eyeNear = {eye, nearPlane};
+        drivenCamera.forwardTolerance = {forward, settings.clusterLodErrorPixels};
+        drivenCamera.vp = stats.clusterDepthReused ? historyVP : vp;
+        const auto rows = glm::transpose(drivenCamera.vp);
+        drivenCamera.rowLength = {glm::length(glm::vec3(rows[0])), glm::length(glm::vec3(rows[1])), 0, 0};
+        if (settings.clusterCulling) {
+            drivenCamera.visibility = {5, std::uint32_t(occlusion.count), 0, 0};
+            unsigned j = 0;
+            for (const auto& p : planes) drivenCamera.faces[j++] = {p.n, p.d};
+            for (std::size_t w = 0; w < occlusion.count; ++w)
+                for (const auto& p : occlusion.volumes[w].faces) drivenCamera.faces[j++] = {p.n, p.d};
+        }
+        stats.clusterLodReservedBytes = reserved * 4;
+        stats.clusterResidentBytes = words * 4;
+        if (!sources.empty()) packedJobs.clear(); // a hole can be refilled at an identical offset
+        // The baseline shader only reads the current eye, tolerance and
+        // clipping planes. Jittered projection and depth are refinement inputs.
+        const bool same = !oldArena && words == drivenBase && reserved == packedBudget && packedJobs.size() == jobs &&
+                          packedCamera.eyeNear == drivenCamera.eyeNear &&
+                          packedCamera.forwardTolerance == drivenCamera.forwardTolerance &&
+                          packedCamera.visibility == drivenCamera.visibility &&
+                          !std::memcmp(packedCamera.faces, drivenCamera.faces, sizeof(drivenCamera.faces)) &&
+                          !std::memcmp(packedJobs.data(), lodWork.data(), bytes);
+        stats.clusterCutReused = same;
+        if (!same) {
+            if (!lodTransfer || lodTransfer.desc().size < upload) {
+                auto next = device->createTransferBuffer({.size = std::bit_ceil(upload), .name = "scene job upload"});
+                if (!next) return false;
+                lodTransfer = std::move(*next);
+            }
+            auto mapped = lodTransfer.map(true);
+            if (mapped.empty()) return false;
+            std::memcpy(mapped.data(), lodWork.data(), bytes);
+            std::uint32_t offset = bytes;
+            for (const auto& [mesh, src] : sources) {
+                if (mesh->lodTree) continue;
+                const glm::vec4 bounds[] = {{mesh->center, 0}, {mesh->halfExtent, 0}};
+                const glm::uvec4 links{0, mesh->indexCount, 0, 0};
+                std::memcpy(mapped.data() + offset, bounds, 32);
+                std::memcpy(mapped.data() + offset + 32, &links, 16);
+                offset += 48;
+            }
+            std::memset(mapped.data() + offset, 0, 4);
+            lodTransfer.unmap();
+            auto copy = commands.beginCopyPass();
+            if (!copy) return false;
+            copy.upload(lodTransfer, 0, lodJobs, 0, bytes, true);
+            // With identical source offsets and job boundaries, each leaf
+            // can compare its last span even when the camera or model moves.
+            const bool incremental =
+                !oldArena && words == drivenBase && packedJobs.size() == jobs &&
+                std::equal(packedJobs.begin(), packedJobs.end(), lodWork.begin(), [](const LodJob& a, const LodJob& b) {
+                    return a.output == b.output && a.source.y == b.source.y && a.source.z == b.source.z;
+                });
+            drivenCamera.cache.x = incremental ? 1u : 0u;
+            copy.upload(lodTransfer, offset, lodArguments, jobs * 28, 4, !incremental);
+            offset = bytes;
+            if (oldArena && drivenBase) copy.copy(oldArena, 0, lodIndices, 0, drivenBase * 4);
+            for (const auto& [mesh, src] : sources) {
+                if (mesh->lodTree)
+                    copy.copy(mesh->lodTree, 0, lodIndices, src.tree * 4, mesh->lodTree.desc().size);
+                else {
+                    copy.upload(lodTransfer, offset, lodIndices, src.tree * 4, 48);
+                    offset += 48;
+                }
+                copy.copy(mesh->indices, 0, lodIndices, src.indices * 4, mesh->indices.desc().size);
+            }
+            copy.end();
+
+            drivenBase = words;
+            if (!encodeDriven(commands, false, !stats.clusterDepthReused)) return false;
+            packedCamera = drivenCamera;
+            packedBudget = reserved;
+            packedJobs = lodWork;
+        } else if (!stats.clusterDepthReused) {
+            drivenReady = commands.prepareIndexedList(lodArguments, lodIndices, jobs);
+        }
+        if (stats.clusterDepthReused) {
+            drivenCamera.visibility.z = renderWidth;
+            drivenCamera.visibility.w = renderHeight;
+            drivenCamera.rowLength.w = historyMotion + 1.f;
+            for (int i = 0; i < 4; ++i) {
+                drivenCamera.dirty[i] = dirtyRows[i];
+                if (dirtyRows[i] != glm::uvec4(0)) drivenCamera.rowLength.z = 1.f;
+            }
+            if (!encodeDriven(commands, true)) return false;
+            if (settings.clusterLodAdaptiveHiZ) sampleDepth(commands, jobs);
+        }
+        stats.clusterLodCommands = jobs;
+        std::size_t next = 0;
+        for (auto& b : opaqueBatches) {
+            if (next >= lodBatches.size() || lodBatches[next].first != b.first) continue;
+            b = lodBatches[next++];
+            if (!b.mesh->lodTree) continue;
+            ++stats.clusterLodGpuDraws;
+            ++stats.clusterLodDraws;
+            stats.clusterLodGpuInput += std::uint64_t(b.mesh->indexCount / 3) * b.count;
+            if (settings.clusterLodAudit) {
+                auto one = b;
+                one.count = 1;
+                for (std::uint32_t i = 0; i < b.count; ++i) {
+                    one.first = b.first + i;
+                    one.lodScale = scaleOf(instanceData[one.first].model);
+                    account(one, select(one));
+                    lodRanges.clear();
+                }
+            }
+        }
+        return true;
+    };
+    if (prepareDriven()) return;
+    if (drivenBase || drivenRanges || drivenZ || probe.data || visibilityIds) releaseWorkspace();
+    resetArena();
+    refined = false;
+    sources.clear();
+    lodWork.clear();
+    lodBatches.clear();
+    words = reserved = 0;
+    drivenZ = {};
+    drivenRanges = {};
+    stats.clusterLodReservedBytes = 0;
+    stats.clusterResidentBytes = stats.clusterGeometryUploadBytes = 0;
+    stats.clusterLodBudgetBytes = budget;
+
+    // A group reserves at most one full source range, independent of its instance
+    // count. A mesh's tree and index buffer appear only once in the input arena.
+    const auto schedule = [&](Batch& b, const Cut* shared) {
+        const auto capacity = shared ? shared->drawn * 3 : b.mesh->indexCount;
+        if (!capacity || (shared && lodSpans.size() + shared->count > (1u << 20))) return false;
+        if (!settings.gpuClusterLod || lodFailed || !b.mesh->lodTree || capacity > limit - reserved ||
+            lodWork.size() >= 65535)
+            return false;
+        auto found = sources.find(b.mesh);
+        if (found == sources.end()) {
+            const auto treeWords = b.mesh->lodTree.desc().size / 4;
+            const auto indexWords = b.mesh->indices.desc().size / 4;
+            if (std::uint64_t(words) + treeWords + indexWords > (32u << 20)) return false;
+            found = sources.emplace(b.mesh, Source{words, words + treeWords}).first;
+            words += treeWords + indexWords;
+        }
+        const auto& src = found->second;
+        b.lodGpu = true;
+        b.lodFirst = lodWork.size();
+        const auto leaves = std::uint32_t((b.mesh->lodNodes.size() + 1) / 2);
+        lodWork.push_back({instanceData[b.first].model,
+                           {std::bit_cast<std::uint32_t>(b.lodScale), src.tree, src.indices, b.count},
+                           {reserved, std::uint32_t(b.lodFirst), leaves, 0}});
+        if (shared) {
+            // The CPU already compared these cuts. Reuse the exact spans to avoid
+            // evaluating a representative twice at a floating-point boundary.
+            auto& out = lodWork.back().output;
+            out.z = std::uint32_t(shared->count);
+            out.w = std::uint32_t(lodSpans.size() + 1);
+            for (std::size_t k = 0; k < shared->count; ++k) {
+                const auto& range = lodRanges[shared->first + k];
+                lodSpans.emplace_back(range.first, range.count, 0, 0);
+            }
+            stats.clusterLodSharedInput += std::uint64_t(b.mesh->indexCount / 3) * b.count;
+        }
+        reserved += capacity;
+        return true;
+    };
+    for (const auto& original : opaqueBatches) {
+        const auto* custom = original.material ? surfaces.get(original.material->desc.surface) : nullptr;
+        if (original.mesh->lodNodes.empty() || !original.material || original.material->desc.alphaCutoff > 0 ||
+            original.vertices.buffer || (custom && custom->shadowVertex)) {
+            lodBatches.push_back(original);
+            continue;
+        }
+        const auto end = original.first + original.count;
+        for (auto first = original.first; first < end;) {
+            auto& b = lodBatches.emplace_back(original);
+            b.first = first;
+            b.count = 1;
+            b.adaptive = true;
+            b.lodScale = scaleOf(instanceData[first].model);
+            const bool repeated = first + 1 < end;
+            Cut cut{};
+            if (repeated) {
+                cut = select(b);
+                while (first + b.count < end) {
+                    auto candidate = b;
+                    candidate.first += b.count;
+                    candidate.lodScale = scaleOf(instanceData[candidate.first].model);
+                    const auto other = select(candidate);
+                    const bool same = cut.count == other.count && cut.culled == other.culled && cut.hiZ == other.hiZ &&
+                                      std::equal(lodRanges.begin() + cut.first, lodRanges.begin() + other.first,
+                                                 lodRanges.begin() + other.first);
+                    lodRanges.resize(other.first);
+                    if (!same) break;
+                    ++b.count;
+                }
+                stats.clusterLodShared += b.count - 1;
+            }
+            first += b.count;
+            if (schedule(b, b.count > 1 ? &cut : nullptr)) {
+                if (settings.clusterLodAudit) account(b, repeated ? cut : select(b));
+                if (repeated) lodRanges.resize(cut.first);
+            } else {
+                if (!repeated) cut = select(b);
+                account(b, cut);
+                b.lodFirst = cut.first;
+                b.lodCount = cut.count;
+                stats.clusterLodDraws += std::uint32_t(cut.count);
+            }
+        }
+    }
+    opaqueBatches.swap(lodBatches);
+    if (lodWork.empty()) return;
+    const auto dispatch = [&]() -> bool {
+        if (!lodPipeline) {
+            auto pipeline = device->createComputePipeline(
+                {.shader = shaders::render_cluster_lod.find("cluster_lod_cs"), .name = "cluster LOD"});
+            if (!pipeline) {
+                log::warning("render", "cluster LOD: {}; using CPU", pipeline.error());
+                lodFailed = true;
+                return false;
+            }
+            lodPipeline = std::move(*pipeline);
+        }
+        const auto ensure = [&](gpu::Buffer& buffer, gpu::BufferUsage usage, std::uint32_t bytes, const char* name) {
+            const auto cap = (&buffer == &lodIndices) ? budget : (128u << 20);
+            if (buffer && buffer.desc().size >= bytes && buffer.desc().size <= cap) return true;
+            auto next =
+                device->createBuffer({.usage = usage, .size = std::min(cap, std::bit_ceil(bytes)), .name = name});
+            if (!next) {
+                log::warning("render", "cluster LOD: {}; using CPU", next.error());
+                lodFailed = true;
+                return false;
+            }
+            buffer = std::move(*next);
+            return true;
+        };
+        using U = gpu::BufferUsage;
+        const auto count = std::uint32_t(lodWork.size());
+        const auto headerBytes = std::uint32_t(count * sizeof(LodJob));
+        const auto jobBytes = headerBytes + std::uint32_t(lodSpans.size() * sizeof(glm::uvec4));
+        const auto bytes =
+            jobBytes + (lodDepth.valid ? std::uint32_t((sizeof(lodDepth.z) + 15) & ~std::size_t(15)) : 0u);
+        const auto planned = [&](const auto& buffer, std::uint32_t size, std::uint32_t limitBytes = 128u << 20) {
+            return std::max(capacity(buffer), std::min(limitBytes, std::bit_ceil(size)));
+        };
+        if (std::uint64_t(planned(lodIndices, reserved * 4, budget)) + planned(lodArguments, count * 20) +
+                planned(lodGeometry, words * 4) + planned(lodJobs, bytes) + planned(lodTransfer, bytes) >
+            capBytes) {
+            stats.clusterMemoryLimited = true;
+            releaseWorkspace();
+            return false;
+        }
+        if (!ensure(lodIndices, U::Index | U::ComputeStorageWrite, reserved * 4, "compact LOD indices") ||
+            !ensure(lodArguments, U::Indirect | U::ComputeStorageWrite, count * 20, "cluster LOD arguments") ||
+            !ensure(lodGeometry, U::ComputeStorageRead, words * 4, "cluster LOD geometry") ||
+            !ensure(lodJobs, U::ComputeStorageRead, bytes, "cluster LOD jobs"))
+            return false;
+        if (!lodTransfer || lodTransfer.desc().size < bytes) {
+            auto next = device->createTransferBuffer({.size = std::bit_ceil(bytes), .name = "cluster LOD upload"});
+            if (!next) return false;
+            lodTransfer = std::move(*next);
+        }
+        for (auto& job : lodWork)
+            if (job.output.w) job.output.w += headerBytes / 16;
+        auto mapped = lodTransfer.map(true);
+        if (mapped.empty()) return false;
+        std::memcpy(mapped.data(), lodWork.data(), headerBytes);
+        if (!lodSpans.empty()) std::memcpy(mapped.data() + headerBytes, lodSpans.data(), jobBytes - headerBytes);
+        if (lodDepth.valid) {
+            std::memset(mapped.data() + jobBytes, 0, bytes - jobBytes);
+            std::memcpy(mapped.data() + jobBytes, lodDepth.z.data(), sizeof(lodDepth.z));
+        }
+        lodTransfer.unmap();
+        {
+            auto copy = commands.beginCopyPass();
+            if (!copy) return false;
+            copy.upload(lodTransfer, 0, lodJobs, 0, bytes, true);
+            bool cycle = true;
+            for (const auto& [mesh, src] : sources) {
+                copy.copy(mesh->lodTree, 0, lodGeometry, src.tree * 4, mesh->lodTree.desc().size, cycle);
+                cycle = false;
+                copy.copy(mesh->indices, 0, lodGeometry, src.indices * 4, mesh->indices.desc().size);
+            }
+            copy.end();
+        }
+        const gpu::StorageBufferWrite writes[] = {{.buffer = lodIndices, .cycle = true},
+                                                  {.buffer = lodArguments, .cycle = true}};
+        auto pass = commands.beginComputePass(writes);
+        if (!pass) return false;
+        pass.bindPipeline(lodPipeline);
+        LodCamera camera{};
+        camera.eyeNear = {eye, nearPlane};
+        camera.forwardTolerance = {forward, settings.clusterLodErrorPixels};
+        camera.visibility = {0, 0, 0, 0};
+        if (settings.clusterCulling) {
+            camera.visibility = {5, std::uint32_t(occlusion.count), 0, 0};
+            unsigned j = 0;
+            for (const auto& p : planes) camera.faces[j++] = {p.n, p.d};
+            for (std::size_t w = 0; w < occlusion.count; ++w)
+                for (const auto& p : occlusion.volumes[w].faces) camera.faces[j++] = {p.n, p.d};
+            if (lodDepth.valid) {
+                camera.vp = lodDepth.vp;
+                camera.rowLength = {lodDepth.rowLength, 0, 0};
+                camera.visibility.w = ClusterDepth::side;
+            }
+        }
+        camera.visibility.z = jobBytes / 16;
+        pass.pushUniforms(0, camera);
+        const gpu::BufferRef reads[] = {lodJobs, lodGeometry};
+        pass.bindStorageBuffers(0, reads);
+        pass.dispatch(count);
+        ++stats.clusterLodDispatches;
+        stats.clusterLodReservedBytes = reserved * 4;
+        return true;
+    };
+    const bool ready = dispatch();
+    if (!ready) stats.clusterLodSharedInput = 0;
+    for (auto& b : opaqueBatches) {
+        if (!b.lodGpu) continue;
+        if (ready) {
+            ++stats.clusterLodGpuDraws;
+            ++stats.clusterLodDraws;
+            stats.clusterLodGpuInput += std::uint64_t(b.mesh->indexCount / 3) * b.count;
+        } else {
+            b.lodGpu = false;
+            const auto cut = select(b);
+            if (!settings.clusterLodAudit) account(b, cut);
+            b.lodFirst = cut.first;
+            b.lodCount = cut.count;
+            stats.clusterLodDraws += std::uint32_t(cut.count);
+        }
+    }
+}
+
 // Dispatch one work item per group. No CPU readback or previous-frame visibility state.
 void RendererImpl::cullClusters(gpu::CommandBuffer& commands, const glm::mat4& camera, const Cascades& shadow) {
     if (!settings.clusterCulling || !settings.gpuClusterCulling || !device->caps().computeShaders ||
@@ -1739,7 +2739,9 @@ void RendererImpl::cullClusters(gpu::CommandBuffer& commands, const glm::mat4& c
     std::vector<Job> jobs;
     auto collect = [&](std::vector<Batch>& batches, const glm::mat4& vp, bool sun) {
         for (auto& batch : batches) {
-            if (batch.count != 1 || !batch.mesh->clusterBounds || batch.mesh->clusters.size() > limit - count) continue;
+            if (batch.lodGpu || batch.count != 1 || !batch.mesh->clusterBounds ||
+                batch.mesh->clusters.size() > limit - count)
+                continue;
             const auto* surface = batch.material ? surfaces.get(batch.material->desc.surface) : nullptr;
             if (sun ? batch.pipeline != &shadowPipeline : (surface && surface->shadowVertex)) continue;
             jobs.push_back({&batch, &vp});
@@ -1852,6 +2854,7 @@ void RendererImpl::deformSurfaces(const SceneImpl& scene, gpu::CommandBuffer& co
     stats.sharedSurfaceVertices = used;
 }
 
+// Sorted items -> instance data and batches of equal pipeline, material and mesh.
 void RendererImpl::buildBatches(const SceneImpl& scene, std::vector<Item>& items, std::vector<Batch>& batches) {
     batches.clear();
     for (const Item& item : items) {
@@ -1878,6 +2881,7 @@ void RendererImpl::buildBatches(const SceneImpl& scene, std::vector<Item>& items
                                                item.depthMaterial,
                                                shared,
                                                fixed});
+        last->meshId = item.proxy ? item.proxy : inst.desc.mesh;
         last->count++;
         instanceData.push_back({inst.desc.transform, normalMatrices[item.slot], inst.desc.color, inst.desc.custom});
     }
@@ -1922,6 +2926,8 @@ void RendererImpl::bindMaterial(gpu::RenderPass& pass, const SceneImpl& scene, c
 void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer& commands,
                           const gpu::TextureRef& target, const gpu::DisplayOutput& output) {
     stats = {};
+    const bool hadHistory = historyReady;
+    historyReady = false; // including early exits, failed passes and disabled frames
     stats.pipelines = pipelineCount;
     const std::uint32_t ow = target.desc.width, oh = target.desc.height;
     if (!commands || !target || ow == 0 || oh == 0) return;
@@ -2437,7 +3443,28 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     const bool gbuffer = rayReflections || rayIndirect || denoisedUpscale || screenReflections;
     if (!rayTraced) rayTracing.releaseTargets();
     // The screen-space effects read the ray tracing prepass's depth and G-buffer, or those of a prepass of their own.
+    const bool sceneHiZ = !settings.clusterVisibilityBuffer && settings.gpuDrivenClusters && settings.gpuClusterLod &&
+                          settings.clusterLodErrorPixels > 0 && settings.clusterLodHiZ && settings.clusterCulling &&
+                          support.sampledDepth && device->caps().indexedCommandLists;
     const bool screenPrepass = (screenOcclusion || screenReflections || screenLocal) && !rayTraced;
+    // When effects already need current Z, keep using it. User opaque passes
+    // can write arbitrary depth without scene bounds, so never cache them.
+    bool temporal = sceneHiZ && settings.clusterLodTemporalHiZ && !pathTracing && !rayTraced && !screenPrepass;
+    if (temporal) {
+        for (const PassId id : passOrder)
+            if (const auto* e = passes.get(id); e && e->stage == PassStage::Opaque) temporal = false;
+    }
+    stats.clusterDepthBypassed =
+        skipDepth(temporal && settings.clusterLodAdaptiveHiZ, cut, scene.serial, cameraPos, cameraFwd, proj);
+    // Bound parallax for small eye motion. At larger translations the
+    // conservative screen-space guard becomes too wide to be useful.
+    historyMotion = glm::length(cameraPos - prevCameraPos);
+    bool reuse = temporal && !stats.clusterDepthBypassed && hadHistory && !cut && historyScene == scene.serial &&
+                 historyProjection == proj && historyMotion <= .1f;
+    std::size_t oldCaster = 0;
+    nextCasters.clear();
+    if (reuse)
+        for (auto& rows : dirtyRows) rows = glm::uvec4(0);
     if (!screenOcclusion && !screenReflections && !screenLocal) screenSpace.releaseTargets();
     Cascades shadow;
     if (cascades > 0)
@@ -2536,7 +3563,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             if (pipeline) {
                 const bool skinnedHere = skinnedOffset(*inst, i, *mesh) != kNotSkinned;
                 Item item{0, glm::length(center - cameraPos), i, pipeline};
-                if ((rayTraced || screenPrepass) && !pathTracing && m.blend == BlendMode::Opaque) {
+                if ((rayTraced || screenPrepass || (sceneHiZ && !temporal)) && !pathTracing &&
+                    m.blend == BlendMode::Opaque) {
                     const bool cutOut = m.alphaCutoff > 0.0f;
                     const bool withGbuffer = gbuffer && (rayTraced || screenReflections);
                     item.depth = withGbuffer ? surfaceGbufferPipeline(*surface, m.doubleSided)
@@ -2547,6 +3575,26 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                     item.key = (std::uint64_t(surfaceIndex & 0x7ff) << 53) | (std::uint64_t(variant) << 48) |
                                (std::uint64_t(inst->desc.material.index & 0xffffff) << 24) |
                                std::uint64_t(inst->desc.mesh.index & 0xffffff);
+                    if (reuse) {
+                        while (oldCaster < depthCasters.size() && depthCasters[oldCaster].slot < i)
+                            invalidateDepth(depthCasters[oldCaster++].sphere);
+                        if (oldCaster < depthCasters.size() && depthCasters[oldCaster].slot == i) {
+                            const auto& old = depthCasters[oldCaster++];
+                            if (old.mesh != inst->desc.mesh || old.material != inst->desc.material ||
+                                old.model != model || old.twoSided != m.doubleSided || m.alphaCutoff > 0 ||
+                                m.surface != old.surface)
+                                invalidateDepth(old.sphere);
+                        }
+                    }
+                    if (temporal && !stats.clusterDepthBypassed && !deformed(*mesh) && m.alphaCutoff <= 0 &&
+                        !surface->shadowVertex)
+                        nextCasters.push_back({i,
+                                               inst->desc.mesh,
+                                               inst->desc.material,
+                                               model,
+                                               {center, radius},
+                                               m.surface,
+                                               m.doubleSided});
                     opaque.push_back(item);
                 } else {
                     transparent.push_back(item);
@@ -2716,12 +3764,43 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     stats.skinnedVertices = skinnedVertices;
     stats.skinnedReused = skinnedReusedCount;
     stats.skinningGpuMs = skinningGpuMs;
+    if (reuse) {
+        while (oldCaster < depthCasters.size()) invalidateDepth(depthCasters[oldCaster++].sphere);
+        reuse =
+            std::any_of(std::begin(dirtyRows), std::end(dirtyRows), [](auto row) { return row != glm::uvec4(~0u); });
+    }
+    depthCasters.swap(nextCasters);
+    stats.clusterDepthReused = reuse;
     std::sort(opaque.begin(), opaque.end(), [](const Item& a, const Item& b) { return a.key < b.key; });
     std::sort(transparent.begin(), transparent.end(),
               [](const Item& a, const Item& b) { return a.distance > b.distance; });
     deformSurfaces(scene, commands, fu);
     instanceData.clear();
     buildBatches(scene, opaque, opaqueBatches);
+    lodDepth.valid = false;
+    if ((!sceneHiZ || settings.clusterLodAudit) && settings.clusterLodErrorPixels > 0 && settings.clusterLodHiZ &&
+        settings.clusterCulling && settings.occlusionCulling && !scene.occluders.empty())
+        lodDepth.build(fu.viewProj, view.nearPlane, scene.occluders);
+    if (residentScene != scene.serial) {
+        resetArena();
+        residentScene = scene.serial;
+    }
+    // A one-pixel guard contains the whole TAA sequence. Jitter must
+    // not invalidate the packed baseline on a stationary camera.
+    auto cutPlanes = planes;
+    if (taa && settings.gpuDrivenClusters && device->caps().indexedCommandLists) {
+        auto stable = viewProjStable;
+        for (int i = 0; i < 4; ++i) {
+            stable[i].x *= float(rw) / (float(rw) + 2.f);
+            stable[i].y *= float(rh) / (float(rh) + 2.f);
+        }
+        cutPlanes = frustumPlanes(stable);
+    }
+    selectClusterLod(commands, cutPlanes, occlusion, cameraPos, cameraFwd, view.nearPlane,
+                     std::abs(proj[1][1]) * .5f * float(rh), fu.viewProj);
+    stats.clusterWorkspaceBytes = workspace();
+    stats.clusterDepthTemporal = temporal && !stats.clusterDepthBypassed && stats.clusterLodCommands;
+    if (!stats.clusterDepthTemporal) stats.clusterDepthReused = false;
     buildBatches(scene, transparent, transparentBatches);
     const auto byKey = [](const Item& a, const Item& b) { return a.key < b.key; };
     std::uint32_t transmittanceMask = 0;
@@ -2902,12 +3981,13 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     enum class SunDepth { None, All, Static, Dynamic };
     const auto drawBatches = [&](gpu::RenderPass& pass, const std::vector<Batch>& batches, int cascade,
                                  std::uint32_t& counter, bool prepass = false, bool localMap = false,
-                                 SunDepth sunDepth = SunDepth::None) {
+                                 SunDepth sunDepth = SunDepth::None, bool afterHistory = false) {
         const bool shadowPass = cascade >= 0;
         const gpu::GraphicsPipeline* pipeline = nullptr;
         const MaterialEntry* material = nullptr;
         const MeshEntry* mesh = nullptr;
         for (const Batch& b : batches) {
+            if (b.afterHistory != afterHistory) continue;
             const gpu::GraphicsPipeline* batchPipeline = prepass ? b.depth : b.pipeline;
             if (!batchPipeline) continue;
             if ((sunDepth == SunDepth::Static && !b.fixedShadow) || (sunDepth == SunDepth::Dynamic && b.fixedShadow))
@@ -2921,7 +4001,11 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 bindMaterial(pass, scene, *batchMaterial, shadowPass, localMap, slopes);
                 material = batchMaterial;
             }
-            if (b.vertices.buffer) {
+            if (b.lodGpu) {
+                pass.bindVertexBuffer(0, {b.mesh->vertices});
+                pass.bindIndexBuffer({lodIndices}, gpu::IndexFormat::Uint32);
+                mesh = nullptr;
+            } else if (b.vertices.buffer) {
                 pass.bindVertexBuffer(0, b.vertices);
                 if (b.previous.buffer) pass.bindVertexBuffer(1, b.previous);
                 pass.bindIndexBuffer({b.mesh->indices}, gpu::IndexFormat::Uint32);
@@ -2934,6 +4018,16 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             const shader::DrawUniforms du{glm::vec4(float(b.first), shadowPass ? float(cascade) : 0.0f,
                                                     shadowPass ? 1.0f : 0.0f, b.sharedVertices ? 1.0f : 0.f)};
             pass.pushUniforms(kVertex, 1, du);
+            if (b.lodGpu) {
+                if (stats.clusterLodCommands && drivenReady &&
+                    pass.drawIndexedList(std::uint32_t(b.lodFirst), b.count)) {
+                    if (!prepass) ++stats.clusterLodLists;
+                } else
+                    pass.drawIndexedIndirect(listArgs(), std::uint32_t(b.lodFirst) * 20,
+                                             stats.clusterLodCommands ? b.count : 1);
+                ++counter;
+                continue;
+            }
             if (b.indirect) {
                 const auto groups = std::uint32_t(b.mesh->clusters.size());
                 pass.drawIndexedIndirect(clusterDraws, b.indirect - 1, groups);
@@ -2947,6 +4041,13 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 if (sunDepth != SunDepth::None) stats.shadowTriangles += std::uint64_t(count / 3) * b.count;
                 ++counter;
             };
+            if (b.adaptive) {
+                for (std::size_t i = 0; i < b.lodCount; ++i) {
+                    const auto& range = lodRanges[b.lodFirst + i];
+                    submit(range.first, range.count);
+                }
+                continue;
+            }
             // Only partition a single rigid instance. Keep instanced batches and custom deformation intact.
             const bool cameraPass = &batches == &opaqueBatches;
             const auto* custom =
@@ -3102,6 +4203,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     hu.params =
         glm::vec4(std::clamp(settings.reflectionRoughness, 0.05f, 1.0f), kRayNormalOffset, kRayLightLength, 0.0f);
     hu.rotation = frameRotation(sequenceIndex);
+    const gpu::Texture* sceneZ = nullptr;
     bool denoiseInputs = false; // the denoising upscaler's G-buffer inputs are written
     if (denoisedUpscale && !(rayMask && !pathFrame)) denoiseInputs = rayTracing.writeDenoiseInputs(commands, false);
     if (rayMask && !pathFrame) {
@@ -3118,6 +4220,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 bindPrepassFrame(pass);
                 std::uint32_t draws = 0;
                 drawBatches(pass, opaqueBatches, -1, draws, true);
+                sceneZ = &rayTracing.depth();
                 pass.end();
             }
         }
@@ -3176,7 +4279,28 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             pass.bindStorageBuffers(kVertex, 0, {&instances, 1});
             bindPrepassFrame(pass);
             drawBatches(pass, opaqueBatches, -1, stats.screenPrepassDraws, true);
+            sceneZ = &screenSpace.depth();
             pass.end();
+        }
+        commands.endTiming();
+    }
+    if (stats.clusterLodCommands && sceneHiZ && !pathTracing && !temporal) {
+        commands.beginTiming("scene Hi-Z");
+        if (!sceneZ && !rayTraced && !screenPrepass) {
+            const gpu::DepthTarget dt{.texture = depth, .store = gpu::StoreOp::Store, .clearDepth = 0.f, .cycle = true};
+            auto pass = commands.beginRenderPass(std::span<const gpu::ColorTarget>{}, &dt);
+            if (pass) {
+                pass.bindStorageBuffers(kVertex, 0, {&instances, 1});
+                bindPrepassFrame(pass);
+                drawBatches(pass, opaqueBatches, -1, stats.clusterDepthDraws, true);
+                pass.end();
+                sceneZ = &depth;
+            }
+        }
+        if (sceneZ && buildDrivenDepth(commands, *sceneZ)) {
+            drivenCamera.visibility.z = renderWidth;
+            drivenCamera.visibility.w = renderHeight;
+            encodeDriven(commands, true);
         }
         commands.endTiming();
     }
@@ -3483,11 +4607,38 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     commands.beginTiming("hdr");
     if (!pathFrame) {
         const gpu::ColorTarget color{.texture = hdr, .clear = {clear.r, clear.g, clear.b, 1.0f}, .cycle = true};
+        // The visibility prepass uses the exact same camera and index cut as shading.
+        bool loadOwners = false;
+        if (visibilityIds && stats.clusterLodCommands) {
+            const gpu::ColorTarget ids{.texture = visibilityIds, .clear = {0, 0, 0, 0}};
+            const gpu::DepthTarget z{.texture = depth, .store = gpu::StoreOp::Store, .clearDepth = 0.f, .cycle = true};
+            auto pre = commands.beginRenderPass(ids, &z);
+            if (pre) {
+                pre.bindStorageBuffers(kVertex, 0, {&instances, 1});
+                pre.pushUniforms(kVertex, 0, fu);
+                for (const auto& b : opaqueBatches) {
+                    if (!b.lodGpu) continue;
+                    pre.bindPipeline(ownerPipeline[b.material->desc.doubleSided ? 1 : 0]);
+                    pre.bindVertexBuffer(0, {b.mesh->vertices});
+                    pre.bindIndexBuffer({lodIndices}, gpu::IndexFormat::Uint32);
+                    const shader::DrawUniforms du{glm::vec4(float(b.first), float(b.lodFirst), 0, 0)};
+                    pre.pushUniforms(kVertex, 1, du);
+                    if (!drivenReady || !pre.drawIndexedList(std::uint32_t(b.lodFirst), b.count))
+                        pre.drawIndexedIndirect(lodArguments, std::uint32_t(b.lodFirst) * 20, b.count);
+                    ++stats.clusterVisibilityDraws;
+                }
+                pre.end();
+                loadOwners = resolveOwners(commands);
+                if (loadOwners) stats.clusterVisibilityBytes = std::uint32_t(ownerBytes());
+            }
+        }
         const gpu::DepthTarget dt{.texture = depth,
-                                  .store = keepDepth || cloudsOver || waterDrawn ? gpu::StoreOp::Store
-                                                                                 : gpu::StoreOp::DontCare,
+                                  .load = loadOwners ? gpu::LoadOp::Load : gpu::LoadOp::Clear,
+                                  .store = keepDepth || cloudsOver || waterDrawn || stats.clusterDepthTemporal
+                                               ? gpu::StoreOp::Store
+                                               : gpu::StoreOp::DontCare,
                                   .clearDepth = 0.0f,
-                                  .cycle = true};
+                                  .cycle = !loadOwners};
         gpu::RenderPass pass = commands.beginRenderPass(color, &dt);
         if (pass) {
             const gpu::TextureSamplerBinding shadowBinding{
@@ -3529,6 +4680,17 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 pass.bindSampler(kFragment, 15, clouds.cubeBinding(noSkyCube, linearClamp));
                 pass.bindStorageBuffers(kVertex, 0, {&instances, 1});
             };
+            // Depth from animation and cutouts cannot be validated by tracking
+            // rigid transforms. Draw these once, after saving the solid depth.
+            bool lateOpaque = false;
+            if (stats.clusterDepthTemporal) {
+                for (auto& b : opaqueBatches) {
+                    const auto& m = b.material->desc;
+                    const auto* custom = surfaces.get(m.surface);
+                    b.afterHistory = deformed(*b.mesh) || m.alphaCutoff > 0 || (custom && custom->shadowVertex);
+                    lateOpaque |= b.afterHistory;
+                }
+            }
             bindFrame(true);
             drawBatches(pass, opaqueBatches, -1, stats.draws);
             PassContext ctx{commands, &pass, fu, hdr, depth, hdrFormat, depthFormat, rw, rh, -1};
@@ -3555,11 +4717,31 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 pass = commands.beginRenderPass(moreColor, &moreDepth);
                 return static_cast<bool>(pass);
             };
+            if (stats.clusterDepthTemporal) {
+                // Capture before the water writes depth. Share its pass boundary
+                // (or the clouds') and only reopen for remaining transparency.
+                pass.end();
+                commands.beginTiming("Hi-Z history");
+                if (buildDrivenDepth(commands, depth)) {
+                    historyReady = true;
+                    historyVP = fu.viewProj;
+                    historyProjection = proj;
+                    historyScene = scene.serial;
+                }
+                commands.endTiming();
+                if (lateOpaque || (!waterDrawn && !cloudsOver && more)) {
+                    if (reopen(keepDepth || waterDrawn || cloudsOver)) {
+                        bindFrame(true);
+                        if (lateOpaque)
+                            drawBatches(pass, opaqueBatches, -1, stats.draws, false, false, SunDepth::None, true);
+                    }
+                }
+            }
             if (waterDrawn) {
                 // The water shows what is behind it through itself: the pass is cut here for copies of the image and
                 // the depth, and the surface is drawn in a pass of its own (it writes depth: what comes later, the
                 // clouds over the scene, the transparent surfaces, TAA, the particles, sees the water).
-                pass.end();
+                if (pass) pass.end();
                 commands.beginTiming("water");
                 if (water.copyBehind(commands, hdr, depth, pointClamp) &&
                     water.draw(
@@ -3600,7 +4782,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             if (cloudsOver) {
                 // The second half of the pass goes on with the image and the depth as they are (the frame's uniforms
                 // stay pushed: Clouds::drawOver pushes the same ones).
-                pass.end();
+                if (pass) pass.end();
                 clouds.drawOver(commands, hdr, depth, fu);
                 if (more && reopen(keepDepth)) bindFrame(true); // what a game's pass finds bound after the sky
             }
@@ -4026,6 +5208,20 @@ void Renderer::render(Scene& scene, const View& view, gpu::CommandBuffer& comman
                       const gpu::DisplayOutput& output) {
     QUENCH_PROFILE_ZONE("render.frame");
     m_impl->render(*scene.m_impl, view, commands, target, output);
+}
+
+Result<std::uint64_t> Renderer::downloadListTriangles() const {
+    const auto count = m_impl->stats.clusterLodCommands;
+    if (!count) return Error{"no native draw list"};
+    const auto bytes = m_impl->device->download(m_impl->listArgs(), 0, count * 20);
+    if (!bytes) return Error{bytes.error()};
+    std::uint64_t triangles = 0;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        std::uint32_t draw[2];
+        std::memcpy(draw, bytes->data() + i * 20, sizeof(draw));
+        triangles += std::uint64_t(draw[0] / 3) * draw[1];
+    }
+    return triangles;
 }
 
 const RenderStats& Renderer::stats() const { return m_impl->stats; }

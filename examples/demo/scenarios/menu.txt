@@ -11,7 +11,7 @@ section materials
 # thresholds). The 22nd section is reached by the tap that used to wrap to the first: no step more.
 wait 0.0875
 expect section == 0
-expect sections == 22
+expect sections == 23
 tap ]
 until section == 1 1
 tap PageDown
@@ -63,7 +63,7 @@ gamepad button rightshoulder tap
 until section == 19 1
 gamepad button rightshoulder tap
 until section == 20 1
-# The last section, and back. (The wrap from the last to the first and back is in assistant.txt, the last
+# The assistant, and back. (The wrap from the last to the first and back is in assistant.txt, the last
 # section's part: a step more here would move the frame clock of every capture after this part.)
 gamepad button rightshoulder tap
 until section == 21 1

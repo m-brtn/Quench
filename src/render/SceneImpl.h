@@ -2,6 +2,7 @@
 
 // The data of a render::Scene, read by the Renderer.
 
+#include "ClusterLod.h"
 #include "SlotMap.h"
 
 #include <quench/gpu/Device.h>
@@ -31,6 +32,8 @@ struct MeshCluster {
 struct MeshEntry {
     std::vector<MeshCluster> clusters;
     gpu::Buffer clusterBounds;
+    std::vector<ClusterNode> lodNodes;
+    gpu::Buffer lodTree;
     MeshId shadowProxy{};
     float proxyTexelSize = 0;
     gpu::Buffer vertices; // skinned meshes: in the bind pose, also read by the skinning pass

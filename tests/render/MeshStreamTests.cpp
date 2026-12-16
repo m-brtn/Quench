@@ -9,6 +9,59 @@ namespace {
 std::vector<MeshStream::Part> pairOfMeshes() { return {{boxMesh(glm::vec3(1.f))}, {planeMesh(glm::vec2(1.f))}}; }
 } // namespace
 
+QUENCH_TEST(mesh_stream_cluster_lod) {
+    QUENCH_GPU_DEVICE(device);
+    Scene scene(device);
+    JobSystem jobs({.workerThreads = 0});
+    MeshStream stream(scene, jobs, {});
+    const auto source = sphereMesh(1, 32, 64);
+    const auto base = source.vertices.size() * sizeof(Vertex) + source.indices.size() * sizeof(std::uint32_t);
+    const auto id = stream.add([&] { return std::vector<MeshStream::Part>{{.data = source, .clusterLod = true}}; });
+    stream.request(id, 0);
+    stream.update();
+    jobs.waitAll();
+    stream.request(id, 0);
+    stream.update();
+    REQUIRE(stream.meshes(id).size() == 1, "streamed LOD ready");
+    CHECK(stream.stats().bytes > base, "extra proxy indices included in the budget");
+    stream.update();
+    CHECK(stream.stats().bytes == 0 && stream.stats().evictions == 1, "cluster residency released");
+}
+
+QUENCH_TEST(mesh_stream_residency_pressure) {
+    QUENCH_GPU_DEVICE(device);
+    Scene scene(device);
+    JobSystem jobs({.workerThreads = 0});
+    const auto plane = planeMesh(glm::vec2(1.f));
+    const auto bytes = plane.vertices.size() * sizeof(Vertex) + plane.indices.size() * sizeof(std::uint32_t);
+    MeshStream stream(scene, jobs, {.residentBytes = bytes});
+    const auto one = [&] { return std::vector<MeshStream::Part>{{plane}}; };
+    const auto a = stream.add(one), b = stream.add(one), large = stream.add(pairOfMeshes);
+    stream.request(a, 0);
+    stream.update();
+    jobs.waitAll();
+    stream.request(a, 0);
+    stream.update();
+    REQUIRE(stream.meshes(a).size() == 1, "initial page");
+    auto instance = scene.addInstance({.mesh = stream.meshes(a).front(), .material = scene.addMaterial({})});
+    auto update = [&] {
+        stream.request(a, 5);
+        stream.request(b, 0);
+        stream.request(large, 1);
+        stream.update();
+        CHECK(stream.stats().bytes <= bytes, "hard published page budget");
+    };
+    update();
+    jobs.waitAll();
+    update();
+    CHECK(stream.stats().failures == 1 && stream.stats().deferred == 1 && stream.meshes(b).empty(),
+          "oversize rejected and referenced page pinned");
+    scene.removeInstance(instance);
+    update();
+    CHECK(stream.stats().evictions == 1 && stream.meshes(a).empty() && stream.meshes(b).size() == 1,
+          "nearer page replaces cold page");
+}
+
 QUENCH_TEST(mesh_stream_shared_lifetime) {
     QUENCH_GPU_DEVICE(device);
     Scene scene(device);

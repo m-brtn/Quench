@@ -263,6 +263,7 @@ struct GraphicsPipelineDesc {
     TextureFormat depthFormat = TextureFormat::Invalid; // Invalid: no depth target
     std::uint32_t sampleCount = 1;
     bool alphaToCoverage = false;
+    bool indexedCommandLists = false; // allow inherited indexed triangle lists
     std::string_view name{};
 };
 

@@ -9,6 +9,7 @@
 #include <quench/core/FileSystem.h>
 #include <quench/core/Jobs.h>
 #include <quench/render/MeshBuilder.h>
+#include <quench/render/MeshStream.h>
 #include <quench/render/Projection.h>
 #include <quench/render/Renderer.h>
 #include <quench/render/SceneAssets.h>
@@ -207,6 +208,53 @@ bool settle(assets::AssetManager& manager, SceneAssets& sceneAssets) {
 }
 
 } // namespace
+
+QUENCH_TEST(mesh_stream_virtual_pages) {
+    QUENCH_GPU_DEVICE(device);
+    useDir(device, "virtual_pages");
+    const auto shape = sphereMesh(2.f, 64, 128);
+    auto pages = MeshStream::bakePages(shape, 2048);
+    REQUIRE(pages && pages->size() > 1, "spatial pages");
+    Scene scene(device);
+    JobSystem jobs({.workerThreads = 0});
+    MeshStream stream(scene, jobs, {.preload = 0, .keep = 1, .residentBytes = 2u << 20});
+    std::size_t total = 0;
+    MeshStream::Id id = 0;
+    MeshStream::Page* chosen = nullptr;
+    for (auto& page : *pages) {
+        if (page.detail.empty()) {
+            total += page.fallback.indices.size();
+            continue;
+        }
+        auto mesh = assets::readModel(page.detail);
+        REQUIRE(mesh && mesh->meshes.size() == 1, "independently decodable detail");
+        total += mesh->meshes[0].indices.size();
+        REQUIRE(mesh->meshes[0].indices.size() > page.fallback.indices.size(), "smaller pinned proxy");
+        if (!id) {
+            id = stream.addPage("pages/first.qmodel");
+            chosen = &page;
+            writeFile("pages/first.qmodel", page.detail);
+        }
+        page.detail = {};
+    }
+    REQUIRE(id && chosen && total == shape.indices.size(), "partition covers all triangles");
+    auto step = [&](float distance) {
+        stream.requestPage(id, *chosen, chosen->center + glm::vec3(distance, 0, 0), 720, 1);
+        stream.update();
+    };
+    step(10000);
+    CHECK(!stream.stats().pending, "distant page stays on disk");
+    step(0);
+    jobs.waitAll();
+    step(0);
+    CHECK(stream.meshes(id).size() == 1 && stream.stats().uploads == 1, "only demand loads");
+    step(10000);
+    CHECK(stream.meshes(id).empty() && !stream.stats().bytes, "released on exit");
+    step(0);
+    jobs.waitAll();
+    step(0);
+    CHECK(stream.stats().uploads == 2, "independent re-entry from disk");
+}
 
 QUENCH_TEST(scene_assets_texture_states) {
     QUENCH_GPU_DEVICE(device);

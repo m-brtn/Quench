@@ -1,6 +1,13 @@
 #include <quench/render/MeshStream.h>
 
+#include "ClusterLod.h"
+
+#include <quench/assets/Model.h>
+#include <quench/core/FileSystem.h>
 #include <quench/core/Log.h>
+
+#include <cmath>
+#include <glm/geometric.hpp>
 
 #include <algorithm>
 #include <limits>
@@ -16,7 +23,12 @@ struct MeshStream::Entry {
     Build build;
     float distance = kAbsent;
     Job job;
-    std::shared_ptr<std::vector<Part>> result;
+    struct Prepared {
+        std::vector<Part> parts;
+        std::vector<std::shared_ptr<detail::ClusterTree>> trees;
+        std::size_t bytes = 0;
+    };
+    std::shared_ptr<Prepared> result;
     std::vector<MeshId> meshes;
     std::size_t bytes = 0;
     bool failed = false;
@@ -37,6 +49,98 @@ MeshStream::Id MeshStream::add(Build build) {
     if (!build) return 0;
     m_entries.emplace_back().build = std::move(build);
     return Id(m_entries.size());
+}
+
+Result<std::vector<MeshStream::Page>> MeshStream::bakePages(const MeshData& source, std::uint32_t trianglesPerPage) {
+    if (trianglesPerPage < 512 || source.indices.size() % 3 || source.indices.empty() ||
+        std::ranges::any_of(source.indices, [&](auto i) { return i >= source.vertices.size(); }))
+        return Error{"invalid mesh page size or triangle list"};
+    const auto tree = detail::buildClusterLod(source.vertices, source.indices);
+    if (!tree) {
+        if (source.indices.size() > 512 * 3) return Error{"cannot construct mesh page hierarchy"};
+        return std::vector<Page>{{.fallback = source}};
+    }
+    // Local remaps allow individual pages to upload without a global vertex buffer.
+    // The full index prefix is in left-to-right leaf order. Proxies lock open borders.
+    std::vector<Page> pages;
+    std::vector<std::uint32_t> remap(source.vertices.size(), ~0u);
+    const auto gather = [&](std::uint32_t first, std::uint32_t count) {
+        MeshData out;
+        out.indices.reserve(count);
+        const auto indices = std::span(tree->indices).subspan(first, count);
+        for (auto index : indices) {
+            if (remap[index] == ~0u) {
+                remap[index] = std::uint32_t(out.vertices.size());
+                out.vertices.push_back(source.vertices[index]);
+            }
+            out.indices.push_back(remap[index]);
+        }
+        for (auto index : indices) remap[index] = ~0u;
+        return out;
+    };
+    std::uint32_t first = 0;
+    for (std::size_t i = 0; i < tree->nodes.size();) {
+        const auto& node = tree->nodes[i];
+        if (node.left && node.fullCount / 3 > trianglesPerPage) {
+            ++i;
+            continue;
+        }
+        Page& page = pages.emplace_back();
+        page.center = node.center;
+        page.radius = glm::length(node.halfExtent);
+        if (node.count && node.count < node.fullCount) {
+            page.fallback = gather(node.first, node.count);
+            page.error = node.error;
+            auto data = gather(first, node.fullCount);
+            assets::ModelData model;
+            model.materials.emplace_back();
+            auto& mesh = model.meshes.emplace_back();
+            mesh.boundsMin = model.boundsMin = node.center - node.halfExtent;
+            mesh.boundsMax = model.boundsMax = node.center + node.halfExtent;
+            mesh.indices = std::move(data.indices);
+            mesh.lods.push_back({0, node.fullCount, 0});
+            mesh.vertices.reserve(data.vertices.size());
+            for (const auto& v : data.vertices)
+                mesh.vertices.push_back({v.position, v.normal, v.uv, v.color, v.tangent});
+            auto bytes = assets::writeModel(model);
+            if (!bytes) return Error{bytes.error()};
+            page.detail = std::move(*bytes);
+        } else {
+            page.fallback = gather(first, node.fullCount);
+        }
+        first += node.fullCount;
+        // Preorder layout: the rightmost leaf ends this subtree.
+        while (tree->nodes[i].right) i = tree->nodes[i].right;
+        ++i;
+    }
+    return pages;
+}
+
+MeshStream::Id MeshStream::addPage(std::string assetPath) {
+    if (assetPath.empty()) return 0;
+    return add([path = std::move(assetPath)] {
+        std::vector<Part> parts;
+        auto file = fs::readAsset(path);
+        if (!file) return parts;
+        auto model = assets::readModel(*file);
+        if (!model || model->meshes.size() != 1) return parts;
+        auto& mesh = model->meshes.front();
+        if (mesh.skin >= 0 || !mesh.morphTargets.empty() || mesh.lods.size() != 1 || mesh.lods.front().firstIndex ||
+            mesh.lods.front().indexCount != mesh.indices.size())
+            return parts;
+        auto& part = parts.emplace_back();
+        part.clusterLod = true;
+        part.data.indices = std::move(mesh.indices);
+        part.data.vertices.reserve(mesh.vertices.size());
+        for (const auto& v : mesh.vertices)
+            part.data.vertices.push_back({v.position, v.normal, v.uv, v.color, v.tangent});
+        return parts;
+    });
+}
+
+void MeshStream::requestPage(Id id, const Page& page, glm::vec3 eye, float pixelScale, float tolerance) {
+    if (!(page.error > 0) || !(pixelScale > 0) || !(tolerance > 0)) return;
+    request(id, glm::distance(eye, page.center) - page.radius - page.error * pixelScale / tolerance);
 }
 
 void MeshStream::request(Id id, float metresToBoundary) {
@@ -63,10 +167,14 @@ bool MeshStream::release(Entry& entry) {
 }
 
 void MeshStream::upload(Entry& entry, std::size_t bytes) {
-    for (const auto& part : *entry.result) {
+    for (std::size_t i = 0; i < entry.result->parts.size(); ++i) {
+        const auto& part = entry.result->parts[i];
         auto desc = part.data.desc("streamed mesh");
         desc.computeDeformation = part.computeDeformation;
-        auto mesh = m_scene.addMesh(desc);
+        auto* tree = entry.result->trees[i].get();
+        const auto reserved = tree ? tree->gpuNodeBytes() : 0;
+        auto mesh = m_scene.addMeshImpl(desc, tree);
+        if (tree && !tree->gpuNodeBytes()) bytes -= reserved;
         if (!mesh) {
             log::warning("render", "Mesh stream upload failed: {}", mesh.error());
             for (auto id : entry.meshes) m_scene.removeMesh(id);
@@ -77,7 +185,7 @@ void MeshStream::upload(Entry& entry, std::size_t bytes) {
         entry.meshes.push_back(*mesh);
     }
     if (entry.meshes.empty()) {
-        if (entry.result->empty()) log::warning("render", "Mesh stream builder returned no parts");
+        if (entry.result->parts.empty()) log::warning("render", "Mesh stream builder returned no parts");
         entry.failed = true;
         ++m_stats.failures;
     } else {
@@ -93,13 +201,15 @@ void MeshStream::upload(Entry& entry, std::size_t bytes) {
 
 void MeshStream::update() {
     m_queue.clear();
-    m_stats.wanted = 0;
+    m_stats.wanted = m_stats.deferred = 0;
+    std::vector<Id> cold;
     for (Id i = 0; i < m_entries.size(); ++i) {
         auto& entry = m_entries[i];
         if (entry.distance > m_settings.keep) {
             entry.failed = false;
             release(entry);
         }
+        if (m_settings.residentBytes && !entry.meshes.empty() && entry.distance > 0) cold.push_back(i);
         // A camera cut can make an outstanding request obsolete. Keep counting the job
         // against maxPending until it finishes, then discard its data without uploading.
         if (entry.distance > m_settings.preload) {
@@ -117,23 +227,80 @@ void MeshStream::update() {
         const float x = m_entries[a].distance, y = m_entries[b].distance;
         return x == y ? a < b : x < y;
     });
+    // Prefer nearby requests. A live instance pins the complete page, even under pressure.
+    std::sort(cold.begin(), cold.end(), [&](Id a, Id b) {
+        const auto x = m_entries[a].distance, y = m_entries[b].distance;
+        return x == y ? a < b : x < y;
+    });
     std::size_t used = 0;
     for (auto i : m_queue) {
         auto& entry = m_entries[i];
         if (!entry.result || !entry.job.done()) continue;
-        std::size_t bytes = 0;
-        for (const auto& part : *entry.result)
-            bytes += part.data.vertices.size() * sizeof(Vertex) + part.data.indices.size() * sizeof(std::uint32_t);
+        const auto bytes = entry.result->bytes;
         if (used && used + bytes > m_settings.uploadBytes) break;
+        if (const auto cap = m_settings.residentBytes) {
+            if (bytes > cap) {
+                // A page that cannot ever fit must not hold a worker slot or evict its neighbours.
+                entry.failed = true;
+                entry.result.reset();
+                entry.job = {};
+                --m_stats.pending;
+                ++m_stats.failures;
+                continue;
+            }
+            while (m_stats.bytes > cap - bytes && !cold.empty()) {
+                auto& victim = m_entries[cold.back()];
+                if (victim.distance <= entry.distance) break;
+                cold.pop_back();
+                release(victim);
+            }
+            if (m_stats.bytes > cap - bytes) {
+                ++m_stats.deferred;
+                continue;
+            }
+        }
         upload(entry, bytes);
         used += bytes;
+    }
+    if (m_stats.deferred && m_stats.pending >= m_settings.maxPending) {
+        const auto waiting = std::ranges::find_if(m_queue, [&](Id i) {
+            const auto& e = m_entries[i];
+            return !e.result && e.meshes.empty() && !e.failed;
+        });
+        if (waiting != m_queue.end()) {
+            for (auto i = m_queue.rbegin(); i != m_queue.rend(); ++i) {
+                auto& e = m_entries[*i];
+                if (e.distance <= m_entries[*waiting].distance) break;
+                if (!e.result || !e.job.done()) continue;
+                e.result.reset();
+                e.job = {};
+                --m_stats.pending;
+                break;
+            }
+        }
     }
     for (auto i : m_queue) {
         if (m_stats.pending >= m_settings.maxPending) break;
         auto& entry = m_entries[i];
         if (entry.result || !entry.meshes.empty() || entry.failed) continue;
-        entry.result = std::make_shared<std::vector<Part>>();
-        entry.job = m_jobs.run([build = entry.build, result = entry.result] { *result = build(); }, JobPriority::Low);
+        entry.result = std::make_shared<Entry::Prepared>();
+        entry.job = m_jobs.run(
+            [build = entry.build, result = entry.result] {
+                result->parts = build();
+                result->trees.resize(result->parts.size());
+                for (std::size_t k = 0; k < result->parts.size(); ++k) {
+                    const auto& part = result->parts[k];
+                    const auto& data = part.data;
+                    auto& tree = result->trees[k];
+                    // A failed recipe still follows Scene's normal validation and error reporting.
+                    if (part.clusterLod && !part.computeDeformation && data.indices.size() % 3 == 0 &&
+                        std::ranges::all_of(data.indices, [&](auto v) { return v < data.vertices.size(); }))
+                        tree = detail::buildClusterLod(data.vertices, data.indices);
+                    result->bytes += data.vertices.size() * sizeof(Vertex) +
+                                     (tree ? tree->uploadBytes() : data.indices.size() * sizeof(std::uint32_t));
+                }
+            },
+            JobPriority::Low);
         ++m_stats.pending;
     }
     for (auto& entry : m_entries) entry.distance = kAbsent;

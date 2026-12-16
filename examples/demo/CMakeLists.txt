@@ -173,6 +173,7 @@ quench_add_game(quench_demo
         sections/AssetsSection.cpp
         sections/AssistantSection.cpp
         sections/AudioSection.cpp
+        sections/ClustersSection.cpp
         sections/DecalsSection.cpp
         sections/EcsSection.cpp
         sections/HdrSection.cpp

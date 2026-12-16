@@ -61,7 +61,8 @@ struct Caps {
     bool gpuPassTiming = false;  // Device::gpuTimings: GPU time per timed range of passes (native Metal backend only)
     bool depthClamp = false;     // RasterizerState::depthClip = false works (not in the iOS Simulator)
     bool depthBiasClamp = false; // RasterizerState::depthBiasClamp works (not on SDL's Vulkan backend)
-    bool indirectDraw = false;   // RenderPass::draw*Indirect (not in the iOS Simulator)
+    bool indexedCommandLists = false; // GPU-encoded lists with base-instance addressing
+    bool indirectDraw = false;        // RenderPass::draw*Indirect (not in the iOS Simulator)
     // Compute pipelines and passes (both backends on every device they run on; a backend without them, as WebGL
     // would be, leaves it false and the renderer takes its CPU paths).
     bool computeShaders = false;

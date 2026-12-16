@@ -341,11 +341,23 @@ struct RenderSettings {
     float vignette = 0.28f;
     bool dither = true;
     DistanceDetail distanceDetail{};
-    bool occlusionCulling = false;  // camera only, against Scene::setOccluders
-    bool gpuClusterCulling = false; // prefer compute and indexed indirect draws when clusterCulling is enabled
-    bool clusterCulling = false;    // MeshDesc::clusterTriangles
-    float shadowLodMinDepth = 0.f;  // protect all cascades starting closer than this view depth in metres
-    bool shadowLod = false;         // Scene::setShadowMesh, sun cascades beyond the first
+    bool occlusionCulling = false;        // camera only, against Scene::setOccluders
+    bool gpuClusterCulling = false;       // prefer compute and indexed indirect draws when clusterCulling is enabled
+    bool clusterCulling = false;          // also cull hidden subtrees of active cluster LOD meshes
+    bool gpuClusterLod = false;           // batched compute selection and indirect draws per compatible run
+    bool gpuDrivenClusters = false;       // native command lists for rigid opaque batches when GPU LOD is enabled
+    bool clusterLodAudit = false;         // also estimate GPU cuts on the CPU for comparison counters
+    bool clusterLodHiZ = true;            // scene depth with native lists, authored occluders otherwise
+    bool clusterVisibilityBuffer = false; // native solid instance IDs before material shading, replaces Hi-Z
+    bool clusterLodAdaptiveHiZ = false;   // sample the benefit and suspend temporal Hi-Z when little is hidden
+    bool clusterLodTemporalHiZ = false;   // reuse opaque depth on native lists without an existing depth prepass
+    // Aggregate live LOD buffer descriptors, including staging, ranges, draw arguments and Hi-Z.
+    // Excludes original mesh assets, driver allocations and in-flight retired resources. Zero selects 96 MiB.
+    std::uint32_t clusterWorkspaceBytes = 0;
+    std::uint32_t clusterLodBudgetBytes = 0; // compact indices, 0 scales with render area, max 128 MiB
+    float clusterLodErrorPixels = 0; // positive: projected error budget at render resolution, zero: original geometry
+    float shadowLodMinDepth = 0.f;   // protect all cascades starting closer than this view depth in metres
+    bool shadowLod = false;          // Scene::setShadowMesh, sun cascades beyond the first
     // Vertex budget for surface_deform_cs (64 bytes per vertex, capped at 2M). Zero uses vertex shaders only.
     std::uint32_t surfaceVertexBudget = 0;
     bool cacheStaticShadows = false; // reuse unchanged rigid depth under moving casters
@@ -495,6 +507,25 @@ struct RenderStats {
     std::uint32_t cachedShadowInstances = 0;  // static casters skipped across the cascades
     std::uint32_t gpuClusters = 0;            // groups submitted to compute (no visibility readback)
     std::uint64_t clusterTrianglesCulled = 0; // triangles skipped across passes
+    // Resident cluster LOD, counted once per camera frame. Simplified away = input - culled - drawn.
+    std::uint64_t clusterLodInput = 0, clusterLodCulled = 0, clusterLodDrawn = 0;
+    std::uint32_t clusterLodProxies = 0, clusterLodDraws = 0;
+    std::uint32_t clusterResidentBytes = 0, clusterGeometryUploadBytes = 0; // native tree and index arena
+    std::uint64_t clusterWorkspaceBytes = 0, clusterWorkspaceLimit = 0;
+    std::uint32_t clusterPageEvictions = 0;
+    std::uint32_t clusterVisibilityBytes = 0, clusterVisibilityDraws = 0;
+    bool clusterMemoryLimited = false;
+    bool clusterCutReused = false;     // unchanged unoccluded draw arguments and packed indices
+    bool clusterDepthBypassed = false; // adaptive cooldown
+    float clusterDepthSavings = -1.f;  // sampled fraction of list triangles removed, negative before first result
+    bool clusterDepthTemporal = false, clusterDepthReused = false; // capture path and actual prior-frame read
+    std::uint32_t clusterLodLists = 0, clusterLodCommands = 0, clusterDepthLevels = 0, clusterDepthDraws = 0;
+    std::uint32_t clusterLodDispatches = 0, clusterLodShared = 0;
+    std::uint32_t clusterLodBudgetBytes = 0, clusterLodReservedBytes = 0;
+    std::uint64_t clusterLodSharedInput = 0;  // GPU input compacted from CPU-matched spans
+    std::uint64_t clusterLodHiZCulled = 0;    // CPU and audited GPU triangles
+    std::uint32_t clusterLodGpuDraws = 0;     // included in clusterLodDraws
+    std::uint64_t clusterLodGpuInput = 0;     // GPU triangles excluded from input/culled/drawn unless auditing
     std::uint64_t shadowTriangles = 0;        // submitted to the sun depth maps
     std::uint32_t transmittanceInstances = 0; // translucent casters drawn into the transmittance maps (summed)
     std::uint32_t transmittanceDraws = 0;
@@ -664,6 +695,9 @@ public:
                 const gpu::DisplayOutput& output = {});
 
     const RenderStats& stats() const;
+    // Diagnostic only. After submitting the frame, synchronously read the
+    // last native opaque list (including rigid objects without a LOD tree).
+    Result<std::uint64_t> downloadListTriangles() const;
     gpu::TextureFormat hdrFormat() const;    // color format of the HDR pass (Opaque, Transparent, PostHdr)
     gpu::TextureFormat depthFormat() const;  // depth format of the HDR pass
     gpu::TextureFormat shadowFormat() const; // depth format of the shadow passes

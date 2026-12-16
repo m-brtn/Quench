@@ -159,11 +159,11 @@ Result<void> DemoGame::init(App& app) {
     m_emptyScene.emplace(app.device());
 
     for (const SectionFactory make :
-         {makeMaterialsSection,  makeShadowsSection,  makeSkySection,        makePostSection,    makeHdrSection,
-          makePhysicsSection,    makeInputSection,    makeAssetsSection,     makeAudioSection,   makeAnimationSection,
-          makeRayTracingSection, makeTunnelSection,   makeNavigationSection, makeWeatherSection, makeParticlesSection,
-          makeEcsSection,        makeLightsSection,   makeHudSection,        makeDecalsSection,  makeWaterSection,
-          makeMusicSection,      makeAssistantSection}) {
+         {makeMaterialsSection,  makeShadowsSection,   makeSkySection,        makePostSection,    makeHdrSection,
+          makePhysicsSection,    makeInputSection,     makeAssetsSection,     makeAudioSection,   makeAnimationSection,
+          makeRayTracingSection, makeTunnelSection,    makeNavigationSection, makeWeatherSection, makeParticlesSection,
+          makeEcsSection,        makeLightsSection,    makeHudSection,        makeDecalsSection,  makeWaterSection,
+          makeMusicSection,      makeAssistantSection, makeClustersSection}) {
         Slot slot{.make = make, .section = make()};
         slot.home = slot.section->camera;
         m_slots.push_back(std::move(slot));

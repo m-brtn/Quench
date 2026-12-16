@@ -269,6 +269,10 @@ void SdlGpuDevice::bindSamplers(void* pass, ShaderStage stage, std::uint32_t fir
     std::array<SDL_GPUTextureSamplerBinding, 16> native{};
     for (std::size_t i = 0; i < bindings.size(); ++i)
         native[i] = {sdl::texture(bindings[i].texture), sdl::sampler(bindings[i].sampler)};
+    if (stage == ShaderStage::Compute) {
+        SDL_BindGPUComputeSamplers(nativeCompute(pass), firstSlot, native.data(), std::uint32_t(bindings.size()));
+        return;
+    }
     if (stage == ShaderStage::Vertex)
         SDL_BindGPUVertexSamplers(nativePass(pass), firstSlot, native.data(), std::uint32_t(bindings.size()));
     else

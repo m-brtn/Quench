@@ -41,7 +41,8 @@ class Renderer;
 
 namespace detail {
 struct SceneImpl;
-}
+struct ClusterTree;
+} // namespace detail
 
 // The engine's vertex (64 bytes, the layout of assets::ModelVertex), read by surface shaders as QuenchVertexIn
 // (quench/Surface.hlsli).
@@ -88,6 +89,7 @@ struct MeshDesc {
     // Optional contiguous triangle groups for large, spatially ordered static meshes. 0 disables.
     std::uint32_t clusterTriangles = 0;
     bool computeDeformation = false; // allow surface_deform_cs to read these vertices
+    bool clusterLod = false; // build a resident hierarchy for rigid opaque geometry (clusterTriangles takes priority)
 };
 
 // A solid, opaque parallelogram in world space (centre +/- each half axis).
@@ -436,6 +438,9 @@ public:
 
 private:
     friend class Renderer;
+    friend class ModelAsset;
+    friend class MeshStream;
+    Result<MeshId> addMeshImpl(const MeshDesc& desc, detail::ClusterTree* prepared);
     std::unique_ptr<detail::SceneImpl> m_impl;
 };
 

@@ -5,7 +5,7 @@ if(NOT DEFINED PROJECT_NAME AND CMAKE_HOST_APPLE AND NOT CMAKE_SYSTEM_NAME STREQ
    AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET 14.0 CACHE STRING "Minimum macOS version" FORCE)
 endif()
-project(Quench VERSION 0.24.18 LANGUAGES C CXX)
+project(Quench VERSION 0.25.0 LANGUAGES C CXX)
 if(APPLE)
     enable_language(OBJC)
     enable_language(OBJCXX)
@@ -389,6 +389,7 @@ if(NOT QUENCH_HEADLESS)
         src/render/Renderer.cpp
         src/render/Scene.cpp
         src/render/SceneAssets.cpp
+        src/render/ClusterLod.cpp
         src/render/MeshStream.cpp
         src/render/SceneParticles.cpp
         src/render/ScreenSpace.cpp
@@ -401,7 +402,7 @@ if(NOT QUENCH_HEADLESS)
         target_compile_definitions(quench_render PRIVATE _ENABLE_EXTENDED_ALIGNED_STORAGE)
     endif()
     target_link_libraries(quench_render PUBLIC quench_core quench_assets quench_gpu quench_gpu_shaders quench_glm
-                                               quench_particles quench_weather quench_water)
+                                               quench_particles quench_weather quench_water PRIVATE quench_meshoptimizer)
     quench_add_shaders(quench_render NAME render_frame SOURCE src/render/shaders/frame.hlsl
         ENTRIES fullscreen_vs:vertex shadow_vs:vertex shadow_fs:fragment depth_vs:vertex sky_fs:fragment
                 velocity_fs:fragment velocity_obj_vs:vertex velocity_skin_vs:vertex velocity_obj_fs:fragment
@@ -410,6 +411,17 @@ if(NOT QUENCH_HEADLESS)
     quench_add_shaders(quench_render NAME render_standard SOURCE src/render/shaders/standard.hlsl
         ENTRIES surface_vs:vertex surface_fs:fragment surface_basic_fs:fragment surface_local_shadows_fs:fragment
                 surface_shadow_fs:fragment surface_transmittance_fs:fragment surface_gbuffer_fs:fragment)
+    quench_add_shaders(quench_render NAME render_cluster_lod SOURCE src/render/shaders/cluster_lod.hlsl
+        ENTRIES cluster_lod_cs:compute)
+    quench_add_shaders(quench_render NAME render_visibility SOURCE src/render/shaders/visibility.hlsl
+        ENTRIES visibility_vs:vertex visibility_fs:fragment visibility_reset_cs:compute
+                visibility_mark_cs:compute visibility_filter_cs:compute)
+    # WebGPU uses the portable cluster cut. Native indexed lists need device-scope barriers.
+    if(NOT EMSCRIPTEN)
+        quench_add_shaders(quench_render NAME render_driven SOURCE src/render/shaders/driven.hlsl
+            ENTRIES driven_select_cs:compute driven_measure_cs:compute driven_scan_cs:compute
+                    driven_pack_cs:compute driven_depth_cs:compute driven_reduce_cs:compute)
+    endif()
     quench_add_shaders(quench_render NAME render_clusters SOURCE src/render/shaders/clusters.hlsl ENTRIES clusters_cs:compute)
     quench_add_shaders(quench_render NAME render_skin SOURCE src/render/shaders/skin.hlsl ENTRIES skin_cs:compute skin_morph_cs:compute)
     # The screen-space effects (ambient occlusion and reflections where nothing is traced, or where a game asks for

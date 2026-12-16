@@ -52,5 +52,6 @@ include decals.txt
 include water.txt
 include music.txt
 include assistant.txt
+include clusters.txt
 include cycle.txt
 quit

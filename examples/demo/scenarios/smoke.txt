@@ -2,7 +2,7 @@
 # the frame at 1.5 s (the HDR output section, in SDR).
 
 wait 0.2
-expect sections == 22
+expect sections == 23
 section materials
 wait 0.25
 expect draws > 0
@@ -84,4 +84,13 @@ section assistant
 wait 0.2
 expect assistant_tools == 6
 expect assistant_mode == 0
+section clusters
+set detail_distance 10
+set detail_error 12
+until detail_pages >= 1 10
+until detail_proxies >= 1 10
+expect detail_failures == 0
+set detail_distance 20
+until detail_pages == 0 3
+expect detail_evictions >= 1
 quit

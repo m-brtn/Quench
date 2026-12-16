@@ -138,9 +138,28 @@ chosen detail. Remove them when switching away. Even invisible instances hold a 
 After all users leave the keep range and release their instances, the next update can free the
 group. Outstanding jobs that finish outside the preload range drop their results. Remove instances
 before destroying the stream or the scene retains the referenced group. Treat the returned span as
-borrowed until the next update. `stats().bytes` counts resident vertex and index payload only.
-Also measure process memory to account for worker scratch space, allocator padding and GPU frames
-still in flight. Preload and keep distances bound the area, with no hard cap on resident bytes.
+borrowed until the next update. Set `MeshStream::Settings::residentBytes` for a hard limit on the
+published vertex, index and packed tree payload reported in `stats().bytes`. Zero leaves this unlimited.
+Under pressure, farther unused groups can leave before the keep boundary. Referenced groups stay
+pinned. Completed jobs that cannot yet fit count toward `maxPending` and `stats().deferred`.
+A single group larger than the cap fails. Worker scratch, fallback meshes, allocator padding and
+in-flight resources require additional memory.
+
+### Spatial detail pages
+
+`MeshStream::bakePages(mesh, 4096)` partitions a rigid triangle list offline. Save each nonempty
+`Page::detail` as a separate .qmodel file and retain its fallback, centre, radius and error in the
+level. Release the input and encoded blobs after cooking. A page with no reduction stays entirely
+in its fallback. Each detail page has local vertex indices and locked borders on the proxy.
+Keep the same material and transform across the swap.
+
+Register a path with `stream.addPage(path)` once per detail file. Before each update call
+`stream.requestPage(id, page, localEye, pixels, tolerance)` per placement. For a uniform scale
+transform the camera into object space, use half the render height divided by tan(vertical FOV / 2)
+for pixels, and a positive tolerance in pixels. Preload and keep are in local units here.
+The worker reads only requested files. Switch individual fallback instances after `update()`
+and remove detailed instances when they leave the range. Each page loads as one rigid mesh.
+Page requests come from the host. There is no GPU fault queue or automatic rewrite of existing assets.
 
 ## Reducing raster work
 
@@ -153,6 +172,123 @@ intended view. Extra draws, buffer traffic and CPU tests can cost more than the 
   around openings and replace the list when walls move or disappear. The camera considers up to 16 panels
   ranked by apparent area. Only bounds completely behind and inside one panel's projected outline qualify.
   Casters and ray geometry remain in the scene. `RenderStats::occluded` counts whole instances skipped.
+- **Resident cluster LOD (experimental).** Set `MeshDesc::clusterLod` for procedural meshes, or list exact
+  asset paths in `SceneAssetsSettings::clusterLodModels` for cooked models. To prepare all eligible
+  parts on the decoder, set `SceneAssetsSettings::clusterAllRigidModels` before loading. Start with
+  `RenderSettings::clusterLodErrorPixels = 1.5f`. Zero restores the full resident mesh. Keep the model LOD fixed
+  for comparisons. For this path leave `clusterTriangles` at zero.
+  - During upload preparation (on the decode worker for models), Quench sorts triangles spatially into a
+    binary tree with 128, 256 or 512 triangles per leaf depending on source size. Native trees with
+    over 64 leaves use a shared workgroup frontier. Rejected branches stop before their children. Each interior approximation uses the original vertices,
+    accounts for normals and locks open edges. The full-detail prefix contains the same triangles in leaf
+    order. Avoid geometry that relies on coplanar draw order. Additional indices are capped at the original
+    index count. The tree and all approximations stay resident.
+  - The selector compares estimated object-space error with a pixel budget using the instance stretch, nearest
+    sphere depth, vertical field of view and internal render height. It refines near the camera or where a
+    reduction failed. With `clusterCulling` it can skip hidden branches. Camera depth and opaque colour
+    use the same selection. Skinning, morphs, compute deformation, custom shadow vertices, cutouts, alpha
+    blending and meshes of 512 triangles or fewer use their ordinary path. Shadow maps and ray structures
+    keep their original detail policy.
+  - Inspect `clusterLodInput`, `clusterLodCulled` and `clusterLodDrawn` once per camera frame.
+    Subtract the last two from the first to measure simplification alone. `clusterLodProxies` counts
+    accepted interior nodes and `clusterLodDraws` counts CPU ranges plus GPU submissions. Watch frame time and calls,
+    since each instance can select different ranges. The error metric is an estimate, especially for
+    textures and highlights.
+  - Adjacent instances with the same pipeline, mesh, material and identical visible index ranges stay
+    instanced. The CPU compares the cuts for repeated instances. `clusterLodShared` counts the extra
+    copies sharing those ranges. The CPU path submits one draw per contiguous range in each run.
+  - For native Metal on Apple family 7 or later, set both `gpuClusterLod` and `gpuDrivenClusters`.
+    The CPU collects visible objects and groups them by compatible pipeline, material and mesh.
+    The GPU selects a cut per rigid instance, compares adjacent cuts, scans scratch sizes in stable
+    order and packs indexed draws. Each batch executes one range of a Metal indirect command buffer.
+    The native shader variant reads its sampled resources through a fragment argument buffer.
+    Other backends use the portable path below. Missing ICB support for a pipeline uses the standard
+    indexed indirect arguments. Limits per view are 65,535 instances, 8,388,608 leaf spans and a
+    128 MiB source arena. Exceeding these limits selects the portable path for the view.
+  - With native lists, `clusterCulling` and `clusterLodHiZ`, a second visibility pass samples this
+    frame's opaque depth. The renderer reuses screen-space or ray-effect depth when available and
+    draws a dedicated depth pass otherwise. Reversed-Z levels store the minimum over each 2×2 block,
+    including clear pixels. Projection uses the jittered camera. Bounds crossing the near plane or a
+    viewport edge stay visible. A rigid mesh without a tree is tested as one leaf. Animated geometry
+    and custom vertex deformation can contribute depth while keeping their own draw path. Transparent
+    objects, shadows and ray structures keep their existing paths. No authored walls are required.
+  - Enable `clusterLodTemporalHiZ` to skip the dedicated depth prepass. On native lists,
+    the renderer reduces the opaque target before water, transparent objects, cutouts, skinning and
+    custom vertex deformation. The latter three opaque categories render once after the capture.
+    Existing ray and screen-space prepasses and custom opaque passes keep current-frame visibility.
+    `clusterDepthTemporal` reports the history path. `clusterDepthReused` reports actual reuse.
+    The first frame, camera cuts, changes of scene, projection or size, interrupted history and
+    translations over 0.1 m start with frustum and authored-wall tests alone.
+    The shader projects current bounds into the last jittered camera. A one-pixel margin covers
+    jitter. History excludes depth closer than one metre along the camera axis and pads the bounds
+    further for parallax on small translations. A 32 by 16 mask invalidates the old projected
+    bounds of moved or removed rigid casters. New views and dense motion can reduce culling.
+  - Native lists keep a GPU arena for mesh trees and source indices, keyed by scene and
+    generational mesh handles. Vertex buffers stay with the original meshes. The immutable
+    prefix grows as meshes enter view. Pin the visible set, recycle cold ranges on pressure and
+    rebuild fragmented prefixes when necessary. Switch to portable rendering if it does not fit. Scene changes and leaving
+    native cluster rendering invalidate the arena. `clusterResidentBytes` reports the occupied
+    prefix (including retired slots), `clusterGeometryUploadBytes` counts newly inserted data.
+    These counters exclude vertex buffers, scratch and internal relocation on growth.
+  - The native baseline uses a stable frustum with a one-pixel TAA margin. Matching jobs,
+    camera, clipping planes and scratch budget reuse the packed ranges and indirect arguments
+    (`clusterCutReused`). Even after movement the GPU skips writes where the job layout,
+    leaf spans and destination still match. Depth refinement uses separate arguments and
+    appends scratch, keeping the baseline available. With a cached baseline there are zero
+    selection dispatches without depth and four with depth. A cold baseline costs four more.
+  - `clusterLodAdaptiveHiZ` optionally samples temporal visibility. One asynchronous readback
+    of the final counts and saved baseline metadata uses 28 bytes per command. Polling its
+    completion fence avoids a CPU wait. `clusterDepthSavings` is the fraction of list triangles
+    removed after accounting for overflow and instancing, or -1 before the first result.
+    Below 4% the renderer pauses depth capture and refinement for 180 frames
+    (`clusterDepthBypassed`). A new sample must reach 6% to keep it enabled after a pause.
+    Active views resample after 60 frames. Cuts, scene and projection changes, moving over
+    three metres or turning past a forward-vector dot product of 0.96 reset the trial.
+    These are heuristics for geometry savings. Measure actual frame time for the target hardware.
+  - Set `clusterWorkspaceBytes` to cap the aggregate LOD workspace (zero selects 96 MiB).
+    Stats report `clusterWorkspaceBytes`, `clusterWorkspaceLimit`, `clusterMemoryLimited` and
+    `clusterPageEvictions`. The limit includes live index arenas, staging, jobs, ranges, draw
+    arguments, the adaptive probe, ID target and depth pyramid. It excludes original meshes,
+    CPU-side caches, driver command pools, cycling, transient copies and resources awaiting GPU completion.
+    Shorten scratch first, then fall back to portable selection or CPU cuts. A smaller cap can
+    increase triangle work. Measure process footprint separately.
+  - Experimental `clusterVisibilityBuffer` replaces native Hi-Z with an R32F instance ID pass
+    for standard rigid opaque meshes. The GPU marks the frontmost owners and drops fully hidden runs
+    before material shading. A surviving run keeps its instances and rasterizes again with the saved
+    depth. Custom surfaces and cutouts retain ordinary draws. This costs four bytes per internal pixel
+    plus a second argument buffer and three compute passes. It is off by default.
+  - Native lists reserve up to twice the portable automatic scratch budget (128 MiB maximum)
+    with depth refinement, otherwise one cut. An explicit `clusterLodBudgetBytes` applies to both passes
+    together. Overflow uses the source mesh for the initial cut and the saved first cut for refinement.
+    `clusterLodCommands` counts slots including empty records. `clusterLodLists` counts native colour
+    executions. `clusterDepthLevels` and `clusterDepthDraws` count pyramid levels and dedicated draws.
+    `clusterLodDispatches` counts four selection and packing dispatches per cut, excluding reduction and
+    ICB encoding. CPU audit counters exclude scene depth. For a diagnostic outside a timed region, call
+    `Renderer::downloadListTriangles()` after submission. This waits for the GPU and counts triangles
+    in the last list, including ordinary rigid geometry and multiplying each draw by its instance count.
+  - The portable `gpuClusterLod` path uses one camera compute dispatch across eligible meshes. Each workgroup traverses
+    one independent hierarchy or compacts a set of matched ranges. A prefix scan keeps spatial order.
+    One indexed indirect draw per run is reused for camera depth and colour. The renderer copies each
+    participating tree and source index buffer once into a frame arena. Shadow and ray structures
+    keep the source mesh. `clusterLodDispatches` reports the number of camera LOD dispatches.
+  - `clusterLodBudgetBytes` limits compact output indices. Zero budgets 36 bytes per internal pixel,
+    clamped to 4–128 MiB. A positive override can go lower. Matched runs reserve only the selected
+    indices once. Independent jobs reserve the source index count as an upper bound. Inspect
+    `clusterLodReservedBytes` and `clusterLodBudgetBytes` in the frame stats. The input arena (up to
+    128 MiB), job and indirect buffers and backend cycling are additional. Trees above 512 leaves,
+    work beyond the limits and devices without compute or indirect draws use CPU ranges.
+  - `clusterLodGpuInput` counts triangles in all instances submitted for GPU compaction. Its subset
+    `clusterLodSharedInput` uses CPU-matched spans. `clusterLodGpuDraws` is part of `clusterLodDraws`.
+    Enable `clusterLodAudit` to include GPU jobs in the CPU estimates of input, culls, output and proxies.
+    Disable auditing for timings.
+  - On the portable path with `clusterCulling` and `occlusionCulling`, `clusterLodHiZ` combines the current frame's
+    `Scene::setOccluders` walls in a 64 × 64 linear-depth pyramid. Only fully covered cells contribute.
+    The CPU builds the levels. CPU and GPU selectors both test cluster bounds against them. The
+    pyramid has no history and requires explicitly provided solid occluders. `clusterLodHiZCulled`
+    counts additional source triangles rejected after frustum and individual wall tests (audit GPU jobs).
+  - `MeshStream::Part::clusterLod` prepares procedural hierarchies on the build worker. The upload
+    budget covers proxy indices and packed nodes. Keep a small fallback mesh ready while streaming
+    whole groups. Individual nodes within a group remain resident together.
 - **Triangle groups.** Set `MeshDesc::clusterTriangles` before upload for large, spatially ordered rigid meshes
   (try 512 for terrain). With `clusterCulling`, the CPU joins neighbouring visible groups into index ranges.
   It tests the opaque camera pass against the frustum and any walls, and plain depth casters against each

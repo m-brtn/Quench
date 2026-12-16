@@ -148,6 +148,9 @@ struct MetalUpscaler {
 };
 
 struct MetalGraphicsPipeline {
+    id<MTLRenderPipelineState> listState;
+    id<MTLArgumentEncoder> listEncoder;
+    std::uint32_t listMask = 0;
     id<MTLRenderPipelineState> state;
     id<MTLDepthStencilState> depthStencil; // nil without a depth target
     MTLPrimitiveType primitive = MTLPrimitiveTypeTriangle;
@@ -243,6 +246,13 @@ struct MetalCommandBuffer {
     // Top-level instance descriptors: shared buffers from the device's pool, returned when the GPU is done.
     std::vector<id<MTLBuffer>> instanceBuffers;
 
+    // Retained by this command buffer until it completes. Reuse depth and
+    // color slots separately so previously encoded passes remain immutable.
+    std::array<id<MTLIndirectCommandBuffer>, 2> listPool{};
+    std::size_t nextList = 0;
+    id<MTLIndirectCommandBuffer> indexedList;
+    id<MTLBuffer> listIndices;
+    std::uint32_t listCount = 0;
     // The open pass.
     MetalPass pass = MetalPass::None;
     id<MTLRenderCommandEncoder> render;
@@ -341,6 +351,8 @@ public:
     void drawIndexed(void* pass, std::uint32_t indexCount, std::uint32_t instanceCount, std::uint32_t firstIndex,
                      std::int32_t vertexOffset, std::uint32_t firstInstance) override;
     void drawIndirect(void* pass, const BufferRef& buffer, std::uint32_t offset, std::uint32_t drawCount) override;
+    bool prepareIndexedList(void*, const BufferRef&, const BufferRef&, std::uint32_t) override;
+    bool drawIndexedList(void*, std::uint32_t, std::uint32_t) override;
     void drawIndexedIndirect(void* pass, const BufferRef& buffer, std::uint32_t offset,
                              std::uint32_t drawCount) override;
 
@@ -390,7 +402,7 @@ private:
     friend struct MetalTiming;
 
     MetalWindow* findWindow(SDL_Window* window) const;
-    Result<id<MTLFunction>> function(const ShaderBlob& blob) const;
+    Result<id<MTLFunction>> function(const ShaderBlob& blob, bool list = false) const;
     // Command buffers whose GPU work finished go back to the free list with their uniform chunks.
     void reclaim();
     // The serial below which every command buffer has finished on the GPU (or was cancelled).
@@ -419,6 +431,9 @@ private:
     NSUInteger scratch(MetalCommandBuffer& commands, NSUInteger size);
     id<MTLBuffer> instanceBuffer(MetalCommandBuffer& commands, NSUInteger size);
 
+    id<MTLComputePipelineState> m_listPipeline;
+    id<MTLFunction> m_listFunction;
+    bool m_listFailed = false;
     id<MTLDevice> m_device;
     id<MTLCommandQueue> m_queue;
     bool m_debug = false;

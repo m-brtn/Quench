@@ -302,6 +302,7 @@ Result<std::unique_ptr<DeviceImpl>> MetalDevice::create(const DeviceDesc& desc) 
         caps.gpuTiming = true;
         caps.depthClamp = !QUENCH_PLATFORM_IOS_SIMULATOR;
         caps.depthBiasClamp = true;
+        caps.indexedCommandLists = !QUENCH_PLATFORM_IOS_SIMULATOR && [device supportsFamily:MTLGPUFamilyApple7];
         caps.indirectDraw = !QUENCH_PLATFORM_IOS_SIMULATOR;
         caps.computeShaders = true;
 
@@ -410,7 +411,7 @@ void MetalDevice::waitIdle() {
 
 // ------------------------------------------------------------------ resources
 
-Result<id<MTLFunction>> MetalDevice::function(const ShaderBlob& blob) const {
+Result<id<MTLFunction>> MetalDevice::function(const ShaderBlob& blob, bool list) const {
     const ShaderCode code = shaderCodeFor(blob, caps.shaderFormat);
     if (!code)
         return Error{
@@ -428,7 +429,8 @@ Result<id<MTLFunction>> MetalDevice::function(const ShaderBlob& blob) const {
         library = [m_device newLibraryWithSource:source options:nil error:&error];
     }
     if (!library) return Error{std::format("shader '{}': {}", blob.entry, errorText(error))};
-    id<MTLFunction> function = [library newFunctionWithName:@(blob.entry)];
+    id<MTLFunction> function = [library
+        newFunctionWithName:list ? [@"quench_lists::icb_" stringByAppendingString:@(blob.entry)] : @(blob.entry)];
     if (!function) return Error{std::format("shader '{}': no function of that name in its library", blob.entry)};
     return function;
 }
@@ -484,6 +486,7 @@ Result<void*> MetalDevice::createBuffer(const BufferDesc& desc) {
 Result<void*> MetalDevice::createSampler(const SamplerDesc& desc) {
     @autoreleasepool {
         MTLSamplerDescriptor* d = [MTLSamplerDescriptor new];
+        d.supportArgumentBuffers = caps.indexedCommandLists;
         d.sAddressMode = addressMode(desc.addressU);
         d.tAddressMode = addressMode(desc.addressV);
         d.rAddressMode = addressMode(desc.addressW);
@@ -554,6 +557,7 @@ Result<void*> MetalDevice::createPipeline(const GraphicsPipelineDesc& desc) {
         Result<id<MTLFunction>> fs = function(*desc.fragmentShader);
         if (!fs) return Error{fs.error()};
         d.vertexFunction = *vs;
+
         d.fragmentFunction = *fs;
 
         if (!desc.vertexBuffers.empty()) {
@@ -583,6 +587,27 @@ Result<void*> MetalDevice::createPipeline(const GraphicsPipelineDesc& desc) {
         if (!state) return Error{std::format("cannot create pipeline '{}': {}", name, errorText(error))};
 
         auto pipeline = std::make_unique<MetalGraphicsPipeline>();
+        if (caps.indexedCommandLists && desc.indexedCommandLists && !desc.vertexShader->resources.samplers) {
+            const bool textured = desc.fragmentShader->resources.samplers > 0;
+            auto alt = textured ? function(*desc.fragmentShader, true) : fs;
+            if (alt) {
+                d.fragmentFunction = *alt;
+                d.supportIndirectCommandBuffers = YES;
+                pipeline->listState = [m_device newRenderPipelineStateWithDescriptor:d error:&error];
+                if (pipeline->listState && textured) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+                    MTLArgument* info = nil;
+                    pipeline->listEncoder = [*alt newArgumentEncoderWithBufferIndex:13 reflection:&info];
+                    for (MTLStructMember* member in info.bufferStructType.members)
+                        if (member.argumentIndex < 32) pipeline->listMask |= 1u << member.argumentIndex;
+#pragma clang diagnostic pop
+                    if (!pipeline->listMask || !pipeline->listEncoder) pipeline->listState = nil;
+                }
+            }
+            if (!pipeline->listState)
+                log::warning("gpu", "{}: no ICB variant: {}", name, alt ? errorText(error) : alt.error());
+        }
         pipeline->state = state;
         pipeline->depthStencil = depthStencil;
         pipeline->primitive = primitiveType(desc.primitive);

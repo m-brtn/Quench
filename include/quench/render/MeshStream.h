@@ -6,6 +6,7 @@
 #include <functional>
 #include <memory>
 #include <span>
+#include <string>
 #include <vector>
 
 namespace quench::render {
@@ -20,6 +21,7 @@ public:
         MeshId shadowProxy{}; // optional, owned by the caller for the lifetime of the stream
         float shadowTexelSize = 0;
         bool computeDeformation = false;
+        bool clusterLod = false; // prepare the hierarchy on the build worker, including upload budget accounting
     };
     using Build = std::function<std::vector<Part>()>;
     struct Settings {
@@ -27,10 +29,12 @@ public:
         float keep = 30;                    // unloading distance outside the same boundary
         unsigned maxPending = 4;            // includes completed jobs waiting for upload
         std::size_t uploadBytes = 8u << 20; // per update, one oversized group can always progress
+        std::size_t residentBytes = 0;      // hard published payload cap, zero for unlimited
     };
     struct Stats {
-        std::size_t bytes = 0; // resident vertex and index payload, excluding allocator padding
+        std::size_t bytes = 0; // published vertex, index and tree payload, excluding allocator padding
         unsigned resident = 0, pending = 0, wanted = 0;
+        unsigned deferred = 0;                             // this update, waiting for residency space
         unsigned uploads = 0, evictions = 0, failures = 0; // cumulative
     };
 
@@ -42,6 +46,22 @@ public:
     MeshStream& operator=(const MeshStream&) = delete;
 
     Id add(Build build);
+
+    // Offline split of one rigid triangle list. Save each nonempty detail blob as its own
+    // .qmodel. Keep the fallback and bounds with the scene, using the same material for both.
+    struct Page {
+        MeshData fallback;
+        glm::vec3 center{};
+        float radius = 0, error = 0; // object-space metres
+        std::vector<std::uint8_t> detail;
+    };
+    static Result<std::vector<Page>> bakePages(const MeshData& source, std::uint32_t trianglesPerPage = 4096);
+    // Register just a path. No file read until this page is requested. The caller owns
+    // fallback instances and switches them when meshes(id) becomes nonempty.
+    Id addPage(std::string assetPath);
+    // Eye in object space. Pixel scale is half the render height times the vertical projection scale.
+    void requestPage(Id id, const Page& page, glm::vec3 eye, float pixelScale, float tolerance);
+
     // Call for every potential user each frame. Negative or zero means required now. The smallest
     // distance wins. Unrequested groups are eligible for eviction once all their instances are gone.
     void request(Id id, float metresToBoundary);

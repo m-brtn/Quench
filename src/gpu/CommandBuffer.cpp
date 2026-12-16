@@ -199,6 +199,24 @@ CopyPass CommandBuffer::beginCopyPass() {
     return pass;
 }
 
+bool CommandBuffer::prepareIndexedList(const BufferRef& arguments, const BufferRef& indices, std::uint32_t count) {
+    QUENCH_ASSERT(m_native && !m_passOpen, "prepare indexed list outside passes");
+    if (!m_device->caps.indexedCommandLists || !arguments || !indices || !count || count > arguments.desc.size / 20 ||
+        !any(arguments.desc.usage & BufferUsage::Indirect) || !any(indices.desc.usage & BufferUsage::Index))
+        return false;
+    return m_device->prepareIndexedList(m_native, arguments, indices, count);
+}
+
+bool RenderPass::drawIndexedList(std::uint32_t first, std::uint32_t count) {
+    QUENCH_ASSERT(m_pipelineBound && m_commands->m_device->caps.indexedCommandLists, "unsupported indexed list");
+    return !count || m_commands->m_device->drawIndexedList(m_native, first, count);
+}
+
+void ComputePass::bindSampler(std::uint32_t slot, const TextureSamplerBinding& binding) {
+    QUENCH_ASSERT(m_native && binding.texture && binding.sampler && slot < 16, "invalid compute sampler");
+    m_commands->m_device->bindSamplers(m_native, ShaderStage::Compute, slot, {&binding, 1});
+}
+
 ComputePass CommandBuffer::beginComputePass(std::span<const StorageBufferWrite> writes) {
     QUENCH_ASSERT(m_native, "beginComputePass on an empty command buffer");
     QUENCH_ASSERT(!m_passOpen, "a pass is already open");

@@ -6,11 +6,15 @@ people who want to make games: what the engine does and where it runs; verificat
 
 ## Project overview
 
-**Current release (2026-12-16) · [0.24.18](docs/releases/v0.24.18.md).** Set
+**Current release (2026-12-17) · [0.25.0](docs/releases/v0.25.0.md).** Opt into
+[cluster LOD and spatial streaming](docs/render.md#spatial-detail-pages) for rigid scenery.
+The indexed command lists and adaptive depth path require native Metal.
+
+**Previous release (2026-12-16) · [0.24.18](docs/releases/v0.24.18.md).** Set
 [`WaterDesc::current`](docs/water.md#water-current) to carry wakes away from their source.
 Games can opt particles and bodies into the flow independently.
 
-**Previous release (2026-12-16) · [0.24.17](docs/releases/v0.24.17.md).** Nearby waves can
+**Earlier release (2026-12-16) · [0.24.17](docs/releases/v0.24.17.md).** Nearby waves can
 [reflect geometry outside the view](docs/water.md#ray-traced-reflections-on-nearby-water).
 Enable `RenderSettings::waterRayReflections` and check `RenderStats::waterReflectionsTraced`.
 

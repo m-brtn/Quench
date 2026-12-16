@@ -1,5 +1,6 @@
 #include <quench/render/SceneAssets.h>
 
+#include "ClusterLod.h"
 #include "SlotMap.h"
 
 #include <quench/assets/Model.h>
@@ -165,6 +166,8 @@ Result<void> ModelAsset::decode(fs::Bytes bytes) {
     pending.skins = std::move(model->skins);
     pending.boundsMin = model->boundsMin;
     pending.boundsMax = model->boundsMax;
+    const auto& paths = m_owner.settings().clusterLodModels;
+    const bool adaptive = m_owner.settings().clusterAllRigidModels || std::ranges::find(paths, path()) != paths.end();
     for (assets::ModelMesh& mesh : model->meshes) {
         const auto lodCount = std::uint32_t(mesh.lods.size());
         const std::uint32_t lod = std::min(m_wantedLod, lodCount - 1);
@@ -209,6 +212,9 @@ Result<void> ModelAsset::decode(fs::Bytes bytes) {
                 pending.morphDefaults.push_back(target.weight);
             }
         }
+        if (adaptive && mesh.skin < 0 && mesh.morphTargets.empty() &&
+            pending.materials[mesh.material].alphaMode == assets::AlphaMode::Opaque)
+            out.clusters = detail::buildClusterLod(out.vertices, out.indices);
         pending.meshes.push_back(std::move(out));
     }
     if (pending.meshes.empty()) return Error{"the model's level of detail has no triangles"};
@@ -220,7 +226,8 @@ std::uint64_t ModelAsset::uploadBytes() const {
     if (!m_pending) return 0;
     std::uint64_t bytes = 0;
     for (const PendingMesh& mesh : m_pending->meshes)
-        bytes += mesh.vertices.size() * sizeof(Vertex) + mesh.indices.size() * sizeof(std::uint32_t) +
+        bytes += mesh.vertices.size() * sizeof(Vertex) +
+                 (mesh.clusters ? mesh.clusters->uploadBytes() : mesh.indices.size() * sizeof(std::uint32_t)) +
                  mesh.skinning.size() * sizeof(SkinVertex) + mesh.morphs.size() * 3 * sizeof(glm::vec4);
     return bytes;
 }
@@ -259,16 +266,19 @@ Result<void> ModelAsset::finish() {
     }
     std::vector<Part> parts;
     std::uint64_t gpuBytes = 0;
+    std::uint64_t clusterBytes = 0;
     for (const PendingMesh& mesh : pending.meshes) {
+        if (mesh.clusters) clusterBytes += mesh.clusters->nodes.capacity() * sizeof(detail::ClusterNode);
         const auto joints =
             mesh.skin >= 0 ? std::uint32_t(pending.skins[std::size_t(mesh.skin)].joints.size()) : std::uint32_t(0);
-        Result<MeshId> id = scene.addMesh({.vertices = mesh.vertices,
-                                           .indices = mesh.indices,
-                                           .name = mesh.name.empty() ? path() : mesh.name,
-                                           .skin = mesh.skinning,
-                                           .jointCount = joints,
-                                           .morphs = mesh.morphs,
-                                           .morphTargetCount = std::uint32_t(mesh.morphTargets.size())});
+        Result<MeshId> id = scene.addMeshImpl({.vertices = mesh.vertices,
+                                               .indices = mesh.indices,
+                                               .name = mesh.name.empty() ? path() : mesh.name,
+                                               .skin = mesh.skinning,
+                                               .jointCount = joints,
+                                               .morphs = mesh.morphs,
+                                               .morphTargetCount = std::uint32_t(mesh.morphTargets.size())},
+                                              mesh.clusters.get());
         if (!id) {
             for (const Part& part : parts) scene.removeMesh(part.mesh);
             for (MaterialId material : materials) scene.removeMaterial(material);
@@ -276,7 +286,8 @@ Result<void> ModelAsset::finish() {
         }
         parts.push_back({*id, materials[mesh.material], std::uint32_t(mesh.indices.size() / 3), mesh.skin,
                          mesh.morphTargets, mesh.morphDefaults});
-        gpuBytes += mesh.vertices.size() * sizeof(Vertex) + mesh.indices.size() * sizeof(std::uint32_t) +
+        gpuBytes += mesh.vertices.size() * sizeof(Vertex) +
+                    (mesh.clusters ? mesh.clusters->uploadBytes() : mesh.indices.size() * sizeof(std::uint32_t)) +
                     mesh.skinning.size() * sizeof(SkinVertex) + mesh.morphs.size() * 3 * sizeof(glm::vec4);
     }
 
@@ -292,6 +303,7 @@ Result<void> ModelAsset::finish() {
     m_lod = pending.lod;
     m_lodCount = pending.lodCount;
     m_gpuBytes = gpuBytes;
+    m_clusterBytes = clusterBytes;
     return {};
 }
 
@@ -309,10 +321,10 @@ void ModelAsset::unload() {
     m_pending.reset();
     retireParts();
     m_textures.clear();
-    m_gpuBytes = 0;
+    m_gpuBytes = m_clusterBytes = 0;
 }
 
-assets::AssetMemory ModelAsset::residentMemory() const { return {0, m_gpuBytes}; }
+assets::AssetMemory ModelAsset::residentMemory() const { return {m_clusterBytes, m_gpuBytes}; }
 
 // ------------------------------------------------------------------ SceneAssets
 

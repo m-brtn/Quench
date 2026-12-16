@@ -1,0 +1,26 @@
+section clusters
+reset_section
+reset_camera
+set dither 0
+set detail_distance 10.5
+set detail_error 1.5
+until detail_pages >= 5 10
+set detail_error 12
+until detail_proxies >= 1 10
+set detail_error 1.5
+expect detail_failures == 0
+tap H
+until ui == 0 1
+wait 0.3
+expect detail_pages == 5
+capture demo_clusters.png
+tap H
+until ui == 1 1
+set detail_error 0
+wait 0.1
+expect detail_proxies == 0
+set detail_distance 20
+until detail_pages == 0 3
+expect detail_evictions >= 1
+expect detail_failures == 0
+quit

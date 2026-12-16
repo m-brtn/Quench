@@ -496,6 +496,39 @@ bool mapResources(const Args& a, const std::vector<std::uint32_t>& spirv, Slots&
     if (!ok || !msl) return ok;
     for (auto& [key, b] : bindings) compiler.add_msl_resource_binding(b);
     *msl = compiler.compile();
+    // A render pipeline executed by a Metal ICB cannot use discrete textures
+    // or samplers. Keep the SDL-compatible entry and emit a second entry in
+    // the same library. Buffer 13 is above the surface uniforms and below
+    // the vertex streams. IDs 0..15 are textures and 16..31 are samplers.
+    if (model == spv::ExecutionModelFragment && a.entry.starts_with("surface_") && slots.samplers && storage.empty() &&
+        structures.empty()) {
+        spirv_cross::CompilerMSL alt(spirv);
+        options.argument_buffers = true;
+        options.argument_buffers_tier = spirv_cross::CompilerMSL::Options::ArgumentBuffersTier::Tier2;
+        alt.set_msl_options(options);
+        alt.set_enabled_interface_variables(alt.get_active_interface_variables());
+        alt.add_discrete_descriptor_set(uniformSet);
+        alt.rename_entry_point(a.entry, "icb_" + a.entry, model);
+        for (const auto& pair : bindings) {
+            auto b = pair.second;
+            if (b.desc_set == resourceSet) b.msl_sampler += 16;
+            alt.add_msl_resource_binding(b);
+        }
+        spirv_cross::MSLResourceBinding table{};
+        table.stage = model;
+        table.desc_set = resourceSet;
+        table.binding = spirv_cross::kArgumentBufferBinding;
+        table.msl_buffer = 13;
+        alt.add_msl_resource_binding(table);
+        // The shared Metal module imports must stay at file scope.
+        auto variant = alt.compile();
+        const auto body = variant.find("using namespace metal;");
+        if (body == std::string::npos) {
+            log += "missing Metal preamble for command list variant\n";
+            return false;
+        }
+        *msl += "\nnamespace quench_lists {\n" + variant.substr(body) + "\n}\n";
+    }
     for (const auto& [key, b] : bindings) {
         if (!compiler.is_msl_resource_binding_used(model, b.desc_set, b.binding)) {
             log += "resource set " + std::to_string(b.desc_set) + " binding " + std::to_string(b.binding) +

@@ -164,6 +164,8 @@ public:
                      std::int32_t vertexOffset = 0, std::uint32_t firstInstance = 0);
     // The buffer holds drawCount commands of 4 (draw) or 5 (drawIndexed) uint32 values, as in Vulkan and Metal.
     void drawIndirect(const BufferRef& buffer, std::uint32_t offset, std::uint32_t drawCount);
+    // Returns false if the bound pipeline needs the ordinary indirect path.
+    bool drawIndexedList(std::uint32_t first, std::uint32_t count);
     void drawIndexedIndirect(const BufferRef& buffer, std::uint32_t offset, std::uint32_t drawCount);
 
 private:
@@ -226,6 +228,7 @@ public:
     void end();
 
     void bindPipeline(const ComputePipeline& pipeline);
+    void bindSampler(std::uint32_t slot, const TextureSamplerBinding& binding);
     // Read-only storage buffers (BufferUsage::ComputeStorageRead) in slot order after the shader's samplers.
     void bindStorageBuffers(std::uint32_t firstSlot, std::span<const BufferRef> buffers);
     // A top level for ray queries (Caps::rayTracing), as RenderPass::bindAccelerationStructure.
@@ -302,6 +305,10 @@ public:
         return beginRenderPass({&color, 1}, depth);
     }
     CopyPass beginCopyPass();
+    // Encode indexed triangle commands for subsequent drawIndexedList calls. Each
+    // record is five words as in drawIndexedIndirect. Indices must be uint32.
+    // The next successful prepare replaces the list for subsequent passes.
+    bool prepareIndexedList(const BufferRef& arguments, const BufferRef& indices, std::uint32_t count);
     // `writes`: the read-write storage buffers in slot order (at most 8).
     ComputePass beginComputePass(std::span<const StorageBufferWrite> writes);
     // Caps::rayTracing.

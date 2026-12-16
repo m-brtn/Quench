@@ -144,6 +144,8 @@ struct DeviceImpl {
     virtual void drawIndexed(void* pass, std::uint32_t indexCount, std::uint32_t instanceCount,
                              std::uint32_t firstIndex, std::int32_t vertexOffset, std::uint32_t firstInstance) = 0;
     virtual void drawIndirect(void* pass, const BufferRef& buffer, std::uint32_t offset, std::uint32_t drawCount) = 0;
+    virtual bool prepareIndexedList(void*, const BufferRef&, const BufferRef&, std::uint32_t) { return false; }
+    virtual bool drawIndexedList(void*, std::uint32_t, std::uint32_t) { return false; }
     virtual void drawIndexedIndirect(void* pass, const BufferRef& buffer, std::uint32_t offset,
                                      std::uint32_t drawCount) = 0;
 

@@ -119,6 +119,12 @@ Link what the game uses beside `quench_add_game()`:
   (`Renderer::addPass`). Define `QUENCH_SURFACE_BACKLIGHT` for direct light through leaves or
   `QUENCH_SURFACE_SUN_FILTER` to filter cascaded visibility on a receiver before including
   `quench/Surface.hlsli` (see `docs/render.md`, "Surface shaders").
+- **Experimental resident cluster LOD.** On checkouts with `RenderSettings::clusterLodErrorPixels`, try
+  1.5 pixels for large rigid opaque meshes opted in at load time. Compare CPU selection with
+  `gpuClusterLod` when available. `MeshStream::Part::clusterLod` enables background preparation.
+  When available, set `clusterWorkspaceBytes` for render buffers and `MeshStream::Settings::residentBytes`
+  for published meshes. Measure peak process memory independently. Compare against zero at the same camera
+  and source LOD. See [Visibility and frame cost](reference.md#visibility-and-frame-cost).
 - **Distance and visibility.** Quench 0.24.8 has `RenderSettings::distanceDetail`. The renderer handles
   blur. The game switches meshes and scales decorative motion. From commit `3eae311`, profile
   `occlusionCulling`, `clusterCulling`, `gpuClusterCulling`, `shadowLod`, `cacheStaticShadows` and

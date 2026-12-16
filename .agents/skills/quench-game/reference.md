@@ -160,6 +160,44 @@ when disabled. Compare close silhouettes and distant foliage with blur on and of
   `RenderSettings::occlusionCulling`. Keep the panel spanned by `center`, `halfU` and `halfV` inside opaque walls,
   split around doors and windows and replace the list when walls move. `RenderStats::occluded`
   counts skipped camera instances. Offscreen objects can still cast shadows.
+- **Resident cluster LOD (experimental).** Set `MeshDesc::clusterLod` with `clusterTriangles` zero,
+  or put the exact cooked model paths in `SceneAssetsSettings::clusterLodModels` before loading.
+  On rigid opaque meshes above 512 triangles, a positive `RenderSettings::clusterLodErrorPixels`
+  selects spatial subtrees per instance. Zero draws the full resident mesh. With `gpuClusterLod`,
+  the portable path compacts GPU jobs and CPU-matched runs in one dispatch.
+  Native Metal with `gpuDrivenClusters` and `Caps::indexedCommandLists` matches cuts on the GPU
+  and executes indirect command lists. Enable `clusterCulling` and `clusterLodHiZ` for current
+  opaque depth visibility. Inspect `clusterLodLists`, `clusterLodCommands` and `clusterDepthLevels`.
+  Enable `clusterLodTemporalHiZ` to replace a dedicated prepass with previous opaque depth.
+  Check `clusterDepthTemporal` for capture and `clusterDepthReused` for use after warmup.
+  Add `clusterLodAdaptiveHiZ` to pause temporal tests in open views. Inspect
+  `clusterDepthSavings` and `clusterDepthBypassed`. Track `clusterResidentBytes`,
+  `clusterGeometryUploadBytes` and `clusterCutReused` for native arena and index reuse.
+  Existing ray and screen-space prepasses retain current depth. Camera cuts reset history.
+  CPU audit estimates exclude scene-depth refinement. After submission, `downloadListTriangles()`
+  synchronously counts the last opaque list outside timing regions.
+  Check `clusterLodDispatches`, `clusterLodShared`, `clusterLodSharedInput` and `clusterLodReservedBytes`.
+  `clusterLodBudgetBytes` defaults to an automatic index budget based on render area.
+  On checkouts with `clusterWorkspaceBytes`, zero allows 96 MiB of LOD buffer descriptors.
+  Inspect `clusterMemoryLimited`, `clusterWorkspaceLimit`, `clusterPageEvictions` and `clusterVisibilityBytes`.
+  Drivers, scene assets and jobs also use memory. For custom native lists use `prepareIndexedList` before
+  the pass, followed by `drawIndexedList` on a compatible pipeline. Test capability and keep an indirect fallback.
+  Each `MeshStream::Page` contains fallback geometry, spatial metadata and an optional independent detail file.
+  Use `SceneAssetsSettings::clusterAllRigidModels` for automatic preparation of rigid opaque assets.
+  On native lists, benchmark `clusterVisibilityBuffer` separately. It filters whole runs by pixel ownership.
+  For independent rigid detail files, use `MeshStream::bakePages`, `addPage` and `requestPage` as described in
+  `docs/render.md`. Keep the page proxies resident. Cap published detail with `MeshStream::Settings::residentBytes`.
+  Portable `clusterLodHiZ` needs cluster and occlusion culling and solid occluders supplied with `setOccluders`.
+  `clusterLodHiZCulled` reports additional hierarchy culls (audit GPU jobs).
+  Unsupported devices, oversized trees and batches over budget use the CPU. Track `clusterLodGpuDraws`
+  and `clusterLodGpuInput`. Enable `clusterLodAudit` to include CPU estimates for GPU geometry in
+  the triangle and proxy counters. Disable it for timing. For streamed procedural meshes, set
+  `MeshStream::Part::clusterLod`. The worker prepares the hierarchy and the stream evicts whole groups.
+  `clusterCulling` also skips hidden branches. Shadows and rays retain their own detail policy.
+  Compare `clusterLodInput - clusterLodCulled - clusterLodDrawn` (triangles saved by simplification),
+  `clusterLodProxies`, `clusterLodDraws` and frame time. Budget for up to twice the index bytes and
+  tree storage plus up to 32 MiB for compacted indices before cycling. The forward-declared `detail::ClusterTree` is internal to model loading.
+  Avoid materials relying on triangle order. See `docs/render.md`.
 - **Rigid meshes.** Set `MeshDesc::clusterTriangles` before upload (try 512 on spatially ordered terrain).
   Enable `clusterCulling` for CPU ranges. `gpuClusterCulling` prefers compute and indirect draws when
   supported, with wall tests at instance granularity. Compare `clusterTrianglesCulled` on CPU with

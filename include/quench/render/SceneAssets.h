@@ -116,6 +116,7 @@ private:
     void retireParts();
 
     struct PendingMesh {
+        std::shared_ptr<detail::ClusterTree> clusters;
         std::string name;
         std::uint32_t material = 0;
         std::vector<Vertex> vertices;
@@ -147,7 +148,7 @@ private:
     std::vector<assets::AssetRef<TextureAsset>> m_textures;
     glm::vec3 m_boundsMin{0.0f}, m_boundsMax{0.0f};
     std::uint32_t m_lod = 0, m_lodCount = 0;
-    std::uint64_t m_gpuBytes = 0;
+    std::uint64_t m_gpuBytes = 0, m_clusterBytes = 0;
 };
 
 struct SceneAssetsSettings {
@@ -155,6 +156,8 @@ struct SceneAssetsSettings {
     std::uint32_t modelLod = 0;          // level of detail of cooked models to upload (their last one if fewer)
     assets::AssetMemory textureBudget = assets::AssetManager::kUnlimited; // for unreferenced cached textures
     assets::AssetMemory modelBudget = assets::AssetManager::kUnlimited;
+    std::vector<std::string> clusterLodModels{}; // exact paths, rigid opaque parts built during decode
+    bool clusterAllRigidModels = false;          // automatically prepare rigid opaque parts during decode
 };
 
 class SceneAssets {

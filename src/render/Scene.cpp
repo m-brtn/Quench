@@ -48,7 +48,9 @@ Scene::~Scene() = default;
 
 gpu::Device& Scene::device() const { return *m_impl->device; }
 
-Result<MeshId> Scene::addMesh(const MeshDesc& desc) {
+Result<MeshId> Scene::addMesh(const MeshDesc& desc) { return addMeshImpl(desc, nullptr); }
+
+Result<MeshId> Scene::addMeshImpl(const MeshDesc& desc, detail::ClusterTree* prepared) {
     const std::string name(desc.name.empty() ? std::string_view("mesh") : desc.name);
     if (desc.vertices.empty() || desc.indices.empty() || desc.indices.size() % 3 != 0)
         return Error{std::format("mesh '{}': {} vertices, {} indices (need a triangle list)", name,
@@ -156,7 +158,20 @@ Result<MeshId> Scene::addMesh(const MeshDesc& desc) {
             log::warning("render", "{}: using CPU cluster bounds", name);
     }
     const std::span<const std::byte> vertexBytes = std::as_bytes(desc.vertices);
-    const std::span<const std::byte> indexBytes = std::as_bytes(desc.indices);
+    std::shared_ptr<detail::ClusterTree> local;
+    if (desc.clusterLod && !desc.clusterTriangles && !skinned && !morphed && !desc.computeDeformation) {
+        local = detail::buildClusterLod(desc.vertices, desc.indices);
+        prepared = local.get();
+    }
+    if (prepared && prepared->gpuNodeBytes() && device.caps().computeShaders && device.caps().indirectDraw) {
+        auto tree = device.createBuffer({.usage = gpu::BufferUsage::ComputeStorageRead,
+                                         .size = std::uint32_t(prepared->gpuNodeBytes()),
+                                         .name = "cluster LOD tree"});
+        if (tree && device.upload(*tree, 0, std::as_bytes(std::span(prepared->packed))))
+            mesh.lodTree = std::move(*tree);
+    }
+    if (prepared) mesh.lodNodes = std::move(prepared->nodes);
+    const auto indexBytes = std::as_bytes(prepared ? std::span<const std::uint32_t>(prepared->indices) : desc.indices);
     const gpu::BufferUsage vertexUsage = skinned || morphed || (desc.computeDeformation && device.caps().computeShaders)
                                              ? gpu::BufferUsage::Vertex | gpu::BufferUsage::ComputeStorageRead
                                              : gpu::BufferUsage::Vertex;
@@ -172,14 +187,21 @@ Result<MeshId> Scene::addMesh(const MeshDesc& desc) {
             return Error{std::format("mesh '{}': {}", name, r.error())};
         mesh.skin = std::move(*sb);
     }
-    Result<gpu::Buffer> ib =
-        device.createBuffer({.usage = gpu::BufferUsage::Index, .size = std::uint32_t(indexBytes.size()), .name = name});
+    gpu::BufferDesc indexDesc{.usage = gpu::BufferUsage::Index, .size = std::uint32_t(indexBytes.size()), .name = name};
+    if (mesh.lodTree) indexDesc.usage = indexDesc.usage | gpu::BufferUsage::ComputeStorageRead;
+    auto ib = device.createBuffer(indexDesc);
+    if (!ib && mesh.lodTree) {
+        mesh.lodTree = {};
+        indexDesc.usage = gpu::BufferUsage::Index;
+        ib = device.createBuffer(indexDesc);
+    }
     if (!ib) return Error{std::format("mesh '{}': {}", name, ib.error())};
     if (Result<void> r = device.upload(*vb, 0, vertexBytes); !r)
         return Error{std::format("mesh '{}': {}", name, r.error())};
     if (Result<void> r = device.upload(*ib, 0, indexBytes); !r)
         return Error{std::format("mesh '{}': {}", name, r.error())};
     mesh.vertices = std::move(*vb);
+    if (prepared && !mesh.lodTree) prepared->packed.clear();
     mesh.indices = std::move(*ib);
     mesh.indexCount = std::uint32_t(desc.indices.size());
     return m_impl->meshes.add(std::move(mesh));

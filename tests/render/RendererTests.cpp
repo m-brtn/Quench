@@ -366,6 +366,374 @@ QUENCH_TEST(renderer_shadow_cache_and_proxy) {
     CHECK(!renderer->stats().shadowProxies && renderer->stats().shadowTriangles == triangles, "stale proxy falls back");
 }
 
+QUENCH_TEST(renderer_cluster_lod) {
+    QUENCH_GPU_DEVICE(device);
+    auto settings = plainSettings();
+    auto renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    auto target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    Scene scene(device);
+    MeshData grid;
+    constexpr unsigned n = 60;
+    for (unsigned y = 0; y <= n; ++y)
+        for (unsigned x = 0; x <= n; ++x) {
+            grid.vertices.push_back({{float(x) / 30.f - 1.f, float(y) / 30.f - 1.f, 0}, {0, 0, 1}});
+            if (x && y) {
+                unsigned i = y * (n + 1) + x;
+                grid.indices.insert(grid.indices.end(), {i - n - 2, i - n - 1, i, i - n - 2, i, i - 1});
+            }
+        }
+    auto desc = grid.desc();
+    desc.clusterLod = true;
+    auto mesh = scene.addMesh(desc);
+    REQUIRE(mesh, "%s", mesh.error().c_str());
+    auto mat = scene.addMaterial({.emissive = {5, 0, 0}});
+    scene.addInstance({.mesh = *mesh, .material = mat});
+    const auto view = lookAt({0, 0, 5}, {0, 0, 0});
+    auto frame = [&](float tolerance) {
+        settings.clusterLodErrorPixels = tolerance;
+        renderer->setSettings(settings);
+        return renderOnce(device, *renderer, scene, view, *target);
+    };
+    const auto original = frame(0);
+    CHECK(!renderer->stats().clusterLodInput && at(original, {32, 32}).r > 100, "full detail default");
+    frame(.00001f);
+    const auto fine = renderer->stats();
+    CHECK(fine.clusterLodDrawn == n * n * 2 && fine.clusterLodDraws == 1 && !fine.clusterLodProxies,
+          "contiguous leaves");
+    auto pixels = frame(1);
+    const auto coarse = renderer->stats();
+    CHECK(coarse.clusterLodInput == fine.clusterLodDrawn && coarse.clusterLodDrawn > 0 &&
+              coarse.clusterLodDrawn < coarse.clusterLodInput && coarse.clusterLodProxies == 1,
+          "root replaces grid");
+    CHECK(!std::memcmp(original.data(), pixels.data(), kSize * kSize * sizeof(Rgba8)),
+          "planar silhouette and coverage");
+    scene.addInstance({.mesh = *mesh, .material = mat, .transform = glm::scale(glm::mat4(1), {5, 1, 1})});
+    settings.clusterCulling = true;
+    frame(1);
+    const auto mixed = renderer->stats();
+    CHECK(mixed.clusterLodInput == 2 * coarse.clusterLodInput && mixed.clusterLodProxies > 1 &&
+              mixed.clusterLodDrawn > 2 * coarse.clusterLodDrawn &&
+              mixed.clusterLodDrawn + mixed.clusterLodCulled <= mixed.clusterLodInput,
+          "scaled instances choose independent cuts");
+    const auto reference = frame(1);
+    settings.gpuClusterLod = true;
+    const auto compact = frame(1);
+    if (device.caps().computeShaders && device.caps().indirectDraw) {
+        const auto gpu = renderer->stats();
+        CHECK(gpu.clusterLodGpuDraws == 2 && gpu.clusterLodDraws == 2 &&
+                  gpu.clusterLodGpuInput == mixed.clusterLodInput && !gpu.clusterLodInput,
+              "one indirect draw per instance without CPU selection");
+    }
+    CHECK(!std::memcmp(reference.data(), compact.data(), kSize * kSize * sizeof(Rgba8)),
+          "GPU selection matches CPU coverage");
+    settings.clusterLodAudit = true;
+    frame(1);
+    CHECK(renderer->stats().clusterLodDrawn == mixed.clusterLodDrawn, "audit estimates the same cut");
+    settings.clusterLodAudit = settings.gpuClusterLod = false;
+    frame(0);
+    CHECK(!renderer->stats().clusterLodDrawn && !renderer->stats().clusterLodProxies,
+          "disable restores ordinary batching");
+
+    // Opaque copies with identical cuts share both the compact indices and the
+    // indirect command. A second mesh uses a different offset in the same dispatch.
+    Scene copies(device);
+    const auto firstMesh = copies.addMesh(desc);
+    const auto secondMesh = copies.addMesh(desc);
+    REQUIRE(firstMesh && secondMesh, "copy meshes");
+    const auto red = copies.addMaterial({.emissive = {5, 0, 0}});
+    for (float x : {-.9f, -.3f, .3f, .9f}) {
+        const auto model = glm::scale(glm::translate(glm::mat4(1), {x, 0, 0}), glm::vec3(.23f));
+        copies.addInstance({.mesh = x < 0 ? *firstMesh : *secondMesh, .material = red, .transform = model});
+    }
+    settings.clusterLodErrorPixels = 2;
+    settings.clusterLodAudit = false;
+    settings.gpuClusterLod = false;
+    renderer->setSettings(settings);
+    const auto cpuCopies = renderOnce(device, *renderer, copies, view, *target);
+    CHECK(renderer->stats().clusterLodShared == 2 && renderer->stats().clusterLodDraws == 2,
+          "matching ranges retain instancing");
+    settings.gpuClusterLod = true;
+    renderer->setSettings(settings);
+    const auto gpuCopies = renderOnce(device, *renderer, copies, view, *target);
+    CHECK(!std::memcmp(cpuCopies.data(), gpuCopies.data(), kSize * kSize * sizeof(Rgba8)), "instanced coverage");
+    if (device.caps().computeShaders && device.caps().indirectDraw) {
+        const auto batched = renderer->stats();
+        CHECK(batched.clusterLodDispatches == 1 && batched.clusterLodGpuDraws == 2 &&
+                  batched.clusterLodSharedInput == 4 * n * n * 2 &&
+                  batched.clusterLodReservedBytes < 2 * grid.indices.size() * 4,
+              "packed batches share a dispatch and reserve the selected spans");
+        settings.clusterLodBudgetBytes = batched.clusterLodReservedBytes / 2;
+        renderer->setSettings(settings);
+        const auto split = renderOnce(device, *renderer, copies, view, *target);
+        CHECK(renderer->stats().clusterLodGpuDraws == 1 && renderer->stats().clusterLodInput == 2 * n * n * 2 &&
+                  renderer->stats().clusterLodReservedBytes <= settings.clusterLodBudgetBytes,
+              "budget overflow uses CPU for the other run");
+        CHECK(!std::memcmp(cpuCopies.data(), split.data(), kSize * kSize * sizeof(Rgba8)), "split coverage");
+    }
+    settings.clusterLodBudgetBytes = 0;
+
+    if (device.caps().indexedCommandLists) {
+        const auto saved = settings;
+        settings.gpuDrivenClusters = true;
+        settings.clusterCulling = true;
+        settings.clusterLodHiZ = true;
+        renderer->setSettings(settings);
+        const auto native = renderOnce(device, *renderer, copies, view, *target);
+        const auto st = renderer->stats();
+        CHECK(st.clusterLodLists == 2 && st.clusterLodCommands == 4 && st.clusterLodDispatches == 8 &&
+                  st.clusterDepthLevels > 1 && !st.clusterLodSharedInput,
+              "native lists and scene depth");
+        CHECK(!std::memcmp(cpuCopies.data(), native.data(), kSize * kSize * sizeof(Rgba8)), "native instance coverage");
+        const auto openCount = renderer->downloadListTriangles();
+        REQUIRE(openCount && *openCount > 0, "non-empty list");
+        const auto wall = copies.addMesh(grid.desc());
+        REQUIRE(wall, "ordinary non-LOD mesh");
+        const auto wallMat = copies.addMaterial({.emissive = {0, 5, 0}});
+        const auto blocker =
+            copies.addInstance({.mesh = *wall,
+                                .material = wallMat,
+                                .transform = glm::scale(glm::translate(glm::mat4(1), {0, 0, 3}), glm::vec3(3))});
+        const auto covered = renderOnce(device, *renderer, copies, view, *target);
+        auto hiddenCount = renderer->downloadListTriangles();
+        REQUIRE(hiddenCount, "read opaque commands");
+        CHECK(*hiddenCount == 2 * n * n && at(covered, {32, 32}).g > 100, "wall alone remains, got %llu",
+              static_cast<unsigned long long>(*hiddenCount));
+        settings.clusterLodHiZ = false;
+        renderer->setSettings(settings);
+        const auto baseline = renderOnce(device, *renderer, copies, view, *target);
+        auto allCount = renderer->downloadListTriangles();
+        CHECK(allCount && *allCount == *openCount + 2 * n * n && !renderer->stats().clusterDepthLevels &&
+                  !std::memcmp(covered.data(), baseline.data(), kSize * kSize * sizeof(Rgba8)),
+              "Hi-Z saves hidden geometry");
+        settings.clusterVisibilityBuffer = true;
+        renderer->setSettings(settings);
+        const auto filtered = renderOnce(device, *renderer, copies, view, *target);
+        auto survivors = renderer->downloadListTriangles();
+        CHECK(survivors && *survivors == 2 * n * n && renderer->stats().clusterVisibilityDraws &&
+                  renderer->stats().clusterVisibilityBytes == kSize * kSize * 4 &&
+                  !std::memcmp(filtered.data(), baseline.data(), kSize * kSize * sizeof(Rgba8)),
+              "per-pixel instance IDs retain only the front opaque owner");
+        settings.clusterVisibilityBuffer = false;
+        renderer->setSettings(settings);
+        // A partial occluder can expose the second instance of a merged
+        // run. That draw must keep its nonzero base instance.
+        copies.setTransform(blocker, glm::scale(glm::translate(glm::mat4(1), {-.8f, 0, 3}), glm::vec3(.8f, 2, 1)));
+        auto partial = renderOnce(device, *renderer, copies, view, *target);
+        settings.clusterVisibilityBuffer = true;
+        renderer->setSettings(settings);
+        auto owners = renderOnce(device, *renderer, copies, view, *target);
+        CHECK(renderer->stats().clusterVisibilityBytes &&
+                  !std::memcmp(owners.data(), partial.data(), kSize * kSize * sizeof(Rgba8)),
+              "owners preserve non-leading visible instances");
+        settings.clusterVisibilityBuffer = false;
+        settings.clusterLodHiZ = true;
+        renderer->setSettings(settings);
+        auto split = renderOnce(device, *renderer, copies, view, *target);
+        auto partialCount = renderer->downloadListTriangles();
+        CHECK(partialCount && *partialCount < *openCount + 2 * n * n && *partialCount > 2 * n * n &&
+                  !std::memcmp(partial.data(), split.data(), kSize * kSize * sizeof(Rgba8)),
+              "split run keeps the exposed instance");
+        copies.setTransform(blocker, glm::translate(glm::mat4(1), {10, 0, 3}));
+        auto reopened = renderOnce(device, *renderer, copies, view, *target);
+        CHECK(!std::memcmp(reopened.data(), native.data(), kSize * kSize * sizeof(Rgba8)),
+              "no stale depth on disocclusion");
+        settings.clusterLodTemporalHiZ = true;
+        settings.clusterLodBudgetBytes = 1u << 20;
+        renderer->setSettings(settings);
+        copies.setTransform(blocker, glm::scale(glm::translate(glm::mat4(1), {0, 0, 3}), glm::vec3(3)));
+        const auto warm = renderOnce(device, *renderer, copies, view, *target);
+        const auto first = renderer->stats();
+        CHECK(first.clusterDepthTemporal && !first.clusterDepthReused && first.clusterDepthLevels > 1 &&
+                  !first.clusterDepthDraws && first.clusterLodDispatches == 4 &&
+                  !std::memcmp(warm.data(), covered.data(), kSize * kSize * sizeof(Rgba8)),
+              "temporal warmup");
+        const auto cached = renderOnce(device, *renderer, copies, view, *target);
+        const auto cachedCount = renderer->downloadListTriangles();
+        CHECK(renderer->stats().clusterDepthReused && renderer->stats().clusterLodDispatches == 4 && cachedCount &&
+                  *cachedCount == 2 * n * n && !std::memcmp(cached.data(), warm.data(), kSize * kSize * sizeof(Rgba8)),
+              "previous depth leaves the wall alone");
+        copies.setTransform(blocker, glm::translate(glm::mat4(1), {10, 0, 3}));
+        auto visibleAgain = renderOnce(device, *renderer, copies, view, *target);
+        CHECK(!std::memcmp(visibleAgain.data(), native.data(), kSize * kSize * sizeof(Rgba8)),
+              "moving blocker invalidates old coverage");
+        auto reset = view;
+        reset.cut = true;
+        renderOnce(device, *renderer, copies, reset, *target);
+        CHECK(!renderer->stats().clusterDepthReused, "camera cut resets history");
+        reset.cut = false;
+        reset.fovY *= .9f;
+        renderOnce(device, *renderer, copies, reset, *target);
+        CHECK(!renderer->stats().clusterDepthReused, "projection change resets history");
+        renderOnce(device, *renderer, copies, reset, *target);
+        CHECK(renderer->stats().clusterDepthReused, "history resumes after reset");
+        settings.clusterLodHiZ = false;
+        renderer->setSettings(settings);
+        renderOnce(device, *renderer, copies, reset, *target);
+        settings.clusterLodHiZ = true;
+        renderer->setSettings(settings);
+        renderOnce(device, *renderer, copies, reset, *target);
+        CHECK(!renderer->stats().clusterDepthReused, "disabled frame breaks history");
+        reset.view = glm::translate(reset.view, glm::vec3(.02f, 0, 0));
+        renderOnce(device, *renderer, copies, reset, *target);
+        CHECK(renderer->stats().clusterDepthReused, "guarded reuse for small eye motion");
+        reset.view = glm::translate(reset.view, glm::vec3(.2f, 0, 0));
+        renderOnce(device, *renderer, copies, reset, *target);
+        CHECK(!renderer->stats().clusterDepthReused, "large translation invalidates history");
+
+        // Force two cuts under scratch pressure. The cached depth must never
+        // change which LOD remains when a split run cannot fit.
+        settings.clusterLodBudgetBytes = 256u << 10;
+        renderer->setSettings(settings);
+        copies.setTransform(blocker, glm::scale(glm::translate(glm::mat4(1), {0, 0, 3}), glm::vec3(3)), true);
+        renderOnce(device, *renderer, copies, view, *target);
+        const auto constrained = renderOnce(device, *renderer, copies, view, *target);
+        CHECK(renderer->stats().clusterDepthReused && renderer->stats().clusterCutReused &&
+                  renderer->stats().clusterLodDispatches == 4 && !renderer->stats().clusterGeometryUploadBytes &&
+                  !renderer->stats().clusterDepthDraws &&
+                  !std::memcmp(constrained.data(), warm.data(), kSize * kSize * sizeof(Rgba8)),
+              "temporal budget fallback");
+        copies.removeInstance(blocker);
+        const auto removed = renderOnce(device, *renderer, copies, view, *target);
+        CHECK(!std::memcmp(removed.data(), native.data(), kSize * kSize * sizeof(Rgba8)),
+              "removed blocker exposes the scene immediately");
+        settings.clusterLodAdaptiveHiZ = true;
+        renderer->setSettings(settings);
+        for (int i = 0; i < 5; ++i) renderOnce(device, *renderer, copies, view, *target);
+        const auto paused = renderer->stats();
+        CHECK(paused.clusterDepthBypassed && paused.clusterDepthSavings == 0 && paused.clusterCutReused &&
+                  !paused.clusterLodDispatches && !paused.clusterDepthLevels && paused.clusterResidentBytes &&
+                  !paused.clusterGeometryUploadBytes,
+              "no hidden triangles: use cached list without depth");
+        const auto restored = renderer->downloadListTriangles();
+        CHECK(restored && *restored == *openCount, "restored list uses original packed slices");
+        copies.removeMesh(*wall);
+        const auto replaced = copies.addMesh(grid.desc());
+        REQUIRE(replaced, "replacement geometry");
+        copies.addInstance({.mesh = *replaced,
+                            .material = wallMat,
+                            .transform = glm::scale(glm::translate(glm::mat4(1), {0, 0, 3}), glm::vec3(3))});
+        auto jump = view;
+        jump.cut = true;
+        const auto refreshed = renderOnce(device, *renderer, copies, jump, *target);
+        CHECK(renderer->stats().clusterPageEvictions && !renderer->stats().clusterDepthBypassed &&
+                  !renderer->stats().clusterCutReused && renderer->stats().clusterGeometryUploadBytes > 0 &&
+                  renderer->stats().clusterGeometryUploadBytes < renderer->stats().clusterResidentBytes &&
+                  !std::memcmp(refreshed.data(), warm.data(), kSize * kSize * sizeof(Rgba8)),
+              "recycled mesh slot only uploads replacement");
+        for (int i = 0; i < 5; ++i) renderOnce(device, *renderer, copies, view, *target);
+        CHECK(renderer->stats().clusterDepthReused && renderer->stats().clusterDepthSavings > .04f &&
+                  !renderer->stats().clusterDepthBypassed,
+              "adaptive keeps a useful occluder");
+        Scene different(device);
+        const auto otherMesh = different.addMesh(desc);
+        REQUIRE(otherMesh, "second scene");
+        different.addInstance({.mesh = *otherMesh, .material = different.addMaterial({})});
+        renderOnce(device, *renderer, different, view, *target);
+        CHECK(renderer->stats().clusterDepthTemporal && !renderer->stats().clusterDepthReused,
+              "scene change invalidates history");
+
+        // An unchanged layout can retain individual slices as the eye moves.
+        // Compare both the count and coverage to a fresh cut at each position.
+        settings.clusterLodHiZ = false;
+        settings.clusterLodErrorPixels = 1;
+        settings.clusterLodBudgetBytes = 0;
+        renderer->setSettings(settings);
+        for (const float x : {.01f, .4f, 1.3f, -.2f}) {
+            const auto shifted = lookAt({x, 0, 5}, {x, 0, 0});
+            renderOnce(device, *renderer, scene, view, *target);
+            const auto incremental = renderOnce(device, *renderer, scene, shifted, *target);
+            const auto hot = renderer->downloadListTriangles();
+            REQUIRE(hot, "incremental readback");
+            CHECK(!renderer->stats().clusterGeometryUploadBytes && !renderer->stats().clusterCutReused &&
+                      renderer->stats().clusterLodDispatches == 4,
+                  "motion changes selection, not the resident arena");
+            renderOnce(device, *renderer, different, view, *target);
+            const auto fresh = renderOnce(device, *renderer, scene, shifted, *target);
+            const auto cold = renderer->downloadListTriangles();
+            CHECK(cold && *cold == *hot && renderer->stats().clusterGeometryUploadBytes &&
+                      !std::memcmp(incremental.data(), fresh.data(), kSize * kSize * sizeof(Rgba8)),
+                  "moving cut matches fresh arena");
+        }
+        settings.clusterWorkspaceBytes = 1;
+        renderer->setSettings(settings);
+        const auto lowMemoryPixels = renderOnce(device, *renderer, scene, view, *target);
+        CHECK(renderer->stats().clusterMemoryLimited && !renderer->stats().clusterWorkspaceBytes &&
+                  !renderer->stats().clusterLodCommands && at(lowMemoryPixels, {32, 32}).r > 100,
+              "an impossible budget drops retained GPU buffers and draws the CPU cut");
+        settings.clusterWorkspaceBytes = 8u << 20;
+        renderer->setSettings(settings);
+        renderOnce(device, *renderer, scene, view, *target);
+        CHECK(renderer->stats().clusterLodCommands && renderer->stats().clusterWorkspaceBytes > 0 &&
+                  renderer->stats().clusterWorkspaceBytes <= settings.clusterWorkspaceBytes,
+              "raising the cap restores native lists");
+        settings = saved;
+    }
+
+    // Virtual occluders isolate visibility from depth testing. Neither half covers
+    // the whole grid. Together they cover the viewport until a slit opens.
+    Scene panels(device);
+    panels.setEnvironment(sunOnly());
+    const auto panelMesh = panels.addMesh(desc);
+    REQUIRE(panelMesh, "grid behind panels");
+    panels.addInstance({.mesh = *panelMesh, .material = panels.addMaterial({.emissive = {5, 0, 0}})});
+    settings.clusterCulling = settings.occlusionCulling = true;
+    settings.clusterLodAudit = true;
+    for (bool compute : {false, true}) {
+        settings.gpuClusterLod = compute;
+        Occluder covers[] = {{{-.95f, 0, 2.4f}, {1.22f, 0, 0}, {0, 2, 0}}, {{.95f, 0, 2.4f}, {1.22f, 0, 0}, {0, 2, 0}}};
+        panels.setOccluders(covers);
+        settings.clusterLodHiZ = false;
+        renderer->setSettings(settings);
+        auto visible = renderOnce(device, *renderer, panels, view, *target);
+        CHECK(at(visible, {32, 32}).r > 100 && !renderer->stats().clusterLodHiZCulled,
+              "single panels cannot hide the grid");
+        settings.clusterLodHiZ = true;
+        renderer->setSettings(settings);
+        auto hidden = renderOnce(device, *renderer, panels, view, *target);
+        CHECK(at(hidden, {32, 32}).r < 100 && renderer->stats().clusterLodHiZCulled == n * n * 2,
+              "the depth hierarchy combines the panels, red %d, culled %u", int(at(hidden, {32, 32}).r),
+              unsigned(renderer->stats().clusterLodHiZCulled));
+        covers[0].halfU.x = covers[1].halfU.x = .76f;
+        panels.setOccluders(covers);
+        auto open = renderOnce(device, *renderer, panels, view, *target);
+        CHECK(at(open, {32, 32}).r > 100 && !renderer->stats().clusterLodHiZCulled, "uncovered cells preserve a slit");
+        panels.setOccluders({});
+        auto clear = renderOnce(device, *renderer, panels, view, *target);
+        CHECK(at(clear, {32, 32}).r > 100 && !renderer->stats().clusterLodCulled, "no stale depth");
+    }
+    settings.gpuClusterLod = settings.clusterLodAudit = settings.occlusionCulling = false;
+
+    // Keep tolerance fixed while moving the camera. A curved mesh must refine and then
+    // coarsen again without re-uploading either mesh or changing the source index count.
+    Scene relief(device);
+    for (auto& v : grid.vertices) v.position.z = .15f * std::sin(v.position.x * 12.f) * std::cos(v.position.y * 8.f);
+    auto curved = relief.addMesh(desc);
+    REQUIRE(curved, "%s", curved.error().c_str());
+    relief.addInstance({.mesh = *curved, .material = relief.addMaterial({.emissive = {5, 0, 0}})});
+    settings.clusterLodErrorPixels = .35f;
+    settings.clusterCulling = false;
+    renderer->setSettings(settings);
+    const auto atDistance = [&](float d) {
+        renderOnce(device, *renderer, relief, lookAt({0, 0, d}, {0, 0, 0}), *target);
+        return renderer->stats().clusterLodDrawn;
+    };
+    const auto distant = atDistance(100.f);
+    const auto close = atDistance(2.6f);
+    CHECK(distant > 0 && distant < close && close <= n * n * 2 && atDistance(100.f) == distant,
+          "distance changes the cut");
+    const auto oblique = lookAt({1.8f, .45f, 2.4f}, {0, 0, 0});
+    settings.clusterLodErrorPixels = 2.5f;
+    renderer->setSettings(settings);
+    const auto cpuPixels = renderOnce(device, *renderer, relief, oblique, *target);
+    settings.gpuClusterLod = true;
+    renderer->setSettings(settings);
+    const auto gpuPixels = renderOnce(device, *renderer, relief, oblique, *target);
+    CHECK(!std::memcmp(cpuPixels.data(), gpuPixels.data(), kSize * kSize * sizeof(Rgba8)),
+          "oblique relief matches the CPU cut");
+}
+
 QUENCH_TEST(renderer_cluster_index_ranges) {
     QUENCH_GPU_DEVICE(device);
     auto settings = plainSettings();

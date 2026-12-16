@@ -120,6 +120,10 @@ void MetalDevice::reclaim() {
         c.uniformChunks.clear();
         for (id<MTLBuffer> buffer : c.instanceBuffers) m_instancePool.push_back(buffer);
         c.instanceBuffers.clear();
+        c.indexedList = nil;
+        c.listIndices = nil;
+        c.nextList = 0;
+        c.listCount = 0;
         c.handle = nil;
         c.timing.reset();
         c.presents.clear();
@@ -540,6 +544,14 @@ void MetalDevice::bindIndexBuffer(void* pass, const BufferBinding& buffer, Index
 void MetalDevice::bindSamplers(void* pass, ShaderStage stage, std::uint32_t firstSlot,
                                std::span<const TextureSamplerBinding> bindings) {
     MetalCommandBuffer& c = commandsOf(pass);
+    if (stage == ShaderStage::Compute) {
+        for (std::size_t i = 0; i < bindings.size(); ++i) {
+            [c.compute setTexture:textureOf(bindings[i].texture).handle atIndex:firstSlot + i];
+            [c.compute setSamplerState:static_cast<MetalSampler*>(bindings[i].sampler.native)->handle
+                               atIndex:firstSlot + i];
+        }
+        return;
+    }
     const std::size_t s = stageIndex(stage);
     for (std::size_t i = 0; i < bindings.size(); ++i) {
         c.textures[s][firstSlot + i] = textureOf(bindings[i].texture).handle;
@@ -670,6 +682,105 @@ void MetalDevice::drawIndirect(void* pass, const BufferRef& buffer, std::uint32_
         [c.render drawPrimitives:c.graphicsPipeline->primitive
                   indirectBuffer:indirect
             indirectBufferOffset:offset + NSUInteger(i) * 16];
+}
+
+// The render encoder inherits material, vertex bindings and pipeline per list slice.
+// Empty records are reset on the GPU. No counts are read back to the CPU.
+bool MetalDevice::prepareIndexedList(void* commands, const BufferRef& arguments, const BufferRef& indices,
+                                     std::uint32_t count) {
+    @autoreleasepool {
+        if (m_listFailed || !caps.indexedCommandLists) return false;
+        MetalCommandBuffer& c = commandsOf(commands);
+        if (!m_listPipeline) {
+            static const char* kernel = R"msl(
+#include <metal_stdlib>
+using namespace metal;
+struct List { command_buffer commands [[id(0)]]; };
+kernel void encode_list(device const uint* args [[buffer(0)]], device uint* indices [[buffer(1)]],
+                        device List* list [[buffer(2)]], uint id [[thread_position_in_grid]]) {
+    device const uint* a = args + id*5;
+    render_command cmd(list->commands, id);
+    cmd.reset();
+    if (a[0] && a[1])
+        cmd.draw_indexed_primitives(primitive_type::triangle, a[0], indices+a[2], a[1], int(a[3]), a[4]);
+
+}
+)msl";
+            NSError* error = nil;
+            id<MTLLibrary> library = [m_device newLibraryWithSource:[NSString stringWithUTF8String:kernel]
+                                                            options:nil
+                                                              error:&error];
+            m_listFunction = [library newFunctionWithName:@"encode_list"];
+            if (m_listFunction)
+                m_listPipeline = [m_device newComputePipelineStateWithFunction:m_listFunction error:&error];
+            if (!m_listPipeline) {
+                log::warning("gpu", "Metal command lists unavailable: {}",
+                             error ? error.localizedDescription.UTF8String : "missing kernel");
+                m_listFailed = true;
+                return false;
+            }
+        }
+        id<MTLIndirectCommandBuffer> list = c.nextList < c.listPool.size() ? c.listPool[c.nextList] : nil;
+        if (!list || list.size < count) {
+            MTLIndirectCommandBufferDescriptor* desc = [MTLIndirectCommandBufferDescriptor new];
+            desc.commandTypes = MTLIndirectCommandTypeDrawIndexed;
+            desc.inheritPipelineState = YES;
+            desc.inheritBuffers = YES;
+            list = [m_device newIndirectCommandBufferWithDescriptor:desc
+                                                    maxCommandCount:count
+                                                            options:MTLResourceStorageModePrivate];
+            if (c.nextList < c.listPool.size()) c.listPool[c.nextList] = list;
+        }
+        ++c.nextList;
+        id<MTLArgumentEncoder> encoder = [m_listFunction newArgumentEncoderWithBufferIndex:2];
+        if (!list || !encoder) return false;
+        auto [binding, offset] = uniformSpace(c, std::uint32_t(encoder.encodedLength));
+        [encoder setArgumentBuffer:binding offset:offset];
+        [encoder setIndirectCommandBuffer:list atIndex:0];
+        id<MTLComputeCommandEncoder> compute = [c.handle computeCommandEncoder];
+        if (!compute) return false;
+        c.indexedList = list;
+        c.listIndices = useBuffer(c, indices);
+        c.listCount = count;
+        [compute setComputePipelineState:m_listPipeline];
+        [compute setBuffer:useBuffer(c, arguments) offset:0 atIndex:0];
+        [compute setBuffer:c.listIndices offset:0 atIndex:1];
+        [compute setBuffer:binding offset:offset atIndex:2];
+        [compute useResource:list usage:MTLResourceUsageWrite];
+        [compute dispatchThreads:MTLSizeMake(count, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        [compute endEncoding];
+        return true;
+    }
+}
+
+bool MetalDevice::drawIndexedList(void* pass, std::uint32_t first, std::uint32_t count) {
+    MetalCommandBuffer& c = commandsOf(pass);
+    QUENCH_ASSERT(c.indexedList && first <= c.listCount && count <= c.listCount - first, "invalid indexed list slice");
+    const auto& p = *c.graphicsPipeline;
+    if (!p.listState) return false;
+    if (p.listEncoder) {
+        auto [buffer, offset] = uniformSpace(c, std::uint32_t(p.listEncoder.encodedLength));
+        [p.listEncoder setArgumentBuffer:buffer offset:offset];
+        std::array<id<MTLResource>, metal::kMaxSamplers> resources;
+        NSUInteger n = 0;
+        for (std::uint32_t i = 0; i < metal::kMaxSamplers; ++i) {
+            if (p.listMask & (1u << i)) {
+                id<MTLTexture> tex = c.textures[1][i];
+                [p.listEncoder setTexture:tex atIndex:i];
+                if (tex) resources[n++] = tex;
+            }
+            if (p.listMask & (1u << (16 + i))) [p.listEncoder setSamplerState:c.samplers[1][i] atIndex:16 + i];
+        }
+        if (n)
+            [c.render useResources:resources.data() count:n usage:MTLResourceUsageRead stages:MTLRenderStageFragment];
+        [c.render setFragmentBuffer:buffer offset:offset atIndex:13];
+    }
+    [c.render setRenderPipelineState:p.listState];
+    flushGraphics(c);
+    [c.render useResource:c.listIndices usage:MTLResourceUsageRead stages:MTLRenderStageVertex];
+    [c.render executeCommandsInBuffer:c.indexedList withRange:NSMakeRange(first, count)];
+    [c.render setRenderPipelineState:p.state];
+    return true;
 }
 
 void MetalDevice::drawIndexedIndirect(void* pass, const BufferRef& buffer, std::uint32_t offset,
