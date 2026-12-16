@@ -603,6 +603,9 @@ m_sea.sea.windDirection = {1.0f, 0.0f};     // the way the air moves (world xz)
 m_sea.sea.swellHeight = 0.6f;
 m_sea.sea.swellPeriod = 11.0f;
 m_sea.look.absorption = {0.42f, 0.063f, 0.019f};
+// Engines with water::WaterCurrent support independent visual and physical flow.
+m_sea.current = {.velocity = {0.5f, 0.f}, .turbulence = 0.25f,
+                 .affectsWakes = true, .affectsParticles = true, .affectsBodies = false};
 m_scene->setWater(m_sea);
 m_waves = water::Waves(m_sea, {.cascades = 2, .resolution = 64}); // a pond's basin too
 
@@ -646,10 +649,13 @@ m_buoyancy.apply(*m_world, [&](glm::vec3 p) {
     // What the bed leaves of each cascade's waves there (all of them over deep water)
     const quench::water::BandShares left = m_waves.shoals(m_sea.level - groundHeight(xz));
     return quench::Buoyancy::Water{.height = m_sea.level + m_surface.height(xz, left),
-                                   .normal = m_surface.normal(xz, left)};
+                                   .normal = m_surface.normal(xz, left),
+                                   .velocity = m_sea.current.bodyVelocity()};
 }, float(step));
 m_world->step(float(step));
 
+// wakeVelocity() carries the rendered track. For selected water particles add particleVelocity()
+// to emission velocity. Use bodyVelocity() for water-relative hull speed if body drift is enabled.
 // update: the wake follows the hull (its speed through the water, along its heading)
 m_scene->setWake(m_wake, hullPosition, hullForwardXz, speed);
 

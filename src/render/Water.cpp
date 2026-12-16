@@ -625,14 +625,14 @@ bool WaterRenderer::simulateWakes(gpu::CommandBuffer& commands, const WakeFrame&
                              (1.f - glm::smoothstep(200.f, 320.f, glm::distance(eye, moving->position)));
         wanted = glm::mix(wanted, moving->position - 18.f * glm::normalize(moving->forward), follow);
     }
-    const glm::vec2 centre = glm::round(wanted / texel) * texel;
+    const glm::vec2 anchor = glm::round(wanted / texel) * texel;
     // The bodies that move through the water inside the map: one at rest leaves the water alone, one outside the
     // map is too far to see its wake.
     shader::WaterWakeUniforms ww{};
     std::size_t count = 0;
     for (const WakeStamp& s : stamps) {
         if (count == std::size_t(QUENCH_WATER_WAKES)) break;
-        const glm::vec2 from = glm::abs(s.position - centre);
+        const glm::vec2 from = glm::abs(s.position - anchor);
         const float reach = 0.5f * kWakeSide + std::max(s.halfLength, s.halfWidth);
         if (std::abs(s.speed) < kWakeRest || from.x > reach || from.y > reach) continue;
         const float length = glm::length(s.forward);
@@ -674,8 +674,12 @@ bool WaterRenderer::simulateWakes(gpu::CommandBuffer& commands, const WakeFrame&
     m_wakeOwed += history ? std::max(passed, 0.0) : kWakeStep;
     int steps = std::min(int(m_wakeOwed / kWakeStep + 1e-6), kWakeMaxSteps);
     m_wakeOwed = std::min(m_wakeOwed - double(steps) * kWakeStep, kWakeStep);
-    const glm::vec2 moved = history ? (centre - m_wakeCentre) / kWakeSide : glm::vec2(0.0f);
-    const bool scrolled = moved != glm::vec2(0.0f);
+    // Keep the grid attached to the water. Scroll by whole texels only, carrying the fraction
+    // in the grid origin. Repeated bilinear resampling would erase narrow foam and short crests.
+    if (!history) m_wakeTravel = glm::dvec2(0.0);
+    const glm::vec2 flow = frame.current.wakeVelocity();
+    const float swirl = std::clamp(frame.current.turbulence, 0.f, 1.f) * glm::length(flow) / texel;
+    const bool scrolled = glm::any(glm::greaterThan(glm::abs(anchor - m_wakeCentre), glm::vec2(texel * 0.5f)));
     m_wakeTime = frame.time;
     m_wakeQuiet = count == 0 ? m_wakeQuiet + (history ? std::max(passed, 0.0) : 0.0) : 0.0;
     if (count == 0 && m_wakeQuiet > kWakeRunsOn) {
@@ -686,7 +690,6 @@ bool WaterRenderer::simulateWakes(gpu::CommandBuffer& commands, const WakeFrame&
     const float perTexel = kWakeSpeed / texel;
     ww.wave = glm::vec4(perTexel * perTexel, std::pow(kWakeKept, float(kWakeStep)),
                         std::pow(kWakeFoamKept, float(kWakeStep)), float(count));
-    ww.place = glm::vec4(centre, kWakeSide, 1.0f / float(n));
     // The share a texel takes from its four neighbours in a step, for a spread in m^2/s.
     const float perStep = 4.0f * float(kWakeStep) / (texel * texel);
     ww.churned = glm::vec4(std::pow(kWakeAirKept, float(kWakeStep)), std::min(kWakeFoamSpread * perStep, 0.8f),
@@ -698,8 +701,17 @@ bool WaterRenderer::simulateWakes(gpu::CommandBuffer& commands, const WakeFrame&
         const gpu::ColorTarget target{.texture = m_wake[write], .load = gpu::LoadOp::DontCare};
         gpu::RenderPass p = commands.beginRenderPass({&target, 1});
         if (!p) return false;
-        ww.step = glm::vec4(pass == 0 ? moved : glm::vec2(0.0f), pass < steps ? float(kWakeStep) : 0.0f,
-                            history || pass > 0 ? 1.0f : 0.0f);
+        const bool read = history || pass > 0;
+        const double dt = pass < steps ? kWakeStep : 0.0;
+        const glm::dvec2 shift = glm::dvec2(flow) * dt;
+        m_wakeTravel += shift;
+        const glm::dvec2 cells = m_wakeTravel / double(texel);
+        const glm::vec2 centre = anchor + glm::vec2(cells - glm::round(cells)) * texel;
+        const auto scroll = glm::round((centre - m_wakeCentre - glm::vec2(shift)) / texel);
+        ww.step = glm::vec4(read ? scroll / float(n) : glm::vec2(0), float(dt), read ? 1.f : 0.f);
+        ww.place = glm::vec4(centre, kWakeSide, 1.0f / float(n));
+        ww.flow = glm::vec4(glm::vec2(m_wakeTravel), swirl, 0.f);
+        m_wakeCentre = centre;
         p.bindPipeline(m_wakePipeline);
         p.bindSampler(kFragment, 0, {m_wake[m_wakeIndex], pointClamp});
         p.pushUniforms(kFragment, 1, ww);
@@ -707,7 +719,6 @@ bool WaterRenderer::simulateWakes(gpu::CommandBuffer& commands, const WakeFrame&
         p.end();
         m_wakeIndex = write;
     }
-    m_wakeCentre = centre;
     m_wakeTexel = texel;
     m_wakeHistory = true;
     m_wakeLive = true;
@@ -867,7 +878,10 @@ bool WaterRenderer::draw(gpu::CommandBuffer& commands, const gpu::Texture& hdr, 
     wd.effects = glm::vec4(float(std::max(draw.reflectionSteps, 0)), std::max(draw.caustics, 0.0f),
                            draw.rain ? 1.0f : 0.0f, draw.gusts ? 1.0f : 0.0f);
     const bool wakes = m_wakeLive && m_wake[m_wakeIndex];
-    if (wakes) wd.wake = glm::vec4(m_wakeCentre, 1.0f / kWakeSide, m_wakeTexel);
+    if (wakes) {
+        wd.wake = glm::vec4(m_wakeCentre, 1.0f / kWakeSide, m_wakeTexel);
+        wd.wakeTravel = glm::vec4(glm::vec2(m_wakeTravel), 0.f, 0.f);
+    }
     if (desc.bounded()) wd.bounds = glm::vec4(desc.centre, desc.halfExtent);
     const auto& hull = desc.dryHull;
     const auto& pose = hull.transform;

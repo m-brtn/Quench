@@ -6,11 +6,15 @@ people who want to make games: what the engine does and where it runs; verificat
 
 ## Project overview
 
-**Current release (2026-12-16) · [0.24.17](docs/releases/v0.24.17.md).** Nearby waves can
+**Current release (2026-12-16) · [0.24.18](docs/releases/v0.24.18.md).** Set
+[`WaterDesc::current`](docs/water.md#water-current) to carry wakes away from their source.
+Games can opt particles and bodies into the flow independently.
+
+**Previous release (2026-12-16) · [0.24.17](docs/releases/v0.24.17.md).** Nearby waves can
 [reflect geometry outside the view](docs/water.md#ray-traced-reflections-on-nearby-water).
 Enable `RenderSettings::waterRayReflections` and check `RenderStats::waterReflectionsTraced`.
 
-**Previous release (2026-12-16) · [0.24.16](docs/releases/v0.24.16.md).** The sea and bounded water
+**Earlier release (2026-12-16) · [0.24.16](docs/releases/v0.24.16.md).** The sea and bounded water
 receive [ray-traced sunlight](docs/water.md#ray-traced-sun-shadows) on displaced waves.
 Use `RenderStats::waterSunTraced` to check whether the pass ran.
 

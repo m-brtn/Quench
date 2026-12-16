@@ -270,8 +270,9 @@ float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
     const float2 world = ww.place.xy + (i.uv - 0.5) * ww.place.z;
     float foam = lerp(s.b, around.b, ww.churned.y);
     float air = lerp(s.a, around.a, ww.churned.z);
-    const float uneven = saturate(0.22 + 1.8 * valueNoise(world * 0.9 + 7.0) * valueNoise(world * 2.6 + 19.0) +
-                                  0.3 * valueNoise(world * 0.33 + 3.0));
+    const float2 waterPos = world - ww.flow.xy;
+    const float uneven = saturate(0.22 + 1.8 * valueNoise(waterPos * 0.9 + 7.0) * valueNoise(waterPos * 2.6 + 19.0) +
+                                  0.3 * valueNoise(waterPos * 0.33 + 3.0));
     float2 drift = 0.0;
     float spray = 0.0;
     float dilution = 0.0;
@@ -331,7 +332,7 @@ float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
             // Pull the broken sheets away from the propeller jet. Vary the
             // current over metre-scale patches in the water, independently
             // of the fine bubbles, so the two edges curl at different rates.
-            const float eddy = valueNoise(world * 0.37 + 23.0);
+            const float eddy = valueNoise(waterPos * 0.37 + 23.0);
             const float side = smoothstep(0.36, 0.94, across - age * 0.27);
             const float flow = plane * (1.0 - smoothstep(0.8, 5.4, age)) *
                                (1.0 - smoothstep(4.0, 6.0, across - age * 2.0));
@@ -361,6 +362,11 @@ float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
             spray += plane * chine * ww.shape[k].w * contact *
                      (sheet * (1.35 + uneven) + lip * 2.15 * uneven);
         }
+    }
+    // Crossed shear fields are divergence-free. Only churned water needs the extra transport.
+    [branch] if (ww.flow.z > 0.0 && foam + air > 0.0001) {
+        drift += ww.flow.z * (0.66 * sin(waterPos.yx * float2(0.43, -0.57)) +
+                              0.34 * sin(waterPos.yx * float2(1.13, 1.37) + 1.7));
     }
     // First-order upwind transport. Limit the Courant number, including on the finest map.
     [branch] if (dot(drift, drift) > 0.0) {
@@ -2061,7 +2067,7 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
         // A dense wake still has windows of water between the breaking
         // filaments. Vary their width as the surface stretches and folds.
         [branch] if (wakeFoam > 0.01) {
-            const float2 p = lerp(i.world.xz, i.rest.xy, 0.33);
+            const float2 p = lerp(i.world.xz, i.rest.xy, 0.33) - wd.wakeTravel.xy;
             const float t = quenchFrame.cameraPos.w;
             const float2 curl = float2(valueNoise(p * 1.8 + t * 0.53), valueNoise(p * 2.1 - t * 0.46)) - 0.5;
             const float2 q = p + 0.39 * curl;

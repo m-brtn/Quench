@@ -104,6 +104,24 @@ struct DryHull {
     bool operator==(const DryHull&) const = default;
 };
 
+// Uniform horizontal flow, independent of wind and swell. The renderer transports the wake map.
+// Particles and physics are opt-in at their point of use: add particleVelocity() to the initial
+// velocity of waterborne particles and supply bodyVelocity() to the game's buoyancy callback.
+struct WaterCurrent {
+    glm::vec2 velocity{0.0f}; // world xz, m/s towards the destination
+    float turbulence = 0.0f;  // 0..1, local eddies in wake foam and entrained air
+    bool affectsWakes = true;
+    bool affectsParticles = true;
+    bool affectsBodies = false;
+
+    glm::vec2 wakeVelocity() const { return affectsWakes ? velocity : glm::vec2(0); }
+    glm::vec3 particleVelocity() const {
+        return affectsParticles ? glm::vec3(velocity.x, 0, velocity.y) : glm::vec3(0);
+    }
+    glm::vec3 bodyVelocity() const { return affectsBodies ? glm::vec3(velocity.x, 0, velocity.y) : glm::vec3(0); }
+    bool operator==(const WaterCurrent&) const = default;
+};
+
 // The water of a scene (render::Scene::setWater): a sea at a height, endless in x and z.
 struct WaterDesc {
     float level = 0.0f; // the height of the water at rest (world y, m)
@@ -144,6 +162,7 @@ struct WaterDesc {
     // (about twice as long at 3). 1 (the default): the fetch's law, a pool's ripple in ordinary weather.
     float buildUp = 1.0f;
     DryHull dryHull{}; // follows the visible pose, independent of waves and buoyancy
+    WaterCurrent current{};
     bool bounded() const { return halfExtent.x > 0.0f && halfExtent.y > 0.0f; }
     bool contains(glm::vec2 xz) const {
         return !bounded() || (std::abs(xz.x - centre.x) <= halfExtent.x && std::abs(xz.y - centre.y) <= halfExtent.y);

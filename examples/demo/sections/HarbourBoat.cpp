@@ -1382,7 +1382,8 @@ void HarbourBoat::upholstered(V centre, V extent, float radius, V cloth) {
     const float r = std::min(radius * 0.68f, extent.y * 0.63f);
     const auto edge = [&](float t, float v) {
         const float a = glm::clamp((v - 0.5f) * 1.5f, -0.5f, 0.5f) * pi;
-        return rim(t, r * (1 - std::cos(a)), (extent.y - r) * glm::clamp((v - 0.5f) * 6.f, -1.f, 1.f) + r * std::sin(a));
+        return rim(t, r * (1 - std::cos(a)),
+                   (extent.y - r) * glm::clamp((v - 0.5f) * 6.f, -1.f, 1.f) + r * std::sin(a));
     };
     patch(mesh, cloth, 32, 6, [&](float u, float v) { return edge(1 - u, v); });
     for (float sign : {-1.f, 1.f}) {

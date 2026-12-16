@@ -1284,6 +1284,28 @@ QUENCH_TEST(renderer_water_keeps_a_wake_behind_a_body) {
     CHECK(renderer->stats().waterWakes == 0 && renderer->stats().waterWakeMap, "at rest: %u bodies, the map %d",
           renderer->stats().waterWakes, int(renderer->stats().waterWakeMap));
 
+    // Push the existing track across +z. One step moves it just 1/15 of a low-quality texel.
+    // The hull stays at rest and the source is off for the whole crossing.
+    desc.current.velocity = {0, 2};
+    scene.setWater(desc);
+    for (int frame = 0; frame < 45; ++frame) {
+        view.time += tick;
+        under = renderOnce(device, *renderer, scene, view, *target);
+    }
+    const auto patch = [&](float z) { return meanAround(under, column(-3.0f), column(z), 2).r; };
+    const float carried = patch(3), original = patch(0);
+    std::printf("  after 1.5 s of cross-current, red at 3 m %.1f, at 0 m %.1f\n", double(carried), double(original));
+    CHECK(carried > original + 12 && carried > patch(-3) + 12, "foam moved with the water");
+    desc.current.affectsWakes = false;
+    scene.setWater(desc);
+    for (int frame = 0; frame < 45; ++frame) {
+        view.time += tick;
+        under = renderOnce(device, *renderer, scene, view, *target);
+    }
+    CHECK(patch(3) > patch(6) + 8, "disabling drift leaves the track in place");
+    desc.current = {};
+    scene.setWater(desc);
+
     // With the wakes off the water is still again.
     RenderSettings plain = plainSettings(Water::Low);
     plain.waterWakes = false;

@@ -434,6 +434,35 @@ With a `weather::Weather` in the scene:
 
 Snow does not lie on the water or change it.
 
+## Water current
+
+Set `water::WaterDesc::current` before calling `Scene::setWater`. The current is a uniform horizontal
+velocity in world XZ, in metres per second. It is independent of the wind. Its default speed is zero.
+
+```cpp
+water::WaterDesc sea;
+sea.current = {.velocity = {0.5f, 0.0f}, .turbulence = 0.25f,
+               .affectsWakes = true, .affectsParticles = true, .affectsBodies = false};
+scene.setWater(sea);
+```
+
+- **Wake transport.** The renderer uses `wakeVelocity()` to carry existing crests, foam and entrained
+  air. Fresh stamps stay at the hull. Turning off `affectsWakes` stops transport while wake formation
+  and decay continue. `turbulence` (0 to 1) adds local swirls to foam and entrained air only.
+- **Particle transport.** Add `particleVelocity()` to the emission velocity of selected froth and
+  bubbles. For a custom stream, integrate it over each elapsed step. It returns zero when
+  `affectsParticles` is false. Other emitters, including rain, keep their own motion.
+- **Hull response.** With `affectsBodies` enabled, use `bodyVelocity()` for `Buoyancy::Water::velocity`
+  and subtract it from the body's velocity for keel drag, steering and wake speed. Ground contacts
+  still use world speed. A game can ignore the current for individual bodies or keep this switch
+  off for an entire strategy map.
+
+The wake grid accumulates displacement at each simulation step and scrolls by whole texels.
+The fractional displacement moves its world origin. This avoids resampling the previous texture
+for every small movement. A paused clock adds no displacement. The existing wake map boundaries
+and step limit apply. Swell, whitecaps and shore foam remain driven by waves and depth.
+There is no bathymetric flow solver or automatic coupling to every physics body.
+
 ## Wakes
 
 A fast hull can set `WakeDesc::planing` from 0 (default) to 1. It takes effect between 1 and 5 m/s going

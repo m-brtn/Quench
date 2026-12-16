@@ -140,6 +140,7 @@ public:
         glm::vec3 camera{0.0f};
         glm::vec2 ahead{0.0f}; // the way the camera looks (world xz, unit or zero)
         double time = 0.0;     // View::time
+        water::WaterCurrent current{};
     };
     // Outside passes: the wake map repositioned and stepped to the frame's time with the frame's bodies (at
     // most QUENCH_WATER_WAKES). Without bodies the map runs on until its waves have died down, then the surface
@@ -210,6 +211,7 @@ private:
     gpu::Texture m_wake[2];
     int m_wakeIndex = 0;
     glm::vec2 m_wakeCentre{0.0f};
+    glm::dvec2 m_wakeTravel{0.0}; // integrated flow, independent of camera scrolling
     float m_wakeTexel = 0.25f;
     double m_wakeTime = 0.0;
     double m_wakeOwed = 0.0;  // time not simulated yet (less than a step)

@@ -3417,7 +3417,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                             {.quality = waterMode,
                              .camera = cameraPos,
                              .ahead = length > 1e-4f ? forward / length : glm::vec2(0.0f),
-                             .time = view.time},
+                             .time = view.time,
+                             .current = scene.water->current},
                             wakeStamps, pointClamp, stats);
         commands.endTiming();
     } else if (waterMode != Water::Off) {

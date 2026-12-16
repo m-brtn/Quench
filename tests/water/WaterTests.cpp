@@ -50,6 +50,22 @@ std::vector<glm::vec2> lattice(int side, float spacing) {
 
 // The waves a sea state gives are as high as its spectrum says: the modes drawn add up to the spectrum's integral,
 // the evaluated surface to the modes, and a 10 m/s wind over 150 km of water raises a sea of 2 to 3 m.
+QUENCH_TEST(water_current_independent_targets) {
+    WaterDesc sea;
+    auto& flow = sea.current;
+    CHECK(flow.wakeVelocity() == glm::vec2(0), "default water has no drift");
+    flow.velocity = {0.5f, -0.25f};
+    CHECK(flow.bodyVelocity() == glm::vec3(0), "a visual current must not move ships");
+    CHECK(flow.wakeVelocity() == flow.velocity, "wake follows the current");
+    CHECK(flow.particleVelocity() == glm::vec3(0.5f, 0, -0.25f), "particle velocity in world xz");
+    flow.affectsParticles = false;
+    flow.affectsBodies = true;
+    CHECK(flow.wakeVelocity() == flow.velocity && flow.particleVelocity() == glm::vec3(0), "disable particles only");
+    flow.affectsWakes = false;
+    CHECK(flow.wakeVelocity() == glm::vec2(0), "disable wake transport");
+    CHECK(flow.bodyVelocity() == glm::vec3(0.5f, 0, -0.25f), "buoyancy can use current on its own");
+}
+
 QUENCH_TEST(water_height_follows_the_spectrum) {
     const Waves waves(breeze(), {.cascades = 4, .resolution = 128});
     REQUIRE(waves.cascades() == 4 && waves.resolution() == 128, "%d cascades of %d", waves.cascades(),

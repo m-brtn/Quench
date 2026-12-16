@@ -75,6 +75,7 @@ struct QUENCH_ALIGN16 WaterDrawUniforms {
     float4 effects;
     // The wake map: xy: its centre (world xz, m), z: 1 / its side (1/m; 0: none), w: its texel (m)
     float4 wake;
+    float4 wakeTravel; // xy: displacement of wake foam detail in world xz (m)
     // x: 1 when the camera may be under the surface (both sides of it are shaded), y: 1 when the surface's underside
     // is its triangles' front face, z: -1 to write reflection rays, 1 to read their hits, w: unused
     float4 under;
@@ -127,6 +128,7 @@ struct QUENCH_ALIGN16 WaterWakeUniforms {
     // x: what is left after the step of the air a body has beaten into the water, y: the share of its foam and
     // z: of that air a texel takes from its four neighbours in a step, w: same for vertical velocity
     float4 churned;
+    float4 flow; // xy: accumulated displacement (m), z: eddy speed (texels/s)
 };
 
 QUENCH_SHARED_END
