@@ -345,6 +345,7 @@ struct RenderSettings {
     bool gpuClusterCulling = false;       // prefer compute and indexed indirect draws when clusterCulling is enabled
     bool clusterCulling = false;          // also cull hidden subtrees of active cluster LOD meshes
     bool gpuClusterLod = false;           // batched compute selection and indirect draws per compatible run
+    bool gpuPageRequests = true;          // async demand for bound rigid pages on native GPU-driven views
     bool gpuDrivenClusters = false;       // native command lists for rigid opaque batches when GPU LOD is enabled
     bool clusterLodAudit = false;         // also estimate GPU cuts on the CPU for comparison counters
     bool clusterLodHiZ = true;            // scene depth with native lists, authored occluders otherwise
@@ -518,6 +519,8 @@ struct RenderStats {
     bool clusterCutReused = false;     // unchanged unoccluded draw arguments and packed indices
     bool clusterDepthBypassed = false; // adaptive cooldown
     float clusterDepthSavings = -1.f;  // sampled fraction of list triangles removed, negative before first result
+    bool clusterPagesGpu = false, clusterPagesHiZ = false, clusterPagesRead = false;
+    std::uint32_t clusterPageRequests = 0, clusterPagesHidden = 0, clusterPageFeedbackBytes = 0;
     bool clusterDepthTemporal = false, clusterDepthReused = false; // capture path and actual prior-frame read
     std::uint32_t clusterLodLists = 0, clusterLodCommands = 0, clusterDepthLevels = 0, clusterDepthDraws = 0;
     std::uint32_t clusterLodDispatches = 0, clusterLodShared = 0;

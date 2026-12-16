@@ -62,6 +62,17 @@ public:
     // Eye in object space. Pixel scale is half the render height times the vertical projection scale.
     void requestPage(Id id, const Page& page, glm::vec3 eye, float pixelScale, float tolerance);
 
+    // Attach a baked subtree root to a rigid placement, on both fallback and detail instances.
+    // The renderer evaluates bounds and error independently of the resident mesh. No payload is copied.
+    // Pass a stream ID for automatic requests, shared priority reduction and clusterWanted().
+    void bindCluster(InstanceId instance, const Page& page, bool detailed = false, Id automatic = 0);
+    bool clusterWanted(InstanceId instance) const;
+    // Swap rigid geometry without changing the feedback slot while GPU work is in flight.
+    bool setClusterMesh(InstanceId instance, MeshId mesh, bool detailed);
+    // Before update(), submit the latest completed selection per placement. True means use
+    // detail as soon as meshes(id) is ready. Multiple placements may share one stream ID.
+    bool requestCluster(Id id, InstanceId instance);
+
     // Call for every potential user each frame. Negative or zero means required now. The smallest
     // distance wins. Unrequested groups are eligible for eviction once all their instances are gone.
     void request(Id id, float metresToBoundary);

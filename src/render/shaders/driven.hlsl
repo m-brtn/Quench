@@ -33,7 +33,14 @@ void driven_reduce_cs(uint3 id : SV_DispatchThreadID) {
         min(min(readZ(a), readZ(b)), min(readZ(uint2(a.x,b.y)), readZ(uint2(b.x,a.y))));
 }
 #else
-#if defined(QUENCH_ENTRY_driven_scan_cs)
+#if defined(QUENCH_ENTRY_driven_pages_clear_cs)
+RWStructuredBuffer<uint> requests : QUENCH_RW_STORAGE(0);
+cbuffer ClearPages : QUENCH_UNIFORM(0) { uint4 layoutInfo; };
+[numthreads(64,1,1)]
+void driven_pages_clear_cs(uint3 id : SV_DispatchThreadID) {
+    if (id.x < layoutInfo.x) requests[id.x] = 0;
+}
+#elif defined(QUENCH_ENTRY_driven_scan_cs)
 // One workgroup performs an exclusive scan of disjoint stripes. Stable
 // reservation order keeps an over-budget view identical across frames.
 RWStructuredBuffer<uint> args : QUENCH_RW_STORAGE(0);
@@ -67,11 +74,19 @@ void driven_scan_cs(uint t : SV_GroupIndex) {
     }
 }
 #else
+#if defined(QUENCH_ENTRY_driven_pages_cs)
+StructuredBuffer<uint> roots : QUENCH_STORAGE(0);
+StructuredBuffer<float> levels : QUENCH_STORAGE(1);
+RWStructuredBuffer<uint> requests : QUENCH_RW_STORAGE(0);
+#else
 StructuredBuffer<uint4> jobs : QUENCH_STORAGE(0);
+#endif
+#if defined(QUENCH_ENTRY_driven_select_cs) || defined(QUENCH_ENTRY_driven_pages_cs)
 #if defined(QUENCH_ENTRY_driven_select_cs)
 StructuredBuffer<uint> geometry : QUENCH_STORAGE(1);
 StructuredBuffer<float> levels : QUENCH_STORAGE(2);
 RWStructuredBuffer<uint2> ranges : QUENCH_RW_STORAGE(0);
+#endif
 cbuffer Camera : QUENCH_UNIFORM(0) {
     float4 eyeNear;
     float4 forwardTolerance;
@@ -82,10 +97,12 @@ cbuffer Camera : QUENCH_UNIFORM(0) {
     uint4 dirty[4]; // 16 rows of 32 bits, bottom to top in previous NDC
     uint4 cache; // x: baseline ranges and draw metadata match the current job layout
 };
+#if defined(QUENCH_ENTRY_driven_select_cs)
 uint4 nodeRow(uint offset, uint row) {
     uint i = offset + row * 4;
     return uint4(geometry[i], geometry[i+1], geometry[i+2], geometry[i+3]);
 }
+#endif
 bool depthHidden(float4 p, float radius) {
     if (!visibility.w) return false;
     float4 h = mul(vp, p);
@@ -129,6 +146,31 @@ bool depthHidden(float4 p, float radius) {
 }
 #include "cluster_cut.hlsli"
 
+#if defined(QUENCH_ENTRY_driven_pages_cs)
+// One bit per placement, one positive IEEE float per unique page, plus a Hi-Z rejection counter.
+// Positive float bits sort as unsigned integers. Shared placements never race a weaker request.
+[numthreads(64,1,1)]
+void driven_pages_cs(uint3 id : SV_DispatchThreadID) {
+    uint i = id.x;
+    if (i >= cache.x) return;
+    uint j = i * 6;
+    float error = asfloat(roots[j+4]) * asfloat(cache.z);
+    if (error <= 0.) return;
+    float4 p = float4(asfloat(roots[j]), asfloat(roots[j+1]), asfloat(roots[j+2]), 1.);
+    float radius = asfloat(roots[j+3]);
+    float depth = dot(p.xyz - eyeNear.xyz, forwardTolerance.xyz) - radius;
+    uint group = roots[j+5];
+    float tolerance = forwardTolerance.w * ((group & 0x80000000u) ? .9 : 1.);
+    if (depth > eyeNear.w && error <= tolerance * depth) return;
+    if (outsideView(p, radius)) return;
+    if (depthHidden(p, radius)) {
+        InterlockedAdd(requests[0], 1u);
+        return;
+    }
+    InterlockedMax(requests[1 + (group & 0x7fffffffu)], asuint(error / max(eyeNear.w,depth)));
+    InterlockedOr(requests[1 + cache.y + (i >> 5)], 1u << (i & 31));
+}
+#else
 // Level-order walk for deep trees. One thread tests each reachable node once.
 // Left children reuse parent slots. Right children occupy the unused upper half.
 // Only a terminal writes its first leaf, so no atomics or per-view queue are needed.
@@ -178,6 +220,7 @@ void driven_select_cs(uint t : SV_GroupIndex, uint3 group : SV_GroupID) {
         ranges[job.x+leaf] = span;
     }
 }
+#endif
 #else
 StructuredBuffer<uint2> ranges : QUENCH_STORAGE(1);
 #if defined(QUENCH_ENTRY_driven_measure_cs)

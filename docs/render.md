@@ -153,13 +153,42 @@ level. Release the input and encoded blobs after cooking. A page with no reducti
 in its fallback. Each detail page has local vertex indices and locked borders on the proxy.
 Keep the same material and transform across the swap.
 
-Register a path with `stream.addPage(path)` once per detail file. Before each update call
-`stream.requestPage(id, page, localEye, pixels, tolerance)` per placement. For a uniform scale
-transform the camera into object space, use half the render height divided by tan(vertical FOV / 2)
-for pixels, and a positive tolerance in pixels. Preload and keep are in local units here.
-The worker reads only requested files. Switch individual fallback instances after `update()`
-and remove detailed instances when they leave the range. Each page loads as one rigid mesh.
-Page requests come from the host. There is no GPU fault queue or automatic rewrite of existing assets.
+Register a path with `stream.addPage(path)` once per detail file. Multiple placements can use
+the same stream ID. On a rigid fallback call `stream.bindCluster(instance, page, false, id)`.
+This copies the subtree bounds and error and associates the placement with the automatic request
+for that ID. Do not retain the encoded payload. Keep the fallback mesh resident.
+
+Call `stream.update()` once per frame. Check `stream.clusterWanted(instance)` and
+`!stream.meshes(id).empty()` before switching to detail. On a change of state call
+`stream.setClusterMesh(instance, mesh, detailed)` with the child or fallback mesh. This keeps
+the placement slot stable and updates the scene's mesh references. A detailed instance pins
+its mesh until replaced. Remove all instances before destroying the stream.
+
+Native indexed lists can select pages on the GPU with `gpuDrivenClusters`, `gpuClusterLod`,
+`clusterCulling`, positive `clusterLodErrorPixels` and `gpuPageRequests` (on by default).
+The kernel checks projected error, the camera frustum and authored occluders. With
+`clusterLodHiZ` it also uses the current opaque depth pyramid when available. This applies
+even if the drawing pass used previous-frame depth. When adaptive Hi-Z skips the pyramid,
+page requests still run on the GPU without the depth test.
+
+The GPU reduces the priority of each shared page to the largest visible pixel error and
+returns a placement bit mask. Detailed placements use a 90% exit threshold. Three asynchronous
+download slots let the renderer poll for the newest completed result without waiting. Jobs and
+uploads stay on the CPU. Expect a delay of several frames after a camera cut. The scene keeps
+drawing the last selection or a proxy while waiting. The workspace cap includes root storage,
+staging, requests and all three downloads. Track `clusterPagesGpu`, `clusterPagesHiZ`,
+`clusterPagesRead`, `clusterPageFeedbackBytes` and, on read frames, `clusterPageRequests` and
+`clusterPagesHidden`. The latter counts rejected placements, before sharing.
+
+Portable paths, disabled GPU selection or insufficient workspace use CPU selection.
+Zero tolerance requests full visible detail subject to the pool cap. To submit placement
+requests manually, omit the ID from `bindCluster` and call `stream.requestCluster(id, instance)`
+before `update()`. Only automatic bindings let the GPU merge shared IDs.
+
+For manual distance-based prefetch use `stream.requestPage(id, page, localEye, pixels, tolerance)`.
+For a uniform scale transform the camera into object space, use half the render height divided by
+tan(vertical FOV / 2) for pixels, and a positive tolerance in pixels. Preload and keep are in local
+units on that path.
 
 ## Reducing raster work
 

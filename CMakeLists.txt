@@ -5,7 +5,7 @@ if(NOT DEFINED PROJECT_NAME AND CMAKE_HOST_APPLE AND NOT CMAKE_SYSTEM_NAME STREQ
    AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET 14.0 CACHE STRING "Minimum macOS version" FORCE)
 endif()
-project(Quench VERSION 0.25.0 LANGUAGES C CXX)
+project(Quench VERSION 0.26.0 LANGUAGES C CXX)
 if(APPLE)
     enable_language(OBJC)
     enable_language(OBJCXX)
@@ -420,7 +420,8 @@ if(NOT QUENCH_HEADLESS)
     if(NOT EMSCRIPTEN)
         quench_add_shaders(quench_render NAME render_driven SOURCE src/render/shaders/driven.hlsl
             ENTRIES driven_select_cs:compute driven_measure_cs:compute driven_scan_cs:compute
-                    driven_pack_cs:compute driven_depth_cs:compute driven_reduce_cs:compute)
+                    driven_pack_cs:compute driven_depth_cs:compute driven_reduce_cs:compute
+                    driven_pages_cs:compute driven_pages_clear_cs:compute)
     endif()
     quench_add_shaders(quench_render NAME render_clusters SOURCE src/render/shaders/clusters.hlsl ENTRIES clusters_cs:compute)
     quench_add_shaders(quench_render NAME render_skin SOURCE src/render/shaders/skin.hlsl ENTRIES skin_cs:compute skin_morph_cs:compute)

@@ -5,6 +5,7 @@
 #include <quench/render/Daylight.h>
 #include <quench/render/Decals.h>
 #include <quench/render/MeshBuilder.h>
+#include <quench/render/MeshStream.h>
 #include <quench/render/Projection.h>
 #include <quench/render/Renderer.h>
 #include <quench/render/ToneMap.h>
@@ -364,6 +365,162 @@ QUENCH_TEST(renderer_shadow_cache_and_proxy) {
     scene.removeMesh(proxy);
     frame();
     CHECK(!renderer->stats().shadowProxies && renderer->stats().shadowTriangles == triangles, "stale proxy falls back");
+}
+
+QUENCH_TEST(renderer_cluster_page_feedback) {
+    QUENCH_GPU_DEVICE(device);
+    auto settings = plainSettings();
+    settings.clusterLodErrorPixels = 1.5f;
+    auto renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    auto target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    Scene scene(device);
+    JobSystem jobs({.workerThreads = 0});
+    MeshStream stream(scene, jobs, {.maxPending = 1});
+    auto data = boxMesh(glm::vec3(1));
+    auto mesh = scene.addMesh(data.desc());
+    REQUIRE(mesh, "base mesh");
+    auto mat = scene.addMaterial({});
+    const auto make = [&] { return scene.addInstance({.mesh = *mesh, .material = mat}); };
+    const auto a = make(), b = make(), c = make();
+    stream.bindCluster(a, {.radius = 1, .error = .12f});
+    stream.bindCluster(b, {.radius = 1, .error = .3f});
+    stream.bindCluster(c, {.radius = 1, .error = .01f});
+    const auto low = stream.add([&] { return std::vector<MeshStream::Part>{{data}}; });
+    const auto high = stream.add([&] { return std::vector<MeshStream::Part>{{data}}; });
+    CHECK(!stream.requestCluster(low, a), "no demand before the first view");
+    auto frame = [&](float distance) {
+        renderOnce(device, *renderer, scene, lookAt({0, 0, distance}, {0, 0, 0}), *target);
+    };
+    frame(5);
+    auto submit = [&] {
+        CHECK(stream.requestCluster(low, a), "root must refine");
+        CHECK(stream.requestCluster(high, b), "larger projected error");
+        CHECK(stream.requestCluster(high, a), "another placement shares the request");
+        CHECK(!stream.requestCluster(high, c), "a shared page does not force all placements to refine");
+        stream.update();
+    };
+    submit();
+    CHECK(stream.stats().wanted == 2 && stream.stats().pending == 1, "deduplicated and bounded");
+    jobs.waitAll();
+    frame(5);
+    submit();
+    CHECK(stream.meshes(low).empty() && !stream.meshes(high).empty(), "largest error first");
+    jobs.waitAll();
+    renderOnce(device, *renderer, scene, lookAt({0, 0, 5}, {0, 0, 10}), *target);
+    CHECK(!stream.requestCluster(low, a) && !stream.requestCluster(high, b), "camera turned away");
+    stream.update();
+    CHECK(!stream.stats().bytes && !stream.stats().pending && stream.stats().uploads == 1, "discard stale job");
+    frame(40);
+    CHECK(!stream.requestCluster(high, b), "far root uses fallback");
+    settings.clusterLodErrorPixels = 0;
+    renderer->setSettings(settings);
+    frame(40);
+    CHECK(stream.requestCluster(high, b), "full detail when simplification is disabled");
+    scene.setVisible(b, false);
+    scene.setVisible(b, true);
+    CHECK(!stream.requestCluster(high, b), "hide invalidates selection");
+    scene.removeInstance(a);
+    const auto replacement = make();
+    CHECK(stream.requestCluster(low, c), "a moved root keeps its owner after compaction");
+    scene.setTransform(c, glm::translate(glm::mat4(1), glm::vec3(0, 0, 50)));
+    CHECK(!stream.requestCluster(low, c), "transform invalidates feedback");
+    frame(40);
+    CHECK(!stream.requestCluster(low, c), "root moved behind the camera");
+    stream.bindCluster(b, {});
+    scene.setTransform(c, glm::mat4(1));
+    frame(40);
+    CHECK(stream.requestCluster(low, c) && !stream.requestCluster(high, b), "detach and reindex");
+    CHECK(!stream.requestCluster(low, a) && !stream.requestCluster(low, replacement), "no stale slot feedback");
+}
+
+QUENCH_TEST(renderer_cluster_page_gpu) {
+    QUENCH_GPU_DEVICE(device);
+    auto settings = plainSettings();
+    settings.clusterLodErrorPixels = 1.f;
+    settings.gpuClusterLod = settings.gpuDrivenClusters = settings.clusterCulling = true;
+    settings.clusterLodHiZ = true;
+    settings.clusterWorkspaceBytes = 4u << 20;
+    auto renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "create renderer");
+    auto target = makeTarget(device);
+    REQUIRE(target, "create target");
+    Scene scene(device);
+    JobSystem jobs({.workerThreads = 0});
+    MeshStream stream(scene, jobs, {.maxPending = 1});
+    auto data = boxMesh(glm::vec3(.5f));
+    auto mesh = scene.addMesh(data.desc());
+    REQUIRE(mesh, "box mesh");
+    auto mat = scene.addMaterial({});
+    const auto recipe = [&] { return std::vector<MeshStream::Part>{{data}}; };
+    auto low = stream.add(recipe), high = stream.add(recipe);
+    auto bind = [&](MeshStream::Id id, float error) {
+        auto inst = scene.addInstance({.mesh = *mesh, .material = mat});
+        stream.bindCluster(inst, {.radius = .5f, .error = error}, false, id);
+        return inst;
+    };
+    const auto a = bind(low, .15f), b = bind(high, .01f), c = bind(high, .4f);
+    const auto view = lookAt({0, 0, 5}, {0, 0, 0});
+    const auto frame = [&] {
+        renderOnce(device, *renderer, scene, view, *target);
+        CHECK(renderer->stats().clusterWorkspaceBytes <= settings.clusterWorkspaceBytes, "includes feedback buffers");
+    };
+    frame();
+    frame();
+    if (device.caps().indexedCommandLists) {
+        const auto& st = renderer->stats();
+        CHECK(st.clusterPagesGpu && st.clusterPagesRead && st.clusterPagesHiZ, "GPU demand read from frame fence");
+        CHECK(st.clusterPageRequests == 2 && st.clusterPageFeedbackBytes > 0, "two distinct requests");
+    }
+    CHECK(stream.clusterWanted(a) && !stream.clusterWanted(b) && stream.clusterWanted(c), "placement bits");
+    stream.update();
+    jobs.waitAll();
+    stream.update();
+    CHECK(stream.stats().wanted == 2 && !stream.meshes(high).empty() && stream.meshes(low).empty(),
+          "maximum priority per page");
+    jobs.waitAll();
+    REQUIRE(!stream.meshes(high).empty(), "loaded");
+    CHECK(stream.setClusterMesh(c, stream.meshes(high).front(), true), "stable replacement");
+    CHECK(scene.meshUsers(stream.meshes(high).front()) == 1, "pin detail");
+    if (device.caps().indexedCommandLists) {
+        settings.clusterLodTemporalHiZ = true;
+        renderer->setSettings(settings);
+        auto wall =
+            scene.addInstance({.mesh = *mesh,
+                               .material = mat,
+                               .transform = glm::scale(glm::translate(glm::mat4(1), {0, 0, 3}), glm::vec3(12, 12, 1))});
+        frame();
+        frame();
+        CHECK(renderer->stats().clusterPagesHidden == 2 && !stream.clusterWanted(c), "opaque wall hides both requests");
+        scene.removeInstance(wall);
+        frame();
+        frame();
+        CHECK(stream.clusterWanted(c), "newly visible after removing blocker");
+        scene.setVisible(c, false);
+        frame();
+        CHECK(!stream.clusterWanted(c), "discard outstanding selection after hide");
+        scene.setVisible(c, true);
+    }
+    CHECK(stream.setClusterMesh(c, *mesh, false), "release detail");
+    scene.removeInstance(a);
+    frame();
+    frame();
+    CHECK(stream.clusterWanted(c) && !stream.clusterWanted(b), "compaction preserves request ownership");
+    if (device.caps().indexedCommandLists) {
+        settings.clusterWorkspaceBytes = 256;
+        renderer->setSettings(settings);
+        frame();
+        frame();
+        const auto& st = renderer->stats();
+        CHECK(!st.clusterLodCommands && st.clusterPagesGpu && st.clusterPagesRead && stream.clusterWanted(c),
+              "page requests survive draw budget fallback");
+        CHECK(st.clusterWorkspaceBytes <= 256, "page-only workspace stays bounded");
+    }
+    settings.clusterWorkspaceBytes = 64;
+    renderer->setSettings(settings);
+    frame();
+    CHECK(!renderer->stats().clusterPagesGpu && stream.clusterWanted(c), "bounded CPU fallback");
 }
 
 QUENCH_TEST(renderer_cluster_lod) {

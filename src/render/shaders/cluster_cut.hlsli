@@ -1,5 +1,5 @@
 // Common cut and visibility tests for both indirect backends.
-bool hidden(float4 p, float radius) {
+bool outsideView(float4 p, float radius) {
     for (uint i = 0; i < visibility.x; ++i)
         if (dot(planes[i], p) < -radius) return true;
     for (uint w = 0; w < visibility.y; ++w) {
@@ -11,7 +11,12 @@ bool hidden(float4 p, float radius) {
             }
         if (behind) return true;
     }
-    return depthHidden(p, radius);
+    return false;
+}
+
+#ifndef QUENCH_ENTRY_driven_pages_cs
+bool hidden(float4 p, float radius) {
+    return outsideView(p, radius) || depthHidden(p, radius);
 }
 
 // Return child indices for a split, otherwise a source range (empty if hidden).
@@ -40,3 +45,5 @@ uint2 chooseRange(uint leaf, float4x4 model, float scale, uint base) {
         node = leaf < nodeRow(base, 3 * value.y + 1).w ? value.x : value.y;
     }
 }
+
+#endif

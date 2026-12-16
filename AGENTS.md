@@ -6,11 +6,15 @@ people who want to make games: what the engine does and where it runs; verificat
 
 ## Project overview
 
-**Current release (2026-12-17) · [0.25.0](docs/releases/v0.25.0.md).** Opt into
+**Current release (2026-12-17) · [0.26.0](docs/releases/v0.26.0.md).** Bind rigid page IDs to
+[renderer feedback](docs/render.md#spatial-detail-pages). Native Metal can select visible pages
+and merge requests on the GPU. Other backends use CPU selection.
+
+**Previous release (2026-12-17) · [0.25.0](docs/releases/v0.25.0.md).** Opt into
 [cluster LOD and spatial streaming](docs/render.md#spatial-detail-pages) for rigid scenery.
 The indexed command lists and adaptive depth path require native Metal.
 
-**Previous release (2026-12-16) · [0.24.18](docs/releases/v0.24.18.md).** Set
+**Earlier release (2026-12-16) · [0.24.18](docs/releases/v0.24.18.md).** Set
 [`WaterDesc::current`](docs/water.md#water-current) to carry wakes away from their source.
 Games can opt particles and bodies into the flow independently.
 

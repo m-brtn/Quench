@@ -477,12 +477,23 @@ void Scene::setTransform(InstanceId instance, const glm::mat4& transform, bool t
         entry->previous = entry->desc.transform;
         entry->moved = true;
     }
+    if (entry->page && entry->desc.transform != transform) {
+        auto& root = m_impl->pageRoots[entry->page - 1];
+        root.place(transform);
+        m_impl->changePage(root);
+    }
     entry->desc.transform = transform;
 }
 
 void Scene::setVisible(InstanceId instance, bool visible) {
-    if (InstanceEntry* entry = lookup(m_impl->instances, instance, "setVisible: stale or null instance"))
+    if (InstanceEntry* entry = lookup(m_impl->instances, instance, "setVisible: stale or null instance")) {
+        if (entry->page && visible != entry->desc.visible) {
+            auto& root = m_impl->pageRoots[entry->page - 1];
+            root.visible = visible;
+            m_impl->changePage(root);
+        }
         entry->desc.visible = visible;
+    }
 }
 
 void Scene::setCastsShadows(InstanceId instance, bool castsShadows) {
@@ -512,10 +523,11 @@ void Scene::setInstanceColor(InstanceId instance, const glm::vec4& color, const 
 }
 
 void Scene::removeInstance(InstanceId instance) {
-    const InstanceEntry* entry = lookup(m_impl->instances, instance, "removeInstance: stale or null instance");
+    InstanceEntry* entry = lookup(m_impl->instances, instance, "removeInstance: stale or null instance");
     if (!entry) return;
     if (MeshEntry* mesh = m_impl->meshes.get(entry->desc.mesh)) mesh->users--;
     if (MaterialEntry* material = m_impl->materials.get(entry->desc.material)) material->users--;
+    m_impl->unbindPage(*entry);
     m_impl->instances.remove(instance);
 }
 

@@ -125,6 +125,11 @@ Link what the game uses beside `quench_add_game()`:
   When available, set `clusterWorkspaceBytes` for render buffers and `MeshStream::Settings::residentBytes`
   for published meshes. Measure peak process memory independently. Compare against zero at the same camera
   and source LOD. See [Visibility and frame cost](reference.md#visibility-and-frame-cost).
+- **Streaming rigid detail (0.26.0).** Bind a fallback and a shared detail ID with
+  `MeshStream::bindCluster`. Call `update()` once per frame and use `clusterWanted` and mesh readiness
+  to drive `setClusterMesh`. Native Metal can select and merge requests on GPU-driven views.
+  Check `clusterPagesGpu` and `clusterPagesHiZ` separately. Test a camera turn and allow for readback
+  latency. See [Visibility and frame cost](reference.md#visibility-and-frame-cost).
 - **Distance and visibility.** Quench 0.24.8 has `RenderSettings::distanceDetail`. The renderer handles
   blur. The game switches meshes and scales decorative motion. From commit `3eae311`, profile
   `occlusionCulling`, `clusterCulling`, `gpuClusterCulling`, `shadowLod`, `cacheStaticShadows` and

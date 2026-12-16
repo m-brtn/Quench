@@ -11,12 +11,18 @@
 #include <quench/particles/Trail.h>
 #include <quench/render/Scene.h>
 
+#include <glm/common.hpp>
+#include <glm/geometric.hpp>
+#include <glm/mat3x3.hpp>
 #include <glm/mat4x4.hpp>
+#include <glm/matrix.hpp>
 #include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
 #include <glm/vec4.hpp>
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -73,7 +79,40 @@ struct MaterialEntry {
     bool lightTwoSided = false; // the shape emits from both faces (else its back is black)
 };
 
+// Conservative maximum stretch including shear, shared by streamed and resident nodes.
+inline float clusterStretch(const glm::mat4& model) {
+    const auto gram = glm::transpose(glm::mat3(model)) * glm::mat3(model);
+    float stretch2 = 0;
+    for (int i = 0; i < 3; ++i) stretch2 = std::max(stretch2, glm::dot(glm::abs(gram[i]), glm::vec3(1)));
+    return std::sqrt(stretch2);
+}
+
+struct PageDemand {
+    std::uint32_t slot = 0;
+    float priority = 0;
+    std::uint64_t changed = 0;
+};
+
+struct PageRoot {
+    std::shared_ptr<PageDemand> demand;
+    glm::vec3 center{};
+    float radius = 0, error = 0, priority = 0;
+    bool visible = false, detailed = false;
+    InstanceId owner{};
+    glm::vec3 localCenter{};
+    float localRadius = 0, localError = 0;
+
+    void place(const glm::mat4& model) {
+        const float stretch = clusterStretch(model);
+        center = glm::vec3(model * glm::vec4(localCenter, 1));
+        radius = localRadius * stretch;
+        error = localError * stretch;
+        priority = 0;
+    }
+};
+
 struct InstanceEntry {
+    std::uint32_t page = 0; // one-based index in pageRoots
     InstanceDesc desc;
     glm::mat4 previous{1.0f}; // the transform at the last render
     bool moved = false;       // desc.transform differs from `previous`
@@ -179,6 +218,55 @@ struct SceneImpl {
     SlotMap<TextureId, TextureEntry> textures;
     SlotMap<MaterialId, MaterialEntry> materials;
     SlotMap<InstanceId, InstanceEntry> instances;
+    // Dense world bounds keep root selection independent of the number of unrelated scene objects.
+    std::vector<PageRoot> pageRoots;
+    std::uint64_t pageLayout = 1, pageVersion = 1;
+    std::vector<PageDemand*> pageGroups;
+    std::vector<std::uint32_t> pageBits;
+    float selectedPage(std::uint32_t page) const {
+        const auto& root = pageRoots[page - 1];
+        if (!root.visible) return 0.f;
+        if (pageBits.empty()) return root.priority;
+        return (pageBits[(page - 1) / 32] & (1u << ((page - 1) % 32))) ? root.demand->priority : 0.f;
+    }
+    void indexPages() {
+        if (!pageGroups.empty()) return;
+        for (auto& root : pageRoots) {
+            auto* g = root.demand.get();
+            if (g->slot < pageGroups.size() && pageGroups[g->slot] == g) continue;
+            g->slot = std::uint32_t(pageGroups.size());
+            pageGroups.push_back(g);
+        }
+    }
+    void changePage(PageRoot& root) {
+        root.priority = root.demand->priority = 0;
+        root.demand->changed = ++pageVersion;
+    }
+    void invalidatePages() {
+        ++pageLayout;
+        pageGroups.clear();
+        // Keep unaffected placements selected while a replacement layout is in flight.
+        if (!pageBits.empty()) {
+            const auto count = std::min(pageRoots.size(), pageBits.size() * 32);
+            for (std::size_t i = 0; i < count; ++i) {
+                auto& root = pageRoots[i];
+                if (root.demand) root.priority = selectedPage(std::uint32_t(i + 1));
+            }
+            pageBits.clear();
+        }
+    }
+    void unbindPage(InstanceEntry& entry) {
+        if (!entry.page) return;
+        changePage(pageRoots[entry.page - 1]);
+        invalidatePages();
+        if (entry.page != pageRoots.size()) {
+            auto& moved = pageRoots[entry.page - 1];
+            moved = pageRoots.back();
+            instances.get(moved.owner)->page = entry.page;
+        }
+        pageRoots.pop_back();
+        entry.page = 0;
+    }
     SlotMap<LightId, LightEntry> lights;
     SlotMap<ParticleSystemId, ParticleEntry> particleSystems;
     SlotMap<TrailId, TrailEntry> trails;

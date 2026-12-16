@@ -185,8 +185,14 @@ when disabled. Compare close silhouettes and distant foliage with blur on and of
   Each `MeshStream::Page` contains fallback geometry, spatial metadata and an optional independent detail file.
   Use `SceneAssetsSettings::clusterAllRigidModels` for automatic preparation of rigid opaque assets.
   On native lists, benchmark `clusterVisibilityBuffer` separately. It filters whole runs by pixel ownership.
-  For independent rigid detail files, use `MeshStream::bakePages`, `addPage` and `requestPage` as described in
-  `docs/render.md`. Keep the page proxies resident. Cap published detail with `MeshStream::Settings::residentBytes`.
+  For independent rigid detail files use `MeshStream::bakePages` and `addPage`. With renderer feedback,
+  call `bindCluster(instance, page, false, id)` on the proxy, then `update()` once a frame. Check `clusterWanted`
+  and mesh readiness before calling `setClusterMesh`. Native GPU-driven views can reduce shared requests on
+  the GPU with `gpuPageRequests`. Check `clusterPagesGpu`, `clusterPagesHiZ` and `clusterPagesRead`.
+  On completed reads, `clusterPageRequests` counts unique requests and `clusterPagesHidden` counts placements
+  rejected by depth. `clusterPageFeedbackBytes` includes the upload and downloads. For manual submission omit
+  the ID and call `requestCluster` before updating. For manual prefetch use `requestPage`.
+  See `docs/render.md`. Keep proxies resident and cap published detail with `MeshStream::Settings::residentBytes`.
   Portable `clusterLodHiZ` needs cluster and occlusion culling and solid occluders supplied with `setOccluders`.
   `clusterLodHiZCulled` reports additional hierarchy culls (audit GPU jobs).
   Unsupported devices, oversized trees and batches over budget use the CPU. Track `clusterLodGpuDraws`

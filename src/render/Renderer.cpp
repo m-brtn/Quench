@@ -564,9 +564,31 @@ struct RendererImpl {
         refinedArgs = {};
         refinedRanges = {};
     }
+    struct PageFeedback {
+        gpu::Buffer roots, requests;
+        gpu::TransferBuffer upload;
+        struct Slot {
+            gpu::TransferBuffer data;
+            gpu::Fence fence;
+            std::uint64_t serial = 0, version = 0;
+        };
+        std::array<Slot, 3> slots;
+        std::uint64_t scene = 0, layout = 0, uploaded = 0, consumed = 0;
+        std::uint64_t bytes() const {
+            return roots ? 2ull * roots.desc().size + (1 + slots.size()) * requests.desc().size : 0;
+        }
+    } pages;
+    gpu::ComputePipeline pageClear, pageSelect;
+    bool pagesFailed = false, pageDepthReady = false;
+    bool preparePages(SceneImpl&, std::uint64_t);
+    bool dispatchPages(SceneImpl&, gpu::CommandBuffer&, const glm::mat4&, float, bool);
     void releaseWorkspace() {
-        resetArena();
+        pages = {};
         drivenZ = {};
+        releaseDrawWorkspace();
+    }
+    void releaseDrawWorkspace() {
+        resetArena();
         drivenRanges = {};
         lodIndices = {};
         lodArguments = {};
@@ -580,7 +602,7 @@ struct RendererImpl {
     std::uint64_t workspace() const {
         return std::uint64_t(capacity(lodIndices)) + capacity(lodJobs) + capacity(lodArguments) +
                capacity(lodGeometry) + capacity(lodTransfer) + capacity(drivenZ) + capacity(drivenRanges) +
-               capacity(refinedArgs) + capacity(refinedRanges) + capacity(probe.data) + ownerBytes();
+               capacity(refinedArgs) + capacity(refinedRanges) + capacity(probe.data) + ownerBytes() + pages.bytes();
     }
     struct DepthProbe {
         gpu::TransferBuffer data;
@@ -615,8 +637,8 @@ struct RendererImpl {
     glm::uvec4 dirtyRows[4]{};
     void invalidateDepth(const glm::vec4& sphere);
     bool lodFailed = false;
-    void selectClusterLod(gpu::CommandBuffer&, const std::array<Plane, 5>&, const Occlusion&, glm::vec3, glm::vec3,
-                          float, float, const glm::mat4&);
+    void selectClusterLod(gpu::CommandBuffer&, SceneImpl&, const std::array<Plane, 5>&, const Occlusion&, glm::vec3,
+                          glm::vec3, float, float, const glm::mat4&);
     gpu::Buffer clusterDraws;
     gpu::ComputePipeline clusterPipeline;
     bool clusterFailed = false;
@@ -2062,10 +2084,158 @@ bool RendererImpl::buildDrivenDepth(gpu::CommandBuffer& commands, const gpu::Tex
         pass.end();
         ++stats.clusterDepthLevels;
     } while (w > 1 || h > 1);
+    pageDepthReady = true;
     return true;
 }
 
-void RendererImpl::selectClusterLod(gpu::CommandBuffer& commands, const std::array<Plane, 5>& planes,
+// Streamed roots share the opaque cluster cut's camera and depth chain. The copy back is
+// one priority per distinct page plus a placement mask, never the source geometry.
+bool RendererImpl::preparePages(SceneImpl& scene, std::uint64_t capBytes) {
+#ifdef __EMSCRIPTEN__
+    (void)scene;
+    (void)capBytes;
+    return false;
+#else
+    if (!settings.gpuPageRequests || !settings.gpuDrivenClusters || !settings.gpuClusterLod ||
+        !device->caps().indexedCommandLists || !settings.clusterCulling || !(settings.clusterLodErrorPixels > 0) ||
+        drivenFailed || pagesFailed || scene.pageRoots.empty() || scene.pageRoots.size() > 65535u * 64u)
+        return false;
+    const auto count = std::uint32_t(scene.pageRoots.size());
+    const auto groups = std::uint32_t(scene.pageGroups.size());
+    const auto inputs = count * 24;
+    const auto outputs = (1 + groups + (count + 31) / 32) * 4;
+    if (2ull * inputs + (1 + pages.slots.size()) * outputs > capBytes) return false;
+    if (!pageSelect) {
+        auto clear = device->createComputePipeline(
+            {.shader = shaders::render_driven.find("driven_pages_clear_cs"), .name = "clear page demand"});
+        auto select = device->createComputePipeline(
+            {.shader = shaders::render_driven.find("driven_pages_cs"), .name = "page demand"});
+        if (!clear || !select) {
+            pagesFailed = true;
+            log::warning("render", "Page selection unavailable, using CPU");
+            return false;
+        }
+        pageClear = std::move(*clear);
+        pageSelect = std::move(*select);
+    }
+    if (pages.scene == scene.serial && pages.layout == scene.pageLayout) return true;
+    // A compacted slot must never receive an old owner's result, even if the sizes match.
+    if (capacity(pages.roots) != inputs || capacity(pages.requests) != outputs) {
+        pages = {};
+        auto roots =
+            device->createBuffer({.usage = gpu::BufferUsage::ComputeStorageRead, .size = inputs, .name = "page roots"});
+        auto upload = device->createTransferBuffer({.size = inputs, .name = "page root upload"});
+        auto requests = device->createBuffer(
+            {.usage = gpu::BufferUsage::ComputeStorageWrite, .size = outputs, .name = "page requests"});
+        if (!roots || !upload || !requests) return false;
+        for (auto& slot : pages.slots) {
+            auto next = device->createTransferBuffer(
+                {.direction = gpu::TransferDirection::Download, .size = outputs, .name = "page feedback"});
+            if (!next) return false;
+            slot.data = std::move(*next);
+        }
+        pages.roots = std::move(*roots);
+        pages.upload = std::move(*upload);
+        pages.requests = std::move(*requests);
+    }
+    pages.scene = scene.serial;
+    pages.layout = scene.pageLayout;
+    pages.uploaded = 0;
+    pages.consumed = frameIndex;
+    return true;
+#endif
+}
+
+bool RendererImpl::dispatchPages(SceneImpl& scene, gpu::CommandBuffer& commands, const glm::mat4& vp, float pixels,
+                                 bool cut) {
+    if (!pages.roots) return false;
+    stats.clusterPageFeedbackBytes = std::uint32_t(pages.bytes());
+    if (cut) pages.consumed = frameIndex;
+    PageFeedback::Slot* free = nullptr;
+    PageFeedback::Slot* latest = nullptr;
+    for (auto& slot : pages.slots) {
+        if (slot.fence && !device->isSignaled(slot.fence)) continue;
+        if (slot.fence && slot.serial > pages.consumed && (!latest || slot.serial > latest->serial)) latest = &slot;
+        slot.fence = {};
+        free = &slot;
+    }
+    const auto count = std::uint32_t(scene.pageRoots.size());
+    const auto groups = std::uint32_t(scene.pageGroups.size());
+    if (latest) {
+        auto bytes = latest->data.map(false);
+        if (bytes.empty()) return false;
+        const auto word = [&](std::uint32_t i) {
+            std::uint32_t v;
+            std::memcpy(&v, bytes.data() + i * 4, 4);
+            return v;
+        };
+        stats.clusterPagesHidden = word(0);
+        for (std::uint32_t i = 0; i < groups; ++i) {
+            auto& g = *scene.pageGroups[i];
+            g.priority = g.changed <= latest->version ? std::bit_cast<float>(word(i + 1)) : 0.f;
+            if (g.priority > 0) ++stats.clusterPageRequests;
+        }
+        scene.pageBits.resize((count + 31) / 32);
+        std::memcpy(scene.pageBits.data(), bytes.data() + 4 * (1 + groups), scene.pageBits.size() * 4);
+        latest->data.unmap();
+        pages.consumed = latest->serial;
+        stats.clusterPagesRead = true;
+    }
+    // Keep the most recent selection under backpressure. Never block or reuse an in-flight download.
+    if (!free) return true;
+    if (pages.uploaded != scene.pageVersion) {
+        auto bytes = pages.upload.map(true);
+        if (bytes.empty()) return false;
+        for (std::uint32_t i = 0; i < count; ++i) {
+            const auto& r = scene.pageRoots[i];
+            const float sphere[] = {r.center.x, r.center.y, r.center.z, r.radius, r.visible ? r.error : 0.f};
+            const auto key = r.demand->slot | (r.detailed ? 0x80000000u : 0u);
+            std::memcpy(bytes.data() + 24 * i, sphere, 20);
+            std::memcpy(bytes.data() + 24 * i + 20, &key, 4);
+        }
+        pages.upload.unmap();
+        auto copy = commands.beginCopyPass();
+        if (!copy) return false;
+        copy.upload(pages.upload, 0, pages.roots, 0, capacity(pages.roots), true);
+        copy.end();
+        pages.uploaded = scene.pageVersion;
+    }
+    // The opaque pyramid is now for this frame, even when the draw cut used temporal Z.
+    auto camera = drivenCamera;
+    camera.vp = vp;
+    const auto rows = glm::transpose(vp);
+    camera.rowLength = {glm::length(glm::vec3(rows[0])), glm::length(glm::vec3(rows[1])), 0, 0};
+    camera.visibility.z = pageDepthReady ? renderWidth : 0;
+    camera.visibility.w = pageDepthReady ? renderHeight : 0;
+    camera.cache = {count, groups, std::bit_cast<std::uint32_t>(pixels), 0};
+    const auto size = capacity(pages.requests);
+    const gpu::StorageBufferWrite write{.buffer = pages.requests};
+    auto clear = commands.beginComputePass({&write, 1});
+    if (!clear) return false;
+    clear.bindPipeline(pageClear);
+    clear.pushUniforms(0, glm::uvec4(size / 4, 0, 0, 0));
+    clear.dispatch((size / 4 + 63) / 64);
+    clear.end();
+    auto pass = commands.beginComputePass({&write, 1});
+    if (!pass) return false;
+    pass.bindPipeline(pageSelect);
+    pass.pushUniforms(0, camera);
+    const gpu::BufferRef reads[] = {pages.roots, drivenZ ? drivenZ : pages.roots};
+    pass.bindStorageBuffers(0, reads);
+    pass.dispatch((count + 63) / 64);
+    pass.end();
+    auto copy = commands.beginCopyPass();
+    if (!copy) return false;
+    copy.download(pages.requests, 0, size, free->data, 0);
+    copy.end();
+    free->fence = commands.completionFence();
+    free->serial = frameIndex + 1;
+    free->version = scene.pageVersion;
+    stats.clusterPagesHiZ = pageDepthReady;
+    return bool(free->fence);
+}
+
+void RendererImpl::selectClusterLod(gpu::CommandBuffer& commands, SceneImpl& scene, const std::array<Plane, 5>& planes,
                                     const Occlusion& occlusion, glm::vec3 eye, glm::vec3 forward, float nearPlane,
                                     float pixels, const glm::mat4& vp) {
     refined = false;
@@ -2082,6 +2252,10 @@ void RendererImpl::selectClusterLod(gpu::CommandBuffer& commands, const std::arr
         releaseWorkspace();
         stats.clusterDepthReused = false;
     }
+    const auto scaleOf = [&](const glm::mat4& model) { return pixels * clusterStretch(model); };
+    pageDepthReady = false;
+    scene.indexPages();
+    if (!preparePages(scene, capBytes)) pages = {};
     if (!(settings.clusterLodErrorPixels > 0)) return;
 
     // The automatic budget allows three source triangles per pixel. Allocate
@@ -2097,13 +2271,6 @@ void RendererImpl::selectClusterLod(gpu::CommandBuffer& commands, const std::arr
     };
     std::map<const MeshEntry*, Source> sources;
     std::uint32_t words = 0, reserved = 0;
-    const auto scaleOf = [&](const glm::mat4& model) {
-        const auto gram = glm::transpose(glm::mat3(model)) * glm::mat3(model);
-        float stretch2 = 0;
-        for (int i = 0; i < 3; ++i) stretch2 = std::max(stretch2, glm::dot(glm::abs(gram[i]), glm::vec3(1)));
-        return pixels * std::sqrt(stretch2);
-    };
-
     // The exact cut is also the compatibility key for repeated instances. Comparing
     // ordered ranges protects boundaries, holes and per-instance projected errors.
     struct Cut {
@@ -2154,6 +2321,33 @@ void RendererImpl::selectClusterLod(gpu::CommandBuffer& commands, const std::arr
         stats.clusterLodDrawn += n * cut.drawn;
         stats.clusterLodProxies += b.count * cut.proxies;
     };
+
+    // Demand also runs on views with no eligible draw jobs or an overflowing draw arena.
+    drivenCamera = {};
+    drivenCamera.eyeNear = {eye, nearPlane};
+    drivenCamera.forwardTolerance = {forward, settings.clusterLodErrorPixels};
+    drivenCamera.vp = stats.clusterDepthReused ? historyVP : vp;
+    const auto rows = glm::transpose(drivenCamera.vp);
+    drivenCamera.rowLength = {glm::length(glm::vec3(rows[0])), glm::length(glm::vec3(rows[1])), 0, 0};
+    if (settings.clusterCulling) {
+        drivenCamera.visibility = {5, std::uint32_t(occlusion.count), 0, 0};
+        unsigned j = 0;
+        for (const auto& p : planes) drivenCamera.faces[j++] = {p.n, p.d};
+        for (std::size_t w = 0; w < occlusion.count; ++w)
+            for (const auto& p : occlusion.volumes[w].faces) drivenCamera.faces[j++] = {p.n, p.d};
+    }
+    std::uint64_t cells = 0;
+    const bool ids = settings.clusterVisibilityBuffer;
+    const bool refineDepth =
+        !settings.clusterVisibilityBuffer && settings.clusterLodHiZ && settings.clusterCulling && support.sampledDepth;
+    if (refineDepth) {
+        std::uint32_t w = renderWidth, h = renderHeight;
+        do {
+            w = (w + 1) / 2;
+            h = (h + 1) / 2;
+            cells += std::uint64_t(w) * h;
+        } while (w > 1 || h > 1);
+    }
 
     // One command slot per rigid instance. Leave dynamic vertex streams and
     // custom displacement in their original pipelines, including the Z pass.
@@ -2301,24 +2495,12 @@ void RendererImpl::selectClusterLod(gpu::CommandBuffer& commands, const std::arr
         // possibility of prefix sums wrapping on exceptionally large views.
         if (lodWork.empty() || total > 0x7fffffffu) return false;
         // Preserve the first cut while the refined one is being assembled.
-        const bool refineDepth = !settings.clusterVisibilityBuffer && settings.clusterLodHiZ &&
-                                 settings.clusterCulling && support.sampledDepth;
         const auto cuts = refineDepth ? 2u : 1u;
         if (!settings.clusterLodBudgetBytes) stats.clusterLodBudgetBytes = std::min(budget * cuts, 128u << 20);
         reserved = std::uint32_t(std::min<std::uint64_t>(stats.clusterLodBudgetBytes / 4, cuts * total));
         const auto jobs = std::uint32_t(lodWork.size());
         const auto bytes = jobs * std::uint32_t(sizeof(LodJob));
         const auto upload = bytes + simple * 48 + 4;
-        std::uint64_t cells = 0;
-        const bool ids = settings.clusterVisibilityBuffer;
-        if (refineDepth) {
-            std::uint32_t w = renderWidth, h = renderHeight;
-            do {
-                w = (w + 1) / 2;
-                h = (h + 1) / 2;
-                cells += std::uint64_t(w) * h;
-            } while (w > 1 || h > 1);
-        }
         if (cells > (32u << 20)) return false;
         // Count actual retained capacities, including uploads and the largest pending readback.
         // Leave the immutable prefix intact and shorten scratch first. Overflow draws the
@@ -2330,8 +2512,9 @@ void RendererImpl::selectClusterLod(gpu::CommandBuffer& commands, const std::arr
         }
         const auto drawBytes = (jobs * 7 + 1) * 4;
         const auto aux =
-            std::uint64_t(std::max(capacity(lodJobs), bytes)) + std::max(capacity(lodTransfer), std::bit_ceil(upload)) +
-            std::max(capacity(lodArguments), drawBytes) + std::max(capacity(drivenRanges), spans * 8) +
+            pages.bytes() + std::uint64_t(std::max(capacity(lodJobs), bytes)) +
+            std::max(capacity(lodTransfer), std::bit_ceil(upload)) + std::max(capacity(lodArguments), drawBytes) +
+            std::max(capacity(drivenRanges), spans * 8) +
             std::max(capacity(drivenZ), std::max(1u, std::uint32_t(cells)) * 4) +
             std::max(capacity(probe.data), settings.clusterLodAdaptiveHiZ ? jobs * 28 : 0u) +
             (ids ? std::uint64_t(renderWidth) * renderHeight * 4 + std::max(capacity(refinedArgs), drawBytes) : 0) +
@@ -2380,19 +2563,6 @@ void RendererImpl::selectClusterLod(gpu::CommandBuffer& commands, const std::arr
                     "scene Hi-Z"))
             return false;
         if (ids && !prepareOwners()) return false;
-        drivenCamera = {};
-        drivenCamera.eyeNear = {eye, nearPlane};
-        drivenCamera.forwardTolerance = {forward, settings.clusterLodErrorPixels};
-        drivenCamera.vp = stats.clusterDepthReused ? historyVP : vp;
-        const auto rows = glm::transpose(drivenCamera.vp);
-        drivenCamera.rowLength = {glm::length(glm::vec3(rows[0])), glm::length(glm::vec3(rows[1])), 0, 0};
-        if (settings.clusterCulling) {
-            drivenCamera.visibility = {5, std::uint32_t(occlusion.count), 0, 0};
-            unsigned j = 0;
-            for (const auto& p : planes) drivenCamera.faces[j++] = {p.n, p.d};
-            for (std::size_t w = 0; w < occlusion.count; ++w)
-                for (const auto& p : occlusion.volumes[w].faces) drivenCamera.faces[j++] = {p.n, p.d};
-        }
         stats.clusterLodReservedBytes = reserved * 4;
         stats.clusterResidentBytes = words * 4;
         if (!sources.empty()) packedJobs.clear(); // a hole can be refilled at an identical offset
@@ -2492,14 +2662,27 @@ void RendererImpl::selectClusterLod(gpu::CommandBuffer& commands, const std::arr
         return true;
     };
     if (prepareDriven()) return;
-    if (drivenBase || drivenRanges || drivenZ || probe.data || visibilityIds) releaseWorkspace();
+    // Keep requests and in-flight readbacks alive independently of the draw arena.
+    if (drivenBase || drivenRanges || drivenZ || probe.data || visibilityIds) releaseDrawWorkspace();
+    stats.clusterDepthReused = false;
+    const auto depthBytes = cells * 4;
+    if (!pages.roots || !drivenDepth || !drivenReduce || !cells || cells > (32u << 20) ||
+        pages.bytes() + depthBytes > capBytes) {
+        drivenZ = {};
+    } else if (capacity(drivenZ) != depthBytes) {
+        using U = gpu::BufferUsage;
+        drivenZ = {};
+        auto z = device->createBuffer({.usage = U::ComputeStorageRead | U::ComputeStorageWrite,
+                                       .size = std::uint32_t(depthBytes),
+                                       .name = "page depth"});
+        if (z) drivenZ = std::move(*z);
+    }
     resetArena();
     refined = false;
     sources.clear();
     lodWork.clear();
     lodBatches.clear();
     words = reserved = 0;
-    drivenZ = {};
     drivenRanges = {};
     stats.clusterLodReservedBytes = 0;
     stats.clusterResidentBytes = stats.clusterGeometryUploadBytes = 0;
@@ -2624,10 +2807,11 @@ void RendererImpl::selectClusterLod(gpu::CommandBuffer& commands, const std::arr
             return std::max(capacity(buffer), std::min(limitBytes, std::bit_ceil(size)));
         };
         if (std::uint64_t(planned(lodIndices, reserved * 4, budget)) + planned(lodArguments, count * 20) +
-                planned(lodGeometry, words * 4) + planned(lodJobs, bytes) + planned(lodTransfer, bytes) >
+                planned(lodGeometry, words * 4) + planned(lodJobs, bytes) + planned(lodTransfer, bytes) +
+                pages.bytes() + capacity(drivenZ) >
             capBytes) {
             stats.clusterMemoryLimited = true;
-            releaseWorkspace();
+            releaseDrawWorkspace();
             return false;
         }
         if (!ensure(lodIndices, U::Index | U::ComputeStorageWrite, reserved * 4, "compact LOD indices") ||
@@ -3796,10 +3980,11 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         }
         cutPlanes = frustumPlanes(stable);
     }
-    selectClusterLod(commands, cutPlanes, occlusion, cameraPos, cameraFwd, view.nearPlane,
+    selectClusterLod(commands, scene, cutPlanes, occlusion, cameraPos, cameraFwd, view.nearPlane,
                      std::abs(proj[1][1]) * .5f * float(rh), fu.viewProj);
     stats.clusterWorkspaceBytes = workspace();
-    stats.clusterDepthTemporal = temporal && !stats.clusterDepthBypassed && stats.clusterLodCommands;
+    const bool needDepth = stats.clusterLodCommands || (pages.roots && drivenZ);
+    stats.clusterDepthTemporal = temporal && !stats.clusterDepthBypassed && needDepth;
     if (!stats.clusterDepthTemporal) stats.clusterDepthReused = false;
     buildBatches(scene, transparent, transparentBatches);
     const auto byKey = [](const Item& a, const Item& b) { return a.key < b.key; };
@@ -4284,7 +4469,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         }
         commands.endTiming();
     }
-    if (stats.clusterLodCommands && sceneHiZ && !pathTracing && !temporal) {
+    if (needDepth && sceneHiZ && !pathTracing && !temporal) {
         commands.beginTiming("scene Hi-Z");
         if (!sceneZ && !rayTraced && !screenPrepass) {
             const gpu::DepthTarget dt{.texture = depth, .store = gpu::StoreOp::Store, .clearDepth = 0.f, .cycle = true};
@@ -4297,7 +4482,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 sceneZ = &depth;
             }
         }
-        if (sceneZ && buildDrivenDepth(commands, *sceneZ)) {
+        if (sceneZ && buildDrivenDepth(commands, *sceneZ) && stats.clusterLodCommands) {
             drivenCamera.visibility.z = renderWidth;
             drivenCamera.visibility.w = renderHeight;
             encodeDriven(commands, true);
@@ -5095,6 +5280,31 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         commands.endTiming();
     }
     commands.popDebugGroup();
+
+    if (!scene.pageRoots.empty()) {
+        const float pagePixels = std::abs(proj[1][1]) * .5f * float(rh);
+        stats.clusterPagesGpu = dispatchPages(scene, commands, fu.viewProj, pagePixels, cut);
+        if (!stats.clusterPagesGpu) {
+            scene.pageBits.clear();
+            for (auto* group : scene.pageGroups) group->priority = 0;
+            // Visit the baked roots even for a reused GPU cut or a fallback with no resident tree.
+            // Test the full subtree bounds, independent of the mesh currently standing in for it.
+            for (auto& root : scene.pageRoots) {
+                root.priority = 0;
+                if (!root.visible) continue;
+                const float depth = glm::dot(root.center - cameraPos, cameraFwd) - root.radius;
+                const float error = root.error * pagePixels;
+                // Keep a selected child through small changes of view. Zero tolerance requests full detail.
+                const float tolerance = settings.clusterLodErrorPixels * (root.detailed ? .9f : 1.f);
+                if (depth > view.nearPlane && error <= tolerance * depth) continue;
+                if (!sphereVisible(cutPlanes, root.center, root.radius) || occlusion.hidden(root.center, root.radius) ||
+                    (settings.clusterCulling && lodDepth.hidden(root.center, root.radius)))
+                    continue;
+                root.priority = error / std::max(view.nearPlane, depth);
+                root.demand->priority = std::max(root.demand->priority, root.priority);
+            }
+        }
+    }
 
     // ---- Temporal state for the next frame
     prevViewProj = viewProjStable;

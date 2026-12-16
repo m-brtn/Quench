@@ -1,6 +1,7 @@
 #include <quench/render/MeshStream.h>
 
 #include "ClusterLod.h"
+#include "SceneImpl.h"
 
 #include <quench/assets/Model.h>
 #include <quench/core/FileSystem.h>
@@ -21,6 +22,7 @@ constexpr float kAbsent = std::numeric_limits<float>::infinity();
 
 struct MeshStream::Entry {
     Build build;
+    std::shared_ptr<detail::PageDemand> demand;
     float distance = kAbsent;
     Job job;
     struct Prepared {
@@ -143,6 +145,77 @@ void MeshStream::requestPage(Id id, const Page& page, glm::vec3 eye, float pixel
     request(id, glm::distance(eye, page.center) - page.radius - page.error * pixelScale / tolerance);
 }
 
+void MeshStream::bindCluster(InstanceId instance, const Page& page, bool detailed, Id automatic) {
+    auto* entry = m_scene.m_impl->instances.get(instance);
+    if (!entry) return;
+    if (automatic > m_entries.size() || !(page.error > 0) || !(page.radius >= 0)) {
+        m_scene.m_impl->unbindPage(*entry);
+        return;
+    }
+    auto& roots = m_scene.m_impl->pageRoots;
+    m_scene.m_impl->invalidatePages();
+    if (!entry->page) {
+        roots.emplace_back();
+        entry->page = std::uint32_t(roots.size());
+    }
+    auto& root = roots[entry->page - 1];
+    auto& scene = *m_scene.m_impl;
+    if (root.demand) scene.changePage(root);
+    if (automatic) {
+        auto& demand = m_entries[automatic - 1].demand;
+        if (!demand) demand = std::make_shared<detail::PageDemand>();
+        root.demand = demand;
+    } else {
+        root.demand = std::make_shared<detail::PageDemand>();
+    }
+    scene.changePage(root);
+    root.owner = instance;
+    root.visible = entry->desc.visible;
+    root.detailed = detailed;
+    root.localCenter = page.center;
+    root.localRadius = page.radius;
+    root.localError = page.error;
+    root.place(entry->desc.transform);
+}
+
+bool MeshStream::clusterWanted(InstanceId instance) const {
+    const auto& scene = *m_scene.m_impl;
+    const auto* entry = scene.instances.get(instance);
+    return entry && entry->page && scene.selectedPage(entry->page) > 0;
+}
+
+bool MeshStream::setClusterMesh(InstanceId instance, MeshId mesh, bool detailed) {
+    auto& scene = *m_scene.m_impl;
+    auto* entry = scene.instances.get(instance);
+    auto* next = scene.meshes.get(mesh);
+    if (!entry || !entry->page || !next || detail::deformed(*next)) return false;
+    auto* old = scene.meshes.get(entry->desc.mesh);
+    if (!old || detail::deformed(*old)) return false;
+    --old->users;
+    ++next->users;
+    entry->desc.mesh = mesh;
+    entry->center = next->center;
+    entry->radius = next->radius;
+    entry->rayStructure = {};
+    auto& root = scene.pageRoots[entry->page - 1];
+    if (root.detailed != detailed) {
+        root.detailed = detailed;
+        ++scene.pageVersion;
+    }
+    return true;
+}
+
+bool MeshStream::requestCluster(Id id, InstanceId instance) {
+    if (!id || id > m_entries.size()) return false;
+    const auto* entry = m_scene.m_impl->instances.get(instance);
+    if (!entry || !entry->page) return false;
+    const float priority = m_scene.m_impl->selectedPage(entry->page);
+    if (!(priority > 0)) return false;
+    // Negative distances only order required jobs. Merge shared requests by largest pixel error.
+    request(id, -priority);
+    return true;
+}
+
 void MeshStream::request(Id id, float metresToBoundary) {
     if (!id || id > m_entries.size()) return;
     auto& entry = m_entries[id - 1];
@@ -205,6 +278,8 @@ void MeshStream::update() {
     std::vector<Id> cold;
     for (Id i = 0; i < m_entries.size(); ++i) {
         auto& entry = m_entries[i];
+        if (entry.demand && entry.demand->priority > 0)
+            entry.distance = std::min(entry.distance, -entry.demand->priority);
         if (entry.distance > m_settings.keep) {
             entry.failed = false;
             release(entry);
