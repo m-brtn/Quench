@@ -909,7 +909,7 @@ bool WaterRenderer::draw(gpu::CommandBuffer& commands, const gpu::Texture& hdr, 
         wakes ? gpu::TextureSamplerBinding{m_wake[m_wakeIndex], *draw.linearClamp}
               : gpu::TextureSamplerBinding{m_behind, *draw.linearClamp};
     const gpu::TextureSamplerBinding vertexTextures[] = {{m_displacement, m_vertexSampler}, bedBinding, wakeBinding};
-    const auto drawGrid = [&](gpu::RenderPass& pass, bool shadow) {
+    const auto drawGrid = [&](gpu::RenderPass& pass, bool shadow, bool measure = true) {
         pass.bindSamplers(kVertex, 0, vertexTextures);
         // The rings from the first whose vertices are not all on the next one's grid already (the camera's height).
         const float above = kHeightTerm * std::abs(draw.camera.y - desc.level);
@@ -931,7 +931,7 @@ bool WaterRenderer::draw(gpu::CommandBuffer& commands, const gpu::Texture& hdr, 
             pass.bindIndexBuffer({ring == 0 ? gpu::BufferRef(m_fullIndices) : gpu::BufferRef(m_ringIndices), 0},
                                  gpu::IndexFormat::Uint32);
             pass.drawIndexed(count);
-            if (!shadow) {
+            if (!shadow && measure) {
                 stats.waterTriangles += count / 3;
                 ++stats.waterRings;
             }
@@ -944,7 +944,7 @@ bool WaterRenderer::draw(gpu::CommandBuffer& commands, const gpu::Texture& hdr, 
         if (!shadow) pass.pushUniforms(kFragment, 1, wd);
         pass.bindIndexBuffer({m_skirtIndices, 0}, gpu::IndexFormat::Uint32);
         pass.drawIndexed(48);
-        if (!shadow) stats.waterTriangles += 16;
+        if (!shadow && measure) stats.waterTriangles += 16;
     };
     gpu::TextureRef visibility = m_behind;
     if (draw.sunRays) {
@@ -956,6 +956,47 @@ bool WaterRenderer::draw(gpu::CommandBuffer& commands, const gpu::Texture& hdr, 
             visibility = draw.sunRays->waterSunMask();
             wd.lens.w = draw.shadow.y > 0.0f ? 2.0f : 1.0f;
             stats.waterSunTraced = true;
+        }
+        commands.endTiming();
+    }
+    gpu::TextureSamplerBinding textures[] = {
+        {m_derivatives, m_wavesSampler},
+        {m_extra[m_extraIndex], m_wavesSampler},
+        {m_behind, *draw.linearClamp},
+        {m_behindDepth, *draw.pointClamp},
+        draw.shadowMap,
+        draw.weatherMaps,
+        draw.skyCube,
+        bedBinding,
+        wakeBinding,
+        {visibility, *draw.pointClamp},
+        {m_behind, *draw.pointClamp}, // reflection placeholder
+        // A water with an end only (water_bounded_fs).
+        {tracedFloor ? draw.tracedFloor : gpu::TextureRef(m_behind), m_floorSampler}};
+    const auto bindSurface = [&](gpu::RenderPass& surface) {
+        surface.bindPipeline(desc.bounded()        ? m_boundedPipeline
+                             : wd.hullCentre.w > 0 ? m_hullPipeline
+                                                   : m_drawPipeline);
+        surface.bindSamplers(kFragment, 0, std::span(textures).first(desc.bounded() ? 12 : 11));
+        surface.pushUniforms(kFragment, 2, *draw.lights);
+    };
+    // Use the surface shader itself so the rays see the same FFT, rain and wake slopes as the colour pass.
+    // The depth copy for refraction already exists. Equal depth passes again in the final draw.
+    if (draw.mirrorRays) {
+        commands.beginTiming("water_reflections");
+        const gpu::ColorTarget directions{
+            .texture = draw.mirrorRays->waterDirections(), .clear = {0, 0, 0, 0}, .cycle = true};
+        const gpu::DepthTarget z{.texture = depth, .load = gpu::LoadOp::Load, .store = gpu::StoreOp::Store};
+        if (auto rays = commands.beginRenderPass(directions, &z)) {
+            wd.under.z = -1.f;
+            bindSurface(rays);
+            drawGrid(rays, false, false);
+            rays.end();
+            wd.under.z = 0.f;
+            if (auto image = draw.mirrorRays->traceWaterMirror(commands, *draw.hit, *draw.lights)) {
+                textures[10] = {image, *draw.pointClamp};
+                stats.waterReflectionsTraced = true;
+            }
         }
         commands.endTiming();
     }
@@ -984,22 +1025,8 @@ bool WaterRenderer::draw(gpu::CommandBuffer& commands, const gpu::Texture& hdr, 
         pass.draw(3);
         stats.waterUnder = true;
     }
-    pass.bindPipeline(desc.bounded() ? m_boundedPipeline : wd.hullCentre.w > 0 ? m_hullPipeline : m_drawPipeline);
-    const gpu::TextureSamplerBinding textures[] = {
-        {m_derivatives, m_wavesSampler},
-        {m_extra[m_extraIndex], m_wavesSampler},
-        {m_behind, *draw.linearClamp},
-        {m_behindDepth, *draw.pointClamp},
-        draw.shadowMap,
-        draw.weatherMaps,
-        draw.skyCube,
-        bedBinding,
-        wakeBinding,
-        {visibility, *draw.pointClamp},
-        // A water with an end only (water_bounded_fs).
-        {tracedFloor ? draw.tracedFloor : gpu::TextureRef(m_behind), m_floorSampler}};
-    pass.bindSamplers(kFragment, 0, std::span(textures).first(desc.bounded() ? 11 : 10));
-    pass.pushUniforms(kFragment, 2, *draw.lights);
+    wd.under.z = stats.waterReflectionsTraced ? 1.f : 0.f;
+    bindSurface(pass);
     const int lights = int(draw.lights->count.x);
     for (int k = 0; k < lights; ++k) {
         const int type = int(draw.lights->lights[k].color.w);

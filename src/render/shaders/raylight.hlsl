@@ -176,6 +176,21 @@ float4 rt_reflect_fs(FullscreenOut vin) : SV_Target0 {
 float4 rt_water_fs(FullscreenOut vin) : SV_Target0 {
     const float3 eye = quenchFrame.cameraPos.xyz;
     const float3 ray = normalize(rtWorldAt(vin.position.xy, 0.5) - eye);
+    // For reflections the displaced grid supplies the direction and distance at this exact pixel.
+    // Zero alpha leaves the screen-space / sky path intact, including on an empty horizon.
+    [branch] if (rtHit.water.w > 0.5) {
+        const float4 wave = rtGbuffer.Load(int3(int2(vin.position.xy), 0));
+        if (wave.w <= 0.0) return float4(0, 0, 0, 0);
+        const float3 direction = normalize(wave.xyz);
+        const float3 origin = eye + ray * wave.w + direction * 0.002;
+        uint state = rtSeed(uint2(vin.position.xy), uint(quenchFrame.options.y), 0x57adu);
+        const RtHit mirrorHit = rtTraceClosest(origin, direction, rtHit.water.z, QUENCH_RT_MASK_VISIBLE, state);
+        if (!mirrorHit.hit) return float4(0, 0, 0, 0);
+        const float3 next = normalize(rtWorldAt(vin.position.xy + float2(1.0, 0.0), 0.5) - eye);
+        rtHitFootprint = length(next - ray) * (wave.w + mirrorHit.t);
+        const RtSurface surface = rtSurfaceAt(mirrorHit, origin, direction);
+        return float4(rtClampRadiance(rtShade(surface, -direction)), max(0.001, mirrorHit.t));
+    }
     const float level = rtHit.water.x;
     if (ray.y > -1e-4 || eye.y <= level) return float4(0.0, 0.0, 0.0, 0.0);
     const float reach = (level - eye.y) / ray.y;

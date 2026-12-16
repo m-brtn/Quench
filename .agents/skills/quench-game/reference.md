@@ -679,8 +679,11 @@ m_sea.stir = 0.0f;           // ripples of decimetres that pumps and eddies keep
   ground's contour: give a beach a slope of a few centimetres a metre or more. What is finer is the ground's own
   surface shader (damp sand, ripple marks: the demo's `examples/demo/shaders/sand.hlsl`).
 - **Reflections and caustics** are on at `Medium` and `High` (`RenderSettings::waterReflections`, `waterCaustics`).
-  The reflection shows what is on the screen only and costs about a millisecond of a 1080p frame on an M4 Pro, also
-  where it finds nothing: turn it off for an open sea. Thin things mirror cleanly with TAA only.
+  The default reflection uses screen space. TAA helps resolve thin objects in the image.
+  Set `RenderSettings::waterRayReflections` as well for nearby geometry outside the view when ray lighting
+  is available. Check `renderer.effects().waterRayReflections`, `renderer.stats().waterReflectionsTraced`
+  and the GPU range `water_reflections`. Misses and distant water use screen space and the sky.
+  Budget for two RGBA16F targets and the ray scene. This choice is independent of ray-traced sunlight.
 - **Sun shadows on waves**. Set `RenderSettings::sunShadows = SunShadows::RayTraced` and keep
   `shadowCascades` above zero. The sea and bounded water receive traced sunlight at the displaced surface
   when ray queries are active. Check `renderer.stats().waterSunTraced` and the GPU range `water_sun_rays`.

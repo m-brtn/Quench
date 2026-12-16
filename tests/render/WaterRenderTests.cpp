@@ -1039,6 +1039,56 @@ QUENCH_TEST(renderer_water_mirrors_what_stands_over_it) {
     CHECK(inSky == 0 && inLow == 0, "no image without the march: %d and %d pixels", inSky, inLow);
 }
 
+// A red face above the top edge of the frame. Only a world-space reflection can see it.
+QUENCH_TEST(renderer_water_reflects_offscreen_geometry) {
+    QUENCH_GPU_DEVICE(device);
+    auto settings = plainSettings(Water::Medium);
+    auto renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    auto box = scene.addMesh(boxMesh({1.2f, .8f, .5f}).desc());
+    REQUIRE(box, "%s", box.error().c_str());
+    MaterialDesc red{};
+    red.emissive = glm::vec3(3.f, 0.f, 0.f);
+    scene.addInstance({.mesh = *box,
+                       .material = scene.addMaterial(red),
+                       .transform = glm::translate(glm::mat4(1.f), glm::vec3(0.f, 2.5f, -9.f))});
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 0.f;
+    scene.setWater(desc);
+    auto target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    View view{.view = glm::lookAt(glm::vec3(0.f, 1.5f, 0.f), glm::vec3(0.f, -2.5f, -9.f), glm::vec3(0, 1, 0)),
+              .fovY = .52f,
+              .nearPlane = .1f,
+              .time = 3.0};
+    const auto reds = [&] {
+        renderer->setSettings(settings);
+        const auto image = renderOnce(device, *renderer, scene, view, *target);
+        return int(std::count_if(image.begin(), image.end(),
+                                 [](Rgba8 c) { return c.r > 36 && c.r > 2 * c.g && c.r > 2 * c.b; }));
+    };
+    const int screen = reds();
+    CHECK(screen == 0 && !renderer->stats().waterReflectionsTraced, "screen only: %d", screen);
+    settings.waterRayReflections = true;
+    const int waves = reds();
+    const bool traced = renderer->effects().waterRayReflections;
+    CHECK(traced == device.caps().rayTracing, "native ray lighting when available");
+    CHECK(renderer->stats().waterReflectionsTraced == traced, "water reflection pass");
+    CHECK(traced ? waves > 100 : waves == 0, "red pixels on the sea: %d", waves);
+    desc.halfExtent = glm::vec2(12.f);
+    scene.setWater(desc);
+    const int pool = reds();
+    std::printf("  red pixels: SSR %d, hybrid sea %d, hybrid basin %d\n", screen, waves, pool);
+    CHECK(traced ? pool > 100 : pool == 0, "red pixels in the basin: %d", pool);
+    settings.waterReflections = false;
+    CHECK(reds() == 0 && !renderer->stats().waterReflectionsTraced, "master switch");
+    settings.waterReflections = true;
+    settings.water = Water::Low;
+    CHECK(reds() == 0 && !renderer->stats().waterReflectionsTraced, "low water");
+}
+
 // A lamp over calm water at night, its light ending short of the water that mirrors it: the reflection of the scene
 // shows the lamp's glowing globe (red) while the lamp draws no image, and only the lamp's own image (green) when it
 // does (LightDesc::highlightRange): the reflection passes the globe.

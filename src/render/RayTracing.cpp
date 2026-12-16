@@ -278,6 +278,9 @@ bool RayTracing::ensureTargets(std::uint32_t width, std::uint32_t height, Textur
         ok = createTarget(m_indirectRaw, kLightFormat, width, height, "render ray indirect trace") &&
              createTarget(m_indirect, kLightFormat, width, height, "render ray indirect") &&
              m_indirectFilter.ensureTargets(width, height);
+    if (ok && targets.waterMirror)
+        ok = createTarget(m_waterDirections, kLightFormat, width, height, "render water directions") &&
+             createTarget(m_waterMirror, kLightFormat, width, height, "render water reflection");
     // With mip levels: the water's draw reads the floor blurred by the waves too short to bend its picture.
     if (ok && targets.water)
         ok = createTarget(m_waterFloor, kLightFormat, width, height, "render water rays",
@@ -327,6 +330,8 @@ void RayTracing::releaseTargets() {
     m_indirectRaw = {};
     m_indirect = {};
     m_waterFloor = {};
+    m_waterDirections = {};
+    m_waterMirror = {};
     m_probeRays = {};
     m_probeIrradiance = {};
     m_probeDistance = {};
@@ -789,7 +794,7 @@ std::uint64_t RayTracing::memoryBytes() const {
            textureBytes(m_probeDistance[0]) * 2 + textureBytes(m_probeData[0]) * 2 + textureBytes(m_probeRays);
 }
 
-void RayTracing::bindHits(gpu::RenderPass& pass, bool probes) {
+void RayTracing::bindHits(gpu::RenderPass& pass, bool probes, gpu::TextureRef directions) {
     const gpu::Sampler& point = *m_samplers.point;
     const gpu::Sampler& linear = *m_samplers.linear;
     const gpu::Sampler& material = *m_samplers.material;
@@ -797,7 +802,7 @@ void RayTracing::bindHits(gpu::RenderPass& pass, bool probes) {
     const bool grid = probes && m_probesValid;
     const gpu::TextureSamplerBinding samplers[] = {
         {depth(), point},
-        {m_gbufferNormal ? gpu::TextureRef(m_gbufferNormal) : white, point},
+        {directions ? directions : (m_gbufferNormal ? gpu::TextureRef(m_gbufferNormal) : white), point},
         {m_hitColor.texture ? gpu::TextureRef(m_hitColor.texture) : array, material},
         {m_hitLinear.texture ? gpu::TextureRef(m_hitLinear.texture) : array, material},
         {grid ? gpu::TextureRef(probeIrradiance()) : white, linear},
@@ -1035,6 +1040,21 @@ void RayTracing::traceReflections(gpu::CommandBuffer& commands, const shader::Ra
                {.maxHistory = 24.0f, .clampGamma = 1.25f, .alphaScale = true, .steps = 2, .planeTolerance = 0.02f},
                filtering);
     commands.endTiming();
+}
+
+gpu::TextureRef RayTracing::traceWaterMirror(gpu::CommandBuffer& commands, shader::RayHitUniforms uniforms,
+                                             const shader::LightUniforms& lights) {
+    const gpu::ColorTarget color{.texture = m_waterMirror, .load = gpu::LoadOp::DontCare, .cycle = true};
+    auto pass = commands.beginRenderPass(color);
+    if (!pass) return {};
+    pass.bindPipeline(variant(m_waterPipelines));
+    bindHits(pass, uniforms.params.w > 0.5f, m_waterDirections);
+    uniforms.water = glm::vec4(0.f, 0.f, 64.f, 1.f);
+    pass.pushUniforms(kFragment, 1, uniforms);
+    pass.pushUniforms(kFragment, 2, lights);
+    pass.draw(3);
+    pass.end();
+    return m_waterMirror;
 }
 
 void RayTracing::traceWater(gpu::CommandBuffer& commands, const shader::RayHitUniforms& uniforms,

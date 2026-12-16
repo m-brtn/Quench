@@ -1225,6 +1225,7 @@ maps"), so a game can show them (the demo's "Frame and fallbacks" panel); it is 
 | Water | a sampleable depth format, renderable and sampleable `Rgba16Float` and `Rg16Float` 2D arrays and an `R32Float` target; not in the path tracer's frame | no water |
 | The water's waves on the GPU | `gpu::Caps::computeShaders` and their compute pipelines | on the CPU, 64 modes per side at most |
 | The water's shores (the bed map) | a renderable and sampleable `R16Float` 2D array and a sampleable depth format; instances marked as the bed | the sea as deep everywhere: the waves whole to the waterline, no surf |
+| [Ray-traced water reflections](water.md#ray-traced-reflections-on-nearby-water) | `waterRayReflections`, `waterReflections`, Medium or High water and ray lighting | screen space and the sky |
 | The scene's reflection in the water, caustics | `Water::Medium` or `High` (`waterReflections`, `waterCaustics`) | the sky's reflection only; no caustics |
 | Wakes | the wake map's pipeline (`waterWakes`, a wake body in reach) | none |
 | The view from under the water, a water with an end | their pipelines | the surface from above only; a bounded water is not drawn |

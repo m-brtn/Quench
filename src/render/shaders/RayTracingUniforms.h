@@ -85,7 +85,7 @@ struct QUENCH_ALIGN16 RayHitUniforms {
     float4 path;
     float4x4 rotation; // a random rotation of the probe rays, new every frame
     // The floor of a water with an end, seen through its level (rt_water_fs): x: the level (world y, m), y: 1 / the
-    // water's index of refraction, z: the longest way through the water (m), w: unused
+    // water's index of refraction, z: maximum ray length (m), w: 1 for surface reflections instead of the floor
     float4 water;
     // Its rectangle: xy: the centre (world xz, m), zw: the half extents (m)
     float4 waterBounds;

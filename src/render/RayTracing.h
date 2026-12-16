@@ -60,6 +60,7 @@ struct RayTargets {
     bool reflections = false;
     bool indirect = false;
     bool water = false;         // the floor of a water with an end, seen through it (traceWater)
+    bool waterMirror = false;   // displaced wave directions and reflected radiance
     int probeCascades = 0;      // the probe grid's atlases for this many cascades (0: no grid)
     bool probeData = false;     // with each probe's data (relocation, classification)
     bool temporal = false;      // the histories of RayDenoiser::Temporal
@@ -137,6 +138,10 @@ public:
     const gpu::Texture& localShadows() const { return m_local; }
     const gpu::Texture& reflections() const { return m_reflections; }
     const gpu::Texture& indirect() const { return m_indirect; }
+    // Reflection direction and eye distance on the displaced grid (zero distance skips the pixel).
+    const gpu::Texture& waterDirections() const { return m_waterDirections; }
+    gpu::TextureRef traceWaterMirror(gpu::CommandBuffer& commands, shader::RayHitUniforms uniforms,
+                                     const shader::LightUniforms& lights);
     // rgb: what lies under the water as the eye sees it through the water's level, a: the way through the water (m;
     // 0: no water under the pixel). Valid after traceWater().
     const gpu::Texture& waterFloor() const { return m_waterFloor; }
@@ -183,7 +188,7 @@ public:
     bool writeDenoiseInputs(gpu::CommandBuffer& commands, bool prepass);
     // Binds what RayHit.hlsli reads (samplers 0..5, the tables and the top level); probes: the grid's atlases
     // (else placeholders).
-    void bindHits(gpu::RenderPass& pass, bool probes);
+    void bindHits(gpu::RenderPass& pass, bool probes, gpu::TextureRef directions = {});
     // A pipeline of a hit pass of raylight.hlsl (surfaces: of the game's set) into one target of `format`; counted
     // with the others.
     Result<gpu::GraphicsPipeline> hitPipeline(const char* entry, gpu::TextureFormat format, const char* name,
@@ -263,7 +268,7 @@ private:
     bool m_frameReset = false; // this frame has no history
     gpu::Texture m_gbufferNormal, m_gbufferAlbedo, m_diffuseAlbedo, m_specularAlbedo, m_roughness;
     gpu::Texture m_raw, m_mask, m_localRaw, m_local, m_reflectionsRaw, m_reflections, m_indirectRaw, m_indirect;
-    gpu::Texture m_waterFloor;
+    gpu::Texture m_waterFloor, m_waterDirections, m_waterMirror;
 
     gpu::AccelerationStructure m_top;
     std::vector<gpu::RayInstance> m_instances;

@@ -89,6 +89,8 @@ ActiveEffects selectEffects(const RenderSettings& settings, const DeviceSupport&
     if (settings.water != Water::Off && support.water && !e.pathTracer) {
         e.water = settings.water;
         e.waterCompute = settings.waterCompute && support.waterCompute;
+        e.waterRayReflections =
+            settings.waterReflections && settings.waterRayReflections && lighting && e.water != Water::Low;
         if (settings.waterRefraction == WaterRefraction::RayTraced && lighting && e.water != Water::Low)
             e.waterRefraction = WaterRefraction::RayTraced;
     }

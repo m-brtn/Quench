@@ -10,6 +10,8 @@
 // (InstanceDesc::waterBed), in two squares around the camera, drawn from straight above only when a square moves
 // or the bed changes. The waves fade over its shallows and the surf's foam lies along its waterline.
 
+#include "shaders/RayTracingUniforms.h"
+
 #include <quench/SceneUniforms.h>
 #include <quench/gpu/CommandBuffer.h>
 #include <quench/gpu/Device.h>
@@ -84,6 +86,8 @@ public:
         bool under = false;
         RayTracing* sunRays = nullptr; // valid TLAS and sun shadow rays for this frame
         glm::vec4 shadow{};            // RayTracingUniforms::shadow
+        RayTracing* mirrorRays = nullptr;
+        const shader::RayHitUniforms* hit = nullptr;
     };
     // After simulate and copyBehind, with the frame uniforms in slot 0 of both stages.
     // The optional sun visibility pass and the HDR pass draw the same displaced mesh.

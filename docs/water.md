@@ -325,7 +325,7 @@ At `Medium` and `High` (`RenderSettings::waterReflections`, on by default) the w
 only the sky: from each pixel a march along the reflected direction through the depth of what was drawn before the
 water (12 steps at `Medium`, 24 at `High`, growing with the distance, up to twice the pixel's distance plus 30 m,
 then five halvings to the place where the ray goes behind something), and the copy of the image there in place of
-the sky's reflection. It shows only what the image shows: nothing off the screen, nothing hidden behind something
+the sky's reflection. This screen-space march shows only what the image shows: nothing off the screen, nothing hidden behind something
 else, no water in the water (it is drawn after the copy), fading out toward the screen's edges. Where the march
 finds nothing, the sky cube's reflection stays. `RenderStats::waterReflectionSteps` is 0 when it is off, and in a
 frame in which no opaque instance in view reaches over the water's level (nothing to mirror; not while the camera is
@@ -346,6 +346,26 @@ unresolved slopes plus the squared change of the resolved slope from pixel to pi
 filtered by the roughness, shows in its place; where that is 0 the march is not made. A calm or rippled pool
 mirrors its court as before (Serein Baths' clear day, rain and overcast); its squall's and thunderstorm's chop
 shows the sky. A sea is drawn as before.
+
+### Ray-traced reflections on nearby water
+
+Enable `RenderSettings::waterRayReflections` alongside `waterReflections` at Medium or High.
+It defaults to false. The feature needs ray queries and the hit shading pipelines. It works with
+either shadow mode and either floor mode. Check `renderer.effects().waterRayReflections` for
+support with the current settings and `renderer.stats().waterReflectionsTraced` for the actual pass.
+The GPU range is `water_reflections`.
+
+The displaced grid supplies a direction and eye distance per visible water pixel. The direction
+includes the same slopes, ripples and wakes as the final draw. A ray can reach geometry hidden
+from the camera or beyond the screen edge if the instance is in the acceleration structure.
+The traced image fades to the screen-space result between 44 and 64 m using the longer of the
+eye-to-wave and wave-to-hit distances. Beyond 16 m the pass skips waves reflecting 3% or less.
+Misses use the usual screen-space and sky paths. Rough water breaks up the reflected image.
+Underwater views retain the existing view through the surface.
+
+The pass uses two full-resolution RGBA16F targets (about 32 MiB at 1920 × 1080) plus the
+ray scene and its hit materials. Check GPU time and memory on the target device before enabling
+it by default. The rays see scene geometry only. There are no recursive water reflections.
 
 ## Caustics
 

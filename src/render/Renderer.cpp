@@ -975,6 +975,9 @@ void RendererImpl::applySettings() {
                                         noLighting));
     if (settings.pathTracer && !next.pathTracer)
         fallbacks.push_back(std::format("path tracer: {}; the real-time frame", noLighting));
+    if (settings.waterRayReflections && settings.waterReflections && !next.waterRayReflections &&
+        next.water != Water::Off && next.water != Water::Low)
+        fallbacks.push_back(std::format("ray-traced water reflections: {}; screen-space reflections", noLighting));
     if (settings.waterRefraction == WaterRefraction::RayTraced && next.waterRefraction != WaterRefraction::RayTraced &&
         next.water != Water::Off && next.water != Water::Low)
         fallbacks.push_back(std::format("ray-traced water floor: {}; the frame's image", noLighting));
@@ -2183,12 +2186,14 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     // The floor of a water with an end, seen along rays bent at its level.
     bool rayWater = !pathTracing && effects.waterRefraction == WaterRefraction::RayTraced && scene.water &&
                     scene.water->bounded() && cameraPos.y > scene.water->level;
+    bool rayMirror = effects.waterRayReflections && scene.water && cameraPos.y > scene.water->level &&
+                     hdrFormat == TextureFormat::Rgba16Float;
     // A frame that traces rays for its light (the water's floor alone does not make it one: it would bring the
     // lamps' images their shadow rays, the cost of another effect).
     const auto tracedLight = [&] {
         return rayShadows || rayOcclusion || localShadows > 0 || rayReflections || probes || pathTracing;
     };
-    const auto anyTraced = [&] { return tracedLight() || rayWater; };
+    const auto anyTraced = [&] { return tracedLight() || rayWater || rayMirror; };
     if (anyTraced() && !rayTracing.available()) {
         if (!rayTracingTried)
             rayTracing.init(*device, pipelineCount,
@@ -2197,14 +2202,15 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         if (!rayTracing.available()) {
             support.rayTracing = support.rayLighting = false;
             applySettings();
-            rayShadows = rayOcclusion = rayReflections = probes = rayIndirect = pathTracing = rayWater = false;
+            rayShadows = rayOcclusion = rayReflections = probes = rayIndirect = pathTracing = rayWater = rayMirror =
+                false;
             localShadows = 0;
         }
     }
-    if ((rayReflections || probes || pathTracing || rayWater) && !rayTracing.lighting()) {
+    if ((rayReflections || probes || pathTracing || rayWater || rayMirror) && !rayTracing.lighting()) {
         support.rayLighting = false; // the pipelines failed (logged)
         applySettings();
-        rayReflections = probes = rayIndirect = pathTracing = rayWater = false;
+        rayReflections = probes = rayIndirect = pathTracing = rayWater = rayMirror = false;
     }
     if (pathTracing && !pathTracer.ready()) {
         if (!pathTracerTried && !pathTracer.init(*device, rayTracing)) {
@@ -2277,7 +2283,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         waterMode = water.ready() ? effects.water : Water::Off;
     }
     if (waterMode == Water::Off && (settings.water == Water::Off || !scene.water)) water.release();
-    if (waterMode == Water::Off || waterMode == Water::Low) rayWater = false;
+    if (waterMode == Water::Off || waterMode == Water::Low) rayWater = rayMirror = false;
     if ((rainMode != Rain::Off || snowMode != Snow::Off || (cloudMode != Clouds::Off && settings.cloudShadows)) &&
         !ensureWeatherMaps()) {
         rainMode = Rain::Off;
@@ -2426,7 +2432,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         fu.localShadows = glm::vec4(float(mapSize), 1.0f / float(mapSize), kLocalShadowNormalOffset, cubeTan);
     bool rayTraced = anyTraced();
     // Hits are shaded (not only tested for shadows): every visible instance is in the top level, with its material.
-    const bool hitData = rayReflections || probes || pathTracing || rayWater;
+    const bool hitData = rayReflections || probes || pathTracing || rayWater || rayMirror;
     const bool denoisedUpscale = effects.upscaling == Upscaling::TemporalDenoised;
     const bool gbuffer = rayReflections || rayIndirect || denoisedUpscale || screenReflections;
     if (!rayTraced) rayTracing.releaseTargets();
@@ -2804,6 +2810,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                                  .reflections = rayReflections,
                                  .indirect = rayIndirect,
                                  .water = rayWater,
+                                 .waterMirror = rayMirror,
                                  .probeCascades = probes ? probeCascades : 0,
                                  .probeData = probes && probeFlags != 0,
                                  .temporal = rayTemporal,
@@ -3573,7 +3580,9 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                          .gusts = static_cast<bool>(scene.weather),
                          .under = water.cameraNearSurface(*scene.water, cameraPos, view.nearPlane),
                          .sunRays = waterShadowRays.x > 0.0f ? &rayTracing : nullptr,
-                         .shadow = waterShadowRays},
+                         .shadow = waterShadowRays,
+                         .mirrorRays = rayMask && rayMirror ? &rayTracing : nullptr,
+                         .hit = &hu},
                         stats)) {
                     stats.water = waterMode;
                     stats.waterCompute = effects.waterCompute;

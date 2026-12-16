@@ -918,6 +918,8 @@ Texture2D<float4> wakeTex : QUENCH_TEXTURE(8);
 SamplerState wakeSampler : QUENCH_SAMPLER(8);
 Texture2D<float4> waterSunMask : QUENCH_TEXTURE(9);
 SamplerState waterSunSampler : QUENCH_SAMPLER(9);
+Texture2D<float4> waterMirror : QUENCH_TEXTURE(10);
+SamplerState waterMirrorSampler : QUENCH_SAMPLER(10);
 
 // The mask has the render target's resolution. For a finite sun, average neighbouring samples
 // on the same wave only. Alpha encodes logarithmic view depth, with zero outside the water.
@@ -942,8 +944,8 @@ float3 waterSunVisibility(float2 uv) {
 #if defined(QUENCH_WATER_BOUNDED)
 // The floor seen along rays bent at the water's level (rt_water_fs of raylight.hlsl; read with wd.shore.x == 2): rgb:
 // the light from where each pixel's ray landed, a: its way through the water (m; 0: none).
-Texture2D<float4> floorTex : QUENCH_TEXTURE(10);
-SamplerState floorSampler : QUENCH_SAMPLER(10);
+Texture2D<float4> floorTex : QUENCH_TEXTURE(11);
+SamplerState floorSampler : QUENCH_SAMPLER(11);
 #endif
 
 // The frame's local lights and the screen tiles they reach, as the surfaces have them (quench/Surface.hlsli). Of
@@ -1608,6 +1610,23 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
     const float fresnel =
         0.02 + 0.98 * pow(1.0 - NdotV, 5.0 * exp(-2.69 * sigma)) / (1.0 + 22.7 * pow(sigma, 1.5));
 
+    // The sky's reflection. Of the waves the pixel does not resolve, the viewer sees more of the slopes that face
+    // them, the more the flatter they look across the water: on average the surface leans toward the viewer (by the
+    // slopes' variance times the tangent of the view's angle from the normal, at most 1.25 standard deviations),
+    // and the sea shows the sky from higher up than a mirror would: darker and bluer than the horizon behind it.
+    // A slope that would reflect the water itself reflects the sky above it.
+    const float3 across = V - N * NdotV;
+    const float lean = sigma * sigma * length(across) / max(NdotV, 1e-3);
+    const float leaning = lean / sqrt(1.0 + lean * lean / (1.57 * sigma * sigma));
+    const float3 seen = normalize(N + across * (leaning / max(length(across), 1e-4)));
+    float3 R = reflect(-V, seen);
+    R = normalize(float3(R.x, abs(R.y) + 0.02, R.z));
+    // Directions and eye distance only for visible nearby waves. Leave the underside to Snell's window.
+    [branch] if (wd.under.z < 0.0) {
+        const float reach = length(toCamera);
+        return (reach < 64.0 && (reach < 16.0 || fresnel > 0.03)) ? float4(R, reach) : float4(0, 0, 0, 0);
+    }
+
     // The sun on the surface, under the clouds and the scene's shadows.
     const float3 L = quenchFrame.sunDir.xyz;
     float3 sun = quenchFrame.sunColor.rgb * quenchFrame.sunDir.w;
@@ -1917,17 +1936,6 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
         localLit += 0.5 * upwelling;
     }
 
-    // The sky's reflection. Of the waves the pixel does not resolve, the viewer sees more of the slopes that face
-    // them, the more the flatter they look across the water: on average the surface leans toward the viewer (by the
-    // slopes' variance times the tangent of the view's angle from the normal, at most 1.25 standard deviations),
-    // and the sea shows the sky from higher up than a mirror would: darker and bluer than the horizon behind it.
-    // A slope that would reflect the water itself reflects the sky above it.
-    const float3 across = V - N * NdotV;
-    const float lean = sigma * sigma * length(across) / max(NdotV, 1e-3);
-    const float leaning = lean / sqrt(1.0 + lean * lean / (1.57 * sigma * sigma));
-    const float3 seen = normalize(N + across * (leaning / max(length(across), 1e-4)));
-    float3 R = reflect(-V, seen);
-    R = normalize(float3(R.x, abs(R.y) + 0.02, R.z));
     float3 sky = quenchSkyReflection(waterSkyCube, waterSkyCubeSampler, R, rough);
     // A transient column of light, too narrow and short-lived for the sky cube.
     // The resolved slopes break up its image and the missing slopes broaden it.
@@ -1956,7 +1964,14 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
 #else
     const float mirrorLike = 1.0;
 #endif
-    [branch] if (wd.effects.x > 0.5 && fresnel > 0.03 && mirrorLike > 0.0) {
+    float4 traced = float4(0, 0, 0, 0);
+    float weight = 0.0;
+    [branch] if (wd.under.z > 0.0) {
+        traced = waterMirror.Load(int3(int2(i.position.xy), 0));
+        if (traced.a > 0.0)
+            weight = 1.0 - smoothstep(44.0, 64.0, max(length(toCamera), traced.a));
+    }
+    [branch] if (weight < 1.0 && wd.effects.x > 0.5 && fresnel > 0.03 && mirrorLike > 0.0) {
         // A short basin has an edge and several thin reflectors in almost every march. A smoothly varying
         // start avoids a per-pixel salt-and-pepper mask through every reflected palm or chair leg.
 #if defined(QUENCH_WATER_BOUNDED)
@@ -1967,6 +1982,11 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
         const float4 mirrored = waterReflectScene(i.world, R, int(wd.effects.x), dither, mirrorMet);
         mirrorShown = mirrored.a * mirrorLike;
         sky = lerp(sky, mirrored.rgb, mirrorShown);
+    }
+    if (weight > 0.0) {
+        sky = lerp(sky, traced.rgb, weight * mirrorLike);
+        mirrorShown = lerp(mirrorShown, mirrorLike, weight);
+        mirrorMet = traced.a;
     }
     // The lamps that show as their image (LightDesc::highlightRange): the glint of a sphere that glows as the lamp
     // does, as far as the image's range, over the roughness of the waves the pixel does not resolve (the

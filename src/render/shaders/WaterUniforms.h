@@ -46,8 +46,8 @@ struct QUENCH_ALIGN16 WaterDrawUniforms {
     // vertices start to move onto the next ring's grid, y: 1 / the distance over which they do, z: the camera's
     // height term (m), w: 0 a ring, 1 the last ring (the waves fade toward its rim), 2 the skirt to the horizon
     float4 morph;
-    float4 place;      // x: the water's level (world y, m), y: cascades, z: modes per side, w: the textures' last mip
-    float4 patches;    // per cascade: 1 / its patch's length (1/m; 0: none)
+    float4 place;   // x: the water's level (world y, m), y: cascades, z: modes per side, w: the textures' last mip
+    float4 patches; // per cascade: 1 / its patch's length (1/m; 0: none)
     // lens.w: 0 shadow maps, 1 hard traced visibility, 2 soft traced visibility
     float4 lens;       // xy: half the projection's scale (uv per unit of x / depth, y / depth), z: the near plane (m)
     float4 absorption; // rgb: what a metre of water takes from light (1/m)
@@ -76,7 +76,7 @@ struct QUENCH_ALIGN16 WaterDrawUniforms {
     // The wake map: xy: its centre (world xz, m), z: 1 / its side (1/m; 0: none), w: its texel (m)
     float4 wake;
     // x: 1 when the camera may be under the surface (both sides of it are shaded), y: 1 when the surface's underside
-    // is its triangles' front face, zw: unused
+    // is its triangles' front face, z: -1 to write reflection rays, 1 to read their hits, w: unused
     float4 under;
     // A water with an end: xy: its rectangle's centre (world xz), zw: its half extents (m; 0: a sea without end)
     float4 bounds;

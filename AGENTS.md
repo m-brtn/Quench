@@ -6,11 +6,15 @@ people who want to make games: what the engine does and where it runs; verificat
 
 ## Project overview
 
-**Current release (2026-12-16) · [0.24.16](docs/releases/v0.24.16.md).** The sea and bounded water
+**Current release (2026-12-16) · [0.24.17](docs/releases/v0.24.17.md).** Nearby waves can
+[reflect geometry outside the view](docs/water.md#ray-traced-reflections-on-nearby-water).
+Enable `RenderSettings::waterRayReflections` and check `RenderStats::waterReflectionsTraced`.
+
+**Previous release (2026-12-16) · [0.24.16](docs/releases/v0.24.16.md).** The sea and bounded water
 receive [ray-traced sunlight](docs/water.md#ray-traced-sun-shadows) on displaced waves.
 Use `RenderStats::waterSunTraced` to check whether the pass ran.
 
-**Previous release (2026-12-15) · [0.24.15](docs/releases/v0.24.15.md).** The Windows SDL drivers
+**Earlier release (2026-12-15) · [0.24.15](docs/releases/v0.24.15.md).** The Windows SDL drivers
 support optional [hardware ray queries](docs/windows-ray-queries.md) on D3D12 and Vulkan.
 
 **Earlier release (2026-12-15) · [0.24.14](docs/releases/v0.24.14.md).** Water adds a catalogue

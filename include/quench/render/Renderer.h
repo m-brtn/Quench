@@ -327,6 +327,9 @@ struct RenderSettings {
     // drawn before the water: Medium and High; off, and where the march finds nothing, the sky's reflection only).
     // A water with an end follows the line of sight bent at its surface to its floor at Medium and High either way.
     bool waterReflections = true;
+    // Trace reflections from nearby waves. Requires waterReflections and Medium or High water.
+    // Misses and distant water keep the screen-space and sky fallbacks.
+    bool waterRayReflections = false;
     // What a water with an end shows of its floor: the frame's image, or what rays bent at its level meet (on a
     // device that traces rays; docs/water.md, "The floor by rays"). RenderStats::waterFloorTraced says which.
     WaterRefraction waterRefraction = WaterRefraction::Screen;
@@ -396,6 +399,7 @@ struct ActiveEffects {
     // the CPU. None in the path tracer's frame.
     Water water = Water::Off;
     bool waterCompute = false;
+    bool waterRayReflections = false;
     WaterRefraction waterRefraction = WaterRefraction::Screen;
 
     friend bool operator==(const ActiveEffects&, const ActiveEffects&) = default;
@@ -611,6 +615,7 @@ struct RenderStats {
     std::uint32_t waterBedDraws = 0;
     float waterWash = 0.0f;
     std::uint32_t waterReflectionSteps = 0;
+    bool waterReflectionsTraced = false; // The displaced surface reflection pass ran this frame.
     bool waterCaustics = false;
     // The floor of a water with an end was traced this frame (WaterRefraction::RayTraced).
     bool waterFloorTraced = false;
