@@ -164,6 +164,28 @@ Call `stream.update()` once per frame. Check `stream.clusterWanted(instance)` an
 the placement slot stable and updates the scene's mesh references. A detailed instance pins
 its mesh until replaced. Remove all instances before destroying the stream.
 
+For a three-level hierarchy call `MeshStream::bakeBranch(page)` on each nonempty detail page.
+Store `Branch::payload` in place of its original detail. A terminal branch has no children and
+uses the normal one-file swap. A split stores two child proxies together in the payload and two
+full-resolution `Page::detail` files separately. Preserve the order, centres, radii and errors
+of both children. Discard their temporary meshes after cooking. The baker keeps the simpler path
+for small pages, non-decreasing error or insufficient triangle savings.
+
+Register a split with `auto id = stream.addPage(path, 2)`. Bind its resident fallback as above.
+Build a stable pair of `MeshStream::Child` records with just the bounds and the IDs from
+`stream.addPage(childPath)`. After each update call `stream.updateBranch(instance, id, children)`
+for each split placement in place of the manual mesh swap. This installs the complete pair
+atomically, then lets the same renderer select each child independently on subsequent frames.
+The parent stays available for collapse. Hiding or removing the parent also hides or removes
+its children. Use the same child IDs for the lifetime of the binding.
+
+Positions and tangent handedness stay exact. Directions use steps of 1/4096, UVs retain 16
+mantissa bits and colours retain 10 before the usual meshoptimizer encoding. Decoding yields
+ordinary full-size vertices. Budget decoded meshes, their cluster data and the intermediate
+proxies. `Stats::sourceBytes` accumulates encoded bytes for successfully published loads only,
+including reloads. It excludes abandoned jobs. `splits` and `refinements` count placement
+transitions, not unique files or active instances.
+
 Native indexed lists can select pages on the GPU with `gpuDrivenClusters`, `gpuClusterLod`,
 `clusterCulling`, positive `clusterLodErrorPixels` and `gpuPageRequests` (on by default).
 The kernel checks projected error, the camera frustum and authored occluders. With

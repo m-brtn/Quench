@@ -9,6 +9,7 @@
 
 #include <cmath>
 #include <glm/geometric.hpp>
+#include <meshoptimizer.h>
 
 #include <algorithm>
 #include <limits>
@@ -118,26 +119,151 @@ Result<std::vector<MeshStream::Page>> MeshStream::bakePages(const MeshData& sour
     return pages;
 }
 
-MeshStream::Id MeshStream::addPage(std::string assetPath) {
-    if (assetPath.empty()) return 0;
-    return add([path = std::move(assetPath)] {
-        std::vector<Part> parts;
+namespace {
+// Preserve every position, including duplicated vertices on boundaries between pages.
+// Quantizing directions on a binary grid before meshoptimizer's byte-lane coding makes the
+// attribute streams cheaper without introducing a second on-disk container.
+Result<std::vector<std::uint8_t>> encodeParts(std::span<const MeshData> parts) {
+    assets::ModelData model;
+    model.materials.emplace_back();
+    model.boundsMin = glm::vec3(std::numeric_limits<float>::max());
+    model.boundsMax = -model.boundsMin;
+    for (const auto& data : parts) {
+        auto& mesh = model.meshes.emplace_back();
+        mesh.boundsMin = mesh.boundsMax = data.vertices.front().position;
+        mesh.indices = data.indices;
+        mesh.lods.push_back({0, std::uint32_t(mesh.indices.size()), 0});
+        mesh.vertices.reserve(data.vertices.size());
+        for (auto v : data.vertices) {
+            mesh.boundsMin = glm::min(mesh.boundsMin, v.position);
+            mesh.boundsMax = glm::max(mesh.boundsMax, v.position);
+            for (int i = 0; i < 3; ++i) {
+                v.normal[i] = std::round(v.normal[i] * 4096.f) / 4096.f;
+                v.tangent[i] = std::round(v.tangent[i] * 4096.f) / 4096.f;
+            }
+            for (int i = 0; i < 4; ++i) v.color[i] = meshopt_quantizeFloat(v.color[i], 10);
+            for (int i = 0; i < 2; ++i) v.uv[i] = meshopt_quantizeFloat(v.uv[i], 16);
+            mesh.vertices.push_back({v.position, v.normal, v.uv, v.color, v.tangent});
+        }
+        model.boundsMin = glm::min(model.boundsMin, mesh.boundsMin);
+        model.boundsMax = glm::max(model.boundsMax, mesh.boundsMax);
+    }
+    return assets::writeModel(model);
+}
+
+Result<std::vector<MeshData>> decodeParts(std::span<const std::uint8_t> bytes, unsigned count) {
+    auto model = assets::readModel(bytes);
+    if (!model || model->meshes.size() != count) return Error{"invalid mesh page"};
+    std::vector<MeshData> out;
+    for (auto& m : model->meshes) {
+        if (m.skin >= 0 || !m.morphTargets.empty() || m.lods.size() != 1 || m.lods.front().firstIndex ||
+            m.lods.front().indexCount != m.indices.size() || m.vertices.empty() || m.indices.empty())
+            return Error{"expected a rigid, single-level page"};
+        auto& data = out.emplace_back();
+        data.indices = std::move(m.indices);
+        data.vertices.reserve(m.vertices.size());
+        for (const auto& v : m.vertices) data.vertices.push_back({v.position, v.normal, v.uv, v.color, v.tangent});
+    }
+    return out;
+}
+} // namespace
+
+Result<MeshStream::Branch> MeshStream::bakeBranch(const Page& page) {
+    auto decoded = decodeParts(page.detail, 1);
+    if (!decoded) return Error{decoded.error()};
+    const auto& data = decoded->front();
+    const auto triangles = std::uint32_t(data.indices.size() / 3);
+    const auto terminal = [&]() -> Result<Branch> {
+        auto bytes = encodeParts(*decoded);
+        if (!bytes) return Error{bytes.error()};
+        return Branch{.payload = std::move(*bytes)};
+    };
+    if (triangles <= 1024) return terminal();
+    // The next spatial cut uses independently locked borders. A missing proxy or
+    // non-decreasing error would make a level useless, so fold it into its parent.
+    auto split = bakePages(data, (triangles + 1) / 2);
+    if (!split || split->size() != 2) return terminal();
+    std::array<MeshData, 2> proxies;
+    std::size_t count = 0;
+    for (unsigned i = 0; i < 2; ++i) {
+        auto& child = (*split)[i];
+        if (child.detail.empty() || !(child.error > 0 && child.error < page.error)) return terminal();
+        proxies[i] = std::move(child.fallback);
+        count += proxies[i].indices.size();
+    }
+    if (count <= page.fallback.indices.size() || count * 4 >= data.indices.size() * 3) return terminal();
+    for (auto& child : *split) {
+        auto part = decodeParts(child.detail, 1);
+        if (!part) return Error{part.error()};
+        auto bytes = encodeParts(*part);
+        if (!bytes) return Error{bytes.error()};
+        child.detail = std::move(*bytes);
+    }
+    auto payload = encodeParts(proxies);
+    if (!payload) return Error{payload.error()};
+    return Branch{std::move(*payload), std::move(*split)};
+}
+
+MeshStream::Id MeshStream::addPage(std::string assetPath, unsigned parts) {
+    if (assetPath.empty() || !parts) return 0;
+    return add([path = std::move(assetPath), parts] {
+        std::vector<Part> out;
         auto file = fs::readAsset(path);
-        if (!file) return parts;
-        auto model = assets::readModel(*file);
-        if (!model || model->meshes.size() != 1) return parts;
-        auto& mesh = model->meshes.front();
-        if (mesh.skin >= 0 || !mesh.morphTargets.empty() || mesh.lods.size() != 1 || mesh.lods.front().firstIndex ||
-            mesh.lods.front().indexCount != mesh.indices.size())
-            return parts;
-        auto& part = parts.emplace_back();
-        part.clusterLod = true;
-        part.data.indices = std::move(mesh.indices);
-        part.data.vertices.reserve(mesh.vertices.size());
-        for (const auto& v : mesh.vertices)
-            part.data.vertices.push_back({v.position, v.normal, v.uv, v.color, v.tangent});
-        return parts;
+        if (!file) return out;
+        auto decoded = decodeParts(*file, parts);
+        if (!decoded) return out;
+        for (auto& data : *decoded) out.push_back({.data = std::move(data), .clusterLod = true});
+        out.front().sourceBytes = file->size();
+        return out;
     });
+}
+
+bool MeshStream::updateBranch(InstanceId instance, Id parent, std::span<const Child> children) {
+    auto& scene = *m_scene.m_impl;
+    auto* entry = scene.instances.get(instance);
+    if (!entry || !entry->page || children.size() != 2 || !parent || parent > m_entries.size()) return false;
+    const auto proxies = meshes(parent);
+    const auto index = entry->page - 1;
+    auto handles = scene.pageRoots[index].children;
+    if (scene.pageRoots[index].demand != m_entries[parent - 1].demand) return false;
+    if (!clusterWanted(instance) || proxies.size() != 2) {
+        if (handles[0]) {
+            scene.pageRoots[index].children = {};
+            scene.pageRoots[index].detailed = false;
+            for (auto h : handles) m_scene.removeInstance(h);
+        }
+        return false;
+    }
+    if (!handles[0]) {
+        for (auto& child : children)
+            if (!child.id || child.id > m_entries.size() || child.id == parent ||
+                !(child.bounds.error > 0 && child.bounds.error < scene.pageRoots[index].localError) ||
+                !(child.bounds.radius >= 0))
+                return false;
+        // Both children are drawable before the parent disappears. Adding instances
+        // or binding pages can move the backing arrays, so only retain handles.
+        auto desc = entry->desc;
+        for (unsigned i = 0; i < 2; ++i) {
+            desc.mesh = proxies[i];
+            handles[i] = m_scene.addInstance(desc);
+            if (!handles[i]) {
+                if (i) m_scene.removeInstance(handles[0]);
+                return false;
+            }
+            bindCluster(handles[i], children[i].bounds, false, children[i].id);
+        }
+        scene.pageRoots[index].children = handles;
+        scene.pageRoots[index].detailed = true;
+        ++m_stats.splits;
+    }
+    for (unsigned i = 0; i < 2; ++i) {
+        auto detail = meshes(children[i].id);
+        const bool refine = detail.size() == 1 && clusterWanted(handles[i]);
+        const auto mesh = refine ? detail.front() : proxies[i];
+        if (scene.instances.get(handles[i])->desc.mesh != mesh && setClusterMesh(handles[i], mesh, refine) && refine)
+            ++m_stats.refinements;
+    }
+    return true;
 }
 
 void MeshStream::requestPage(Id id, const Page& page, glm::vec3 eye, float pixelScale, float tolerance) {
@@ -148,6 +274,9 @@ void MeshStream::requestPage(Id id, const Page& page, glm::vec3 eye, float pixel
 void MeshStream::bindCluster(InstanceId instance, const Page& page, bool detailed, Id automatic) {
     auto* entry = m_scene.m_impl->instances.get(instance);
     if (!entry) return;
+    for (auto h : m_scene.m_impl->children(*entry))
+        if (h) m_scene.removeInstance(h);
+    if (entry->page) m_scene.m_impl->pageRoots[entry->page - 1].children = {};
     if (automatic > m_entries.size() || !(page.error > 0) || !(page.radius >= 0)) {
         m_scene.m_impl->unbindPage(*entry);
         return;
@@ -266,6 +395,7 @@ void MeshStream::upload(Entry& entry, std::size_t bytes) {
         m_stats.bytes += bytes;
         ++m_stats.resident;
         ++m_stats.uploads;
+        for (const auto& part : entry.result->parts) m_stats.sourceBytes += part.sourceBytes;
     }
     entry.result.reset();
     entry.job = {};

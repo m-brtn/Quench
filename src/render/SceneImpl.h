@@ -99,6 +99,7 @@ struct PageRoot {
     float radius = 0, error = 0, priority = 0;
     bool visible = false, detailed = false;
     InstanceId owner{};
+    std::array<InstanceId, 2> children{};
     glm::vec3 localCenter{};
     float localRadius = 0, localError = 0;
 
@@ -254,6 +255,9 @@ struct SceneImpl {
             }
             pageBits.clear();
         }
+    }
+    std::array<InstanceId, 2> children(const InstanceEntry& entry) const {
+        return entry.page ? pageRoots[entry.page - 1].children : std::array<InstanceId, 2>{};
     }
     void unbindPage(InstanceEntry& entry) {
         if (!entry.page) return;

@@ -435,6 +435,54 @@ QUENCH_TEST(renderer_cluster_page_feedback) {
     CHECK(!stream.requestCluster(low, a) && !stream.requestCluster(low, replacement), "no stale slot feedback");
 }
 
+QUENCH_TEST(renderer_cluster_page_branch) {
+    QUENCH_GPU_DEVICE(device);
+    auto settings = plainSettings();
+    settings.clusterLodErrorPixels = 1.f;
+    settings.gpuClusterLod = settings.gpuDrivenClusters = settings.clusterCulling = true;
+    settings.clusterLodHiZ = false;
+    auto renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "renderer");
+    auto target = makeTarget(device);
+    REQUIRE(target, "target");
+    Scene scene(device);
+    JobSystem jobs({.workerThreads = 0});
+    MeshStream stream(scene, jobs, {.maxPending = 1});
+    auto data = boxMesh(glm::vec3(.5f));
+    auto mesh = scene.addMesh(data.desc());
+    REQUIRE(mesh, "fallback");
+    auto mat = scene.addMaterial({});
+    auto root = scene.addInstance({.mesh = *mesh, .material = mat});
+    auto parent = stream.add([data] { return std::vector<MeshStream::Part>{{data}, {data}}; });
+    auto leaf = [data] { return std::vector<MeshStream::Part>{{data}}; };
+    const MeshStream::Child children[] = {{{.center = {-.2f, 0, 0}, .radius = .3f, .error = .2f}, stream.add(leaf)},
+                                          {{.center = {.2f, 0, 0}, .radius = .3f, .error = .0001f}, stream.add(leaf)}};
+    stream.bindCluster(root, {.radius = 1, .error = .5f}, false, parent);
+    const auto frame = [&] {
+        renderOnce(device, *renderer, scene, lookAt({0, 0, 5}, {0, 0, 0}), *target);
+        stream.update();
+        auto split = stream.updateBranch(root, parent, children);
+        jobs.waitAll();
+        return split;
+    };
+    CHECK(!frame(), "fallback while first request is in flight");
+    for (int i = 0; i < 8; i++) frame();
+    REQUIRE(stream.meshes(parent).size() == 2, "both child proxies available");
+    CHECK(stream.stats().splits == 1 && stream.stats().refinements == 1, "one independent refinement");
+    CHECK(stream.meshes(children[0].id).size() == 1 && stream.meshes(children[1].id).empty(),
+          "other child stays coarse");
+    scene.setVisible(root, false);
+    CHECK(!frame(), "collapse hidden parent");
+    for (int i = 0; i < 4; i++) frame();
+    CHECK(stream.stats().bytes == 0, "child meshes evicted");
+    scene.setVisible(root, true);
+    for (int i = 0; i < 8; i++) frame();
+    CHECK(stream.stats().splits == 2, "return to a collapsed branch");
+    scene.removeInstance(root);
+    stream.update();
+    CHECK(stream.stats().bytes == 0 && !stream.stats().failures, "recursive removal releases published meshes");
+}
+
 QUENCH_TEST(renderer_cluster_page_gpu) {
     QUENCH_GPU_DEVICE(device);
     auto settings = plainSettings();

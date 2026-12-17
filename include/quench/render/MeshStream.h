@@ -21,7 +21,8 @@ public:
         MeshId shadowProxy{}; // optional, owned by the caller for the lifetime of the stream
         float shadowTexelSize = 0;
         bool computeDeformation = false;
-        bool clusterLod = false; // prepare the hierarchy on the build worker, including upload budget accounting
+        bool clusterLod = false;     // prepare the hierarchy on the build worker, including upload budget accounting
+        std::size_t sourceBytes = 0; // file size before decoding
     };
     using Build = std::function<std::vector<Part>()>;
     struct Settings {
@@ -32,7 +33,9 @@ public:
         std::size_t residentBytes = 0;      // hard published payload cap, zero for unlimited
     };
     struct Stats {
-        std::size_t bytes = 0; // published vertex, index and tree payload, excluding allocator padding
+        std::size_t bytes = 0;                // published vertex, index and tree payload, excluding allocator padding
+        std::uint64_t sourceBytes = 0;        // cumulative encoded bytes of published pages
+        unsigned splits = 0, refinements = 0; // cumulative branch expansions and child upgrades
         unsigned resident = 0, pending = 0, wanted = 0;
         unsigned deferred = 0;                             // this update, waiting for residency space
         unsigned uploads = 0, evictions = 0, failures = 0; // cumulative
@@ -58,7 +61,22 @@ public:
     static Result<std::vector<Page>> bakePages(const MeshData& source, std::uint32_t trianglesPerPage = 4096);
     // Register just a path. No file read until this page is requested. The caller owns
     // fallback instances and switches them when meshes(id) becomes nonempty.
-    Id addPage(std::string assetPath);
+    Id addPage(std::string assetPath, unsigned parts = 1);
+    // Bake an optional pair of spatial children below an existing page. The returned
+    // branch payload contains both proxies, or one terminal mesh when splitting would
+    // not reduce error and cost. Store each child detail separately.
+    struct Branch {
+        std::vector<std::uint8_t> payload;
+        std::vector<Page> children;
+    };
+    static Result<Branch> bakeBranch(const Page& page);
+    struct Child {
+        Page bounds;
+        Id id = 0;
+    };
+    // After update(), apply a two-part branch to a bound fallback. Until both proxies
+    // are available keep the parent visible. Children then refine independently.
+    bool updateBranch(InstanceId instance, Id parent, std::span<const Child> children);
     // Eye in object space. Pixel scale is half the render height times the vertical projection scale.
     void requestPage(Id id, const Page& page, glm::vec3 eye, float pixelScale, float tolerance);
 

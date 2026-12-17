@@ -3705,7 +3705,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     float sceneTop = -1e30f; // the highest point of the opaque surfaces in view, by their bounding spheres (m)
     for (std::uint32_t i = 0; i < slots; ++i) {
         InstanceEntry* inst = scene.instances.slot(i);
-        if (!inst || !inst->desc.visible) continue;
+        if (!inst || !inst->desc.visible || (inst->page && scene.pageRoots[inst->page - 1].children[0])) continue;
         MeshEntry* mesh = scene.meshes.get(inst->desc.mesh);
         const MaterialEntry* material = scene.materials.get(inst->desc.material);
         if (!mesh || !material) continue;

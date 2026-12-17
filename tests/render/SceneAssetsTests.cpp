@@ -209,6 +209,61 @@ bool settle(assets::AssetManager& manager, SceneAssets& sceneAssets) {
 
 } // namespace
 
+QUENCH_TEST(mesh_stream_branch_codec) {
+    QUENCH_GPU_DEVICE(device);
+    useDir(device, "branch_codec");
+    auto pages = MeshStream::bakePages(sphereMesh(2.f, 64, 128), 4096);
+    REQUIRE(pages && !pages->empty(), "pages available");
+    bool branched = false;
+    for (const auto& page : *pages) {
+        if (page.detail.empty()) continue;
+        auto branch = MeshStream::bakeBranch(page);
+        REQUIRE(branch, "encode page");
+        const auto src = assets::readModel(page.detail);
+        const auto parent = assets::readModel(branch->payload);
+        REQUIRE(src && parent, "valid models");
+        MeshStream::Page terminal{.detail = page.detail};
+        auto compact = MeshStream::bakeBranch(terminal);
+        REQUIRE(compact && compact->children.empty(), "no intermediate level without error reduction");
+        CHECK(compact->payload.size() < page.detail.size(), "attribute compression shrinks a sphere page");
+        if (branch->children.empty()) continue;
+        REQUIRE(parent->meshes.size() == 2 && branch->children.size() == 2, "paired proxies");
+        std::size_t indices = 0;
+        for (auto& child : branch->children) {
+            CHECK(child.error > 0 && child.error < page.error, "monotone projected error");
+            auto leaf = assets::readModel(child.detail);
+            REQUIRE(leaf && leaf->meshes.size() == 1, "single child");
+            indices += leaf->meshes[0].indices.size();
+            for (auto& v : leaf->meshes[0].vertices) {
+                const auto& original = src->meshes[0].vertices;
+                const auto match = std::ranges::find_if(original, [&](auto& o) {
+                    return o.position == v.position && glm::length(o.normal - v.normal) < .001f &&
+                           glm::length(o.uv - v.uv) < .00001f && o.tangent.w == v.tangent.w &&
+                           glm::length(o.tangent - v.tangent) < .001f;
+                });
+                REQUIRE(match != original.end(), "exact seam positions, bounded attribute error");
+            }
+        }
+        CHECK(indices == src->meshes[0].indices.size(), "full triangle count preserved");
+        writeFile("pages/branch.qmodel", branch->payload);
+        Scene scene(device);
+        JobSystem jobs({.workerThreads = 0});
+        MeshStream stream(scene, jobs, {});
+        auto id = stream.addPage("pages/branch.qmodel", 2);
+        stream.request(id, 0);
+        stream.update();
+        jobs.waitAll();
+        stream.request(id, 0);
+        stream.update();
+        CHECK(stream.meshes(id).size() == 2 && stream.stats().sourceBytes == branch->payload.size(),
+              "one publish for both children");
+        branched = true;
+        break;
+    }
+    CHECK(branched, "hierarchy includes an intermediate level");
+    CHECK(!MeshStream::bakeBranch({.detail = {1, 2, 3}}), "corrupt payload rejected");
+}
+
 QUENCH_TEST(mesh_stream_virtual_pages) {
     QUENCH_GPU_DEVICE(device);
     useDir(device, "virtual_pages");

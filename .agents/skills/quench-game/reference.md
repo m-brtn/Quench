@@ -192,6 +192,11 @@ when disabled. Compare close silhouettes and distant foliage with blur on and of
   On completed reads, `clusterPageRequests` counts unique requests and `clusterPagesHidden` counts placements
   rejected by depth. `clusterPageFeedbackBytes` includes the upload and downloads. For manual submission omit
   the ID and call `requestCluster` before updating. For manual prefetch use `requestPage`.
+  For three levels, run `MeshStream::bakeBranch` on nonempty detail during cooking. Save `Branch::payload`
+  and independent child files. Terminal pages use the normal swap. For a split use `addPage(path, 2)`,
+  bind the parent and call `updateBranch(instance, id, children)` after each update with two ordered
+  `MeshStream::Child` bounds and file IDs. Count `splits`, `refinements` and published file `sourceBytes`.
+  Compression preserves positions and reduces attribute precision on disk. Budget full decoded vertices.
   See `docs/render.md`. Keep proxies resident and cap published detail with `MeshStream::Settings::residentBytes`.
   Portable `clusterLodHiZ` needs cluster and occlusion culling and solid occluders supplied with `setOccluders`.
   `clusterLodHiZCulled` reports additional hierarchy culls (audit GPU jobs).

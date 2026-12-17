@@ -483,6 +483,8 @@ void Scene::setTransform(InstanceId instance, const glm::mat4& transform, bool t
         m_impl->changePage(root);
     }
     entry->desc.transform = transform;
+    for (auto id : m_impl->children(*entry))
+        if (id) setTransform(id, transform, teleport);
 }
 
 void Scene::setVisible(InstanceId instance, bool visible) {
@@ -493,17 +495,25 @@ void Scene::setVisible(InstanceId instance, bool visible) {
             m_impl->changePage(root);
         }
         entry->desc.visible = visible;
+        for (auto id : m_impl->children(*entry))
+            if (id) setVisible(id, visible);
     }
 }
 
 void Scene::setCastsShadows(InstanceId instance, bool castsShadows) {
-    if (InstanceEntry* entry = lookup(m_impl->instances, instance, "setCastsShadows: stale or null instance"))
+    if (InstanceEntry* entry = lookup(m_impl->instances, instance, "setCastsShadows: stale or null instance")) {
         entry->desc.castsShadows = castsShadows;
+        for (auto id : m_impl->children(*entry))
+            if (id) setCastsShadows(id, castsShadows);
+    }
 }
 
 void Scene::setWaterBed(InstanceId instance, bool waterBed) {
-    if (InstanceEntry* entry = lookup(m_impl->instances, instance, "setWaterBed: stale or null instance"))
+    if (InstanceEntry* entry = lookup(m_impl->instances, instance, "setWaterBed: stale or null instance")) {
         entry->desc.waterBed = waterBed;
+        for (auto id : m_impl->children(*entry))
+            if (id) setWaterBed(id, waterBed);
+    }
 }
 
 void Scene::setInstanceMaterial(InstanceId instance, MaterialId material) {
@@ -513,6 +523,8 @@ void Scene::setInstanceMaterial(InstanceId instance, MaterialId material) {
     next->users++;
     if (MaterialEntry* old = m_impl->materials.get(entry->desc.material)) old->users--;
     entry->desc.material = material;
+    for (auto id : m_impl->children(*entry))
+        if (id) setInstanceMaterial(id, material);
 }
 
 void Scene::setInstanceColor(InstanceId instance, const glm::vec4& color, const glm::vec4& custom) {
@@ -520,6 +532,8 @@ void Scene::setInstanceColor(InstanceId instance, const glm::vec4& color, const 
     if (!entry) return;
     entry->desc.color = color;
     entry->desc.custom = custom;
+    for (auto id : m_impl->children(*entry))
+        if (id) setInstanceColor(id, color, custom);
 }
 
 void Scene::removeInstance(InstanceId instance) {
@@ -527,6 +541,8 @@ void Scene::removeInstance(InstanceId instance) {
     if (!entry) return;
     if (MeshEntry* mesh = m_impl->meshes.get(entry->desc.mesh)) mesh->users--;
     if (MaterialEntry* material = m_impl->materials.get(entry->desc.material)) material->users--;
+    for (auto child : m_impl->children(*entry))
+        if (child) removeInstance(child);
     m_impl->unbindPage(*entry);
     m_impl->instances.remove(instance);
 }
