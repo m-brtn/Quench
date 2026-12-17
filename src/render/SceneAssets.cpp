@@ -214,7 +214,7 @@ Result<void> ModelAsset::decode(fs::Bytes bytes) {
         }
         if (adaptive && mesh.skin < 0 && mesh.morphTargets.empty() &&
             pending.materials[mesh.material].alphaMode == assets::AlphaMode::Opaque)
-            out.clusters = detail::buildClusterLod(out.vertices, out.indices);
+            out.clusters = detail::buildClusterLod(out.vertices, out.indices, m_owner.scene().compactVertices());
         pending.meshes.push_back(std::move(out));
     }
     if (pending.meshes.empty()) return Error{"the model's level of detail has no triangles"};
@@ -226,7 +226,7 @@ std::uint64_t ModelAsset::uploadBytes() const {
     if (!m_pending) return 0;
     std::uint64_t bytes = 0;
     for (const PendingMesh& mesh : m_pending->meshes)
-        bytes += mesh.vertices.size() * sizeof(Vertex) +
+        bytes += mesh.vertices.size() * (mesh.clusters ? mesh.clusters->stride() : sizeof(Vertex)) +
                  (mesh.clusters ? mesh.clusters->uploadBytes() : mesh.indices.size() * sizeof(std::uint32_t)) +
                  mesh.skinning.size() * sizeof(SkinVertex) + mesh.morphs.size() * 3 * sizeof(glm::vec4);
     return bytes;
@@ -286,7 +286,7 @@ Result<void> ModelAsset::finish() {
         }
         parts.push_back({*id, materials[mesh.material], std::uint32_t(mesh.indices.size() / 3), mesh.skin,
                          mesh.morphTargets, mesh.morphDefaults});
-        gpuBytes += mesh.vertices.size() * sizeof(Vertex) +
+        gpuBytes += mesh.vertices.size() * (mesh.clusters ? mesh.clusters->stride() : sizeof(Vertex)) +
                     (mesh.clusters ? mesh.clusters->uploadBytes() : mesh.indices.size() * sizeof(std::uint32_t)) +
                     mesh.skinning.size() * sizeof(SkinVertex) + mesh.morphs.size() * 3 * sizeof(glm::vec4);
     }

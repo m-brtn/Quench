@@ -14,7 +14,7 @@
 // prepass depth, 1 the G-buffer normal and roughness, 2 the color array (sRGB: base color, emissive), 3 the linear
 // array (metallic-roughness, normal maps), 4 and 5 the probe grid's irradiance and distance atlases, 6 the area lights' table
 // (quench/AreaLights.hlsli), then the entry's own (QUENCH_RT_SAMPLERS in all); storage buffers after them:
-// RayInstanceData[], the vertex table and the frame's skinned vertices (four float4 per vertex), the index table;
+// RayInstanceData[], the packed vertex table and the frame's skinned vertices, the index table;
 // then the acceleration structure.
 
 #include "quench/AreaLights.hlsli"
@@ -58,13 +58,13 @@ static float rtHitLod = 0.0; // the level rtSurfaceAt() chose for its hit
 
 #if QUENCH_RT_SAMPLERS == 7
 StructuredBuffer<RayInstanceData> rtInstances : QUENCH_STORAGE(7);
-StructuredBuffer<float4> rtVertices : QUENCH_STORAGE(8);
+StructuredBuffer<uint> rtVertices : QUENCH_STORAGE(8);
 StructuredBuffer<float4> rtSkinned : QUENCH_STORAGE(9);
 StructuredBuffer<uint> rtIndices : QUENCH_STORAGE(10);
 RaytracingAccelerationStructure rtScene : QUENCH_STORAGE(11);
 #elif QUENCH_RT_SAMPLERS == 9
 StructuredBuffer<RayInstanceData> rtInstances : QUENCH_STORAGE(9);
-StructuredBuffer<float4> rtVertices : QUENCH_STORAGE(10);
+StructuredBuffer<uint> rtVertices : QUENCH_STORAGE(10);
 StructuredBuffer<float4> rtSkinned : QUENCH_STORAGE(11);
 StructuredBuffer<uint> rtIndices : QUENCH_STORAGE(12);
 RaytracingAccelerationStructure rtScene : QUENCH_STORAGE(13);
@@ -110,12 +110,14 @@ static QuenchHitTexture quenchTexture3;
 #include "QuenchRaySurfaces.hlsli"
 #endif
 
+#include "RigidVertex.hlsli"
+
 // A vertex's float4 n (0: position and normal.x, 1: normal.yz and uv, 2: color, 3: tangent) by its index in the
 // mesh: the frame's posed vertices of a skinned instance, else the vertex table's.
 float4 rtVertex(RayInstanceData d, uint vertex, uint n) {
     const uint skinned = asuint(d.geometry.z);
     if (skinned != 0u) return rtSkinned[(skinned - 1u + vertex) * 4u + n];
-    return rtVertices[(asuint(d.geometry.y) + vertex) * 4u + n];
+    return rtRigidRow(asuint(d.geometry.y), vertex, n);
 }
 
 void rtTriangle(RayInstanceData d, uint primitive, out uint v0, out uint v1, out uint v2) {

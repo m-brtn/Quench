@@ -181,10 +181,22 @@ its children. Use the same child IDs for the lifetime of the binding.
 
 Positions and tangent handedness stay exact. Directions use steps of 1/4096, UVs retain 16
 mantissa bits and colours retain 10 before the usual meshoptimizer encoding. Decoding yields
-ordinary full-size vertices. Budget decoded meshes, their cluster data and the intermediate
+ordinary full-size CPU vertices. Budget the uploaded meshes, their cluster data and the intermediate
 proxies. `Stats::sourceBytes` accumulates encoded bytes for successfully published loads only,
 including reloads. It excludes abandoned jobs. `splits` and `refinements` count placement
 transitions, not unique files or active instances.
+
+For smaller resident vertex buffers use `Scene scene(device, true)` and check
+`Scene::compactVertices()`. The opt-in is available with native Metal indexed command lists.
+It covers rigid meshes uploaded directly and the prepared cluster trees in MeshStream and
+SceneAssets. Positions and UVs keep their float precision. Normal and tangent components
+use signed normalized 16-bit values and linear colours use half floats. This uses 44 bytes
+per vertex instead of 64. Meshes with out-of-range data or deformation keep the original
+layout. Leave the option off for custom shaders that require full precision in those attributes.
+The stream accounts for the chosen GPU stride. CPU staging and graphics pipelines are outside
+both the detail budget and the cluster workspace. Ray hits decode the same attributes as raster.
+A custom surface that never uses an alpha cutoff can define `QUENCH_SOLID_SURFACE` before
+including `SurfaceEntries.hlsli` to omit the discard in its colour pass.
 
 Native indexed lists can select pages on the GPU with `gpuDrivenClusters`, `gpuClusterLod`,
 `clusterCulling`, positive `clusterLodErrorPixels` and `gpuPageRequests` (on by default).
@@ -196,7 +208,8 @@ page requests still run on the GPU without the depth test.
 The GPU reduces the priority of each shared page to the largest visible pixel error and
 returns a placement bit mask. Detailed placements use a 90% exit threshold. Three asynchronous
 download slots let the renderer poll for the newest completed result without waiting. Jobs and
-uploads stay on the CPU. Expect a delay of several frames after a camera cut. The scene keeps
+uploads stay on the CPU. A branch swap can reuse a completed mask for unchanged placements.
+Instance generations and demand versions reject stale bits. Expect a delay of several frames after a camera cut. The scene keeps
 drawing the last selection or a proxy while waiting. The workspace cap includes root storage,
 staging, requests and all three downloads. Track `clusterPagesGpu`, `clusterPagesHiZ`,
 `clusterPagesRead`, `clusterPageFeedbackBytes` and, on read frames, `clusterPageRequests` and
@@ -301,6 +314,9 @@ intended view. Extra draws, buffer traffic and CPU tests can cost more than the 
     `clusterPageEvictions`. The limit includes live index arenas, staging, jobs, ranges, draw
     arguments, the adaptive probe, ID target and depth pyramid. It excludes original meshes,
     CPU-side caches, driver command pools, cycling, transient copies and resources awaiting GPU completion.
+    Native Metal shares completed indirect command buffers across submissions. Its idle cache
+    holds at most six lists and 64 MiB total, outside this workspace. Active lists remain exclusive
+    to their commands until the GPU completes them.
     Shorten scratch first, then fall back to portable selection or CPU cuts. A smaller cap can
     increase triangle work. Measure process footprint separately.
   - Experimental `clusterVisibilityBuffer` replaces native Hi-Z with an R32F instance ID pass

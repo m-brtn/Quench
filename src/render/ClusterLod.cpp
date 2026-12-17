@@ -9,7 +9,31 @@
 #include <numeric>
 
 namespace quench::render::detail {
-std::shared_ptr<ClusterTree> buildClusterLod(std::span<const Vertex> vertices, std::span<const std::uint32_t> indices) {
+std::vector<CompactVertex> packVertices(std::span<const Vertex> vertices) {
+    std::vector<CompactVertex> result;
+    result.reserve(vertices.size());
+    for (const auto& v : vertices) {
+        // Custom payloads outside the compact representation retain the original layout.
+        if (!glm::all(glm::lessThanEqual(glm::abs(v.normal), glm::vec3(1.0001f))) ||
+            !glm::all(glm::lessThanEqual(glm::abs(v.tangent), glm::vec4(1.0001f))) ||
+            !glm::all(glm::lessThanEqual(glm::abs(v.color), glm::vec4(65504.f)))) {
+            result.clear();
+            break;
+        }
+        auto& outVertex = result.emplace_back();
+        outVertex.position = v.position;
+        outVertex.uv = v.uv;
+        for (int i = 0; i < 4; ++i) {
+            outVertex.color[i] = meshopt_quantizeHalf(v.color[i]);
+            outVertex.tangent[i] = std::int16_t(meshopt_quantizeSnorm(v.tangent[i], 16));
+            if (i < 3) outVertex.normal[i] = std::int16_t(meshopt_quantizeSnorm(v.normal[i], 16));
+        }
+    }
+    return result;
+}
+
+std::shared_ptr<ClusterTree> buildClusterLod(std::span<const Vertex> vertices, std::span<const std::uint32_t> indices,
+                                             bool compact) {
     constexpr std::uint32_t proxySize = 512;
     if (indices.size() / 3 <= proxySize || indices.size() > UINT32_MAX / (2 * sizeof(std::uint32_t))) return {};
     // Tight meshlet bounds for small meshes. Preserve the 512-lane traversal ceiling
@@ -104,6 +128,7 @@ std::shared_ptr<ClusterTree> buildClusterLod(std::span<const Vertex> vertices, s
         for (const auto& n : tree->nodes)
             tree->packed.push_back({n.center, n.error, n.halfExtent, n.firstLeaf, n.first, n.count, n.left, n.right});
     }
+    if (compact) { tree->compact = packVertices(vertices); }
     return tree;
 }
 } // namespace quench::render::detail

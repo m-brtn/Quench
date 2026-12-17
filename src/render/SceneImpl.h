@@ -42,6 +42,7 @@ struct MeshEntry {
     gpu::Buffer lodTree;
     MeshId shadowProxy{};
     float proxyTexelSize = 0;
+    bool compact = false;
     gpu::Buffer vertices; // skinned meshes: in the bind pose, also read by the skinning pass
     gpu::Buffer indices;
     std::uint32_t indexCount = 0;
@@ -211,6 +212,7 @@ struct AreaLightFrame {
 AreaLightFrame areaLightFrame(const LightDesc& desc);
 
 struct SceneImpl {
+    bool compactVertices = false;
     gpu::Device* device = nullptr;
     // Unique per scene in the process: handles of two scenes can be equal, caches keyed by them need it too.
     std::uint64_t serial = 0;

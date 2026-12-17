@@ -271,7 +271,10 @@ struct Environment {
 class Scene {
 public:
     // Meshes and textures are uploaded through the device; the scene must not outlive it.
-    explicit Scene(gpu::Device& device);
+    // Opt into hardware-normalized vertex fetch for rigid scene geometry on native Metal.
+    // Positions and UVs stay exact. Directions use SNORM16 and colours use half floats.
+    explicit Scene(gpu::Device& device, bool compactVertices = false);
+    bool compactVertices() const;
     Scene(Scene&& other) noexcept;
     Scene& operator=(Scene&& other) noexcept;
     Scene(const Scene&) = delete;
@@ -440,7 +443,7 @@ private:
     friend class Renderer;
     friend class ModelAsset;
     friend class MeshStream;
-    Result<MeshId> addMeshImpl(const MeshDesc& desc, detail::ClusterTree* prepared);
+    Result<MeshId> addMeshImpl(const MeshDesc& desc, detail::ClusterTree* prepared, bool pack = false);
     std::unique_ptr<detail::SceneImpl> m_impl;
 };
 

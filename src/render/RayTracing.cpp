@@ -359,16 +359,16 @@ bool RayTracing::updateTables(gpu::CommandBuffer& commands, std::uint64_t scene,
     meshes.erase(
         std::unique(meshes.begin(), meshes.end(), [](const TableMesh& a, const TableMesh& b) { return a.id == b.id; }),
         meshes.end());
-    std::uint32_t vertices = 0, indices = 0;
+    std::uint32_t vertexBytes = 0, indices = 0;
     for (TableMesh& m : meshes) {
-        if (std::uint64_t(vertices) + m.mesh->vertexCount > UINT32_MAX / sizeof(Vertex) ||
+        if (std::uint64_t(vertexBytes) + m.mesh->vertices.desc().size > UINT32_MAX ||
             std::uint64_t(indices) + m.mesh->indexCount > UINT32_MAX / sizeof(std::uint32_t)) {
             log::error("render", "ray geometry exceeds the buffer address range");
             return false;
         }
-        m.firstVertex = vertices;
+        m.firstVertex = (vertexBytes / 4u) | (m.mesh->compact ? 0x80000000u : 0u);
         m.firstIndex = indices;
-        vertices += m.mesh->vertexCount;
+        vertexBytes += m.mesh->vertices.desc().size;
         indices += m.mesh->indexCount;
     }
     const bool same = scene == m_tableScene && meshes.size() == m_tableMeshes.size() &&
@@ -376,7 +376,6 @@ bool RayTracing::updateTables(gpu::CommandBuffer& commands, std::uint64_t scene,
                                  [](const TableMesh& a, const TableMesh& b) { return a.id == b.id; });
     if (same) return true;
     m_tableScene = scene;
-    const auto vertexBytes = std::uint32_t(vertices * sizeof(Vertex));
     const auto indexBytes = std::uint32_t(indices * sizeof(std::uint32_t));
     if (!ensureBuffer(m_vertices, m_vertexBytes, vertexBytes, "render ray vertices") ||
         !ensureBuffer(m_indices, m_indexBytes, indexBytes, "render ray indices")) {
@@ -386,8 +385,8 @@ bool RayTracing::updateTables(gpu::CommandBuffer& commands, std::uint64_t scene,
     if (!meshes.empty()) {
         gpu::CopyPass copy = commands.beginCopyPass();
         for (const TableMesh& m : meshes) {
-            copy.copy({m.mesh->vertices}, 0, {m_vertices}, m.firstVertex * std::uint32_t(sizeof(Vertex)),
-                      m.mesh->vertexCount * std::uint32_t(sizeof(Vertex)));
+            copy.copy({m.mesh->vertices}, 0, {m_vertices}, (m.firstVertex & 0x7fffffffu) * 4u,
+                      m.mesh->vertices.desc().size);
             copy.copy({m.mesh->indices}, 0, {m_indices}, m.firstIndex * std::uint32_t(sizeof(std::uint32_t)),
                       m.mesh->indexCount * std::uint32_t(sizeof(std::uint32_t)));
         }
@@ -566,7 +565,7 @@ bool RayTracing::build(gpu::CommandBuffer& commands, const SceneImpl& scene, std
         const std::uint32_t triangles = mesh.indexCount / 3;
         if (triangles == 0) continue;
         gpu::RayGeometry geometry{.vertices = {mesh.vertices},
-                                  .vertexStride = std::uint32_t(sizeof(Vertex)),
+                                  .vertexStride = std::uint32_t(mesh.compact ? sizeof(CompactVertex) : sizeof(Vertex)),
                                   .vertexCount = mesh.vertexCount,
                                   .indices = {mesh.indices},
                                   .triangleCount = triangles};

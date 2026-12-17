@@ -122,6 +122,22 @@ void MetalDevice::reclaim() {
         c.instanceBuffers.clear();
         c.indexedList = nil;
         c.listIndices = nil;
+        // Cache at most a depth/colour pair per frame for three frames. Bound
+        // idle bytes independently of command count and drop the oldest first.
+        constexpr NSUInteger maxIdleBytes = 64 * 1024 * 1024;
+        for (auto& list : c.heldLists) {
+            if (!list) continue;
+            const auto bytes = list.allocatedSize;
+            if (bytes <= maxIdleBytes) {
+                while (m_idleLists.size() >= 6 || m_idleListBytes + bytes > maxIdleBytes) {
+                    m_idleListBytes -= m_idleLists.front().allocatedSize;
+                    m_idleLists.erase(m_idleLists.begin());
+                }
+                m_idleLists.push_back(list);
+                m_idleListBytes += bytes;
+            }
+            list = nil;
+        }
         c.nextList = 0;
         c.listCount = 0;
         c.handle = nil;
@@ -720,8 +736,19 @@ kernel void encode_list(device const uint* args [[buffer(0)]], device uint* indi
                 return false;
             }
         }
-        id<MTLIndirectCommandBuffer> list = c.nextList < c.listPool.size() ? c.listPool[c.nextList] : nil;
-        if (!list || list.size < count) {
+        // Prefer the smallest completed list that fits. In-flight lists are
+        // still owned by their commands and never appear in this search.
+        id<MTLIndirectCommandBuffer> list = nil;
+        auto best = m_idleLists.end();
+        for (auto it = m_idleLists.begin(); it != m_idleLists.end(); ++it) {
+            const auto size = (*it).size;
+            if (size >= count && (best == m_idleLists.end() || size < (*best).size)) best = it;
+        }
+        if (best != m_idleLists.end()) {
+            list = *best;
+            m_idleListBytes -= list.allocatedSize;
+            m_idleLists.erase(best);
+        } else {
             MTLIndirectCommandBufferDescriptor* desc = [MTLIndirectCommandBufferDescriptor new];
             desc.commandTypes = MTLIndirectCommandTypeDrawIndexed;
             desc.inheritPipelineState = YES;
@@ -729,8 +756,8 @@ kernel void encode_list(device const uint* args [[buffer(0)]], device uint* indi
             list = [m_device newIndirectCommandBufferWithDescriptor:desc
                                                     maxCommandCount:count
                                                             options:MTLResourceStorageModePrivate];
-            if (c.nextList < c.listPool.size()) c.listPool[c.nextList] = list;
         }
+        if (c.nextList < c.heldLists.size()) c.heldLists[c.nextList] = list;
         ++c.nextList;
         id<MTLArgumentEncoder> encoder = [m_listFunction newArgumentEncoderWithBufferIndex:2];
         if (!list || !encoder) return false;

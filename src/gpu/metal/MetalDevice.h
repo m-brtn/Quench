@@ -246,9 +246,8 @@ struct MetalCommandBuffer {
     // Top-level instance descriptors: shared buffers from the device's pool, returned when the GPU is done.
     std::vector<id<MTLBuffer>> instanceBuffers;
 
-    // Retained by this command buffer until it completes. Reuse depth and
-    // color slots separately so previously encoded passes remain immutable.
-    std::array<id<MTLIndirectCommandBuffer>, 2> listPool{};
+    // Depth and colour must not rewrite one another's commands before completion.
+    std::array<id<MTLIndirectCommandBuffer>, 2> heldLists{};
     std::size_t nextList = 0;
     id<MTLIndirectCommandBuffer> indexedList;
     id<MTLBuffer> listIndices;
@@ -433,6 +432,10 @@ private:
 
     id<MTLComputePipelineState> m_listPipeline;
     id<MTLFunction> m_listFunction;
+    // Completed lists belong to the device. Upload traffic can leave many
+    // command buffer wrappers on the free list, each otherwise pinning its peak.
+    std::vector<id<MTLIndirectCommandBuffer>> m_idleLists;
+    NSUInteger m_idleListBytes = 0;
     bool m_listFailed = false;
     id<MTLDevice> m_device;
     id<MTLCommandQueue> m_queue;

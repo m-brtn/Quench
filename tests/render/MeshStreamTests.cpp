@@ -11,11 +11,12 @@ std::vector<MeshStream::Part> pairOfMeshes() { return {{boxMesh(glm::vec3(1.f))}
 
 QUENCH_TEST(mesh_stream_cluster_lod) {
     QUENCH_GPU_DEVICE(device);
-    Scene scene(device);
+    Scene scene(device, true);
     JobSystem jobs({.workerThreads = 0});
     MeshStream stream(scene, jobs, {});
     const auto source = sphereMesh(1, 32, 64);
-    const auto base = source.vertices.size() * sizeof(Vertex) + source.indices.size() * sizeof(std::uint32_t);
+    const auto stride = device.caps().indexedCommandLists ? 44u : sizeof(Vertex);
+    const auto base = source.vertices.size() * stride + source.indices.size() * sizeof(std::uint32_t);
     const auto id = stream.add([&] { return std::vector<MeshStream::Part>{{.data = source, .clusterLod = true}}; });
     stream.request(id, 0);
     stream.update();
@@ -24,8 +25,20 @@ QUENCH_TEST(mesh_stream_cluster_lod) {
     stream.update();
     REQUIRE(stream.meshes(id).size() == 1, "streamed LOD ready");
     CHECK(stream.stats().bytes > base, "extra proxy indices included in the budget");
+    const auto measured = stream.stats().bytes;
     stream.update();
     CHECK(stream.stats().bytes == 0 && stream.stats().evictions == 1, "cluster residency released");
+    // Values outside the finite half range require the original layout.
+    auto hdr = source;
+    hdr.vertices.front().color.r = 70000.f;
+    const auto wide = stream.add([&] { return std::vector<MeshStream::Part>{{.data = hdr, .clusterLod = true}}; });
+    for (int i = 0; i < 2; ++i) {
+        stream.request(wide, 0);
+        stream.update();
+        jobs.waitAll();
+    }
+    CHECK(stream.stats().bytes == measured + source.vertices.size() * (sizeof(Vertex) - stride),
+          "exact stride savings");
 }
 
 QUENCH_TEST(mesh_stream_residency_pressure) {

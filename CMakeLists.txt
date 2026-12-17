@@ -410,6 +410,7 @@ if(NOT QUENCH_HEADLESS)
                 tonemap_far_fs:fragment fxaa_fs:fragment)
     quench_add_shaders(quench_render NAME render_standard SOURCE src/render/shaders/standard.hlsl
         ENTRIES surface_vs:vertex surface_fs:fragment surface_basic_fs:fragment surface_local_shadows_fs:fragment
+                surface_solid_fs:fragment surface_solid_basic_fs:fragment surface_solid_local_shadows_fs:fragment
                 surface_shadow_fs:fragment surface_transmittance_fs:fragment surface_gbuffer_fs:fragment)
     quench_add_shaders(quench_render NAME render_cluster_lod SOURCE src/render/shaders/cluster_lod.hlsl
         ENTRIES cluster_lod_cs:compute)

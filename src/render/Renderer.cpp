@@ -90,7 +90,8 @@ constexpr int kBloomLevels = 5;
 constexpr float kTaaCurrentWeight = 0.1f;
 constexpr int kTaaEdgeSamples = 32;         // four cycles of the eight jitter positions
 constexpr float kShadowNormalOffset = 1.6f; // in shadow texels of the cascade
-constexpr std::uint32_t kVariants = 18;     // 3 blend modes x single / double sided x 3 Shading
+constexpr std::uint32_t kSolid = 18;        // 3 blend modes x 2 culling modes x 3 lighting variants
+constexpr std::uint32_t kVariants = kSolid + 6;
 // The transmittance maps of translucent casters have 1 / kTransmittanceScale of the shadow map size per side: their
 // shadows are soft, and a full-size Rgba16Float array would take twice the depth array's memory.
 constexpr std::uint32_t kTransmittanceScale = 2;
@@ -136,6 +137,39 @@ constexpr float kSsrResolveTolerance = 0.02f;
 constexpr std::uint32_t kLtcSize = 64;
 static_assert(std::size(kLtcMatrix) == std::size_t(kLtcSize) * kLtcSize * 4);
 
+struct FramePipeline : gpu::GraphicsPipeline {
+    // Keep only the recipe until a compact mesh actually uses this pipeline.
+    // Shaders belong to the surface, and both vertex layouts have static storage.
+    struct Pending {
+        gpu::GraphicsPipelineDesc desc;
+        std::string name;
+        std::vector<gpu::ColorTargetDesc> targets;
+    };
+    mutable std::unique_ptr<Pending> pending;
+    mutable gpu::GraphicsPipeline compact;
+    const gpu::GraphicsPipeline* forMesh(const MeshEntry& mesh, gpu::Device& device, std::uint32_t& count) const {
+        if (!mesh.compact) return this;
+        if (pending) {
+            auto recipe = std::move(pending);
+            auto variant = device.createPipeline(recipe->desc);
+            if (!variant) {
+                log::error("render", "pipeline '{}': {}", recipe->name, variant.error());
+                return nullptr;
+            }
+            compact = std::move(*variant);
+            ++count;
+        }
+        return compact ? &compact : nullptr;
+    }
+};
+constexpr gpu::VertexBufferLayout kCompactLayout{.slot = 0, .stride = sizeof(CompactVertex)};
+constexpr gpu::VertexAttribute kCompactAttributes[] = {
+    {0, 0, gpu::VertexFormat::Float3, offsetof(CompactVertex, position)},
+    {1, 0, gpu::VertexFormat::Short4Norm, offsetof(CompactVertex, normal)},
+    {2, 0, gpu::VertexFormat::Float2, offsetof(CompactVertex, uv)},
+    {3, 0, gpu::VertexFormat::Half4, offsetof(CompactVertex, color)},
+    {4, 0, gpu::VertexFormat::Short4Norm, offsetof(CompactVertex, tangent)},
+};
 constexpr gpu::VertexBufferLayout kVertexLayout{.slot = 0, .stride = sizeof(Vertex)};
 constexpr gpu::VertexAttribute kVertexAttributes[] = {
     {.location = 0, .slot = 0, .format = gpu::VertexFormat::Float3, .offset = offsetof(Vertex, position)},
@@ -203,20 +237,20 @@ struct SurfaceEntry {
     const ShaderBlob* gbufferFragment = nullptr;       // null: the standard surface's
     std::uint32_t rayHit = 0;                          // SurfaceDesc::rayHit (0: the standard surface in hits)
     std::string name;
-    std::array<gpu::GraphicsPipeline, kVariants> pipelines;
+    std::array<FramePipeline, kVariants> pipelines;
     std::array<bool, kVariants> failed{};
     // With shadowVertex: single / double sided, then the same for the rain's occluders.
-    std::array<gpu::GraphicsPipeline, 4> shadowPipelines;
+    std::array<FramePipeline, 4> shadowPipelines;
     std::array<bool, 4> shadowFailed{};
-    std::array<gpu::GraphicsPipeline, 2> maskPipelines; // cut-out and dithered casters in the depth; the rain's
+    std::array<FramePipeline, 2> maskPipelines; // cut-out and dithered casters in the depth; the rain's
     std::array<bool, 2> maskFailed{};
-    std::array<gpu::GraphicsPipeline, 2> transmittancePipelines; // single / double sided
+    std::array<FramePipeline, 2> transmittancePipelines; // single / double sided
     std::array<bool, 2> transmittanceFailed{};
     // The ray tracing prepass (camera depth): [doubleSided]; with shadowVertex, and of cut-out materials.
-    std::array<gpu::GraphicsPipeline, 2> depthPipelines, depthMaskPipelines;
+    std::array<FramePipeline, 2> depthPipelines, depthMaskPipelines;
     std::array<bool, 2> depthFailed{}, depthMaskFailed{};
     // The prepass with the G-buffer (traced reflections and indirect light): [doubleSided].
-    std::array<gpu::GraphicsPipeline, 2> gbufferPipelines;
+    std::array<FramePipeline, 2> gbufferPipelines;
     std::array<bool, 2> gbufferFailed{};
 };
 
@@ -229,15 +263,15 @@ struct PassEntry {
 // A run of instances drawn with one call: same pipeline, material and mesh. A skinned instance is a batch of its own
 // that draws its range of the skinned vertex buffer.
 struct Batch {
-    const gpu::GraphicsPipeline* pipeline = nullptr;
+    const FramePipeline* pipeline = nullptr;
     const MeshEntry* mesh = nullptr;
     const MaterialEntry* material = nullptr; // null: the pipeline reads no material (plain shadow casters)
     std::uint32_t first = 0;
     std::uint32_t count = 0;
-    gpu::BufferBinding vertices{};                // skinned: this frame's vertices; empty: the mesh's
-    gpu::BufferBinding previous{};                // skinned motion vectors: the previous frame's vertices
-    const gpu::GraphicsPipeline* depth = nullptr; // the ray tracing prepass; null: not drawn there
-    bool depthMaterial = false;                   // the prepass pipeline reads the material (cut-outs)
+    gpu::BufferBinding vertices{};        // skinned: this frame's vertices; empty: the mesh's
+    gpu::BufferBinding previous{};        // skinned motion vectors: the previous frame's vertices
+    const FramePipeline* depth = nullptr; // the ray tracing prepass; null: not drawn there
+    bool depthMaterial = false;           // the prepass pipeline reads the material (cut-outs)
     bool sharedVertices = false;
     bool fixedShadow = false;
     std::uint32_t indirect = 0; // 1 + byte offset into clusterDraws
@@ -280,9 +314,9 @@ struct Item {
     std::uint64_t key = 0; // sort key (opaque, shadows) or distance (transparent)
     float distance = 0.0f;
     std::uint32_t slot = 0; // instance slot
-    const gpu::GraphicsPipeline* pipeline = nullptr;
-    bool material = true;                         // the pipeline reads the material
-    const gpu::GraphicsPipeline* depth = nullptr; // the ray tracing prepass; null: not drawn there
+    const FramePipeline* pipeline = nullptr;
+    bool material = true;                 // the pipeline reads the material
+    const FramePipeline* depth = nullptr; // the ray tracing prepass; null: not drawn there
     bool depthMaterial = false;
     MeshId proxy{};
 };
@@ -475,14 +509,14 @@ struct RendererImpl {
     std::vector<PassId> passOrder;
     std::uint32_t pipelineCount = 0;
 
-    gpu::GraphicsPipeline shadowPipeline, rainOccluderPipeline, skyPipeline, velocityPipeline, velocityObjPipeline,
+    FramePipeline shadowPipeline, rainOccluderPipeline, skyPipeline, velocityPipeline, velocityObjPipeline,
         velocitySkinPipeline, velocityCutoutPipeline, velocitySkinCutoutPipeline, taaPipeline, bloomDownPipeline,
         bloomUpPipeline;
-    std::array<gpu::GraphicsPipeline, 2> depthPipelines; // the ray tracing prepass of plain surfaces: [doubleSided]
+    std::array<FramePipeline, 2> depthPipelines; // the ray tracing prepass of plain surfaces: [doubleSided]
     std::array<bool, 2> depthFailed{};
     gpu::ComputePipeline skinPipeline;      // empty: skinned instances are drawn in their bind pose (logged at init)
     gpu::ComputePipeline skinMorphPipeline; // blend shapes, then skinning
-    std::map<TextureFormat, gpu::GraphicsPipeline> tonemapPipelines, farPipelines, fxaaPipelines;
+    std::map<TextureFormat, FramePipeline> tonemapPipelines, farPipelines, fxaaPipelines;
 
     gpu::Sampler shadowSampler, linearClamp, pointClamp, materialSampler;
     gpu::Texture white, dummyShadow, dummyTransmittance, areaTable, noSkyCube;
@@ -526,7 +560,7 @@ struct RendererImpl {
     gpu::ComputePipeline drivenSelect, drivenMeasure, drivenScan, drivenPack, drivenDepth, drivenReduce;
     gpu::Buffer drivenRanges, drivenZ;
     gpu::Texture visibilityIds;
-    gpu::GraphicsPipeline ownerPipeline[2];
+    FramePipeline ownerPipeline[2];
     gpu::ComputePipeline ownerReset, ownerMark, ownerFilter;
     bool prepareOwners();
     bool resolveOwners(gpu::CommandBuffer& commands);
@@ -567,7 +601,19 @@ struct RendererImpl {
     struct PageFeedback {
         gpu::Buffer roots, requests;
         gpu::TransferBuffer upload;
+        // A sparse set of visible bits can still be consumed after a branch swap.
+        // Keep handles (including generations), never pointers into a mutable scene.
+        struct Layout {
+            struct Placement {
+                InstanceId owner;
+                std::uint32_t group;
+            };
+            std::vector<Placement> placements;
+            std::uint32_t groups = 0;
+        };
+        std::shared_ptr<Layout> mapping;
         struct Slot {
+            std::shared_ptr<const Layout> mapping;
             gpu::TransferBuffer data;
             gpu::Fence fence;
             std::uint64_t serial = 0, version = 0;
@@ -734,17 +780,16 @@ struct RendererImpl {
 
     Result<void> init();
     void applySettings();
-    Result<gpu::GraphicsPipeline> createPipeline(const gpu::GraphicsPipelineDesc& desc);
-    const gpu::GraphicsPipeline* surfacePipeline(SurfaceEntry& surface, std::uint32_t variant);
-    const gpu::GraphicsPipeline* surfaceShadowPipeline(SurfaceEntry& surface, bool doubleSided,
-                                                       bool rainOccluder = false);
-    const gpu::GraphicsPipeline* surfaceMaskPipeline(SurfaceEntry& surface, bool rainOccluder = false);
-    const gpu::GraphicsPipeline* surfaceTransmittancePipeline(SurfaceEntry& surface, bool doubleSided);
-    const gpu::GraphicsPipeline* surfaceDepthPipeline(SurfaceEntry& surface, bool doubleSided, bool cutOut);
-    const gpu::GraphicsPipeline* surfaceGbufferPipeline(SurfaceEntry& surface, bool doubleSided);
+    Result<FramePipeline> createPipeline(const gpu::GraphicsPipelineDesc& desc);
+    const FramePipeline* surfacePipeline(SurfaceEntry& surface, std::uint32_t variant);
+    const FramePipeline* surfaceShadowPipeline(SurfaceEntry& surface, bool doubleSided, bool rainOccluder = false);
+    const FramePipeline* surfaceMaskPipeline(SurfaceEntry& surface, bool rainOccluder = false);
+    const FramePipeline* surfaceTransmittancePipeline(SurfaceEntry& surface, bool doubleSided);
+    const FramePipeline* surfaceDepthPipeline(SurfaceEntry& surface, bool doubleSided, bool cutOut);
+    const FramePipeline* surfaceGbufferPipeline(SurfaceEntry& surface, bool doubleSided);
     bool rayVelocity() const; // the temporal ray denoiser needs motion vectors
-    const gpu::GraphicsPipeline* outputPipeline(std::map<TextureFormat, gpu::GraphicsPipeline>& cache,
-                                                const char* entry, TextureFormat format);
+    const FramePipeline* outputPipeline(std::map<TextureFormat, FramePipeline>& cache, const char* entry,
+                                        TextureFormat format);
     bool ensureTargets(std::uint32_t rw, std::uint32_t rh, std::uint32_t ow, std::uint32_t oh, TextureFormat ldrTarget);
     bool ensureTransmittance();
     bool ensureLocalShadowMaps(std::uint32_t size, std::uint32_t layers);
@@ -762,10 +807,25 @@ struct RendererImpl {
                 const gpu::DisplayOutput& output);
 };
 
-Result<gpu::GraphicsPipeline> RendererImpl::createPipeline(const gpu::GraphicsPipelineDesc& desc) {
-    Result<gpu::GraphicsPipeline> pipeline = device->createPipeline(desc);
-    if (pipeline) ++pipelineCount;
-    return pipeline;
+Result<FramePipeline> RendererImpl::createPipeline(const gpu::GraphicsPipelineDesc& desc) {
+    auto pipeline = device->createPipeline(desc);
+    if (!pipeline) return Error{pipeline.error()};
+    FramePipeline result;
+    static_cast<gpu::GraphicsPipeline&>(result) = std::move(*pipeline);
+    ++pipelineCount;
+    if (device->caps().indexedCommandLists && desc.vertexBuffers.data() == &kVertexLayout) {
+        result.pending = std::make_unique<FramePipeline::Pending>();
+        auto& pending = *result.pending;
+        pending.name = std::format("{} (compact)", desc.name);
+        pending.targets.assign(desc.colorTargets.begin(), desc.colorTargets.end());
+        auto& packed = pending.desc;
+        packed = desc;
+        packed.name = pending.name;
+        packed.colorTargets = pending.targets;
+        packed.vertexBuffers = {&kCompactLayout, 1};
+        if (desc.vertexAttributes.data() == kVertexAttributes) packed.vertexAttributes = kCompactAttributes;
+    }
+    return result;
 }
 
 Result<void> RendererImpl::init() {
@@ -935,8 +995,8 @@ Result<void> RendererImpl::init() {
     const gpu::ColorTargetDesc hdrTarget{hdrFormat};
     const gpu::ColorTargetDesc hdrAdd{hdrFormat, gpu::BlendState::additive()};
     const gpu::ColorTargetDesc velocityTarget{velocityFormat};
-    const auto make = [this](gpu::GraphicsPipeline& out, const gpu::GraphicsPipelineDesc& desc) -> Result<void> {
-        Result<gpu::GraphicsPipeline> p = createPipeline(desc);
+    const auto make = [this](FramePipeline& out, const gpu::GraphicsPipelineDesc& desc) -> Result<void> {
+        Result<FramePipeline> p = createPipeline(desc);
         if (!p) return Error{std::format("render: pipeline '{}': {}", desc.name, p.error())};
         out = std::move(*p);
         return {};
@@ -1193,20 +1253,24 @@ void RendererImpl::applySettings() {
     effectsChosen = true;
 }
 
-const gpu::GraphicsPipeline* RendererImpl::surfacePipeline(SurfaceEntry& surface, std::uint32_t variant) {
+const FramePipeline* RendererImpl::surfacePipeline(SurfaceEntry& surface, std::uint32_t variant) {
     if (surface.pipelines[variant]) return &surface.pipelines[variant];
     if (surface.failed[variant]) return nullptr;
-    const auto blend = BlendMode(variant % 6 / 2);
+    const auto blend = variant >= kSolid ? BlendMode::Opaque : BlendMode(variant % 6 / 2);
     const bool doubleSided = variant % 2 != 0;
-    const auto shading = Shading(variant / 6);
+    const auto shading = Shading(variant >= kSolid ? (variant - kSolid) / 2 : variant / 6);
     const ShaderBlob* fragment = surface.fragment;
     if (shading == Shading::Basic && surface.basicFragment) fragment = surface.basicFragment;
     if (shading == Shading::LocalShadows && surface.localShadowFragment) fragment = surface.localShadowFragment;
+    if (variant >= kSolid)
+        fragment = shaders::render_standard.find(shading == Shading::Basic          ? "surface_solid_basic_fs"
+                                                 : shading == Shading::LocalShadows ? "surface_solid_local_shadows_fs"
+                                                                                    : "surface_solid_fs");
     gpu::ColorTargetDesc color{hdrFormat};
     if (blend == BlendMode::AlphaBlend) color.blend = gpu::BlendState::alpha();
     if (blend == BlendMode::Additive) color.blend = gpu::BlendState::additive();
     const std::string name = std::format("surface {} ({})", surface.name, variant);
-    Result<gpu::GraphicsPipeline> p = createPipeline({
+    Result<FramePipeline> p = createPipeline({
         .vertexShader = surface.vertex,
         .fragmentShader = fragment,
         .vertexBuffers = {&kVertexLayout, 1},
@@ -1227,15 +1291,14 @@ const gpu::GraphicsPipeline* RendererImpl::surfacePipeline(SurfaceEntry& surface
     return &surface.pipelines[variant];
 }
 
-const gpu::GraphicsPipeline* RendererImpl::surfaceShadowPipeline(SurfaceEntry& surface, bool doubleSided,
-                                                                 bool rainOccluder) {
+const FramePipeline* RendererImpl::surfaceShadowPipeline(SurfaceEntry& surface, bool doubleSided, bool rainOccluder) {
     if (!surface.shadowVertex) return rainOccluder ? &rainOccluderPipeline : &shadowPipeline;
     const int i = (rainOccluder ? 2 : 0) + (doubleSided ? 1 : 0);
     if (surface.shadowPipelines[std::size_t(i)]) return &surface.shadowPipelines[std::size_t(i)];
     if (surface.shadowFailed[std::size_t(i)]) return nullptr;
     const gpu::Caps& caps = device->caps();
     const std::string name = std::format("surface {} {}", surface.name, rainOccluder ? "rain occluder" : "shadow");
-    Result<gpu::GraphicsPipeline> p = createPipeline({
+    Result<FramePipeline> p = createPipeline({
         .vertexShader = surface.shadowVertex,
         .fragmentShader = shaders::render_frame.find("shadow_fs"),
         .vertexBuffers = {&kVertexLayout, 1},
@@ -1255,12 +1318,12 @@ const gpu::GraphicsPipeline* RendererImpl::surfaceShadowPipeline(SurfaceEntry& s
 }
 
 // Cut-out and dithered casters: the surface function runs to discard, so they take the full vertex and the material.
-const gpu::GraphicsPipeline* RendererImpl::surfaceMaskPipeline(SurfaceEntry& surface, bool rainOccluder) {
+const FramePipeline* RendererImpl::surfaceMaskPipeline(SurfaceEntry& surface, bool rainOccluder) {
     const std::size_t i = rainOccluder ? 1 : 0;
     if (surface.maskPipelines[i]) return &surface.maskPipelines[i];
     if (surface.maskFailed[i]) return nullptr;
     const std::string name = std::format("surface {} {} mask", surface.name, rainOccluder ? "rain occluder" : "shadow");
-    Result<gpu::GraphicsPipeline> p = createPipeline({
+    Result<FramePipeline> p = createPipeline({
         .vertexShader = surface.vertex,
         .fragmentShader = surface.shadowFragment ? surface.shadowFragment : standard.shadowFragment,
         .vertexBuffers = {&kVertexLayout, 1},
@@ -1281,7 +1344,7 @@ const gpu::GraphicsPipeline* RendererImpl::surfaceMaskPipeline(SurfaceEntry& sur
 
 // Translucent casters in the transmittance map, without depth: rgb is multiplied (the light left after every caster
 // it passes), alpha keeps the largest 1 - depth (the caster nearest to the sun).
-const gpu::GraphicsPipeline* RendererImpl::surfaceTransmittancePipeline(SurfaceEntry& surface, bool doubleSided) {
+const FramePipeline* RendererImpl::surfaceTransmittancePipeline(SurfaceEntry& surface, bool doubleSided) {
     const std::size_t i = doubleSided ? 1 : 0;
     if (surface.transmittancePipelines[i]) return &surface.transmittancePipelines[i];
     if (surface.transmittanceFailed[i]) return nullptr;
@@ -1293,7 +1356,7 @@ const gpu::GraphicsPipeline* RendererImpl::surfaceTransmittancePipeline(SurfaceE
                                       .dstAlpha = gpu::BlendFactor::One,
                                       .alphaOp = gpu::BlendOp::Max}};
     const std::string name = std::format("surface {} transmittance ({})", surface.name, i);
-    Result<gpu::GraphicsPipeline> p = createPipeline({
+    Result<FramePipeline> p = createPipeline({
         .vertexShader = surface.vertex,
         .fragmentShader =
             surface.transmittanceFragment ? surface.transmittanceFragment : standard.transmittanceFragment,
@@ -1315,19 +1378,19 @@ const gpu::GraphicsPipeline* RendererImpl::surfaceTransmittancePipeline(SurfaceE
 
 // The ray tracing prepass: the camera's depth of opaque surfaces. Plain ones write it with the position only (or the
 // surface's vertex function); cut-out ones run the surface to discard, as in the cascades.
-const gpu::GraphicsPipeline* RendererImpl::surfaceDepthPipeline(SurfaceEntry& surface, bool doubleSided, bool cutOut) {
+const FramePipeline* RendererImpl::surfaceDepthPipeline(SurfaceEntry& surface, bool doubleSided, bool cutOut) {
     const std::size_t i = doubleSided ? 1 : 0;
     const bool custom = surface.shadowVertex != nullptr;
-    gpu::GraphicsPipeline& out = cutOut   ? surface.depthMaskPipelines[i]
-                                 : custom ? surface.depthPipelines[i]
-                                          : depthPipelines[i];
+    FramePipeline& out = cutOut   ? surface.depthMaskPipelines[i]
+                         : custom ? surface.depthPipelines[i]
+                                  : depthPipelines[i];
     bool& failed = cutOut ? surface.depthMaskFailed[i] : custom ? surface.depthFailed[i] : depthFailed[i];
     if (out) return &out;
     if (failed) return nullptr;
     const std::string name =
         std::format("surface {} depth ({}{})", cutOut || custom ? surface.name : "plain", cutOut ? "cut-out, " : "", i);
     const bool full = cutOut || custom;
-    Result<gpu::GraphicsPipeline> p = createPipeline({
+    Result<FramePipeline> p = createPipeline({
         .vertexShader = full ? surface.vertex : shaders::render_frame.find("depth_vs"),
         .fragmentShader = cutOut ? (surface.shadowFragment ? surface.shadowFragment : standard.shadowFragment)
                                  : shaders::render_frame.find("shadow_fs"),
@@ -1351,13 +1414,13 @@ const gpu::GraphicsPipeline* RendererImpl::surfaceDepthPipeline(SurfaceEntry& su
 
 // The prepass with the G-buffer: the surface's vertex function and its G-buffer function (or the standard surface's,
 // which reads the material), cut-outs discarded.
-const gpu::GraphicsPipeline* RendererImpl::surfaceGbufferPipeline(SurfaceEntry& surface, bool doubleSided) {
+const FramePipeline* RendererImpl::surfaceGbufferPipeline(SurfaceEntry& surface, bool doubleSided) {
     const std::size_t i = doubleSided ? 1 : 0;
     if (surface.gbufferPipelines[i]) return &surface.gbufferPipelines[i];
     if (surface.gbufferFailed[i]) return nullptr;
     const std::string name = std::format("surface {} gbuffer ({})", surface.name, i);
     const gpu::ColorTargetDesc colors[] = {{rayTracing.gbufferNormalFormat()}, {rayTracing.gbufferAlbedoFormat()}};
-    Result<gpu::GraphicsPipeline> p = createPipeline({
+    Result<FramePipeline> p = createPipeline({
         .vertexShader = surface.vertex,
         .fragmentShader = surface.gbufferFragment ? surface.gbufferFragment : standard.gbufferFragment,
         .vertexBuffers = {&kVertexLayout, 1},
@@ -1387,17 +1450,17 @@ bool RendererImpl::rayVelocity() const {
            effects.upscaling != Upscaling::TemporalDenoised && support.velocityTarget;
 }
 
-const gpu::GraphicsPipeline* RendererImpl::outputPipeline(std::map<TextureFormat, gpu::GraphicsPipeline>& cache,
-                                                          const char* entry, TextureFormat format) {
+const FramePipeline* RendererImpl::outputPipeline(std::map<TextureFormat, FramePipeline>& cache, const char* entry,
+                                                  TextureFormat format) {
     if (auto it = cache.find(format); it != cache.end()) return it->second ? &it->second : nullptr;
     const gpu::ColorTargetDesc color{format};
-    Result<gpu::GraphicsPipeline> p = createPipeline({.vertexShader = shaders::render_frame.find("fullscreen_vs"),
-                                                      .fragmentShader = shaders::render_frame.find(entry),
-                                                      .colorTargets = {&color, 1},
-                                                      .name = entry});
+    Result<FramePipeline> p = createPipeline({.vertexShader = shaders::render_frame.find("fullscreen_vs"),
+                                              .fragmentShader = shaders::render_frame.find(entry),
+                                              .colorTargets = {&color, 1},
+                                              .name = entry});
     if (!p) {
         log::error("render", "pipeline '{}' for {}: {}", entry, gpu::formatInfo(format).name, p.error());
-        cache.emplace(format, gpu::GraphicsPipeline{});
+        cache.emplace(format, FramePipeline{});
         return nullptr;
     }
     return &(cache[format] = std::move(*p));
@@ -2118,19 +2181,27 @@ bool RendererImpl::preparePages(SceneImpl& scene, std::uint64_t capBytes) {
         pageClear = std::move(*clear);
         pageSelect = std::move(*select);
     }
-    if (pages.scene == scene.serial && pages.layout == scene.pageLayout) return true;
-    // A compacted slot must never receive an old owner's result, even if the sizes match.
-    if (capacity(pages.roots) != inputs || capacity(pages.requests) != outputs) {
+    if (pages.scene == scene.serial && pages.layout == scene.pageLayout && pages.bytes() <= capBytes) return true;
+    // Round allocations, not the live dispatch. Allow churn within one bucket without
+    // throwing away the download ring. Release excess storage after large unloads.
+    auto rootSize = (inputs + 4095u) & ~4095u;
+    auto resultSize = (outputs + 511u) & ~511u;
+    if (2ull * rootSize + (1 + pages.slots.size()) * resultSize > capBytes) {
+        rootSize = inputs;
+        resultSize = outputs;
+    }
+    if (capacity(pages.roots) < inputs || capacity(pages.requests) < outputs || pages.bytes() > capBytes ||
+        capacity(pages.roots) > 2 * rootSize || capacity(pages.requests) > 2 * resultSize) {
         pages = {};
-        auto roots =
-            device->createBuffer({.usage = gpu::BufferUsage::ComputeStorageRead, .size = inputs, .name = "page roots"});
-        auto upload = device->createTransferBuffer({.size = inputs, .name = "page root upload"});
+        auto roots = device->createBuffer(
+            {.usage = gpu::BufferUsage::ComputeStorageRead, .size = rootSize, .name = "page roots"});
+        auto upload = device->createTransferBuffer({.size = rootSize, .name = "page root upload"});
         auto requests = device->createBuffer(
-            {.usage = gpu::BufferUsage::ComputeStorageWrite, .size = outputs, .name = "page requests"});
+            {.usage = gpu::BufferUsage::ComputeStorageWrite, .size = resultSize, .name = "page requests"});
         if (!roots || !upload || !requests) return false;
         for (auto& slot : pages.slots) {
             auto next = device->createTransferBuffer(
-                {.direction = gpu::TransferDirection::Download, .size = outputs, .name = "page feedback"});
+                {.direction = gpu::TransferDirection::Download, .size = resultSize, .name = "page feedback"});
             if (!next) return false;
             slot.data = std::move(*next);
         }
@@ -2138,10 +2209,14 @@ bool RendererImpl::preparePages(SceneImpl& scene, std::uint64_t capBytes) {
         pages.upload = std::move(*upload);
         pages.requests = std::move(*requests);
     }
+    if (pages.scene != scene.serial) pages.consumed = frameIndex;
     pages.scene = scene.serial;
     pages.layout = scene.pageLayout;
     pages.uploaded = 0;
-    pages.consumed = frameIndex;
+    pages.mapping = std::make_shared<PageFeedback::Layout>();
+    pages.mapping->groups = groups;
+    pages.mapping->placements.reserve(count);
+    for (const auto& r : scene.pageRoots) pages.mapping->placements.push_back({r.owner, r.demand->slot});
     return true;
 #endif
 }
@@ -2170,13 +2245,33 @@ bool RendererImpl::dispatchPages(SceneImpl& scene, gpu::CommandBuffer& commands,
             return v;
         };
         stats.clusterPagesHidden = word(0);
-        for (std::uint32_t i = 0; i < groups; ++i) {
-            auto& g = *scene.pageGroups[i];
-            g.priority = g.changed <= latest->version ? std::bit_cast<float>(word(i + 1)) : 0.f;
-            if (g.priority > 0) ++stats.clusterPageRequests;
-        }
         scene.pageBits.resize((count + 31) / 32);
-        std::memcpy(scene.pageBits.data(), bytes.data() + 4 * (1 + groups), scene.pageBits.size() * 4);
+        if (latest->mapping == pages.mapping) {
+            for (std::uint32_t i = 0; i < groups; ++i) {
+                auto& g = *scene.pageGroups[i];
+                g.priority = g.changed <= latest->version ? std::bit_cast<float>(word(i + 1)) : 0.f;
+                if (g.priority > 0) ++stats.clusterPageRequests;
+            }
+            std::memcpy(scene.pageBits.data(), bytes.data() + 4 * (1 + groups), scene.pageBits.size() * 4);
+        } else {
+            for (auto* g : scene.pageGroups) g->priority = 0;
+            std::ranges::fill(scene.pageBits, 0u);
+            const auto& old = *latest->mapping;
+            for (std::uint32_t i = 0; i < old.placements.size(); i += 32) {
+                auto bits = word(1 + old.groups + i / 32);
+                for (; bits; bits &= bits - 1) {
+                    const auto p = old.placements[i + std::countr_zero(bits)];
+                    const auto* inst = scene.instances.get(p.owner);
+                    if (!inst || !inst->page) continue;
+                    const auto j = inst->page - 1;
+                    auto& g = *scene.pageRoots[j].demand;
+                    if (g.changed > latest->version) continue;
+                    if (!g.priority) ++stats.clusterPageRequests;
+                    g.priority = std::bit_cast<float>(word(1 + p.group));
+                    scene.pageBits[j / 32] |= 1u << (j & 31);
+                }
+            }
+        }
         latest->data.unmap();
         pages.consumed = latest->serial;
         stats.clusterPagesRead = true;
@@ -2196,7 +2291,7 @@ bool RendererImpl::dispatchPages(SceneImpl& scene, gpu::CommandBuffer& commands,
         pages.upload.unmap();
         auto copy = commands.beginCopyPass();
         if (!copy) return false;
-        copy.upload(pages.upload, 0, pages.roots, 0, capacity(pages.roots), true);
+        copy.upload(pages.upload, 0, pages.roots, 0, count * 24, true);
         copy.end();
         pages.uploaded = scene.pageVersion;
     }
@@ -2208,7 +2303,7 @@ bool RendererImpl::dispatchPages(SceneImpl& scene, gpu::CommandBuffer& commands,
     camera.visibility.z = pageDepthReady ? renderWidth : 0;
     camera.visibility.w = pageDepthReady ? renderHeight : 0;
     camera.cache = {count, groups, std::bit_cast<std::uint32_t>(pixels), 0};
-    const auto size = capacity(pages.requests);
+    const auto size = (1 + groups + (count + 31) / 32) * 4;
     const gpu::StorageBufferWrite write{.buffer = pages.requests};
     auto clear = commands.beginComputePass({&write, 1});
     if (!clear) return false;
@@ -2231,6 +2326,7 @@ bool RendererImpl::dispatchPages(SceneImpl& scene, gpu::CommandBuffer& commands,
     free->fence = commands.completionFence();
     free->serial = frameIndex + 1;
     free->version = scene.pageVersion;
+    free->mapping = pages.mapping;
     stats.clusterPagesHiZ = pageDepthReady;
     return bool(free->fence);
 }
@@ -2377,7 +2473,6 @@ void RendererImpl::selectClusterLod(gpu::CommandBuffer& commands, SceneImpl& sce
         // A single synthetic leaf also subjects ordinary rigid meshes to
         // scene-depth occlusion. No mesh preprocessing is required for these.
         std::uint32_t spans = 0, simple = 0;
-        lodGeometry = {}; // portable source storage never coexists with the native arena
         const auto maxWords = std::uint32_t(std::min<std::uint64_t>(32u << 20, capBytes / 4));
         // A variable-size page is a tree and its contiguous source index range.
         // Mark every page before eviction so instance sort order cannot evict a later draw.
@@ -2523,6 +2618,9 @@ void RendererImpl::selectClusterLod(gpu::CommandBuffer& commands, SceneImpl& sce
             stats.clusterMemoryLimited = true;
             return false;
         }
+        // Keep the portable geometry while admission fails. Its contents are
+        // overwritten on the next portable draw. Only now switch to the native arena.
+        lodGeometry = {};
         // Quantise the ceiling as well as growth. A few new instance records
         // should not cause an almost full arena to be relocated every frame.
         const auto freeWords = std::uint32_t((capBytes - aux) / 4);
@@ -2663,7 +2761,12 @@ void RendererImpl::selectClusterLod(gpu::CommandBuffer& commands, SceneImpl& sce
     };
     if (prepareDriven()) return;
     // Keep requests and in-flight readbacks alive independently of the draw arena.
-    if (drivenBase || drivenRanges || drivenZ || probe.data || visibilityIds) releaseDrawWorkspace();
+    // Page feedback can still own a depth pyramid during a portable draw.
+    // It does not imply a native draw arena that needs to be discarded.
+    if (drivenBase || drivenRanges || probe.data || visibilityIds ||
+        (lodIndices &&
+         (lodIndices.desc().usage & gpu::BufferUsage::ComputeStorageRead) == gpu::BufferUsage::ComputeStorageRead))
+        releaseDrawWorkspace();
     stats.clusterDepthReused = false;
     const auto depthBytes = cells * 4;
     if (!pages.roots || !drivenDepth || !drivenReduce || !cells || cells > (32u << 20) ||
@@ -3742,8 +3845,11 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 : areaCount == 0 && !(m.anisotropy > 0.0f) && material->light == 0 && surface->basicFragment
                     ? Shading::Basic
                     : Shading::Full;
-            const std::uint32_t variant = variantOf(m.blend, m.doubleSided, shading);
-            const gpu::GraphicsPipeline* pipeline = surfacePipeline(*surface, variant);
+            const auto variant = (device->caps().indexedCommandLists && surface == &standard &&
+                                  m.blend == BlendMode::Opaque && m.alphaCutoff <= 0.f)
+                                     ? kSolid + 2 * std::uint32_t(shading) + std::uint32_t(m.doubleSided)
+                                     : variantOf(m.blend, m.doubleSided, shading);
+            const FramePipeline* pipeline = surfacePipeline(*surface, variant);
             if (pipeline) {
                 const bool skinnedHere = skinnedOffset(*inst, i, *mesh) != kNotSkinned;
                 Item item{0, glm::length(center - cameraPos), i, pipeline};
@@ -4173,7 +4279,9 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         const MeshEntry* mesh = nullptr;
         for (const Batch& b : batches) {
             if (b.afterHistory != afterHistory) continue;
-            const gpu::GraphicsPipeline* batchPipeline = prepass ? b.depth : b.pipeline;
+            const auto* variant = prepass ? b.depth : b.pipeline;
+            if (!variant) continue;
+            const auto* batchPipeline = variant->forMesh(*b.mesh, *device, pipelineCount);
             if (!batchPipeline) continue;
             if ((sunDepth == SunDepth::Static && !b.fixedShadow) || (sunDepth == SunDepth::Dynamic && b.fixedShadow))
                 continue;
@@ -4803,7 +4911,10 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 pre.pushUniforms(kVertex, 0, fu);
                 for (const auto& b : opaqueBatches) {
                     if (!b.lodGpu) continue;
-                    pre.bindPipeline(ownerPipeline[b.material->desc.doubleSided ? 1 : 0]);
+                    const auto* owner =
+                        ownerPipeline[b.material->desc.doubleSided ? 1 : 0].forMesh(*b.mesh, *device, pipelineCount);
+                    if (!owner) continue;
+                    pre.bindPipeline(*owner);
                     pre.bindVertexBuffer(0, {b.mesh->vertices});
                     pre.bindIndexBuffer({lodIndices}, gpu::IndexFormat::Uint32);
                     const shader::DrawUniforms du{glm::vec4(float(b.first), float(b.lodFirst), 0, 0)};
@@ -5205,11 +5316,10 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     // ---- 6. Tone mapping (and FXAA) into the target, then the overlay passes
     const TextureFormat outFormat = target.desc.format;
     const TextureFormat toneFormat = fxaa ? (hdrOut ? TextureFormat::Rgba16Float : ldrFormat) : outFormat;
-    const gpu::GraphicsPipeline* tonemap =
-        farBlur ? outputPipeline(farPipelines, "tonemap_far_fs", toneFormat) : nullptr;
+    const FramePipeline* tonemap = farBlur ? outputPipeline(farPipelines, "tonemap_far_fs", toneFormat) : nullptr;
     const bool useDepth = tonemap != nullptr;
     if (!tonemap) tonemap = outputPipeline(tonemapPipelines, "tonemap_fs", toneFormat);
-    const gpu::GraphicsPipeline* fxaaPipe = fxaa ? outputPipeline(fxaaPipelines, "fxaa_fs", outFormat) : nullptr;
+    const FramePipeline* fxaaPipe = fxaa ? outputPipeline(fxaaPipelines, "fxaa_fs", outFormat) : nullptr;
     if (tonemap && (!fxaa || fxaaPipe)) {
         commands.beginTiming("tonemap");
         // Target encoding (quenchToTarget in frame.hlsl): 0 display values, 1 linear for sRGB formats, 2 HDR linear.

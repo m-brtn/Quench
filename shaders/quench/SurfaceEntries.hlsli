@@ -90,7 +90,9 @@ QuenchSurfaceInput quenchSurfaceInput(QuenchVaryings v, bool front, float3 view)
 float4 QUENCH_SURFACE_FS(QuenchVaryings v, bool front : SV_IsFrontFace) : SV_Target0 {
     const QuenchSurfaceInput i = quenchSurfaceInput(v, front, normalize(quenchFrame.cameraPos.xyz - v.world));
     QuenchSurface s = QUENCH_SURFACE(i);
+#ifndef QUENCH_SOLID_SURFACE
     if (quenchMaterial.surface.z > 0.0 && s.opacity < quenchMaterial.surface.z) discard;
+#endif
 #ifndef QUENCH_SURFACE_NO_RAIN
     quenchApplyRain(s, i);
 #endif

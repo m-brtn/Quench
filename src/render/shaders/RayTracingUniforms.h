@@ -39,7 +39,7 @@ struct QUENCH_ALIGN16 RayTracingUniforms {
 // Every instance in the top level, at its instance id: where its triangles are in the tables and what a hit reads.
 // The geometry indices are asuint() of the floats.
 struct QUENCH_ALIGN16 RayInstanceData {
-    // x: first index in the index table, y: first vertex in the vertex table (the bind pose), z: 0, or 1 + the first
+    // x: first index in the index table, y: bind-pose offset in words (bit 31: compact), z: 0, or 1 + the first
     // vertex in the frame's skinned vertex buffer (the pose: hit shading reads it), w: mode (0 opaque, 1 cut-out,
     // 2 translucent)
     float4 geometry;

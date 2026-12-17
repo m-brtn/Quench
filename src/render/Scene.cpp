@@ -37,20 +37,23 @@ auto* lookup(Map& map, Id id, [[maybe_unused]] const char* what) {
 
 } // namespace
 
-Scene::Scene(gpu::Device& device) : m_impl(std::make_unique<detail::SceneImpl>()) {
+Scene::Scene(gpu::Device& device, bool compactVertices) : m_impl(std::make_unique<detail::SceneImpl>()) {
     static std::atomic<std::uint64_t> serials{0};
     m_impl->device = &device;
+    m_impl->compactVertices = compactVertices && device.caps().indexedCommandLists;
     m_impl->serial = ++serials;
 }
 Scene::Scene(Scene&& other) noexcept = default;
 Scene& Scene::operator=(Scene&& other) noexcept = default;
 Scene::~Scene() = default;
 
+bool Scene::compactVertices() const { return m_impl->compactVertices; }
+
 gpu::Device& Scene::device() const { return *m_impl->device; }
 
-Result<MeshId> Scene::addMesh(const MeshDesc& desc) { return addMeshImpl(desc, nullptr); }
+Result<MeshId> Scene::addMesh(const MeshDesc& desc) { return addMeshImpl(desc, nullptr, compactVertices()); }
 
-Result<MeshId> Scene::addMeshImpl(const MeshDesc& desc, detail::ClusterTree* prepared) {
+Result<MeshId> Scene::addMeshImpl(const MeshDesc& desc, detail::ClusterTree* prepared, bool pack) {
     const std::string name(desc.name.empty() ? std::string_view("mesh") : desc.name);
     if (desc.vertices.empty() || desc.indices.empty() || desc.indices.size() % 3 != 0)
         return Error{std::format("mesh '{}': {} vertices, {} indices (need a triangle list)", name,
@@ -157,12 +160,17 @@ Result<MeshId> Scene::addMeshImpl(const MeshDesc& desc, detail::ClusterTree* pre
         else
             log::warning("render", "{}: using CPU cluster bounds", name);
     }
-    const std::span<const std::byte> vertexBytes = std::as_bytes(desc.vertices);
     std::shared_ptr<detail::ClusterTree> local;
     if (desc.clusterLod && !desc.clusterTriangles && !skinned && !morphed && !desc.computeDeformation) {
         local = detail::buildClusterLod(desc.vertices, desc.indices);
         prepared = local.get();
     }
+    // Asset workers have already chosen the layout and accounted for it in their budgets.
+    std::vector<detail::CompactVertex> scratch;
+    if (pack && !skinned && !morphed && !desc.computeDeformation) scratch = detail::packVertices(desc.vertices);
+    const auto& packed = prepared && !pack ? prepared->compact : scratch;
+    mesh.compact = !packed.empty();
+    const auto vertexBytes = mesh.compact ? std::as_bytes(std::span(packed)) : std::as_bytes(desc.vertices);
     if (prepared && prepared->gpuNodeBytes() && device.caps().computeShaders && device.caps().indirectDraw) {
         auto tree = device.createBuffer({.usage = gpu::BufferUsage::ComputeStorageRead,
                                          .size = std::uint32_t(prepared->gpuNodeBytes()),

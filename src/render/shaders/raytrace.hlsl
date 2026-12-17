@@ -13,7 +13,7 @@
 //
 // Bindings (fragment): uniform 0 FrameUniforms, uniform 1 RayTracingUniforms, uniform 2 LightUniforms
 // (rt_shadow_local_fs). rt_shadow_fs: sampler 0 the prepass depth, samplers 1..8 the alpha textures (texture 0 of
-// the materials), storage buffers t9..t11 (RayInstanceData[], vertices as four float4 each, uint indices),
+// the materials), storage buffers t9..t11 (RayInstanceData[], vertices as uint2 pairs, uint indices),
 // acceleration structure t12. rt_denoise_fs: sampler 0 the traced mask, sampler 1 the depth.
 
 #include "quench/Bindings.hlsli"
@@ -49,9 +49,11 @@ SamplerState alphaSampler6 : QUENCH_SAMPLER(7);
 Texture2D<float4> alpha7 : QUENCH_TEXTURE(8);
 SamplerState alphaSampler7 : QUENCH_SAMPLER(8);
 StructuredBuffer<RayInstanceData> rtInstances : QUENCH_STORAGE(9);
-StructuredBuffer<float4> rtVertices : QUENCH_STORAGE(10);
+StructuredBuffer<uint> rtVertices : QUENCH_STORAGE(10);
 StructuredBuffer<uint> rtIndices : QUENCH_STORAGE(11);
 RaytracingAccelerationStructure rtScene : QUENCH_STORAGE(12);
+
+#include "RigidVertex.hlsli"
 
 float4 alphaTexture(int slot, float2 uv) {
     switch (slot) {
@@ -72,12 +74,12 @@ float4 alphaTexture(int slot, float2 uv) {
 float4 candidateColor(RayInstanceData d, uint primitive, float2 bary) {
     const uint first = asuint(d.geometry.x) + primitive * 3u;
     const uint base = asuint(d.geometry.y);
-    const uint i0 = (base + rtIndices[first]) * 4u;
-    const uint i1 = (base + rtIndices[first + 1u]) * 4u;
-    const uint i2 = (base + rtIndices[first + 2u]) * 4u;
+    const uint i0 = rtIndices[first];
+    const uint i1 = rtIndices[first + 1u];
+    const uint i2 = rtIndices[first + 2u];
     const float3 w = float3(1.0 - bary.x - bary.y, bary.x, bary.y);
-    const float2 uv = rtVertices[i0 + 1u].zw * w.x + rtVertices[i1 + 1u].zw * w.y + rtVertices[i2 + 1u].zw * w.z;
-    const float4 color = rtVertices[i0 + 2u] * w.x + rtVertices[i1 + 2u] * w.y + rtVertices[i2 + 2u] * w.z;
+    const float2 uv = rtRigidRow(base, i0, 1u).zw * w.x + rtRigidRow(base, i1, 1u).zw * w.y + rtRigidRow(base, i2, 1u).zw * w.z;
+    const float4 color = rtRigidRow(base, i0, 2u) * w.x + rtRigidRow(base, i1, 2u) * w.y + rtRigidRow(base, i2, 2u) * w.z;
     float4 c = d.color * color;
     const int slot = int(d.surface.z);
     if (slot >= 0) c *= alphaTexture(slot, uv);

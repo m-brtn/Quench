@@ -490,7 +490,7 @@ void MeshStream::update() {
         if (entry.result || !entry.meshes.empty() || entry.failed) continue;
         entry.result = std::make_shared<Entry::Prepared>();
         entry.job = m_jobs.run(
-            [build = entry.build, result = entry.result] {
+            [build = entry.build, result = entry.result, compact = m_scene.compactVertices()] {
                 result->parts = build();
                 result->trees.resize(result->parts.size());
                 for (std::size_t k = 0; k < result->parts.size(); ++k) {
@@ -500,8 +500,8 @@ void MeshStream::update() {
                     // A failed recipe still follows Scene's normal validation and error reporting.
                     if (part.clusterLod && !part.computeDeformation && data.indices.size() % 3 == 0 &&
                         std::ranges::all_of(data.indices, [&](auto v) { return v < data.vertices.size(); }))
-                        tree = detail::buildClusterLod(data.vertices, data.indices);
-                    result->bytes += data.vertices.size() * sizeof(Vertex) +
+                        tree = detail::buildClusterLod(data.vertices, data.indices, compact);
+                    result->bytes += data.vertices.size() * (tree ? tree->stride() : sizeof(Vertex)) +
                                      (tree ? tree->uploadBytes() : data.indices.size() * sizeof(std::uint32_t));
                 }
             },
