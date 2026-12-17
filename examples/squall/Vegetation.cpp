@@ -2382,8 +2382,10 @@ Details banana(std::uint32_t seed) {
                                                 ? strip.hinge + (whole - strip.hinge) * strip.reach
                                                 : whole;
                             const float s0 = glm::mix(strip.from, strip.to, float(r) / float(rows - 1));
-                            const float torn = glm::smoothstep(strip.hinge, std::min(1.0f, strip.hinge + .3f), u) *
-                                               (strip.hinge < .999f ? 1.0f : 0.0f);
+                            // An intact strip has hinge == 1. Avoid smoothstep(1, 1, 1) at its margin.
+                            const float torn = strip.hinge < .999f
+                                                   ? glm::smoothstep(strip.hinge, std::min(1.0f, strip.hinge + .3f), u)
+                                                   : 0.0f;
                             // The strip parts from its neighbours toward its free end, which frays to a ragged point
                             // off its middle (a narrow strip's end is all but a point).
                             const float freeEnd =
