@@ -6,11 +6,15 @@ people who want to make games: what the engine does and where it runs; verificat
 
 ## Project overview
 
-**Current release (2026-12-17) · [0.26.0](docs/releases/v0.26.0.md).** Bind rigid page IDs to
+**Current release (2026-12-17) · [0.27.0](docs/releases/v0.27.0.md).** Stream
+[paired child proxies](docs/render.md#spatial-detail-pages) and refine each child independently.
+Opt into compact rigid vertices on native Metal. The driver list cache has a separate limit.
+
+**Previous release (2026-12-17) · [0.26.0](docs/releases/v0.26.0.md).** Bind rigid page IDs to
 [renderer feedback](docs/render.md#spatial-detail-pages). Native Metal can select visible pages
 and merge requests on the GPU. Other backends use CPU selection.
 
-**Previous release (2026-12-17) · [0.25.0](docs/releases/v0.25.0.md).** Opt into
+**Earlier release (2026-12-17) · [0.25.0](docs/releases/v0.25.0.md).** Opt into
 [cluster LOD and spatial streaming](docs/render.md#spatial-detail-pages) for rigid scenery.
 The indexed command lists and adaptive depth path require native Metal.
 

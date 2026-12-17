@@ -130,6 +130,10 @@ Link what the game uses beside `quench_add_game()`:
   to drive `setClusterMesh`. Native Metal can select and merge requests on GPU-driven views.
   Check `clusterPagesGpu` and `clusterPagesHiZ` separately. Test a camera turn and allow for readback
   latency. See [Visibility and frame cost](reference.md#visibility-and-frame-cost).
+- **Hierarchical streaming (0.27.0).** Cook nonempty pages with `MeshStream::bakeBranch`. Register
+  split payloads with `addPage(path, 2)` and call `updateBranch` with both children after each
+  stream update. Keep terminal pages on the one-file path. Check `Scene::compactVertices()` after
+  opting in on native Metal. Measure encoded bytes, resident payload and process footprint separately.
 - **Distance and visibility.** Quench 0.24.8 has `RenderSettings::distanceDetail`. The renderer handles
   blur. The game switches meshes and scales decorative motion. From commit `3eae311`, profile
   `occlusionCulling`, `clusterCulling`, `gpuClusterCulling`, `shadowLod`, `cacheStaticShadows` and
