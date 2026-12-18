@@ -3740,6 +3740,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     if (!localMaps.empty())
         fu.localShadows = glm::vec4(float(mapSize), 1.0f / float(mapSize), kLocalShadowNormalOffset, cubeTan);
     bool rayTraced = anyTraced();
+    const bool shadowQueries = rayShadows || rayOcclusion || localShadows > 0;
     // Hits are shaded (not only tested for shadows): every visible instance is in the top level, with its material.
     const bool hitData = rayReflections || probes || pathTracing || rayWater || rayMirror;
     const bool denoisedUpscale = effects.upscaling == Upscaling::TemporalDenoised;
@@ -4206,7 +4207,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         if (rayMask) {
             rayTracing.beginFrame();
             const gpu::Buffer& posed = skinned[frameIndex & 1];
-            rayMask = rayTracing.build(commands, scene, rayCasters, hitData,
+            rayMask = rayTracing.build(commands, scene, rayCasters, hitData, shadowQueries,
                                        skinJobs.empty() || !posed ? gpu::BufferRef{} : gpu::BufferRef(posed), rs);
         }
         commands.endTiming();
@@ -4555,8 +4556,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                                   .velocity = rayTemporal ? gpu::TextureRef(velocity) : gpu::TextureRef(white),
                                   .reset = cut};
         commands.beginTiming("raytrace");
-        if (rayShadows || rayOcclusion || localShadows > 0)
-            rayTracing.traceShadows(commands, ru, lu, inputs, filtering);
+        if (shadowQueries) rayTracing.traceShadows(commands, ru, lu, inputs, filtering);
         if (probes) stats.probes = rayTracing.updateProbes(commands, hu, lu, cut, settings.probeUpdatePeriod);
         hu.params.w = probes && rayTracing.probesValid() ? 1.0f : 0.0f;
         if (rayReflections) rayTracing.traceReflections(commands, hu, lu, inputs, filtering);

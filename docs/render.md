@@ -972,6 +972,12 @@ has looked at them on the iPhone
   translucent one multiplies the light by its transmittance as the transmittance map does
   (`quenchTransmittanceOf`, each instance once per ray); translucent instances are not in the occlusion rays. The
   result is an `Rgba8Unorm` mask: rgb the sun's transmittance, alpha the occlusion.
+- **Shadow textures**. Sun, local shadow and occlusion queries bind the first eight distinct caster
+  masks at their original resolution. Additional masks use the base-color hit array (256 × 256,
+  up to 64 layers shared with other color textures). Cut-out and translucent textures get priority
+  over opaque colors when the array fills. Reflections alone use the hit arrays without preparing
+  the direct shadow bindings. The cut-out test checks both halves of a sixteenth mask while toggling
+  ray-traced reflections.
 - **Denoise**: `RayDenoiser::Temporal` (the default since stage 11) or `Spatial` (below, "Denoising"). Hard shadows
   without occlusion skip the sun's filter with either denoiser (its history starts again when they turn soft); the
   temporal filter cost about 0.8 ms at 1080p on the M4 Pro there before (docs/performance.md).

@@ -3663,6 +3663,37 @@ QUENCH_TEST(renderer_ray_traced_cutout_and_translucent_shadows) {
     CHECK(std::abs(sum(at(rays, hole)) - l) * 20 < l, "light passes the holes: %d vs lit %d", sum(at(rays, hole)), l);
     CHECK(renderer->stats().rayInstances == 2, "%u instances in the top level", renderer->stats().rayInstances);
 
+    // Sixteen distinct masks. Keep the first fifteen panels off camera and put the last one
+    // into the test position. A missing alpha map would close the hole in the fence's shadow.
+    scene.setVisible(caster, false);
+    std::vector<InstanceId> extra;
+    for (int i = 0; i < 16; ++i) {
+        auto pixels = cut;
+        if (i != 15) std::fill(pixels.begin(), pixels.end(), std::byte{255});
+        auto mask = scene.addTexture({.width = 16, .height = 16, .pixels = pixels, .mipmaps = false});
+        REQUIRE(mask, "%s", mask.error().c_str());
+        fence.textures[0] = *mask;
+        extra.push_back(
+            scene.addInstance({.mesh = panel,
+                               .material = scene.addMaterial(fence),
+                               .transform = i == 15 ? kPanelPlace : glm::translate(kPanelPlace, {20.f + i, 0, 0})}));
+    }
+    // Toggle hit shading too. The array grows and the layer indices can change when reflections
+    // start sharing the masks, then the shadow pass must still find them after reflections stop.
+    for (bool reflections : {false, true, false}) {
+        auto mode = rayTraced(settings);
+        if (reflections) mode.reflections = Reflections::RayTraced;
+        renderer->setSettings(mode);
+        const auto many = renderOnce(device, *renderer, scene, kTopView, *target);
+        CHECK(renderer->stats().rayInstances == 17, "%u instances in the top level", renderer->stats().rayInstances);
+        const int through = sum(at(many, hole)), blocked = sum(at(many, solid)), open = sum(at(many, lit));
+        std::printf("  16 masks: hole %d solid %d lit %d, %u layers\n", through, blocked, open,
+                    renderer->stats().hitTextures);
+        CHECK(std::abs(through - open) * 20 < open, "16th cut-out hole: %d vs lit %d", through, open);
+        CHECK(blocked * 10 < open * 7, "16th solid half: %d vs lit %d", blocked, open);
+    }
+    for (auto id : extra) scene.setVisible(id, false);
+
     // Translucent: the transmittance of the shadow maps, (1 - a) * lerp(1, hue, a).
     MaterialDesc glass{.baseColor = glm::vec4(0.5f, 0.5f, 0.5f, 0.5f), .blend = BlendMode::AlphaBlend};
     const MaterialId glassMaterial = scene.addMaterial(glass);

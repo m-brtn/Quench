@@ -13,8 +13,8 @@
 //
 // Bindings (fragment): uniform 0 FrameUniforms, uniform 1 RayTracingUniforms, uniform 2 LightUniforms
 // (rt_shadow_local_fs). rt_shadow_fs: sampler 0 the prepass depth, samplers 1..8 the alpha textures (texture 0 of
-// the materials), storage buffers t9..t11 (RayInstanceData[], vertices as uint2 pairs, uint indices),
-// acceleration structure t12. rt_denoise_fs: sampler 0 the traced mask, sampler 1 the depth.
+// the materials), sampler 9 the hit color array, storage buffers t10..t12 (instances, vertices, indices),
+// acceleration structure t13. rt_denoise_fs: sampler 0 the traced mask, sampler 1 the depth.
 
 #include "quench/Bindings.hlsli"
 #include "quench/Common.hlsli"
@@ -48,10 +48,12 @@ Texture2D<float4> alpha6 : QUENCH_TEXTURE(7);
 SamplerState alphaSampler6 : QUENCH_SAMPLER(7);
 Texture2D<float4> alpha7 : QUENCH_TEXTURE(8);
 SamplerState alphaSampler7 : QUENCH_SAMPLER(8);
-StructuredBuffer<RayInstanceData> rtInstances : QUENCH_STORAGE(9);
-StructuredBuffer<uint> rtVertices : QUENCH_STORAGE(10);
-StructuredBuffer<uint> rtIndices : QUENCH_STORAGE(11);
-RaytracingAccelerationStructure rtScene : QUENCH_STORAGE(12);
+Texture2DArray<float4> shadowColors : QUENCH_TEXTURE(9);
+SamplerState shadowColorSampler : QUENCH_SAMPLER(9);
+StructuredBuffer<RayInstanceData> rtInstances : QUENCH_STORAGE(10);
+StructuredBuffer<uint> rtVertices : QUENCH_STORAGE(11);
+StructuredBuffer<uint> rtIndices : QUENCH_STORAGE(12);
+RaytracingAccelerationStructure rtScene : QUENCH_STORAGE(13);
 
 #include "RigidVertex.hlsli"
 
@@ -83,6 +85,7 @@ float4 candidateColor(RayInstanceData d, uint primitive, float2 bary) {
     float4 c = d.color * color;
     const int slot = int(d.surface.z);
     if (slot >= 0) c *= alphaTexture(slot, uv);
+    else if (d.layers.x >= 0.0) c *= shadowColors.SampleLevel(shadowColorSampler, float3(uv, d.layers.x), 0.0);
     return c;
 }
 

@@ -33,7 +33,7 @@ constexpr TextureFormat kDistanceFormat = TextureFormat::Rg16Float;
 // tree, which loosens as limbs move away from the pose it was built in. The top level likewise as instances move.
 constexpr std::uint32_t kRefitsPerBuild = 60;
 constexpr std::uint32_t kTopRefitsPerBuild = 30;
-// The hit texture arrays: every material texture once, scaled to one size without mip levels.
+// The hit texture arrays: every material texture once, scaled to one size with mip levels.
 constexpr std::uint32_t kHitTextureSize = QUENCH_RT_HIT_TEXTURE_SIZE;
 constexpr std::uint32_t kMaxHitLayers = 64;
 constexpr std::uint32_t kWaterFloorLevels = 6; // of the water's traced floor: a blur of up to 32 pixels
@@ -400,6 +400,17 @@ void RayTracing::updateHitArray(gpu::CommandBuffer& commands, HitArray& array, s
                                 std::span<const std::pair<TextureId, const gpu::Texture*>> wanted,
                                 std::vector<int>& layers) {
     layers.assign(wanted.size(), -1);
+    // Apply the request order before marking cached layers as used. Otherwise a cached opaque
+    // texture could block a newly loaded cut-out even though the cut-out has priority.
+    if (wanted.size() > kMaxHitLayers) {
+        if (!m_hitLayersLogged) {
+            log::warning("render",
+                         "ray tracing: more than {} material textures in {}. Additional hits use material values only",
+                         kMaxHitLayers, array.name);
+            m_hitLayersLogged = true;
+        }
+        wanted = wanted.first(kMaxHitLayers);
+    }
     for (HitLayer& l : array.layers) l.used = false;
     const auto find = [&](TextureId id, const gpu::Texture* t) {
         for (std::size_t i = 0; i < array.layers.size(); ++i) {
@@ -420,7 +431,7 @@ void RayTracing::updateHitArray(gpu::CommandBuffer& commands, HitArray& array, s
     }
     if (missing.empty()) return;
     // Grow when the textures of this frame do not fit; the copies are made again into the new array.
-    const std::size_t count = std::min<std::size_t>(wanted.size(), kMaxHitLayers);
+    const std::size_t count = wanted.size();
     const std::uint32_t capacity = array.texture ? array.texture.desc().layers : 0;
     if (count > capacity) {
         const std::uint32_t layersNeeded = std::min(grown(capacity, count, 4), kMaxHitLayers);
@@ -452,16 +463,7 @@ void RayTracing::updateHitArray(gpu::CommandBuffer& commands, HitArray& array, s
             if (free < 0 || !array.layers[l].native) free = int(l);
             if (!array.layers[l].native) break;
         }
-        if (free < 0) {
-            if (!m_hitLayersLogged) {
-                log::warning("render",
-                             "ray tracing: more than {} material textures; hits on the others read their "
-                             "material's values only",
-                             kMaxHitLayers);
-                m_hitLayersLogged = true;
-            }
-            continue;
-        }
+        if (free < 0) continue;
         const gpu::Texture& source = *wanted[i].second;
         const gpu::TextureDesc& d = source.desc();
         // The mip level nearest the array's size (at least its size where there is one).
@@ -483,7 +485,7 @@ void RayTracing::updateHitArray(gpu::CommandBuffer& commands, HitArray& array, s
 }
 
 bool RayTracing::build(gpu::CommandBuffer& commands, const SceneImpl& scene, std::span<const RayCaster> casters,
-                       bool hitData, const gpu::BufferRef& skinned, RayTracingStats& stats) {
+                       bool hitData, bool shadowQueries, const gpu::BufferRef& skinned, RayTracingStats& stats) {
     m_instances.clear();
     m_data.clear();
     m_alphaTextures.clear();
@@ -504,19 +506,38 @@ bool RayTracing::build(gpu::CommandBuffer& commands, const SceneImpl& scene, std
             if (w.first == id) return;
         list.emplace_back(id, &t->texture);
     };
-    if (hitData) {
-        if (m_hitColor.format == TextureFormat::Invalid) {
-            m_hitColor.format = TextureFormat::Rgba8UnormSrgb;
-            m_hitColor.name = "render hit colors";
-            m_hitLinear.format = TextureFormat::Rgba8Unorm;
-            m_hitLinear.name = "render hit data";
+    // Keep the first masks at native resolution. Extra masks share the hit color array and its cache.
+    // Request them before ordinary colors so opaque scenery cannot crowd out holes in the canopy.
+    for (const RayCaster& c : casters) {
+        const MaterialDesc& m = c.material->desc;
+        if (!c.translucent && m.alphaCutoff <= 0.0f) continue;
+        if (shadowQueries && c.caster) {
+            const TextureEntry* t = scene.textures.get(m.textures[0]);
+            if (!t || !t->texture) continue;
+            const auto it = std::find(m_alphaTextures.begin(), m_alphaTextures.end(), &t->texture);
+            if (it != m_alphaTextures.end()) continue;
+            if (m_alphaTextures.size() < QUENCH_RT_ALPHA_TEXTURES) {
+                m_alphaTextures.push_back(&t->texture);
+                if (!hitData) continue;
+            }
         }
+        want(colorWanted, m.textures[0]);
+    }
+    if (hitData) {
         for (const RayCaster& c : casters) {
             const MaterialDesc& m = c.material->desc;
             want(colorWanted, m.textures[0]);
             want(colorWanted, m.textures[3]);
             want(linearWanted, m.textures[1]);
             want(linearWanted, m.textures[2]);
+        }
+    }
+    if (hitData || !colorWanted.empty()) {
+        if (m_hitColor.format == TextureFormat::Invalid) {
+            m_hitColor.format = TextureFormat::Rgba8UnormSrgb;
+            m_hitColor.name = "render hit colors";
+            m_hitLinear.format = TextureFormat::Rgba8Unorm;
+            m_hitLinear.name = "render hit data";
         }
         updateHitArray(commands, m_hitColor, scene.serial, colorWanted, colorLayers);
         updateHitArray(commands, m_hitLinear, scene.serial, linearWanted, linearLayers);
@@ -660,20 +681,10 @@ bool RayTracing::build(gpu::CommandBuffer& commands, const SceneImpl& scene, std
             const TableMesh* table =
                 found != m_tableMeshes.end() && found->id == c.instance->desc.mesh ? &*found : &none;
             int alphaSlot = -1;
-            const TextureEntry* texture = scene.textures.get(m.textures[0]);
-            if ((c.translucent || cutOut) && texture && texture->texture) {
-                const auto it = std::find(m_alphaTextures.begin(), m_alphaTextures.end(), &texture->texture);
-                if (it != m_alphaTextures.end()) {
-                    alphaSlot = int(it - m_alphaTextures.begin());
-                } else if (m_alphaTextures.size() < QUENCH_RT_ALPHA_TEXTURES) {
-                    alphaSlot = int(m_alphaTextures.size());
-                    m_alphaTextures.push_back(&texture->texture);
-                } else if (!m_alphaTexturesLogged) {
-                    log::warning("render",
-                                 "ray tracing: more than {} textures on cut-out and translucent casters; "
-                                 "the others cast as if untextured",
-                                 QUENCH_RT_ALPHA_TEXTURES);
-                    m_alphaTexturesLogged = true;
+            if (shadowQueries && c.caster && (c.translucent || cutOut)) {
+                if (const TextureEntry* t = scene.textures.get(m.textures[0])) {
+                    const auto it = std::find(m_alphaTextures.begin(), m_alphaTextures.end(), &t->texture);
+                    if (it != m_alphaTextures.end()) alphaSlot = int(it - m_alphaTextures.begin());
                 }
             }
             const std::uint32_t skinnedFirst =
@@ -824,12 +835,14 @@ void RayTracing::filter(gpu::CommandBuffer& commands, TemporalFilter& f, const g
 }
 
 void RayTracing::bindShadowScene(gpu::RenderPass& pass, const gpu::Texture& sceneDepth) {
-    std::array<gpu::TextureSamplerBinding, 1 + QUENCH_RT_ALPHA_TEXTURES> samplers{};
+    std::array<gpu::TextureSamplerBinding, 2 + QUENCH_RT_ALPHA_TEXTURES> samplers{};
     samplers[0] = {sceneDepth, *m_samplers.point};
     for (std::size_t i = 0; i < QUENCH_RT_ALPHA_TEXTURES; ++i)
         samplers[i + 1] = {i < m_alphaTextures.size() ? gpu::TextureRef(*m_alphaTextures[i])
                                                       : gpu::TextureRef(*m_samplers.white),
                            *m_samplers.material};
+    samplers.back() = {m_hitColor.texture ? gpu::TextureRef(m_hitColor.texture) : gpu::TextureRef(*m_samplers.array),
+                       *m_samplers.material};
     const std::array<gpu::BufferRef, 3> buffers{m_instanceTable, m_vertices, m_indices};
     pass.bindSamplers(kFragment, 0, samplers);
     pass.bindStorageBuffers(kFragment, 0, buffers);

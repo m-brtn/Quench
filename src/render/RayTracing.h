@@ -157,9 +157,10 @@ public:
 
     // The bottom levels, the top level and the tables; false when there is nothing to trace against. hitData: the
     // triangles and textures of every instance for the hit passes (else of cut-out and translucent casters only).
+    // shadowQueries: the sun, occlusion or local lights use the direct shadow samplers.
     // skinned: this frame's skinned vertex buffer (read by hit shading).
     bool build(gpu::CommandBuffer& commands, const SceneImpl& scene, std::span<const RayCaster> casters, bool hitData,
-               const gpu::BufferRef& skinned, RayTracingStats& stats);
+               bool shadowQueries, const gpu::BufferRef& skinned, RayTracingStats& stats);
 
     // The passes below run after the prepass, with the frame uniforms pushed; lights: the frame's, with the channels
     // of the local lights with ray-traced shadows (LocalLight::cone.y).
@@ -286,7 +287,6 @@ private:
     std::uint32_t m_transferBytes = 0;
     std::vector<shader::RayInstanceData> m_data;
     std::vector<const gpu::Texture*> m_alphaTextures;
-    bool m_alphaTexturesLogged = false;
     HitArray m_hitColor, m_hitLinear;
     bool m_hitLayersLogged = false;
     std::uint32_t m_skinnedBuilds = 0; // staggers the periodic builds of skinned bottom levels made together
