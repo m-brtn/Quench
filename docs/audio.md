@@ -143,6 +143,14 @@ ring (`push`, `writable`, `queued`, `finish`); when it runs empty it plays silen
 
 ### Procedural engines
 
+For a moving boat, open [Drive the cruiser](https://m-brtn.github.io/Quench/?--helm).
+Hold **W** to accelerate, release it to coast and use **B** to switch boats.
+The [helm implementation](../examples/demo/sections/WaterSection.cpp) samples water at the bow
+and propeller hubs. [HelmAudio](../examples/demo/sections/HelmAudio.h) holds the three
+acoustic profiles and translates wave entries into impacts. The
+[helm scenario](../examples/demo/scenarios/helm_audio.txt) checks the active voice count,
+the signal under load, silence on pause and cleanup on exit.
+
 Try **Audio → Listen** in the [demo](https://m-brtn.github.io/Quench/).
 Select **Marine diesel** and raise **Throttle** at zero speed. Increase **Speed** while
 holding throttle to hear the propeller load change. Use **Hit wave** for a short impact.

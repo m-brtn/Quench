@@ -1090,6 +1090,12 @@ Scenarios can use `set model bowrider`, `set model cruiser` or `set model yacht`
 Changing hulls under way preserves the controls and motion and replaces the displacement and wake profile.
 The yacht returns to anchor when another model is selected.
 
+[Drive the cruiser](https://m-brtn.github.io/Quench/?--helm) uses one motor voice per
+drive and two water voices for the bow. At idle the Bowrider has three voices, the
+Sport Cruiser and the yacht four each. Press P to pause. Switching boats fades the
+previous sources out. To compare engine load and boat speed independently, use
+[Audio → Listen](audio.md#procedural-engines).
+
 In **Weather**, choose **Sunrise**, **Sunset**, **Moonlight** or **Thunderstorm** to change
 the lighting and sky in the current view. The preset sets the clock once. Adjust **Time of day**
 afterwards to move the light. The moon uses the night gradient so the daytime atmosphere

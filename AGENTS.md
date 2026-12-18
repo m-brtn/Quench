@@ -6,11 +6,15 @@ people who want to make games: what the engine does and where it runs; verificat
 
 ## Project overview
 
-**Current release (2026-12-18) · [0.30.0](docs/releases/v0.30.0.md).** Use one
+**Current release (2026-12-18) · [0.30.1](docs/releases/v0.30.1.md).** The playable
+[Water demo](docs/water.md#demo-and-tests) uses procedural sound on all three boats.
+The Moon uses a baked near-side albedo lookup and preserves the sky on the unlit limb.
+
+**Previous release (2026-12-18) · [0.30.0](docs/releases/v0.30.0.md).** Use one
 [EngineSynth](docs/audio.md#procedural-engines) per motor and WaterFlow per hull side
 or float. The Audio demo lets you vary throttle and speed independently.
 
-**Previous release (2026-12-18) · [0.29.0](docs/releases/v0.29.0.md).** Trees respond to wind
+**Earlier release (2026-12-18) · [0.29.0](docs/releases/v0.29.0.md).** Trees respond to wind
 across weather presets. Use the shared stem and branch functions and optional filtered loads
 for custom plant surfaces. Strong winds also drive sea foam and distant rain.
 

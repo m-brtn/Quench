@@ -398,7 +398,10 @@ For a clear night, set `render::Environment::starIntensity` to 1 and fade it to 
 through twilight. Enable `render::Environment::moonDisc` to place the moon along the
 directional light. Set its colour with `sunDisc`, its angular radius in radians with
 `sunAngularRadius` and use `atmosphere = 0` for the night gradient. The catalogue
-has a fixed orientation. See the night sky section in `docs/render.md`.
+has a fixed orientation. The lunar phase is fixed. The built-in near-side map works
+even when star intensity is zero. Keep the sky visible on the dark limb and tune the
+lit face with `sunDisc`. See the night sky section in `docs/render.md` and the lunar
+data attribution in `src/render/stars/CREDITS.md`.
 
 The weather is headless (`quench_weather`, which `quench_render` links); the renderer draws its clouds and their
 shadows. It is a pure function of its settings, cells and clock, so scripted runs give the same sky every time.

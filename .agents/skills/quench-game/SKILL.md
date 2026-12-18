@@ -247,7 +247,9 @@ Link what the game uses beside `quench_add_game()`:
   Use `audio::WaterFlow` per float or hull side for continuous flow and individual wave impacts.
   Keep shaft speed separate from crank rpm. Sample water velocity relative to each drive
   along its axis, and fade float contact as the aircraft lifts off. Compare throttle and speed
-  separately in the Quench demo under Audio → Listen. See the audio examples in reference.md.
+  separately in the Quench demo under Audio → Listen. For a moving boat see
+  `examples/demo/sections/HelmAudio.h` and the helm update in `WaterSection.cpp`. Check for
+  leftover voices on vehicle changes, pause and exit with `examples/demo/scenarios/helm_audio.txt`.
 - **Microphone.** Only with `quench_add_game(... MICROPHONE "the reason shown to the player")` (without it the
   game has no usage string, which stores require to match a use, and recording fails with an error naming the
   option). `app.microphone()` (the app updates it before `Game::update`): `permission()` (`Unknown`, `NotAsked`,
