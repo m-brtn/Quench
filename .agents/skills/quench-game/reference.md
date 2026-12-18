@@ -452,6 +452,8 @@ std::optional<audio::WeatherAudio> m_rainSound; // member; destroyed before the 
 
 // init
 rs.rain = render::Rain::Medium;             // off by default; Low on phones (no splashes); High for close-ups
+rs.cloudsOverScene = false;                // tactical view through clouds, keeping the sky and reflections
+rs.rainShaftDensity = 0.15f;                // thinner distant rain and snow, default 1
 rs.rainShafts = true;                       // with clouds: the shafts under raining clouds from afar
 m_puddles = m_scene->addMaterial({.baseColor = {0.4f, 0.4f, 0.4f, 1}, .roughness = 0.7f, .puddles = 1.0f});
 m_lake = m_scene->addMaterial({.baseColor = {0.05f, 0.08f, 0.1f, 1}, .roughness = 0.05f, .water = true});

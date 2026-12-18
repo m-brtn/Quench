@@ -146,6 +146,7 @@ sample costs about 0.2 µs with 16 cells (M4 Pro, Release).
 | `cloudTemporal` | Volumetric: each frame's march blended into the previous ones', reprojected (on by default) |
 | `cloudSteps` | Volumetric: steps along a view ray through the layer, 8 to 256 (64) |
 | `cloudShadows` | the clouds shade the sun's light on surfaces (on) |
+| `cloudsOverScene` | Composite clouds between the camera and surfaces (on). Turn off for tactical views while keeping clouds in the sky and reflections, and their lighting. |
 | `cloudShadowHeight` | the height of the plane the cloud shadow map lies on (0 m): only the clouds above it shade, so a game over a sea of clouds sets it to its ground's height |
 | `skyCubeSize`, `skyCubeFacesPerFrame` | the sky cube with the clouds that surfaces reflect: texels per side (64; 0: none) and faces drawn again per frame (6) |
 
@@ -370,6 +371,7 @@ single raining cloud rains on its own patch of ground and the sun shines beside 
 |---|---|
 | `rain` | `Off`, `Low`, `Medium`, `High` (below) |
 | `rainShafts` | the shafts of rain under raining clouds seen from afar (on; they need clouds: they read the clouds' weather map) |
+| `rainShaftDensity` | Optical density multiplier for distant rain and snow (default 1, minimum 0). Local drops, flakes and wetness keep their intensity. |
 | `rainbow` | a rainbow in the shafts where the sun is behind the viewer (off) |
 
 | Level | Streaks | Box around the camera | Splashes | Within | Shaft steps | Shafts marched at |
@@ -390,7 +392,9 @@ off with a line; the path tracer's frame has no rain (a line). Every backend has
    map over 128 m around the camera, an orthographic view along `Weather::rainVelocity` at the camera (the wind
    slants it), 200 m deep from 100 m above the camera, on its texel grid, without the cascades' slope bias (which
    sank its depth by decimetres under slanted rain and hid the splashes under the ground). A point is under cover
-   where the highest surface along the rain is more than 0.4 m above it. **What the rain has reached lately** (since
+   where the highest surface along the rain is more than 0.4 m above it. Outside the map in any of the three
+   dimensions, both immediate and remembered exposure assume open air. This includes ground beyond the far
+   plane when the camera is high above it. **What the rain has reached lately** (since
    2026-12-10; `rain_memory_fs`): a second 512² map (R32Float, two kept in turn) holds the lowest surface the rain
    has reached at each texel in the last minutes. Each frame it takes the lower of this frame's highest surface and
    the last frame's memory, read where that point was in the last frame's map (so it holds while the map moves with

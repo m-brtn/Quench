@@ -4852,8 +4852,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     // The clouds in front of the scene's surfaces (a mountain in its clouds, the ground under a camera above them):
     // drawn over the image between the opaque surfaces with the sky and the transparent ones, which cuts the HDR
     // pass in two there. Only where they can be: with a camera or surfaces at the cloud base or higher.
-    const bool cloudsOver = !pathFrame && settings.sky && support.sampledDepth && clouds.drawsSky() &&
-                            clouds.drawsOver(cameraPos.y, sceneTop);
+    const bool cloudsOver = !pathFrame && settings.sky && settings.cloudsOverScene && support.sampledDepth &&
+                            clouds.drawsSky() && clouds.drawsOver(cameraPos.y, sceneTop);
     stats.cloudsOverScene = cloudsOver;
     const auto& detail = settings.distanceDetail;
     const bool farBlur = !pathFrame && detail.blur && detail.valid();
@@ -5108,6 +5108,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
              .weatherMap = clouds.weatherMap(),
              .weatherMapUv = clouds.weatherMapPlace(),
              .cloudBase = clouds.cloudBase(),
+             .density = std::max(0.f, settings.rainShaftDensity),
              .rainbow = settings.rainbow,
              .sequence = sequenceIndex,
              .cloudsInFront = cameraPos.y >= clouds.cloudBase() ? clouds.marched() : gpu::TextureSamplerBinding{}},

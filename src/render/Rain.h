@@ -70,6 +70,7 @@ public:
         gpu::TextureSamplerBinding weatherMap; // the clouds' (precipitation in b)
         glm::vec4 weatherMapUv{0.0f};          // xy: its corner (world xz), z: 1 / its size, w: texels per metre
         float cloudBase = 1500.0f;
+        float density = 1.f;
         bool rainbow = false;
         std::uint64_t sequence = 0;
         // The volumetric clouds' march (transmittance in a) when the camera is at the cloud base or higher: the

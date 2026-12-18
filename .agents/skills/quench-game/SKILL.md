@@ -168,6 +168,8 @@ Link what the game uses beside `quench_add_game()`:
   (a single raining cloud), `update(dt)` in `Game::update`, then `scene.setWeather(weather)` every frame (a copy).
   Clouds are off by default: `RenderSettings::clouds = render::Clouds::Volumetric` (or `Layer`, the cheap 2D layer
   and the fallback), with `cloudResolution`, `cloudSteps`, `cloudShadows` and the sky cube for reflections.
+  For tactical views set `RenderSettings::cloudsOverScene = false` to see terrain through the cloud layer.
+  Adjust `rainShaftDensity` to thin distant rain and snow independently of local precipitation.
   For a low view under a storm deck use volumetric clouds with `RenderSettings::stormSky`. The wind moves the
   deck, the directional light shines through gaps and the sky cube shows the same clouds on the water. The game
   asks the weather what is above a point: `precipitation`, `distanceToPrecipitation`, `cover` (`coverAbove`: only the

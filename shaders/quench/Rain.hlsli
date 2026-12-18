@@ -77,6 +77,8 @@ float quenchRainOccluder(Texture2D<float4> maps, SamplerState s, float2 uv) { re
 // deeper, where something has come between since (the map's memory, docs/weather.md, "Rain").
 float quenchRainReached(Texture2D<float4> maps, SamplerState s, float2 uv) { return quenchRainMapAt(maps, s, uv).g; }
 
+// Check the full lookup volume for both current and remembered exposure. Beyond the far plane even
+// the clear depth (1) would look like a roof, projecting the entire map onto the sea from high cameras.
 // How open a point is to the rain now: 1 in the open (also outside the occlusion map), 0 under cover and at and above
 // the cloud base (quenchFallReach). Surfaces look up a point a little off them along their normal, so that walls see
 // the open ground beside them and floors their roof. For the drops falling now (their rings, splashes and streaks);
@@ -84,7 +86,7 @@ float quenchRainReached(Texture2D<float4> maps, SamplerState s, float2 uv) { ret
 float quenchRainExposure(Texture2D<float4> maps, SamplerState s, float3 P) {
     const float reach = quenchFallReach(P.y);
     const float3 m = quenchRainMapPos(P);
-    if (any(m.xy < 0.0) || any(m.xy > 1.0) || m.z < 0.0) return reach;
+    if (any(m < 0.0) || any(m > 1.0)) return reach;
     const float top = quenchRainOccluder(maps, s, m.xy);
     return reach * saturate(1.0 - (m.z - top) * quenchFrame.rain.y / QUENCH_RAIN_COVER_DEPTH);
 }
@@ -96,7 +98,7 @@ float quenchRainExposure(Texture2D<float4> maps, SamplerState s, float3 P) {
 float quenchRainExposureLately(Texture2D<float4> maps, SamplerState s, float3 P) {
     const float reach = quenchFallReach(P.y);
     const float3 m = quenchRainMapPos(P);
-    if (any(m.xy < 0.0) || any(m.xy > 1.0) || m.z < 0.0) return reach;
+    if (any(m < 0.0) || any(m > 1.0)) return reach;
     const float reached = quenchRainReached(maps, s, m.xy);
     return reach * saturate(1.0 - (m.z - reached) * quenchFrame.rain.y / QUENCH_RAIN_COVER_DEPTH);
 }

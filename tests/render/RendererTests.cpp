@@ -2627,6 +2627,10 @@ QUENCH_TEST(renderer_rain_shafts_from_afar) {
     const RenderStats s = renderer->stats();
     CHECK(s.rainShafts && s.rainbow, "shafts %d, rainbow %d", int(s.rainShafts), int(s.rainbow));
     CHECK(s.rainAtCamera == 0.0f, "no rain at the camera: %.3f", double(s.rainAtCamera));
+    settings.rainShaftDensity = 0.1f;
+    renderer->setSettings(settings);
+    const auto thin = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(renderer->stats().rainShafts, "thin shafts still drawn");
     settings.rainShafts = false;
     renderer->setSettings(settings);
     const std::vector<Rgba8> without = renderOnce(device, *renderer, scene, view, *target);
@@ -2635,6 +2639,21 @@ QUENCH_TEST(renderer_rain_shafts_from_afar) {
     for (std::size_t i = 0; i < with.size(); ++i) veiled += std::abs(sum(with[i]) - sum(without[i])) > 6 ? 1 : 0;
     std::printf("  %d of %u pixels veiled by the shaft\n", veiled, kSize * kSize);
     CHECK(veiled > 20, "the shaft shows: %d pixels", veiled);
+    int fullDelta = 0, thinDelta = 0;
+    for (std::size_t i = 0; i < with.size(); ++i) {
+        fullDelta += std::abs(sum(with[i]) - sum(without[i]));
+        thinDelta += std::abs(sum(thin[i]) - sum(without[i]));
+    }
+    CHECK(thinDelta > 0 && thinDelta < fullDelta, "thinner shafts: %d vs %d", thinDelta, fullDelta);
+
+    const View above = lookAt(glm::vec3(0, 10000.f, 0), glm::vec3(0, 0, -6000.f));
+    renderOnce(device, *renderer, scene, above, *target);
+    CHECK(renderer->stats().cloudsOverScene, "clouds in front of ground by default");
+    settings.cloudsOverScene = false;
+    renderer->setSettings(settings);
+    renderOnce(device, *renderer, scene, above, *target);
+    CHECK(!renderer->stats().cloudsOverScene && renderer->stats().clouds == Clouds::Volumetric,
+          "clear tactical view retains the volumetric sky");
 }
 
 // Snow (docs/weather.md, "Snow"): the weather's snow cover whitens the open ground, not the ground under a roof nor a
@@ -2687,6 +2706,14 @@ QUENCH_TEST(renderer_snow_covers_the_open_ground) {
           double(openBare));
     CHECK(std::abs(coveredWhite - coveredBare) < coveredBare * 0.05f, "under the roof it stays bare: %.3f against %.3f",
           double(coveredWhite), double(coveredBare));
+
+    // The ground is inside the rain map in XY but beyond its far plane. A cleared texel
+    // must not act as a roof when an overhead camera rises out of range.
+    const View high = lookAt(glm::vec3(12, 160, 0), glm::vec3(12, 0, 0), glm::vec3(0, 0, -1));
+    const auto overhead = renderOnce(device, *renderer, scene, high, *target);
+    const float highWhite = sceneValue(at(overhead, pixelOf(high, glm::vec3(12, 0, 0)))).g;
+    CHECK(highWhite > openBare * 1.8f, "open beyond the map depth: %.3f vs %.3f", double(highWhite), double(openBare));
+
     scene.setMaterial(grey, {.baseColor = glm::vec4(0.3f, 0.3f, 0.3f, 1.0f), .roughness = 0.9f, .snow = 0.0f});
     const std::vector<Rgba8> optedOut = renderOnce(device, *renderer, scene, view, *target);
     const float openOut = sceneValue(at(optedOut, open)).g;

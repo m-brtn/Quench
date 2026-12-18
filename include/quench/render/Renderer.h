@@ -286,6 +286,8 @@ struct RenderSettings {
     int cloudSteps = 64; // Volumetric: steps along a view ray through the cloud layer, 8..256
     // The clouds shade the sun's light on surfaces (a map 24 km across around the camera; farther away its edge).
     bool cloudShadows = true;
+    // Allow high tactical views through clouds. The sky, lighting and reflections remain active.
+    bool cloudsOverScene = true;
     // Clouds::Volumetric seen from below: a wind-driven storm deck with shafts through its gaps.
     // The sky and its reflection only. The weather map still controls precipitation and cloud shadows.
     bool stormSky = false;
@@ -309,7 +311,8 @@ struct RenderSettings {
     // shafts need clouds (they read the clouds' weather map) and can be left out; the rainbow shows where the sun
     // shines on rain in front of a viewer with the sun behind them (it rarely does).
     Rain rain = Rain::Off;
-    bool rainShafts = true; // also the snow's shafts
+    bool rainShafts = true;       // also the snow's shafts
+    float rainShaftDensity = 1.f; // optical density multiplier, independent of local drops, flakes and wetness
     bool rainbow = false;
     // The snow of the scene's weather. Off by default (then the weather's snow is not drawn: neither as snow nor as
     // rain). The snow cover on surfaces comes with any level.

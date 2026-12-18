@@ -529,7 +529,7 @@ void RainRenderer::drawShafts(gpu::CommandBuffer& commands, const Shafts& shafts
     lightUniforms(fu, 1.0f);
     // Where it snows at the camera the shafts begin where the flakes end.
     const float near = glm::mix(kShaftNear, qualityOf(m_snow).flakeBox, m_snowShare);
-    m_uniforms.shafts = glm::vec4(float(q.shaftSteps), shafts.cloudBase, kShaftExtinction, near);
+    m_uniforms.shafts = glm::vec4(float(q.shaftSteps), shafts.cloudBase, kShaftExtinction * shafts.density, near);
     m_uniforms.weatherMap = shafts.weatherMapUv;
     m_uniforms.rainbow =
         glm::vec4(shafts.rainbow ? 1.0f : 0.0f, kRainbowStrength, float(shafts.sequence % 4096u), float(q.shaftScale));
