@@ -2136,11 +2136,14 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
         const float left = max(waterWashLeft(over, wash.phase.x, wash.height.x),
                                waterWashLeft(over, wash.phase.y, wash.height.y));
         const float sheet = damp * saturate(0.25 * saturate(1.0 - out_ / (0.3 * i.open.y)) + left);
-        shore *= lerp(float3(1.0, 1.0, 1.0), kWaterWetGround, damp);
+        // The opaque pass already added airlight. Darken only the ground's transmitted
+        // radiance, or the wet strip stays black through even fully opaque fog.
+        const float3 transmitted = max(shore - fog.rgb * fog.a, 0.0);
+        shore -= transmitted * (1.0 - kWaterWetGround) * damp;
         const float3 up = reflect(-V, float3(0.0, 1.0, 0.0));
         const float3 mirror = quenchSkyReflection(waterSkyCube, waterSkyCubeSampler,
                                                   normalize(float3(up.x, abs(up.y) + 0.02, up.z)), 0.3);
-        shore = lerp(shore, mirror, min(0.02 + 0.98 * pow(1.0 - saturate(V.y), 5.0), 0.6) * sheet);
+        shore = lerp(shore, lerp(mirror, fog.rgb, fog.a), min(0.02 + 0.98 * pow(1.0 - saturate(V.y), 5.0), 0.6) * sheet);
     }
     color = lerp(shore, color, edge);
     // The washes' foam, on their water and stranded at its edge. It travels with the water: up the shore behind a

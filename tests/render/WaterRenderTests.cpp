@@ -1021,6 +1021,20 @@ QUENCH_TEST(renderer_water_washes_up_a_shore) {
           double(atOnce), double(atOnceMean));
     CHECK(wet > 30, "the ground the washes left is darker than dry: %d pixels", wet);
     CHECK(changedAbove == 0, "nothing changes above the reach: %d pixels", changedAbove);
+
+    // From above a dense fog bank the same wet strip must vanish along with the dry beach.
+    Environment fog = sunOnly();
+    fog.fogDensity = 1.0f;
+    // More than 90 scale heights above the bank, like a plane at 675 m over sea mist.
+    fog.fogBaseHeight = 2.0f;
+    fog.fogFalloff = 4.0f;
+    fog.fogColor = glm::vec3(0.15f, 0.22f, 0.31f);
+    scene.setEnvironment(fog);
+    const auto obscured = renderOnce(device, *renderer, scene, view, *target);
+    renderer->setSettings(plainSettings(Water::Low));
+    const auto washed = renderOnce(device, *renderer, scene, view, *target);
+    const int outlined = changedPixels(obscured, washed, 3);
+    CHECK(outlined == 0, "wet shoreline visible through opaque fog: %d pixels", outlined);
 }
 
 // A lit red box over still water under a black sky: at Medium its mirror image lies in the water under it; with the

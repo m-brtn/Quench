@@ -9,9 +9,13 @@
 
 // Optical depth of an exponential height layer (density a at y = 0, falloff b) along a ray from camPos.
 float fogLayer(float a, float b, float3 camPos, float3 rd, float dist) {
-    const float k = b * rd.y;
-    const float camTerm = exp(-b * camPos.y);
-    return abs(k) > 1e-4 ? a * camTerm * (1.0 - exp(-k * dist)) / k : a * camTerm * dist;
+    // Integrate from the denser endpoint. Looking down from above a thin bank
+    // otherwise multiplies an underflowed camera density by an overflowing exponential.
+    const float delta = b * rd.y * dist;
+    const float span = abs(delta);
+    const float dense = exp(-b * camPos.y - min(delta, 0.0));
+    const float mean = span < 1e-3 ? 1.0 - 0.5 * span : (1.0 - exp(-span)) / span;
+    return a * dense * dist * mean;
 }
 
 // rgb: fog color along the ray to worldPos, a: amount (0: clear).

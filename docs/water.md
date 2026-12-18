@@ -197,7 +197,9 @@ vertex takes the displacement filtered to its spacing.
   bubbles overlap the foam between them is gone. What is left are soft flakes and torn, bent strands, in patches a
   metre and more across, that fade before they go. (Until 2026-12-03 it was the walls between the cells of
   scattered points: a net of thin straight lines, which the user found to look like cracked ice.);
-- a soft edge over the first centimetres of depth at a shore, and the scene's fog.
+- a soft edge over the first centimetres of depth at a shore. Wet sand
+  darkens beneath the scene's fog. The reflection from the draining
+  film fades into the same haze as the surrounding water.
 
 Nothing here is taken from a texture file: the foam and its bubbles are procedural.
 
