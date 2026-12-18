@@ -1476,6 +1476,29 @@ QUENCH_TEST(renderer_wind_sways_plants) {
     const Rgba8 top = at(pixels, upright), bent = at(pixels, bentAt(1.0f));
     CHECK(!green(top) && green(bent), "rooted below each vertex: upright place %d %d %d, downwind %d %d %d", top.r,
           top.g, top.b, bent.r, bent.g, bent.b);
+
+    // With no turbulence or leaf flutter a stiff tree still flexes its outer branches in strong wind.
+    Scene tree(device);
+    tree.addInstance({.mesh = addMesh(tree, boxMesh(glm::vec3(.35f, .5f, .1f))),
+                      .material = tree.addMaterial(material),
+                      .transform = glm::translate(glm::mat4(1.f), glm::vec3(0, 10, 0)),
+                      .custom = glm::vec4(.5f, 8.f, 0.f, 0.f)});
+    addSun(tree, glm::vec3(-.2f, -1.f, -.3f));
+    const auto changedPixels = [&](float speed) {
+        windy.wind.speed = speed;
+        weather::Weather air(windy);
+        tree.setWeather(air);
+        const auto first = renderOnce(device, *renderer, tree, view, *target);
+        air.setTime(.8);
+        tree.setWeather(air);
+        const auto second = renderOnce(device, *renderer, tree, view, *target);
+        int changed = 0;
+        for (std::size_t i = 0; i < first.size(); ++i)
+            if (green(first[i]) != green(second[i])) ++changed;
+        return changed;
+    };
+    CHECK(changedPixels(5.f) == 0, "steady tree in a constant breeze");
+    CHECK(changedPixels(50.f) > 0, "branches move even in a steady gale");
 }
 
 QUENCH_TEST(renderer_srgb_and_unorm_targets_match) {

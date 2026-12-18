@@ -189,6 +189,8 @@ Link what the game uses beside `quench_add_game()`:
   (`MaterialDesc::snow = 0` or `QUENCH_SURFACE_NO_SNOW` keeps one bare); give the sound `.snow =
   weather.snowShare(listener)`. Wind: `Wind::gusts` and `turbulence` (0 by default) move the drops and flakes;
   plants sway through a surface shader's `QUENCH_SURFACE_VERTEX` calling `quenchWindSway` (`quench/Wind.hlsli`);
+  use stiffness 8 or higher for trees. For separate stems and crowns share one `weather::TreeWind` per tree
+  across LODs and advance it with `weather::TreeWindResponse` (reference, wind). Use the same wind in shadows.
   `quench::WindDrag` pushes the physics bodies a game adds; `.wind = glm::length(weather.windAt(listener))` gives
   the sound its wind. Lightning: `RenderSettings::lightning = true` lights the storm, and each flash from
   `weather.strikes(...)` passed once to `WeatherAudio::strike(distance)` thunders later.

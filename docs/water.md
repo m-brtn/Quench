@@ -431,6 +431,14 @@ With a `weather::Weather` in the scene:
   half a metre) and how strongly a breaking crest whitens. This is shading only. The swell, displacements
   and buoyancy queries keep following the sea state. In a basin the wind's own chop also rises and falls
   with the gusts ("Basins", gusts).
+- **Gale streaks**. Open water uses the weather wind at 10 m. From 13.5 to 21 m/s,
+  remnants of a whitecap progressively acquire wind-aligned streaks. The current surface
+  Jacobian protects active crests. The existing compression history limits the effect to
+  recently broken water. Fine threads fade to an average as their footprint shrinks on screen.
+  The pattern drifts with the wind. It approximates the appearance of residual foam and does
+  not transport foam mass. Wake advection and boat physics are unchanged. See
+  [Holthuijsen et al., figure 1](https://doi.org/10.1029/2012JC007983) and
+  [Callaghan et al.](https://doi.org/10.1029/2012JC008147) for observations.
 
 Snow does not lie on the water or change it.
 

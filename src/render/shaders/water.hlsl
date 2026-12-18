@@ -902,6 +902,7 @@ WaterVaryings water_vs(uint vid : SV_VertexID) {
 #include "quench/Clouds.hlsli"
 #include "quench/Fog.hlsli"
 #include "quench/Rain.hlsli"
+#include "quench/WeatherField.h"
 #include "quench/Shadows.hlsli"
 
 Texture2DArray<float4> derivativesTex : QUENCH_TEXTURE(0);
@@ -1059,6 +1060,31 @@ float waterFoamLace(float2 at, float cover, float footprint) {
     lace = lerp(lace, 0.4, saturate(footprint * 2.0 - 0.3));
     return saturate(cover * 2.1 - (1.0 - lace) * 1.05 * (1.0 - cover * cover));
 }
+
+#if !defined(QUENCH_WATER_BOUNDED)
+// Fresh breaking crests run across the wind. Remnant foam stretches along it. Use the same
+// compression history as the crest, so the streaks cannot appear on unbroken water or dry sand.
+float waterWindFoam(float2 rest, float footprint, float compression, float fresh, float cover) {
+    const float profile = quenchWindProfile(10.0, quenchFrame.windSpeed.y);
+    const float gale = smoothstep(13.5, 21.0, quenchFrame.windSpeed.x * profile);
+    const float residue = smoothstep(0.26, 0.55, compression) * (1.0 - smoothstep(0.16, 0.56, fresh));
+    [branch] if (gale * residue > 0.0) {
+        const float2 wind = quenchFrame.windAir.zw;
+        // Drift with the accumulated wind displacement, including when time is paused.
+        const float2 p = rest - quenchFrame.windAir.xy * (0.035 * profile);
+        float2 q = float2(dot(p, wind), dot(p, float2(-wind.y, wind.x)));
+        q.y += 1.6 * (valueNoise(q * 0.086) - 0.5);
+        const float coarse = valueNoise(q * float2(0.105, 0.85));
+        const float fine = valueNoise(q * float2(0.34, 3.4) + 71.0);
+        const float thread = lerp(fine, 0.5, smoothstep(0.08, 0.42, footprint));
+        const float strands = smoothstep(0.37, 0.84, 0.68 * coarse + 0.32 * thread);
+        const float filtered = lerp(strands, 0.32, smoothstep(0.35, 1.45, footprint));
+        const float patch = smoothstep(0.22, 0.78, valueNoise(q * float2(0.026, 0.056) + 35.0));
+        cover = lerp(cover, max(cover * 0.56, filtered * 0.67), gale * residue * patch);
+    }
+    return cover;
+}
+#endif
 
 // The mean square slope of the waves that a mip level of a cascade's textures does not show.
 float waterHidden(int cascade, float lod) {
@@ -2043,7 +2069,12 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
     // water; where the pixel no longer resolves the waves that break, the share of the sea they whiten on average.
     const float amount = wd.foam.w;
     const float caps = amount * wd.scattering.w * (1.0 + 0.31 * squall);
-    const float broken = saturate((kWaterFoamStart - mark * min(caps, 4.0)) / (kWaterFoamStart - kWaterFoamFull));
+    const float compression = -mark * min(caps, 4.0);
+    const float broken = saturate((kWaterFoamStart + compression) / (kWaterFoamStart - kWaterFoamFull));
+    bool streaks = false;
+#if !defined(QUENCH_WATER_BOUNDED)
+    streaks = wd.effects.w > 0.5 && compression > 0.26 && wd.waves.z > 0.0;
+#endif
     float surf = 0.0;
     [branch] if (wd.shore.w > 0.5 && amount > 0.0) {
         surf = waterSurf(bedUnder, i.world.xz, quenchFrame.cameraPos.w, i.open.x) * min(amount, 1.5);
@@ -2052,7 +2083,7 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
     // it, the sky's, the lamps'.
     const float3 lit = sun * ((0.25 + 0.75 * NdotL) / QUENCH_PI) + ambient + localLit;
     [branch] if (amount > 0.0 &&
-                 (broken > 0.0 || hiddenShare > 0.35 || surf > 0.0 || wakeFoam > 0.01 || wakeAir > 0.01)) {
+                 (broken > 0.0 || streaks || hiddenShare > 0.35 || surf > 0.0 || wakeFoam > 0.01 || wakeAir > 0.01)) {
         // Air under the surface around the foam, and in water a body has churned: the water is paler and greener
         // there.
         const float aerated =
@@ -2060,7 +2091,10 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
         color = lerp(color, (0.55 * tint + 0.25) * wd.foam.rgb * lit, 0.45 * aerated);
         // Churned water is full of fine bubbles: milkier than the air around a whitecap.
         color = lerp(color, (0.4 * tint + 0.5) * wd.foam.rgb * lit, 0.21 * saturate(wakeAir));
-        float cover = waterFoamLace(i.rest.xy, broken, longSide);
+        float cover = broken > 0.0 ? waterFoamLace(i.rest.xy, broken, longSide) : 0.0;
+#if !defined(QUENCH_WATER_BOUNDED)
+        [branch] if (streaks) cover = waterWindFoam(i.rest.xy, longSide, compression, 1.0 - det, cover);
+#endif
         cover = lerp(cover, wd.waves.z * min(caps, 2.0), smoothstep(0.35, 0.9, hiddenShare));
         // The surf's foam lies on water that the waves hardly move: its bubbles are the world's.
         [branch] if (surf > 0.0) cover = max(cover, waterFoamLace(i.world.xz * 1.4 + 3.7, surf, longSide));

@@ -1,6 +1,7 @@
 #include "Test.h"
 
 #include <quench/core/Jobs.h>
+#include <quench/weather/TreeWind.h>
 #include <quench/weather/Weather.h>
 
 #include <glm/geometric.hpp>
@@ -799,4 +800,28 @@ QUENCH_TEST(weather_sample_cost) {
         std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - windStart).count() / kCount;
     std::printf("  windAt with gusts and eddies: %.0f ns (sum %.1f)\n", windNs, double(wind.x));
     CHECK(windNs < 100000.0, "a wind query takes %.0f ns", windNs);
+}
+
+QUENCH_TEST(weather_tree_wind_response) {
+    Settings settings;
+    settings.wind.speed = 21.f / shader::quenchWindProfile(10.f, settings.cloudBase);
+    Weather weather(settings);
+    const TreeWindResponse response(weather, 1.f);
+    const auto palm = response.step({}, 19.f);
+    const auto tree = response.step({}, 19.f, TreeKind::Broadleaf);
+    const auto mangrove = response.step({}, 19.f, TreeKind::Mangrove);
+    CHECK(palm.bend > tree.bend && tree.bend > mangrove.bend && mangrove.bend > .04f, "tree flexibility");
+    CHECK(response.step({}, 19.f, TreeKind::Palm, 1.f).bend > palm.bend, "gust phase");
+    CHECK(response.step({}, 19.f, TreeKind::Palm, 0.f, 0.f).bend == palm.bend, "gale across mesh levels");
+    CHECK(response.step({}, 100.f).bend <= .32f, "bounded bend");
+    const auto paused = TreeWindResponse(weather, 0.f).step(tree, 10.f);
+    CHECK(paused.bend == tree.bend && paused.crownSpeed == tree.crownSpeed, "pause");
+    const auto calm = response.step(tree, 0.f);
+    CHECK(calm.bend == 0 && calm.crownSpeed == 0, "still in calm");
+    const auto loads = response.filterLoads({}, 19.f);
+    CHECK(loads.x > 0 && loads.y > loads.x && loads.y <= 19.f, "foliage responds first");
+    CHECK(response.filterLoads({}, 19.f, true) == glm::vec2(19.f), "resume");
+    settings.wind.speed = 3.f;
+    weather.setSettings(settings);
+    CHECK(TreeWindResponse(weather, 1.f).palmBend(5.f) < .01f, "light breeze");
 }

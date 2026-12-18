@@ -2,7 +2,7 @@
 // (quench/Wind.hlsli), lit by the engine's standard shading. InstanceDesc::custom: x the plant's height (m), y its
 // stiffness, z its leaves' flutter (m), w 1 for a patch of grass (each blade turns about the ground below it), 0 for
 // one plant, [-1.75,-0.75] for palms and [-3,-2] for hardwoods. Each range encodes individual growth.
-// Palms use custom.yz for stem and frond wind speeds filtered by WaterSection.
+// Palms use custom.yz for stem angle (radians) and filtered frond speed (m/s).
 
 #define QUENCH_SURFACE_BACKLIGHT quenchMaterial.params[0].x
 #include "quench/Surface.hlsli"
@@ -93,32 +93,13 @@ void plantSway(inout QuenchVertexIn v, InstanceData instance) {
     const float t = quenchFrame.windTime.x;
     const float phaseBase = dot(base.xz,float2(0.37,0.28));
     const float gust = sin(dot(base.xz - 0.6*quenchFrame.windAir.xy,mean)*0.079);
-    const float wood = palm ? 0.0016*instance.custom.y :
-        0.006*speed*(1.0+0.29*gust*quenchFrame.windSpeed.z)/max(0.1,instance.custom.y);
+    const float wood = palm ? instance.custom.y : quenchTreeBend(speed,instance.custom.y,gust);
     float3 offset = mul((float3x3)instance.model,v.position);
     float3 n = mul((float3x3)instance.normalMatrix,v.normal);
-    // Rotate the stem and the attached crown together. The stem UVs carry
-    // the height on the bark scan, never the freedom of a leaf.
-    const float bend = min(0.065,wood)*saturate(offset.y/max(height,0.01));
-    const float c = cos(bend), s = sin(bend);
-    float2 along = float2(dot(offset.xz,mean),dot(n.xz,mean));
-    float2 vertical = float2(offset.y,n.y);
-    float2 delta = vertical*s + along*(c-1.0);
-    offset.xz += mean*delta.x;
-    n.xz += mean*delta.y;
-    offset.y = vertical.x*c-along.x*s;
-    n.y = vertical.y*c-along.y*s;
+    quenchTreeStem(offset,n,mean,height,wood);
     const float localSpeed = length(flow);
     if (!palm) {
-        // Nearby twigs in one limb yield together. The stem axis and the
-        // lower bole have practically no leverage. Include leaf roots here.
-        const float reach = saturate(length(offset.xz)/max(0.1,height*0.52));
-        const float branchPhase = phaseBase + dot(offset,float3(0.87,0.45,0.72));
-        const float wave = sin(6.2831853*frac(t*0.625)+branchPhase);
-        const float flex = reach*reach*saturate(offset.y/max(0.1,height*0.52))*
-                           saturate(localSpeed/11.0)*(1.0-farWind);
-        offset.xz += mean*(0.012*height*flex*wave);
-        offset.y += 0.006*height*flex*wave;
+        const float branchPhase = quenchTreeBranches(offset,mean,height,localSpeed,phaseBase,1.0-farWind);
         v.position = mul(offset,(float3x3)instance.normalMatrix);
         v.normal = mul(n,(float3x3)instance.model);
         if (v.tangent.w > 1.0) {

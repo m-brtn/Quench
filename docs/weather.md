@@ -242,7 +242,10 @@ The renderer marches through a low bank around the weather's cloud base. It samp
 several scales and integrates the light reaching each sample through the bank. Thin edges transmit more light.
 A higher veil shows through the gaps. The sky cube takes a cheaper march through the same field. The sky
 and cube sample distant rain along the view ray at 2.2, 4.35 and 7.4 km. The density of the low bank
-above each sample sets the extent of the shower. The wind moves the shower with the bank, while
+above each sample sets the extent of the shower. For a falling drop, the air below the
+base is moving more slowly than the bank. In coordinates moving with the cloud, the source lies
+downwind of the falling drop. The tilt grows with wind speed and has a cap. The storm
+uses the same tilt in the sky and its reflection. The shower travels with the bank, while
 finer variations descend at 8 m/s at the default weather evolution rate. Rain reduces contrast under
 the clouds and blends into the fog near the horizon. This approximation is independent of the local rain rate.
 The storm deck preserves the scene's fog colour even when the weather map shows complete cover,
@@ -636,10 +639,39 @@ occlusion map's direction) carry the mean wind, not the gusts.
   stiffness, flutter)` bends a vertex (object space) and its normal for a surface shader's `QUENCH_SURFACE_VERTEX`
   function: the plant's root is its object's origin, its stem the world's up; a vertex turns about the root by an
   angle that grows with its height above it, downwind as far as the wind at the plant's top pushes it (about
-  0.08 radians per m/s at stiffness 1, grass; divided by the stiffness, about 2 for a bush and 4 or more for a
+  0.08 radians per m/s at stiffness 1, grass; divided by the stiffness, about 3 for a bush and 8 or more for a
   tree's crown; at most 1.3 radians); gusts bend it further and cross a field as waves, eddies shake it, and its
   leaves shiver by `flutter` metres in a 10 m/s wind. `quenchWindSwayAbout` takes the root per vertex instead:
   a patch of grass in one instance, each blade turning about the ground below its vertex (`float3(p.x, 0, p.z)`).
+  Tree motion blends in between stiffness 6 and 8. Above 9 m/s at the crown the outer branches
+  start to move independently of the trunk. At stiffness 8 and above the stem bends at most
+  0.32 radians. The root stays fixed. This works with any weather preset.
+
+  **Custom tree surfaces.** Include `<quench/weather/TreeWind.h>` and construct a
+  `weather::TreeWindResponse` from the weather and the step length in seconds. Keep one
+  `weather::TreeWind` per tree across changes in detail. Sample wind at the crown in world metres.
+
+  ```cpp
+  const weather::TreeWindResponse response(weatherField, dt);
+  const auto wind = weatherField.windAt(crown);
+  state = response.step(state, glm::length(glm::vec2(wind.x, wind.z)), weather::TreeKind::Broadleaf,
+                        phaseRadians, detail);
+  ```
+
+  Choose `Palm`, `Broadleaf` or `Mangrove` in order of increasing resistance to strong wind. The
+  response blends from a breeze to a gale as the mean wind at ten metres rises from 9 to 20 m/s.
+  Use a stable per-tree phase and a detail weight from 0 to 1. A zero wind sample clears the load.
+  For palms with independent frond controls, `filterLoads` takes the previous two speeds in m/s.
+  Convert the first filtered speed to radians with `palmBend` and use the second for the fronds.
+
+  Pass the same `state.bend` (radians) and `state.crownSpeed` (m/s) to the stem and crown instances.
+  In `quench/Wind.hlsli`, call `quenchTreeStem(offset, normal, direction, height, stateBend)`
+  with a world-space offset from the root, a world-space normal and a unit XZ wind direction.
+  Then call `quenchTreeBranches(offset, direction, height, crownSpeed, phase, motion)` with
+  motion from 0 to 1. Its return value is the phase for leaf flutter. For a stateless hardwood
+  use `quenchTreeBend(speed, stiffness, gust)` with a signed gust from -1 to 1 in place of
+  the filtered stem angle. See `examples/demo/shaders/plants.hlsl` for the object-space conversion.
+
   Built with `surface_shadow_vs` too, the shadows sway. **The motion vectors, the traced effects' acceleration
   structures and the rays see the plants unbent** (the sway is a vertex function of the surface entries, not a
   deformation of the mesh): TAA reprojects a swaying leaf as if it stood still (in the demo's gale it looks

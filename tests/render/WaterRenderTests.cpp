@@ -484,6 +484,56 @@ int changedPixels(const std::vector<Rgba8>& a, const std::vector<Rgba8>& b, int 
 
 } // namespace
 
+// Rotate only the weather wind. With no gusts the wave spectrum stays fixed, so the change
+// seen from directly above must come from the wind acting on remnant foam.
+QUENCH_TEST(renderer_water_gale_streaks_follow_wind) {
+    QUENCH_GPU_DEVICE(device);
+    const RenderSettings settings = plainSettings(Water::Medium);
+    auto renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    Environment e = sunOnly();
+    e.skyAmbient = glm::vec3(1.0f);
+    scene.setEnvironment(e);
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 19.0f;
+    desc.sea.choppiness = 1.15f;
+    scene.setWater(desc);
+    auto target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const View view{.view = glm::lookAt(glm::vec3(0, 40, 0), glm::vec3(0), glm::vec3(0, 0, -1)),
+                    .fovY = 0.9f,
+                    .nearPlane = 0.1f,
+                    .time = 3.0};
+    const auto capture = [&](float speed, glm::vec2 dir) {
+        weather::Weather wind(
+            weather::Settings{.coverage = 0.f, .cirrus = 0.f, .wind = {.direction = dir, .speed = speed}});
+        scene.setWeather(wind);
+        return renderOnce(device, *renderer, scene, view, *target);
+    };
+    // Build the recent compression history before freezing the spectrum.
+    View warm = view;
+    for (int i = 0; i < 24; ++i) {
+        warm.time = view.time - (24 - i) / 30.0;
+        renderOnce(device, *renderer, scene, warm, *target);
+    }
+    const auto east = capture(40.f, {1, 0});
+    const auto south = capture(40.f, {0, 1});
+    REQUIRE(east.size() == kSize * kSize && south.size() == east.size(), "gale captures");
+    const int changed = changedPixels(east, south, 5);
+    CHECK(changed > 12, "wind changed the streaks at %d pixels", changed);
+    const auto breeze = capture(8.f, {1, 0});
+    const auto across = capture(8.f, {0, 1});
+    REQUIRE(breeze.size() == east.size() && across.size() == east.size(), "breeze captures");
+    CHECK(changedPixels(breeze, across) == 0, "no streaks in a breeze");
+    desc.look.whitecaps = 0.f;
+    scene.setWater(desc);
+    const auto bare = capture(40.f, {1, 0});
+    const auto turned = capture(40.f, {0, 1});
+    REQUIRE(bare.size() == east.size() && turned.size() == east.size(), "bare captures");
+    CHECK(changedPixels(bare, turned) == 0, "no streaks without whitecaps");
+}
+
 // Where it rains on the water each drop leaves a splash beside its rings: white water for an instant where it fell,
 // lit as the foam is.
 QUENCH_TEST(renderer_water_shows_the_rains_splashes) {

@@ -19,6 +19,7 @@
 #include <quench/render/Daylight.h>
 #include <quench/render/SceneAssets.h>
 #include <quench/water/Water.h>
+#include <quench/weather/TreeWind.h>
 #include <quench/weather/Weather.h>
 
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
@@ -4154,7 +4155,7 @@ private:
     // The shader takes the heading from the same wind field as the sea.
     void updatePalmWind(float dt) {
         m_restingPalms = 0;
-        const float trunk = -std::expm1(-1.25f * dt), leaf = -std::expm1(-6.7f * dt);
+        const wx::TreeWindResponse response(m_weather, dt);
         for (auto& palm : m_palmWind) {
             const auto& tree = m_trees[palm.tree];
             const auto parts = tree.active();
@@ -4182,13 +4183,13 @@ private:
             palm.resting = false;
             const float speed = std::min(palm.windLimit, palmSpeed(palm, tree.distant));
             auto& sway = palm.sway;
-            const bool snap = palm.first || speed == 0.f;
-            sway.y = glm::mix(sway.y, speed, snap ? 1.f : trunk);
-            sway.z = glm::mix(sway.z, speed, snap ? 1.f : leaf);
+            const auto loads = response.filterLoads({sway.y, sway.z}, speed, palm.first);
+            sway.y = loads.x;
+            sway.z = loads.y;
             palm.initialized = true;
             palm.first = false;
             auto filtered = sway;
-            filtered.y *= tree.motion;
+            filtered.y = response.palmBend(sway.y) * tree.motion;
             filtered.z *= tree.motion * (tree.distant ? 0.44f : 1.f);
             m_scene->setInstanceColor(parts.stem, glm::vec4(1), filtered);
             m_scene->setInstanceColor(parts.leaves, glm::vec4(palm.tint, 1), filtered);

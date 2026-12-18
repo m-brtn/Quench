@@ -553,9 +553,16 @@ m_rainSound->update({.precipitation = m_weather.precipitation(listener), // as a
                      .wind = glm::length(m_weather.windAt(listener))}, frameDt);
 ```
 
+- For a custom tree surface, include `<quench/weather/TreeWind.h>`. Construct `weather::TreeWindResponse(weather, dt)`
+  once per step. Store `weather::TreeWind` across LODs and pass it to `step(previous, speed, kind, phase, detail)`
+  with horizontal crown speed in m/s, `weather::TreeKind` (Palm, Broadleaf or Mangrove), stable phase in radians
+  and detail in [0,1]. For independent fronds use `filterLoads` and `palmBend`. In `quench/Wind.hlsli` apply
+  `quenchTreeStem` to the root-relative world offset and normal using the filtered `bend` in radians, then
+  `quenchTreeBranches` using `crownSpeed` in m/s. Stateless hardwoods can take the angle from `quenchTreeBend`.
+  See docs/weather.md, Wind. Use the same inputs for every part of the tree and its shadow.
 - `quenchWindSway` turns a plant about its object's origin; `quenchWindSwayAbout(p, n, instance, root, ...)` takes
   a root per vertex (`float3(v.position.x, 0, v.position.z)` for a patch of grass in one instance). Stiffness 1 is
-  grass, about 2 a bush, 4 or more a tree's crown. Motion vectors, acceleration structures and rays see the plant
+  grass, about 3 a bush, 8 or more a tree's crown. Motion vectors, acceleration structures and rays see the plant
   unbent. Build the shadow entry (`surface_shadow_vs`) too and the shadows sway; rays then pass the back of the
   surface's single-sided instances (a trunk's lee side is drawn inside the trunk the rays meet), so give a moving
   surface's single-sided meshes closed shapes.

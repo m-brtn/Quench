@@ -664,7 +664,10 @@ float4 marchStorm(float3 dir, float jitter, int steps, bool fine, out float3 whe
             const float diffuse = exp(-od * 1.65);
             const float source = (0.009 + forward * 0.059) * diffuse +
                                  (0.009 + forward * 0.085 + silver * 0.62) * edge;
-            const float3 lit = dark * (0.54 + 0.26 * d) + light * (source + forward * 0.046 * smoothstep(5.0, 13.0, t));
+            // Less skylight penetrates the thick cores. Thin edges still receive diffuse light
+            // from the overcast when the sun is behind the viewer.
+            const float3 fill = dark * (0.22 + 0.18 * d + 0.96 * diffuse * diffuse + 0.32 * edge);
+            const float3 lit = fill + light * (source + forward * 0.046 * smoothstep(5.0, 13.0, t));
             const float absorbed = T * (1.0 - exp(-d * dt * 9.0 * (1.0 - smoothstep(13.0, 23.0, t))));
             L += lit * absorbed;
             distance += t * absorbed;
@@ -783,22 +786,28 @@ float3 stormSky(float3 dir, float4 bank, float shafts) {
             const float2 xz = wind + dir.xz * distanceKm;
             const float y = eye + h * distanceKm;
             const float below = 1.0 - smoothstep(base - 0.23, base + 0.12, y);
-            const float source = stormDensity(float3(xz.x, 0.36, xz.y), false);
-            const float3 uv = float3(xz.x, y + descent, xz.y);
+            // Backtrack a tilted curtain to its source at cloud base. The falling drops
+            // lag the translating bank as they enter slower air. Use the same path in the cube.
+            const float shear = min(0.85, quenchFrame.windSpeed.x * 0.018);
+            const float2 sourceXZ = xz + cloud.air.zw * (shear * max(base - y, 0.0));
+            const float source = stormDensity(float3(sourceXZ.x, 0.36, sourceXZ.y), false);
+            const float3 uv = float3(sourceXZ.x, y + descent, sourceXZ.y);
             const float ripple = detailTex.SampleLevel(detailSampler, uv * float3(1.7, 0.42, 1.7), 0.0).r;
-            rain += below * (0.25 + 0.75 * source) * (0.67 + 0.66 * ripple);
+            const float curtain = smoothstep(0.26, 0.74, ripple);
+            rain += below * (0.07 + 0.93 * source) * (0.44 + 1.12 * curtain);
         }
         rain = saturate(rain / 3.0) * (1.0 - smoothstep(0.31, 0.47, h));
     }
-    const float haze = exp(-h * (9.6 - 4.2 * rain));
+    const float haze = exp(-h * (11.0 - 4.2 * rain));
     const float glow = exp(-angle * 8.0);
     // Extinction softens the view through rain. Only the backlit part
     // picks up appreciable light. No luminous columns under a dark shelf.
     const float3 mist = quenchFrame.skyHorizon.rgb * 0.81 + cloud.sun.rgb * (glow * 0.026);
-    col = lerp(col, mist * 0.82, rain * 0.45);
+    col = lerp(col, mist * 0.36, 1.0 - exp(-rain * 1.55));
     const float seaFog = saturate(quenchFrame.fogParams.x * 1000.0) * quenchFrame.fogColor.w *
                          (1.0 - smoothstep(0.0, 0.058, h));
-    col = lerp(col, lerp(mist, hazeColor(dir), seaFog), haze);
+    const float3 horizon = lerp(mist, hazeColor(dir), seaFog);
+    col = lerp(col, horizon * (1.0 - 0.42 * rain * smoothstep(0.0, 0.060, h)), haze);
 #if defined(QUENCH_ENTRY_sky_clouds_fs)
     // Add the transient light after cloud accumulation. No stroke in a cached
     // cube face or lingering in the density history on the next frame.

@@ -6,11 +6,15 @@ people who want to make games: what the engine does and where it runs; verificat
 
 ## Project overview
 
-**Current release (2026-12-18) · [0.28.0](docs/releases/v0.28.0.md).** Keep the view clear
+**Current release (2026-12-18) · [0.29.0](docs/releases/v0.29.0.md).** Trees respond to wind
+across weather presets. Use the shared stem and branch functions and optional filtered loads
+for custom plant surfaces. Strong winds also drive sea foam and distant rain.
+
+**Previous release (2026-12-18) · [0.28.0](docs/releases/v0.28.0.md).** Keep the view clear
 through clouds and tune the density of distant precipitation. High cameras no longer
 project the rain map boundary onto the ground or water.
 
-**Previous release (2026-12-17) · [0.27.0](docs/releases/v0.27.0.md).** Stream
+**Earlier release (2026-12-17) · [0.27.0](docs/releases/v0.27.0.md).** Stream
 [paired child proxies](docs/render.md#spatial-detail-pages) and refine each child independently.
 Opt into compact rigid vertices on native Metal. The driver list cache has a separate limit.
 
