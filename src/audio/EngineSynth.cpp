@@ -35,7 +35,7 @@ float follow(float& value, float target, float coeff) {
 } // namespace
 
 struct EngineSynth::State {
-    bool marine;
+    bool marine, directFour;
     unsigned cylinders, blades, secondary;
     float rated, propRated, response, washGain, resonance, presence;
     std::uint32_t seed;
@@ -117,6 +117,8 @@ struct EngineSynth::State {
         rear = 1.f - prop;
         stern.washPhase = rear;
         stern.exhaustPhase = prop;
+        directFour = !marine && cylinders == 4 && blades == 2 && !secondary && propRated == rated;
+        if (directFour) prop = 0.f;
         float average = 0;
         for (int i = 0; i < size; ++i) {
             const float t = float(i) / size;
@@ -137,10 +139,45 @@ struct EngineSynth::State {
         return table[i] + (u - float(i)) * (table[i + 1] - table[i]);
     }
 
+    // Orders are counted over two crank revolutions. Preserve phase at each firing
+    // and during camera changes. The airframe bands stay fixed as the orders sweep.
+    Band panel{133.f, 3.2f}, window{490.f, 3.8f}, vents{2650.f, .75f};
+    float pistonSample(float motor, float blade, float drive, float power, float level, float rush, float airFlow,
+                       float drift, float scatter, float waterNoise) {
+        const float cycle = .25f * (float(cylinder) + crank);
+        const auto order = [&](float multiple) {
+            const float phase = multiple * cycle;
+            return read(sine, phase - float(int(phase)));
+        };
+        const float turn = order(2.f);
+        const float third = order(6.f);
+        const float uneven = order(5.f);
+        const float bladeLoad = drive * (.48f + .52f * load);
+        const float buffeting = 1.f + .29f * drift;
+        const float washAir = bladeLoad * (.46f * rush + .085f * hiss(scatter)) * (1.f + .46f * blade);
+        const float slipstream = airFlow * airFlow * (.62f * rush + .065f * scatter);
+        const float airNoise = buffeting * (washAir + slipstream);
+        const float propeller =
+            bladeLoad * ((.29f + .16f * drive) * blade + (.056f + .1f * drive) * (2.f * blade * blade - 1.f));
+        const float combustion =
+            (.65f - .41f * power) * motor + level * (.065f * turn + .047f * third + .034f * uneven);
+        const float exterior = combustion + propeller + airNoise + waterNoise;
+
+        // A second transmission path through the mounts and glazing. The cabin
+        // favours different orders from the two-blade propeller heard outside.
+        const float mounts = level * ((.13f + .076f * power) * third + (.086f + .046f * drift) * order(7.f) +
+                                      .062f * uneven + .092f * turn + .058f * order(12.f) + .048f * order(22.f));
+        const float vibration = mounts + .55f * panel(mounts + airNoise) + .54f * window(motor + airNoise);
+        const float transmitted = .23f * motor + .23f * propeller + .98f * airNoise + .52f * waterNoise;
+        const float ventilation = (.052f * bladeLoad + .14f * airFlow) * buffeting * vents(scatter);
+        const float interior = vibration + ventilation + follow(enclosure, transmitted, .22f);
+        return exterior + cabin * (interior - exterior);
+    }
+
     float sample(const EngineInput& target) {
         // Smooth across game frames and audio blocks, including hard cuts from the map.
         follow(rpm, target.rpm, response);
-        follow(shaft, std::abs(target.propRpm), marine ? .00012f : .0006f);
+        follow(shaft, std::abs(target.propRpm), directFour ? response : (marine ? .00012f : .0006f));
         follow(load, target.load, .0005f);
         follow(air, target.airSpeed, .00025f);
         follow(water, std::abs(target.waterSpeed), .00048f);
@@ -149,7 +186,7 @@ struct EngineSynth::State {
         const float ignition = std::min(1.f, rpm / 380.f);
         // Fire once per cylinder per two turns. Combustion fluctuates from
         // cycle to cycle and each cylinder has a slightly different strength.
-        follow(jitter, torque, .002f);
+        follow(jitter, directFour ? ignition * torque : torque, .002f);
         crank += rpm * float(cylinders) / (120.f * rate) * (1.f + jitter);
         if (crank >= 1.f) {
             crank -= 1.f;
@@ -190,7 +227,9 @@ struct EngineSynth::State {
             motor += mix * (1.55f * level * direct - .38f * motor);
         }
         // Blade passages follow the shaft even when geared down or freewheeling.
-        prop += shaft * float(blades) / (60.f * rate);
+        // On a direct drive the same torque variation reaches the propeller.
+        // Keep its own phase so an unpowered, windmilling prop can still turn.
+        prop += shaft * float(blades) / (60.f * rate) * (directFour ? 1.f + jitter : 1.f);
         if (prop >= 1.f) prop -= 1.f;
         float blade = read(sine, prop);
         if (secondary) {
@@ -218,7 +257,7 @@ struct EngineSynth::State {
             motor += .32f * wet * (lowMotor - motor) + .085f * exhaustPulse * lowMotor +
                      (.30f * wet * ignition + .21f * exhaustPulse) * stern.burble(scatter);
         }
-        float rotor, waterNoise;
+        float rotor = 0.f, waterNoise;
         if (stern.pitch > 0.f) {
             const float advance = shaft * stern.pitch / 60.f;
             const float axial = target.propRpm < 0.f ? -target.waterSpeed : target.waterSpeed;
@@ -227,16 +266,24 @@ struct EngineSynth::State {
             rotor = .079f * drive * (.35f + .65f * load) * blade;
             waterNoise = washGain * stern.sample(sine, n, drift, water, drive, load, blade, exhaustPulse, power);
         } else {
-            rotor = drive * (.35f + .65f * load) *
+            if (!directFour) {
+                rotor =
+                    drive * (.35f + .65f * load) *
                     (marine ? .079f * blade + washGain * (.47f * rush * (1.f + .22f * blade) + .085f * hiss(scatter))
                             : .23f * blade + .095f * (2.f * blade * blade - 1.f) + 1.08f * rush * (1.f + .69f * blade));
+            }
             const float wet = std::min(1.f, water / (marine ? 6.f : 28.f));
             const float foam = (.72f * wash(n) + .21f * spray(n)) * (1.f + std::clamp(16.f * swell, -.52f, .52f));
             waterNoise = washGain * wet * foam;
         }
-        const float outside = motor + rotor + .56f * airFlow * airFlow * rush + waterNoise;
-        const float inside = follow(enclosure, outside, .052f);
-        const float signal = outside + cabin * (.82f * inside - outside);
+        float signal;
+        if (directFour) {
+            signal = pistonSample(motor, blade, drive, power, level, rush, airFlow, drift, scatter, waterNoise);
+        } else {
+            const float outside = motor + rotor + .56f * airFlow * airFlow * rush + waterNoise;
+            const float inside = follow(enclosure, outside, .052f);
+            signal = outside + cabin * (.82f * inside - outside);
+        }
         const float ac = signal - follow(dc, signal, .0024f);
         // Gently round short, bright transients while keeping the low engine orders.
         const float smooth = follow(softened, ac, smoothing);

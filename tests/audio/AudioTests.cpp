@@ -1710,6 +1710,33 @@ QUENCH_TEST(analysis_levels_and_frequency) {
     CHECK(measureLevels({}, 2).frames == 0, "empty");
 }
 
+QUENCH_TEST(audio_piston_cabin) {
+    EngineSynth aircraft({.seed = 172u}), repeat({.seed = 172u});
+    std::vector<float> mono(kRate), pieces(kRate);
+    EngineInput flight{.rpm = 2640.f, .load = 1.f, .propRpm = 2640.f, .airSpeed = 40.f};
+    for (float cabin : {0.f, 1.f, 0.f}) {
+        flight.cabin = cabin;
+        aircraft.setInput(flight);
+        repeat.setInput(flight);
+        std::uint64_t allocations = 0;
+        {
+            AllocationCounter counter;
+            aircraft.generate(mono.data(), kRate);
+            for (unsigned pos = 0; pos < kRate; pos += 137)
+                repeat.generate(pieces.data() + pos, std::min(137u, kRate - pos));
+            allocations = counter.count();
+        }
+        CHECK(allocations == 0 && mono == pieces, "allocation-free continuous cabin transition");
+        const auto tone = dominantFrequency(mono, 1, kRate);
+        CHECK(near(tone.frequency, cabin > 0.f ? 132.f : 88.f, 1.f), "cabin %.0f: %.1f Hz", cabin, tone.frequency);
+        CHECK(measureLevels(mono, 1).peak[0] < 1.f, "piston level");
+    }
+    aircraft.setInput({.propRpm = 1800.f});
+    aircraft.generate(mono.data(), kRate);
+    const auto windmill = dominantFrequency(std::span(mono).last(kRate / 2), 1, kRate);
+    CHECK(near(windmill.frequency, 60.f, 1.f) && windmill.level > .01f, "windmilling %.1f Hz", windmill.frequency);
+}
+
 QUENCH_TEST(audio_engine_synth) {
     EngineSynth aircraft;
     std::vector<float> mono(kRate);

@@ -178,6 +178,12 @@ app.audio().stop(handle, .06f);
 
 The default aircraft profile has four cylinders and two blades. For aircraft send absolute air and water speeds
 in m/s and normalized load and cabin mix in [0, 1]. Set water speed to zero on liftoff.
+For one two-blade propeller on a four-cylinder aircraft, equal rated shaft and engine
+speeds select the direct-drive sound. Send the same RPM to both inputs while coupled.
+Blade passages follow the engine's small speed fluctuations. The cabin control crossfades
+between the exterior mix and a separate path with engine vibration, airframe resonances
+and airflow. At 2640 rpm the strongest exterior tone is near 88 Hz and the interior
+tuning favours 132 Hz. These are sound design targets for a light piston aircraft.
 Zero crank RPM stops ignition while wind, wash and a spinning propeller can still sound.
 The game thread publishes independent targets. The mixer smooths them and renders combustion,
 resonances, blade tones and noise without sample files. Use `--audio-capture` to audition the mix.
