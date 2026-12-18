@@ -88,7 +88,7 @@ section water
 reset_section
 # Count the same streamed textures at both resource snapshots.
 until coast_maps == 5 12
-until plant_maps == 7 12
+until plant_ready == 1 12
 wait 0.03
 section music
 reset_section
@@ -232,7 +232,7 @@ section water
 reset_section
 # Count the same streamed textures at both resource snapshots.
 until coast_maps == 5 12
-until plant_maps == 7 12
+until plant_ready == 1 12
 wait 0.03
 section music
 reset_section

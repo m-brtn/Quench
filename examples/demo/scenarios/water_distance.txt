@@ -4,6 +4,7 @@ windows off
 set quality high
 set clouds off
 until coast_maps == 5 12
+until plant_ready == 1 15
 set wind 7
 set clock 4
 set freeze 1
@@ -23,6 +24,11 @@ wait 0.3
 expect resting_palms == 0
 expect middle_trees == 0
 capture sharp.png
+# Check the island skyline without the framing palm or distance blur.
+camera -90 2 150 176 5 -86
+wait .3
+capture canopy.png
+set view channel
 set far_blur 1
 wait 0.3
 capture soft.png

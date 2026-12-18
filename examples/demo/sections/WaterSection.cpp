@@ -4,11 +4,12 @@
 #include "CruiserMenu.h"
 #include "Demo.h"
 #include "HarbourBoat.h"
-#include "Hardwood.h"
 #include "HelmAudio.h"
+#include "Island.h"
 #include "LightStation.h"
 #include "Reef.h"
 #include "TwinDrive.h"
+#include "WaterTrees.h"
 #include "YachtRide.h"
 
 #include <quench/SimulationLod.h>
@@ -1379,6 +1380,8 @@ public:
         if (name == "coast_maps")
             return double(
                 std::count_if(m_coastMaps.begin(), m_coastMaps.end(), [](const auto& map) { return map.ready(); }));
+        if (name == "plant_ready")
+            return !m_maps.empty() && std::ranges::all_of(m_maps, [](const auto& map) { return map.ready(); });
         if (name == "plant_maps")
             return double(std::count_if(m_maps.begin(), m_maps.end(), [](const auto& map) { return map.ready(); }));
         if (name == "fan_palms") return double(m_fanPalms);
@@ -2142,124 +2145,17 @@ private:
         using glm::vec3;
         const TextureId shelter{};
         Random rng{0x4ab35u}, eastRng{9471u};
-        const auto feather = island::feather(scene), spray = island::spray(scene);
-        if (!feather) return Error{feather.error()};
-        if (!spray) return Error{spray.error()};
-        const auto scan = [&](const char* path) {
-            m_maps.push_back(m_scans->loadTexture(path));
-            return m_maps.back()->texture();
-        };
-        const auto pinna = scan("materials/pinna_color.ktx2"), vein = scan("materials/pinna_normal.ktx2");
-        const auto leaf = scan("materials/foliage_color.ktx2"), fold = scan("materials/foliage_normal.ktx2");
-        const auto canopy = [&](TextureId mask, bool broadleaf) {
-            return scene.addMaterial({.surface = plants,
-                                      .roughness = 0.76f,
-                                      .alphaCutoff = broadleaf ? 0.345f : 0.49f,
-                                      .doubleSided = true,
-                                      .textures = {mask, broadleaf ? leaf : pinna, broadleaf ? fold : vein, shelter},
-                                      .params = {glm::vec4(broadleaf ? 0.48f : 0.61f, broadleaf ? 1.f : 0.f, 0, 1)},
-                                      .name = "island foliage"});
-        };
-        const auto fronds = canopy(*feather, false), leaves = canopy(*spray, true);
-        const auto shoots = scene.addMaterial({.surface = plants,
-                                               .roughness = 0.66f,
-                                               .doubleSided = true,
-                                               .textures = {TextureId{}, leaf, fold, shelter},
-                                               .params = {glm::vec4(0.48f, 2.f, 0, 1)},
-                                               .name = "individual hardwood leaves"});
-        const auto grain = island::hardwoodBark(scene);
-        if (!grain) return Error{grain.error()};
-        const auto timber = scene.addMaterial({.surface = plants,
-                                               .roughness = 0.91f,
-                                               .doubleSided = true,
-                                               .textures = {(*grain)[0], TextureId{}, (*grain)[1], shelter},
-                                               .params = {glm::vec4(0, 0, 1, 1)},
-                                               .name = "furrowed bark"});
-        const auto stipe =
-            scene.addMaterial({.surface = plants,
-                               .roughness = 0.93f,
-                               .doubleSided = true,
-                               .textures = {scan("materials/bark_color.ktx2"), scan("materials/bark_mr.ktx2"),
-                                            scan("materials/bark_normal.ktx2"), shelter},
-                               .params = {glm::vec4(0, 0, 2, 1)},
-                               .name = "palm bark"});
-        const auto pinnae = scene.addMaterial({.surface = plants,
-                                               .roughness = 0.68f,
-                                               .doubleSided = true,
-                                               .textures = {TextureId{}, pinna, vein, shelter},
-                                               .params = {glm::vec4(0.55f, -2, 0, 1)},
-                                               .name = "palm leaflets"});
-        const auto fans = scene.addMaterial({.surface = plants,
-                                             .roughness = 0.76f,
-                                             .doubleSided = true,
-                                             .textures = {TextureId{}, pinna, vein, shelter},
-                                             .params = {glm::vec4(0.44f, -1, 0, 1)},
-                                             .name = "fan palm"});
-        struct Species {
-            MeshId stem, crown;
-        };
-        const auto uploadPlant = [&](const island::Plant& plant) -> Result<Species> {
-            auto trunk = plant.stem.desc(), leavesDesc = plant.leaves.desc();
-            trunk.computeDeformation = leavesDesc.computeDeformation = true;
-            auto stem = scene.addMesh(trunk), crown = scene.addMesh(leavesDesc);
-            if (!stem) return Error{stem.error()};
-            if (!crown) return Error{crown.error()};
-            return Species{*stem, *crown};
-        };
-        struct TreeMeshes {
-            Species full, reduced, middle;
-        };
-        const auto grow = [&](Random& seed, bool palm, bool fan, int form, bool fine = false) -> Result<TreeMeshes> {
-            using Detail = island::palm::BladeDetail;
-            const auto build = [&](Random& stream, bool distant, Detail detail = Detail::Full) -> Result<Species> {
-                island::Plant plant;
-                plant.distant = distant;
-                plant.detail = detail;
-                if (fan)
-                    plant.fanPalm(stream, form);
-                else if (palm)
-                    plant.palm(stream, form);
-                else
-                    island::hardwood(plant, stream, form, fine);
-                return uploadPlant(plant);
-            };
-            auto copy = seed, midSeed = seed, shadeSeed = seed;
-            auto full = build(seed, false);
-            if (!full) return Error{full.error()};
-            auto reduced = build(copy, true);
-            if (!reduced) return Error{reduced.error()};
-
-            auto middle = build(midSeed, false, Detail::Middle);
-            if (!middle) return Error{middle.error()};
-            // Coarse cascades need gaps between the leaves even without the far alpha mask.
-            auto proxy = reduced->crown;
-            if (!fan) {
-                island::Plant shade;
-                shade.detail = Detail::Shadow;
-                if (palm)
-                    shade.palm(shadeSeed, form);
-                else
-                    island::hardwood(shade, shadeSeed, form, fine);
-                auto id = scene.addMesh(shade.leaves.desc());
-                if (!id) return Error{id.error()};
-                proxy = *id;
-            }
-            scene.setShadowMesh(middle->stem, reduced->stem, 0.028f);
-            scene.setShadowMesh(middle->crown, proxy, 0.028f);
-            if (m_mobileTrees) {
-                scene.setShadowMesh(full->stem, reduced->stem, 0.028f);
-                scene.setShadowMesh(full->crown, proxy, 0.028f);
-            } else if (!palm) {
-                scene.setShadowMesh(full->stem, reduced->stem, 0.075f);
-                scene.setShadowMesh(full->crown, reduced->crown, 0.095f);
-            }
-            return TreeMeshes{*full, *reduced, *middle};
-        };
-        // Reuse all three mesh levels across the channel. The second scatter has its
-        // own random stream so it cannot change the first cay's planting.
-        std::array<TreeMeshes, 65> nursery{};
+        WaterTrees nursery;
+        if (auto result = nursery.load(scene, plants,
+                                       [&](const char* path) {
+                                           m_maps.push_back(m_scans->loadTexture(path));
+                                           return m_maps.back()->texture();
+                                       });
+            !result)
+            return result;
+        const auto timber = nursery.woods.front()[0].stem.material;
+        const auto shoots = nursery.woods.front()[0].crown.material;
         std::vector<glm::vec2> roots;
-        Random seed{18145};
         m_palms = m_fanPalms = 0;
         for (int i = 0; i < 65 + 146; ++i) {
             const bool east = i >= 65;
@@ -2278,12 +2174,8 @@ private:
             }
             if (seaFloor(at) < .8f || glm::distance(at, kCay + kLight) < 7.8f) continue;
             roots.push_back(at);
-            auto& type = nursery[typeIndex];
-            if (!type.full.crown) {
-                auto grown = grow(seed, palm, fan, typeIndex % 6, !palm);
-                if (!grown) return Error{grown.error()};
-                type = *grown;
-            }
+            const auto& family = fan ? nursery.fans : palm ? nursery.coconuts : nursery.woods;
+            const auto& type = family[i % family.size()];
             float size = palm ? stream.uniform(0.57f, 1.05f) : stream.uniform(0.29f, 0.88f);
             if (east) size *= palm ? 1.12f : 1.28f;
             const auto model = placed({at.x, seaFloor(at) - 0.08f, at.y}, vec3(size), a);
@@ -2294,32 +2186,25 @@ private:
                            palm ? 8.f : 6.f, palm ? 0.f : 0.052f * size, (palm ? -0.75f : -2.f) - growth);
             vec3 leafTint = vec3(stream.uniform(0.8f, 1.17f), 1, 0.88f);
             if (fan) ++m_fanPalms;
-            const auto placeTree = [&](Species mesh, bool full, bool mid = false) {
-                auto load = sway;
-                if (!palm && !full && !mid) load.z = 0.f;
-                const auto trunk = scene.addInstance({.mesh = mesh.stem,
-                                                      .material = !palm ? timber : stipe,
-                                                      .transform = model,
-                                                      .custom = load,
-                                                      .visible = full});
-                const auto head = scene.addInstance({.mesh = mesh.crown,
-                                                     .material = fan           ? fans
-                                                                 : palm        ? (full || mid ? pinnae : fronds)
-                                                                 : full || mid ? shoots
-                                                                               : leaves,
-                                                     .transform = model,
-                                                     .color = glm::vec4(leafTint, 1),
-                                                     .custom = load,
-                                                     .visible = full});
-                return TreeParts{trunk, head};
+            sway.x = size * type[0].height;
+            const auto placeTree = [&](const WaterTrees::Level& level, bool full) {
+                const auto part = [&](const WaterTrees::Part& x, glm::vec3 tint) {
+                    return scene.addInstance({.mesh = x.mesh,
+                                              .material = x.material,
+                                              .transform = model,
+                                              .color = glm::vec4(tint, 1),
+                                              .custom = sway,
+                                              .visible = full});
+                };
+                return TreeParts{part(level.stem, vec3(1)), part(level.crown, leafTint)};
             };
-            const auto full = placeTree(type.full, true);
-            const auto reduced = placeTree(type.reduced, false);
+            const auto full = placeTree(type[0], true);
+            const auto reduced = placeTree(type[2], false);
             const vec3 crown = vec3(model[3]) + vec3(0, sway.x, 0);
             m_trees.push_back({full, reduced, crown,
                                std::max(0.25f, glm::length(vec3(model[1]))) * (0.91f + 0.18f * growth) *
                                    (palm && !fan ? 0.40f : 1.f)});
-            m_trees.back().middle = placeTree(type.middle, false, true);
+            m_trees.back().middle = placeTree(type[1], false);
             m_trees.back().reach = palm && !fan ? 1.85f : 1.24f;
             if (palm) {
                 m_palmWind.push_back({m_trees.size() - 1, crown, leafTint, sway});

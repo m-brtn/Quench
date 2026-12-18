@@ -221,7 +221,7 @@ expect view == 2
 expect water_bed_instances == 4
 expect palms == 63
 expect fan_palms == 20
-until plant_maps == 7 6
+until plant_ready == 1 6
 set view beach
 wait 0.2
 expect view == 1

@@ -1120,7 +1120,7 @@ Choose **Across the channel** to enable the [distance controls](render.md#distan
 The nearby palm frames the opposite shore. Toggle **Distant blur**, **Reduce distant trees**
 and **Rest distant palms** independently, then adjust **Sharp to** and **Far at** in metres.
 With **Reduce distant trees** enabled, palms and hardwoods pass through an intermediate
-mesh with separate leaves before switching to the far crown. Mobile uses this mesh sooner.
+Saltwind mesh before switching to the far crown. Mobile uses this mesh sooner.
 At 75% render scale and above, the far crown starts 85% farther out for feather palms
 and 24% farther out for fan palms and hardwoods, relative to the old two-level distances.
 The extension tapers to zero at 50%. The distance bias still multiplies the thresholds
@@ -1154,6 +1154,24 @@ half-metre height grid supplies the terrain, wave attenuation and grounding. The
 islands share plant meshes and sand and limestone scans. The populated islands and
 the larger fleet live in the separate game.
 The earlier timing tables above describe the scenes used for those runs.
+
+### Water tree models
+
+Both Water and Drive the cruiser use the same Saltwind export. Five coconut palms,
+three fan palms and seven broadleaf models each carry LOD 1, 2 and 3. The meshes
+share a ground pivot. Each crown uses the matching material and opacity texture
+at its selected level. The wind shader applies motion to the authored pose.
+
+To refresh the [tree pack](../examples/demo/assets_src/vegetation/CREDITS.md)
+from a local Saltwind catalog, run these commands from the engine root.
+
+```sh
+python3 -B tools/assets/import_water_trees.py ../saltmarsh/Library
+python3 -B tools/assets/import_water_trees.py ../saltmarsh/Library --check
+```
+
+The demo builds from the checked-in GLB. The Water distance scenario captures
+the whole skyline in `canopy.png` and nearby trunks and leaves in `landfall.png`.
 
 ### Editing Sand Cay
 

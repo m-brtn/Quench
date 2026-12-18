@@ -1,7 +1,7 @@
 // The demo's plants (sections/WeatherSection.cpp): grass, bushes and trees that sway in the weather's wind
 // (quench/Wind.hlsli), lit by the engine's standard shading. InstanceDesc::custom: x the plant's height (m), y its
 // stiffness, z its leaves' flutter (m), w 1 for a patch of grass (each blade turns about the ground below it), 0 for
-// one plant, [-1.75,-0.75] for palms and [-3,-2] for hardwoods. Each range encodes individual growth.
+// one plant, [-1.75,-0.75] for palms and [-3,-2] for hardwoods.
 // Palms use custom.yz for stem angle (radians) and filtered frond speed (m/s).
 
 #define QUENCH_SURFACE_BACKLIGHT quenchMaterial.params[0].x
@@ -17,59 +17,9 @@ void plantSway(inout QuenchVertexIn v, InstanceData instance) {
     // A slope batch stores the root elevation of each blade in UV.y.
     const float baseHeight = instance.custom.w > 1.5 ? v.uv.y : 0.0;
     const float3 root = instance.custom.w > 0.5 ? float3(v.position.x, baseHeight, v.position.z) : float3(0.0, 0.0, 0.0);
-    // Use the same continuous deformation on trunk, forks and leaf sprays.
-    // The local frame and seed are fixed even with the wind stopped.
+    // Catalog meshes already have their final rest pose, pigment and UVs.
     const bool palm = instance.custom.w < -0.5 && instance.custom.w > -1.9;
-    const bool isBlade = v.color.a < 0.97;
-    // Keep the rib coordinates for the wind while unwrapping each modelled blade.
-    const float station = v.uv.y;
-    float spread = v.uv.x;
-    const bool pinna = palm && isBlade && spread >= 2.0 && spread < 6.0;
-    if (palm && isBlade && spread >= 2.0) {
-        const bool stem = spread >= 6.0;
-        const float u = spread - (stem ? 6.0 : spread >= 4.0 ? 4.0 : 2.0);
-        spread = stem ? 0.5 : 0.5 + (spread >= 4.0 ? 0.5 : -0.5)*u;
-        v.uv = float2(u,0.5+0.5*v.tangent.w);
-        v.tangent.w = 1.0;
-    }
-    if (instance.custom.w < -0.5) {
-        const float seed = -instance.custom.w - (palm ? 0.75 : 2.0);
-        const float3 p = v.position;
-        const float h = saturate(p.y * 0.113);
-        const float2 bias = float2(seed-0.5,frac(7.31*seed)-0.5);
-        const float lean = dot(p.xz,bias);
-        v.position.xz += bias*h*h*(palm ? 3.5 : 2.16);
-        if (palm && isBlade) {
-            // Variation belongs to the palm and its rib, independent of weather time.
-            // Drying reaches exposed pinnae before the midrib. Leave some palms green.
-            const float stress = frac(seed*19.73);
-            const float t = station;
-            const float age = v.color.a / 0.94;
-            const float salt = 0.06*sin(dot(v.tangent.xz,float2(17,31))+seed*41.0);
-            const bool fan = spread < 0.0;
-            const float damage = age + (fan ? 0.21 : 0.37)*(stress-0.58) + salt;
-            const float rim = fan ? smoothstep(0.43,1.0,t) : abs(2.0*spread-1.0);
-            const float dry = damage + 0.24*(t-0.45) + 0.085*rim*t;
-            const float fade = smoothstep(0.704,0.945,dry);
-            const float3 straw = float3(0.49,0.326,0.062)*(0.87+salt);
-            const float3 brown = float3(0.137,0.081,0.031);
-            // Fans keep the green spine as the thinner edges turn ochre.
-            const float3 old = fan ? lerp(float3(0.304,0.214,0.074),brown,smoothstep(0.86,1.07,dry))
-                                   : lerp(straw,brown,smoothstep(0.969,1.19,dry));
-            v.color.rgb = lerp(v.color.rgb,old*(0.66+0.43*t),fade);
-            v.color.a = 1.0;
-            v.position.y -= 0.92*t*t*smoothstep(0.71,1.11,damage);
-        }
-        if (!palm) {
-            v.position.xz += h * lean * float2(-bias.y,bias.x)*0.82;
-            v.position.y += h*(lean*0.41 + 0.24*sin(p.x*1.4+p.z+seed*9.1));
-        }
-    }
-    // Anchor the fork's planar grain before applying the gust.
-    if (instance.custom.w <= -2.0 && v.uv.x < -1.5)
-        v.uv = mul((float3x3)instance.model,v.position).xz - float2(32,0);
     if (quenchFrame.windSpeed.x <= 0.0) return;
-    // A settled palm still needs the static growth and leaflet UVs above.
     [branch] if (palm && instance.custom.y == 0.0 && instance.custom.z == 0.0) return;
     // Keep the expensive eddies near the viewer. Use the same distance at
     // the foot of the stem for the crown, branches and all their shadows.
@@ -83,82 +33,16 @@ void plantSway(inout QuenchVertexIn v, InstanceData instance) {
     }
     const float2 mean = quenchFrame.windAir.zw;
     const float speed = quenchFrame.windSpeed.x * quenchWindProfile(base.y+height,quenchFrame.windSpeed.y);
-    float2 flow = mean*speed;
-    [branch] if (farWind < 1.0) {
-        const QuenchWind air = quenchWindAt(base + float3(0,height,0));
-        flow += (1.0-farWind)*air.gust.xz;
-    }
-    // A trunk carries the prevailing load. Only leaves follow abrupt changes
-    // of direction in a local eddy. Use one continuous bend through every fork.
-    const float t = quenchFrame.windTime.x;
     const float phaseBase = dot(base.xz,float2(0.37,0.28));
     const float gust = sin(dot(base.xz - 0.6*quenchFrame.windAir.xy,mean)*0.079);
     const float wood = palm ? instance.custom.y : quenchTreeBend(speed,instance.custom.y,gust);
     float3 offset = mul((float3x3)instance.model,v.position);
     float3 n = mul((float3x3)instance.normalMatrix,v.normal);
     quenchTreeStem(offset,n,mean,height,wood);
-    const float localSpeed = length(flow);
-    if (!palm) {
-        const float branchPhase = quenchTreeBranches(offset,mean,height,localSpeed,phaseBase,1.0-farWind);
-        v.position = mul(offset,(float3x3)instance.normalMatrix);
-        v.normal = mul(n,(float3x3)instance.model);
-        if (v.tangent.w > 1.0) {
-            // Each blade has a constant length and a different phase. Its
-            // scan runs from the fixed petiole (u=0) to the free tip (u=1).
-            const float size = v.tangent.w-1.0;
-            const float u = v.uv.x;
-            const float phase = 2.3*branchPhase + 81.0*size;
-            const float flutter = sin(6.2831853*frac(t*1.375)+phase) +
-                                  0.46*sin(6.2831853*frac(t*2.375)-1.7*phase);
-            const float angle = 0.26*flutter*saturate(localSpeed/9.0)*(1.0-farWind);
-            const float slope = angle*u;
-            v.position += size*u*slope*(normalize(v.normal)-0.5*slope*v.tangent.xyz);
-            v.normal = normalize(v.normal)-2.0*slope*v.tangent.xyz;
-            v.tangent.w = 1.0;
-        }
-        return;
-    }
-    const float2 wind = flow / max(0.001,localSpeed);
-    const float2 crossWind = float2(-wind.y,wind.x);
-    if (station > 0.0 && isBlade) {
-        // The slow roll travels down the rib. The faster tip response
-        // changes sign across it, twisting the two margins in opposite ways.
-        const float r = station;
-        // Both sides meet at the petiole and at the tip of a fan segment.
-        const float u = saturate((r-0.43)/0.57);
-        const float rim = spread < 0.0 ? (spread+1.5)*smoothstep(0.5,0.82,u)*(1.0-u)*2.0 : spread*2.0-1.0;
-        const float2 side = mul((float3x3)instance.model,v.tangent.xyz).xz;
-        const float2 rib = side / max(length(side),0.001);
-        const float crossFlow = dot(rib,wind);
-        const float windward = saturate(-dot(rib,crossWind));
-        const float phase = phaseBase+4.7*crossFlow-1.5*r;
-        const float slow = sin(6.2831853*frac(t*0.50)+phase)+0.38*sin(6.2831853*frac(t*0.875)-1.7*phase);
-        const float load = min(instance.custom.z/15.0,1.55)*r*(0.39+0.61*r);
-        const float roll = load*crossFlow*(0.32+0.13*slow);
-        offset.xz += height*load*(wind*(0.046+0.013*slow)+crossWind*crossFlow*0.024);
-        offset.y += height*(load*(0.028*windward+0.012*slow)+0.06*rim*roll);
-        n.xz -= n.y*(rib*roll+wind*(0.32*load*slow));
-        n.y += dot(n.xz,rib)*roll;
-        // A ripple travels out along the frond. Pin the insertions to
-        // the rib and the fan rays to their hub, even under a strong gust.
-        if (pinna || spread < 0.0) {
-            const float tip = pinna ? abs(rim) : u;
-            const float bank = pinna ? sign(rim) : 1.0;
-            const float row = pinna ? 29.0*r + 1.8*bank : dot(v.position.xz,v.tangent.xz)*3.1;
-            const float leafPhase = phase*1.7 + row;
-            const float ripple = sin(6.2831853*frac(t*1.125)-leafPhase) +
-                                 0.46*sin(6.2831853*frac(t*2.125)+2.3*leafPhase);
-            const float flutter = tip*saturate(instance.custom.z/10.0)*ripple*(1.0-farWind);
-            // Short leaflets near the end of the rib have less leverage.
-            const float scale = pinna ? 0.009*(1.0-0.65*smoothstep(0.65,0.98,r)) : 0.014;
-            offset.y += height*scale*tip*flutter;
-            offset.xz += wind*(0.4*height*scale*tip*flutter);
-            const float twist = 0.29*flutter*bank;
-            const float verticalNormal = n.y;
-            n.y += dot(n.xz,rib)*twist;
-            n.xz -= verticalNormal*twist*rib;
-        }
-    }
+    float load = instance.custom.z;
+    if (!palm && farWind < 1.0)
+        load = length(mean*speed + (1.0-farWind)*quenchWindAt(base + float3(0,height,0)).gust.xz);
+    quenchTreeBranches(offset,mean,height,load,phaseBase,1.0-farWind);
     v.position = mul(offset,(float3x3)instance.normalMatrix);
     v.normal = mul(n,(float3x3)instance.model);
 }
