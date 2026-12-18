@@ -8,7 +8,10 @@ started in stage 5 (user decision, 2026-11-05); every later stage added its sect
 for phones, a tour, a check mode and a benchmark of every section, an About panel, saved settings. `examples/hello`
 stays the minimal sample.
 
-For the playable cruiser run `build/release/examples/demo/quench-demo --helm`. See [Water](water.md#demo-and-tests)
+Open [Drive the cruiser](https://m-brtn.github.io/Quench/?--helm) and press W for throttle.
+Use B to switch between the Sport Cruiser, motor yacht and Bowrider. Engine and water
+voices follow the active boat. Press P to pause. In a browser, interact with the page to
+start audio. For the playable cruiser run `build/release/examples/demo/quench-demo --helm`. See [Water](water.md#demo-and-tests)
 for the keyboard controls and cruise presets.
 
 Every section has a scripted check and golden captures, so the demo is also a test of the engine, and every stage

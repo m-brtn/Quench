@@ -35,12 +35,16 @@ float3 quenchStars(float3 dir, float pixel) {
     return tint * flux * smoothstep(0.012, 0.16, dir.y);
 }
 
-float quenchLunarNoise(float2 p) {
+// The four corners of the stereographic sky hold the near side of the Moon.
+// Local +x points left on screen and +y up. The lookup is north-up, west left.
+float quenchLunarAlbedo(float2 uv) {
+    const float2 p = clamp((0.5 - 0.5 * uv) * 96.0 - 0.5, 0.0, 94.999);
     const float2 cell = floor(p);
+    const float2 texel = cell + step(48.0, cell) * 288.0;
+    const float4 taps = starsTex.SampleLevel(starsSampler, (texel + 0.5) / 384.0, 0.0);
     const float2 f = frac(p);
-    const float2 w = f * f * (3.0 - 2.0 * f);
-    const float4 v = frac(sin(dot(cell, float2(37.1, 91.7)) + float4(0, 37.1, 91.7, 128.8)) * 4375.3);
-    return lerp(lerp(v.x, v.y, w.x), lerp(v.z, v.w, w.x), w.y);
+    const float2 row = lerp(taps.xy, taps.zw, f.y);
+    return lerp(row.x, row.y, f.x);
 }
 
 float3 quenchNightSky(float3 col, float3 dir) {
@@ -64,12 +68,11 @@ float3 quenchNightSky(float3 col, float3 dir) {
             const float3 n = float3(uv, sqrt(saturate(1.0 - r * r)));
             // Oblique sunlight and dark basalt plains on the lit face.
             const float phase = saturate(dot(n, float3(0.53, 0.18, 0.828)));
-            const float2 q = uv * (1.4 - 0.4 * n.z) + 3.2;
-            const float sea = 0.62 * quenchLunarNoise(q * 3.1) + 0.26 * quenchLunarNoise(q * 7.5)
-                            + 0.12 * quenchLunarNoise(q * 16.0);
-            const float surface = 0.38 + 0.56 * smoothstep(0.35, 0.63, sea);
-            const float3 disc = light * (0.008 + surface * smoothstep(0.0, 0.22, phase) * (0.57 + 0.43 * phase));
-            col = lerp(col, disc, 1.0 - smoothstep(1.0 - edge, 1.0 + edge, r));
+            const float surface = 0.035 + 1.39 * quenchLunarAlbedo(uv);
+            const float illum = smoothstep(0.0, 0.18, phase) * (0.76 + 0.24 * phase);
+            // Airglow and scattered light are in front of the Moon, even on its dark side.
+            const float coverage = 1.0 - smoothstep(1.0 - edge, 1.0 + edge, r);
+            col += light * (surface * illum * coverage);
         }
     }
     return col;

@@ -467,12 +467,14 @@ lower the exposure in front of a bright sky.
 Set `Environment::starIntensity` to 1 for a clear night and fade it to zero through twilight.
 Set `moonDisc` to use the directional light as a moon. Choose a cool `sunDisc` radiance,
 `sunAngularRadius` in radians and `atmosphere = 0` for the night gradient. The terminator
-and surface pattern are procedural. The same light illuminates the waves. The visible sky
+is procedural. The illuminated face samples a [NASA lunar albedo map](../src/render/stars/CREDITS.md#lunar-albedo).
+The shadowed limb retains the sky and halo in front of it. The same light illuminates the waves. The visible sky
 places these sources behind clouds and haze. The reflection cube omits compact sources.
 
 The [star data](../src/render/stars/CREDITS.md) represent a fixed sky at 25° N and local sidereal
-time 01h48m. World +X is east and −Z north. The first frame with stars uploads a 384 × 384
-RGBA8 lookup (576 KiB). Each cell holds one source, so close doubles can merge. The visible
+time 01h48m. World +X is east and −Z north. The first frame with stars or a moon uploads a 384 × 384
+RGBA8 lookup (576 KiB). The four unused corners store a 96 × 96 Moon
+with four filter taps per texel. Each star cell holds one source, so close doubles can merge. The visible
 sky samples it once per direction. The engine does not track the date or rotate the catalogue.
 
 ### Clouds

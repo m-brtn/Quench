@@ -76,6 +76,22 @@ Result<gpu::Texture> makeStars(gpu::Device& device) {
             }
         }
     }
+    // The projected sky is a circle. Its four unused corners each fit a 48x48
+    // quadrant of the Moon. Store each bilinear footprint in one point sample.
+    constexpr int width = 96;
+    static constexpr std::uint8_t lunar[] = {
+#include "stars/LunarAlbedo.inc"
+    };
+    static_assert(sizeof(lunar) == width * width);
+    static_assert(2 * (size / 2 - width / 2 - 1) * (size / 2 - width / 2 - 1) > size * size / 4);
+    for (int y = 0; y < width - 1; ++y) {
+        for (int x = 0; x < width - 1; ++x) {
+            const int u = x < width / 2 ? x : x + size - width;
+            const int v = y < width / 2 ? y : y + size - width;
+            const auto* row = lunar + y * width + x;
+            pixels[std::size_t(v * size + u)] = {row[0], row[1], row[width], row[width + 1]};
+        }
+    }
     auto texture = device.createTexture(
         {.format = TextureFormat::Rgba8Unorm, .width = size, .height = size, .name = "render stars"});
     if (!texture) return Error{texture.error()};
@@ -3281,7 +3297,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
 
     // ---- Environment and lights
     const Environment& env = scene.environment;
-    if (env.starIntensity > 0.f && !starsTried) {
+    if ((env.starIntensity > 0.f || env.moonDisc) && !starsTried) {
         starsTried = true;
         auto atlas = makeStars(*device);
         if (atlas)

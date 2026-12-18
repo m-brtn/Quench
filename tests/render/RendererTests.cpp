@@ -1710,6 +1710,10 @@ QUENCH_TEST(renderer_night_sky) {
     const auto moon = draw();
     REQUIRE(moon.size() == dark.size(), "moon frame");
     CHECK(sum(at(moon, {32, 32})) > 320 && sum(at(moon, {1, 1})) < 200, "localized lunar disc");
+    // Across the unlit limb, scattered light must continue without a black rim.
+    const int shadow = sum(at(moon, {46, 32}));
+    const int halo = sum(at(moon, {49, 32}));
+    CHECK(shadow >= halo - 3 && shadow < halo + 15, "dark limb against halo: %d vs %d", shadow, halo);
     env.sunDisc = glm::vec3(0.f);
     const auto faded = draw();
     REQUIRE(faded.size() == dark.size(), "faded moon");

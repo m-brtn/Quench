@@ -1,0 +1,36 @@
+section water
+reset_section
+windows off
+set helm 1
+set clouds off
+wait .65
+expect helm == 1
+expect audio_voices == 4
+audio_measure .3
+expect audio_rms > .01
+down W
+wait 1.5
+up W
+audio_measure .3
+expect audio_rms > .02
+tap B
+wait .5
+expect model == 2
+expect audio_voices == 4
+tap B
+wait .5
+expect model == 0
+expect audio_voices == 3
+tap P
+wait .5
+audio_measure .25
+expect audio_peak < .0001
+tap P
+wait .5
+expect audio_voices == 3
+expect audio_clipped == 0
+set helm 0
+wait .5
+audio_measure .25
+expect audio_peak < .0001
+quit

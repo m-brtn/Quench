@@ -5,6 +5,7 @@
 #include "Demo.h"
 #include "HarbourBoat.h"
 #include "Hardwood.h"
+#include "HelmAudio.h"
 #include "LightStation.h"
 #include "Reef.h"
 #include "TwinDrive.h"
@@ -1082,6 +1083,7 @@ public:
                 if (action != CruiserMenu::Resume)
                     takeHelm((m_cruiseIndex + int(action == CruiserMenu::Next)) % CruiserMenu::routeCount);
             } else if (active && (back || m_pressedPads[Pause] || pauseClick)) {
+                m_sound.stop(c.app.audio());
                 m_menu.show();
                 m_pauseView = camera;
                 sectionTime = m_clock;
@@ -1133,6 +1135,7 @@ public:
         m_sternDrives.update(*m_scene, m_boat.transform,
                              m_cruiser && glm::distance(camera.eye(), glm::vec3(m_boat.transform[3])) < 100.f, m_rudder,
                              m_propPhase);
+        helmAudio(c.app.audio(), float(std::min(frameDt, .1)));
         vesselSpray();
         updateSimulationView(c);
         if (m_simulationLod) {
@@ -1602,8 +1605,10 @@ public:
             m_waves.significantHeight(), m_stats.culled, m_reducedTrees, m_restingPalms, m_stats.shadowTriangles);
     }
 
+    void leave(Context& c) override { m_sound.stop(c.app.audio()); }
+
     void shutdown(Context& c) override {
-        (void)c;
+        m_sound.stop(c.app.audio());
         m_fleet.clear();
         m_cruiserParts.clear();
         m_fans.clear();
@@ -3581,6 +3586,128 @@ private:
             ++jet.live;
             m_scene->setTransform(p.id, pose, p.age <= dt);
             m_scene->setInstanceColor(p.id, glm::vec4(1), {angle, p.age, length / width, air});
+        }
+    }
+
+    HelmAudio m_sound;
+    void helmAudio(audio::AudioSystem& mix, float dt) {
+        if (!m_helm || !m_sail || m_freeze) {
+            m_sound.stop(mix);
+            return;
+        }
+        using HullSound = HelmAudio::Hull;
+        const auto id = m_model;
+        const auto& hull = m_boat;
+        const auto eye = camera.eye();
+        const glm::vec3 velocity = -glm::vec3(std::sin(hull.yaw), 0.f, std::cos(hull.yaw)) * m_boatSpeed;
+        mix.setListener(
+            {.position = eye, .forward = glm::normalize(camera.target - eye), .up = {0, 1, 0}, .velocity = velocity});
+        const auto effects = mix.bus("effects");
+        const bool sport = id == Vessel::Cruiser;
+        const bool launch = id == Vessel::Bowrider;
+        const auto kind = launch ? HullSound::Outboard : sport ? HullSound::Sport : HullSound::Yacht;
+        if (m_sound.current != kind) {
+            m_sound.stop(mix);
+            m_sound.current = kind;
+        }
+        const float load = std::abs(m_throttle);
+        const float speed = std::abs(m_boatSpeed);
+        const float shaftMax = propSpeed() * 60.f / glm::two_pi<float>();
+        const float crank = launch  ? glm::mix(760.f, glm::min(5500.f, 2850.f + 205.f * speed), load)
+                            : sport ? HelmAudio::sportRpm(load, speed)
+                                    : glm::mix(620.f, 1950.f, load);
+        for (unsigned i = 0; i < 2; ++i) {
+            const float side = i == 0 ? -1.f : 1.f;
+            const auto point = [&](float beam, float height, float station) {
+                return glm::vec3(hull.transform * glm::vec4(side * beam, height, -station, 1.f));
+            };
+            const auto immersion = [&](glm::vec3 p) { return m_desc.level + waterAt({p.x, p.z}) - p.y; };
+            // Sample the same chines as the spray fans, even if graphics disable spray.
+            const float line = launch || sport ? 0.f : kHullCentre + demo::yacht::draft - demo::yacht::half.y;
+            const float depth = immersion(launch  ? point(.84f, line, 2.1f)
+                                          : sport ? point(1.35f, line, 3.85f)
+                                                  : point(2.2f, line, 15.f));
+            const float flank = immersion(launch  ? point(.99f, line, .48f)
+                                          : sport ? point(1.65f, line, .8f)
+                                                  : point(demo::yacht::half.x, line, 3.f));
+            const float contact =
+                launch  ? .55f * glm::smoothstep(-.49f, -.12f, depth) + .45f * glm::smoothstep(-.34f, .08f, flank)
+                : sport ? .55f * glm::smoothstep(-.77f, -.30f, depth) + .45f * glm::smoothstep(-.65f, .02f, flank)
+                        : .38f * glm::smoothstep(-.65f, .05f, depth) + .62f * glm::smoothstep(-.65f, .1f, flank);
+            const auto atSide = launch  ? point(.92f, line, 1.8f)
+                                : sport ? point(1.55f, line, 3.f)
+                                        : point(3.6f, line, 9.f);
+
+            auto& sound = m_sound.sides[i];
+            const bool yacht = isYacht();
+            const audio::Emitter bow{.position = atSide,
+                                     .minDistance = yacht   ? 43.f
+                                                    : sport ? 16.f
+                                                            : 22.f,
+                                     .maxDistance = 320.f,
+                                     .rolloff = .8f,
+                                     .doppler = 0.f};
+            const float gain = HelmAudio::waterGain * (yacht   ? .88f
+                                                       : sport ? glm::mix(.61f, .46f, glm::smoothstep(2.f, 9.f, speed))
+                                                               : .53f);
+            if (!sound.flow || !mix.alive(sound.bow)) {
+                using Flow = audio::WaterFlow;
+                sound.flow = std::make_shared<Flow>(yacht   ? 1.f
+                                                    : sport ? .43f
+                                                            : .23f,
+                                                    (yacht   ? 311u
+                                                     : sport ? 619u
+                                                             : 479u) +
+                                                        i * 107u,
+                                                    yacht   ? .44f
+                                                    : sport ? .49f
+                                                            : .57f,
+                                                    yacht   ? .28f
+                                                    : sport ? .30f
+                                                            : .39f,
+                                                    Flow::Texture::Rolling);
+                sound.previous = depth;
+                sound.bow = mix.playGenerator(
+                    sound.flow, {.bus = effects, .volume = gain, .fadeIn = .1f, .spatial = true, .emitter = bow});
+            } else {
+                mix.setEmitter(sound.bow, bow);
+                mix.setVolume(sound.bow, gain);
+            }
+            sound.updateFlow(depth, contact, speed, dt, kind);
+            // Bowrider has two wetted shoulders but one centreline outboard.
+            if (launch && i) continue;
+            const auto hub = launch ? m_propPose : TwinDrive::hub(hull.transform, !sport, side, m_rudder);
+            const auto at = launch  ? glm::vec3(hub[3]) + glm::vec3(hub[1]) * .94f
+                            : sport ? point(TwinDrive::sternPivot.x, .36f, -TwinDrive::sternPivot.z + 1.4f)
+                                    : point(1.65f, 1.f, -8.f);
+            const float radius = launch ? .194f : sport ? .232f : .77f;
+            const float rpm = launch ? crank : crank * (1.f + side * .0035f);
+            const float motorGain = launch ? .72f : sport ? .64f + .12f * load : .57f;
+            audio::EngineInput input{.rpm = rpm,
+                                     .load = load,
+                                     .propRpm = m_throttle * shaftMax,
+                                     .waterSpeed = -glm::dot(velocity, glm::vec3(hub[2])),
+                                     .propImmersion = glm::smoothstep(-radius, radius, immersion(glm::vec3(hub[3])))};
+
+            const audio::Emitter motor{.position = at,
+                                       .velocity = velocity,
+                                       .minDistance = launch  ? 11.f
+                                                      : sport ? 14.f
+                                                              : 42.f,
+                                       .maxDistance = 650.f,
+                                       .rolloff = .75f,
+                                       .doppler = 0.f};
+            if (!sound.motor || !mix.alive(sound.drive)) {
+                sound.motor = std::make_shared<audio::EngineSynth>(HelmAudio::profile(kind, i, shaftMax));
+                sound.motor->setInput(input);
+                sound.drive = mix.playGenerator(
+                    sound.motor,
+                    {.bus = effects, .volume = motorGain, .fadeIn = .12f, .spatial = true, .emitter = motor});
+            } else {
+                sound.motor->setInput(input);
+                mix.setEmitter(sound.drive, motor);
+                mix.setVolume(sound.drive, motorGain);
+            }
         }
     }
 
