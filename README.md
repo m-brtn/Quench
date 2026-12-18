@@ -6,7 +6,7 @@
 
 <p align="center">
   A game engine designed for making games entirely with AI coding agents.<br>
-  Version 0.29.0 · macOS, iOS and Windows · MIT
+  Version 0.30.0 · macOS, iOS and Windows · MIT
 </p>
 
 <p align="center">
@@ -77,8 +77,8 @@ flower-lined paths, discover old ruins and glide above the clouds, with animated
 - **Particles and trails:** sparks, smoke, dust, fireflies and twinkling fields of light that drift in the wind and
   glow, and glowing ribbons behind moving things that fade toward the tail and shed sparkles.
 - **Physics:** Jolt Physics, multithreaded on the engine's job system; wind that pushes the bodies you choose.
-- **Sound:** 3D sound with HRTF for headphones, reverb, buses and mixing, streamed music with crossfades; WAV, FLAC,
-  MP3 and Ogg Vorbis.
+- **Sound:** [procedural engines and water](docs/audio.md#procedural-engines), 3D sound with HRTF for headphones,
+  reverb, buses and mixing, streamed music with crossfades, WAV, FLAC, MP3 and Ogg Vorbis.
 - **Animation:** blend trees and blend spaces, state machines, layers, IK and foot placement, look-at, root motion,
   retargeting, blend shapes, GPU skinning.
 - **Navigation:** Recast & Detour navmeshes built in the background or cooked ahead, costly areas, jumps and ladders,

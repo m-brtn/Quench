@@ -1,0 +1,36 @@
+# Solo motor and water without the mixer scene's music and positional loops.
+section audio
+reset_section
+set music 0
+set orbit 0
+set flyby 0
+set listen diesel
+set throttle 0
+set speed 0
+wait .7
+audio_measure .25
+expect audio_rms > .01
+set throttle 1
+wait .5
+set speed 9
+set wave .8
+wait .6
+audio_measure .3
+expect audio_rms > .02
+expect audio_clipped == 0
+set listen floatplane
+set afloat 0
+set speed 33
+wait 1
+audio_measure .3 65 110
+expect audio_freq > 85
+expect audio_freq < 92
+set afloat 1
+set wave .9
+wait .3
+expect audio_clipped == 0
+set listen mixer
+wait .5
+audio_measure .25
+expect audio_peak < .0001
+quit

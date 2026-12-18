@@ -3,6 +3,8 @@
 #include <quench/assets/AssetManager.h>
 #include <quench/audio/Analysis.h>
 #include <quench/audio/AudioSystem.h>
+#include <quench/audio/EngineSynth.h>
+#include <quench/audio/WaterFlow.h>
 #include <quench/audio/Wav.h>
 #include <quench/audio/WeatherAudio.h>
 #include <quench/core/FileSystem.h>
@@ -1706,4 +1708,293 @@ QUENCH_TEST(analysis_levels_and_frequency) {
           limited.level);
     CHECK(dominantFrequency(std::vector<float>(4096, 0.0f), 2, kRate).frequency == 0.0f, "silence");
     CHECK(measureLevels({}, 2).frames == 0, "empty");
+}
+
+QUENCH_TEST(audio_engine_synth) {
+    EngineSynth aircraft;
+    std::vector<float> mono(kRate);
+    aircraft.generate(mono.data(), kRate);
+    CHECK(measureLevels(mono, 1).peak[0] == 0.f, "stopped engine");
+    for (float rpm : {1200.f, 2400.f}) {
+        aircraft.setInput({.rpm = rpm, .load = .8f, .propRpm = rpm});
+        aircraft.generate(mono.data(), kRate);
+        const auto tone = dominantFrequency(mono, 1, kRate, .8f * rpm / 30.f, 1.2f * rpm / 30.f);
+        CHECK(std::abs(tone.frequency - rpm / 30.f) < 1.f && tone.level > .01f, "firing and blade rate %.1f",
+              tone.frequency);
+    }
+    const EngineProfile marine{
+        .type = EngineProfile::Type::Marine, .cylinders = 12, .blades = 5, .ratedRpm = 1950, .seed = 173};
+    EngineSynth port(marine), repeat(marine);
+    const EngineInput input{.rpm = 1900, .load = .98f, .propRpm = 300, .waterSpeed = 7};
+    port.setInput(input);
+    repeat.setInput(input);
+    std::vector<float> pieces(kRate);
+    std::uint64_t allocations = 0;
+    {
+        AllocationCounter counter;
+        port.generate(mono.data(), kRate);
+        for (unsigned pos = 0; pos < kRate; pos += 137)
+            repeat.generate(pieces.data() + pos, std::min(137u, kRate - pos));
+        allocations = counter.count();
+    }
+    CHECK(allocations == 0, "no allocation on audio thread");
+    CHECK(mono == pieces, "continuous across mixer block boundaries");
+    auto levels = measureLevels(mono, 1);
+    CHECK(levels.rmsMono() > .03f && levels.peak[0] < 1.f, "diesel level %.3f", levels.rmsMono());
+    EngineSynth wash;
+    wash.setInput({.waterSpeed = 18});
+    wash.generate(mono.data(), kRate);
+    CHECK(measureLevels(mono, 1).rmsMono() > .02f, "coasting wash");
+    wash.setInput({});
+    wash.generate(mono.data(), kRate);
+    CHECK(measureLevels(std::span(mono).last(4096), 1).peak[0] < .0001f, "floats clear of water");
+}
+
+QUENCH_TEST(audio_water_flow) {
+    WaterFlow a(1, 23), b(1, 23);
+    std::vector<float> block(kRate), split(kRate);
+    a.generate(block.data(), kRate);
+    b.generate(split.data(), kRate);
+    CHECK(measureLevels(block, 1).peak[0] == 0.f, "dry hull");
+    a.setFlow(6, .35f);
+    b.setFlow(-6, .35f);
+    a.splash(.95f);
+    a.splash(.14f);
+    b.splash(.95f);
+    std::uint64_t allocations = 0;
+    {
+        AllocationCounter counter;
+        a.generate(block.data(), kRate);
+        for (unsigned pos = 0; pos < kRate; pos += 173) b.generate(split.data() + pos, std::min(173u, kRate - pos));
+        allocations = counter.count();
+    }
+    CHECK(allocations == 0 && block == split, "stable through block changes and coalesced impacts");
+    CHECK(measureLevels(block, 1).peak[0] < 1.f, "bounded impact");
+    a.generate(block.data(), kRate);
+    CHECK(measureLevels(block, 1).rmsMono() > .035f, "continuous flow between wave hits");
+    a.setFlow(0, 0);
+    for (int i = 0; i < 4; i++) a.generate(block.data(), kRate);
+    CHECK(measureLevels(block, 1).peak[0] < .0001f, "decay after leaving water");
+    a.splash(1);
+    a.generate(block.data(), kRate);
+    CHECK(measureLevels(std::span(block).first(4800), 1).rmsMono() >
+              3.f * measureLevels(std::span(block).last(4800), 1).rmsMono(),
+          "impact then falling spray");
+    a.setFlow(0, .7f);
+    a.generate(block.data(), kRate);
+    CHECK(measureLevels(block, 1).rmsMono() > .01f, "waves against a stationary hull");
+}
+
+QUENCH_TEST(audio_coaxial_props) {
+    EngineProfile profile{.type = EngineProfile::Type::Marine,
+                          .cylinders = 6,
+                          .blades = 3,
+                          .ratedRpm = 3500,
+                          .secondaryBlades = 4,
+                          .ratedPropRpm = 1080,
+                          .rpmResponse = .24f,
+                          .washGain = 0};
+    EngineSynth pair(profile);
+    std::vector<float> mono(kRate);
+    // Freewheeling isolates the two shaft orders from combustion.
+    pair.setInput({.load = 1.f, .propRpm = 1080.f, .waterSpeed = 12.f});
+    pair.generate(mono.data(), kRate);
+    for (float hz : {54.f, 72.f}) {
+        const auto tone = dominantFrequency(mono, 1, kRate, hz - 3.f, hz + 3.f);
+        CHECK(std::abs(tone.frequency - hz) < 1.f && tone.level > .01f, "blade rate %.2f", tone.frequency);
+    }
+    EngineSynth dry(profile);
+    dry.setInput({.waterSpeed = 8.f});
+    dry.generate(mono.data(), kRate);
+    CHECK(measureLevels(mono, 1).peak[0] == 0.f, "muted water layer");
+}
+
+QUENCH_TEST(audio_water_stream_gain) {
+    WaterFlow full(.43f, 619u), reduced(.43f, 619u, .33f), hits(.43f, 619u, 0.f);
+    std::vector<float> block(kRate);
+    auto run = [&](WaterFlow& source) {
+        source.setFlow(10.f, .45f);
+        source.generate(block.data(), kRate);
+        return measureLevels(block, 1).rmsMono();
+    };
+    const float loud = run(full);
+    const float quiet = run(reduced);
+    CHECK(quiet > .2f * loud && quiet < .48f * loud, "flow trim %.4f versus %.4f", quiet, loud);
+    CHECK(run(hits) == 0.f, "isolated flow mute");
+    hits.splash(1.f);
+    hits.generate(block.data(), kRate);
+    CHECK(measureLevels(std::span(block).first(4800), 1).rmsMono() > .1f, "impact survives stream mute");
+}
+
+QUENCH_TEST(audio_marine_hull_resonance) {
+    EngineProfile profile{.type = EngineProfile::Type::Marine, .cylinders = 6, .ratedRpm = 3500};
+    EngineSynth direct(profile);
+    profile.hullResonance = .88f;
+    EngineSynth enclosed(profile);
+    const EngineInput input{.rpm = 2500, .load = 1.f};
+    std::vector<float> a(kRate), b(kRate);
+    direct.setInput(input);
+    enclosed.setInput(input);
+    direct.generate(a.data(), kRate);
+    enclosed.generate(b.data(), kRate);
+    // Compare the same firing sequence with only the transmission path changed.
+    const auto bass = [](const auto& samples) { return dominantFrequency(samples, 1, kRate, 55.f, 135.f).level; };
+    const auto edge = [](const auto& samples) {
+        double energy = 0;
+        for (std::size_t i = 1; i < samples.size(); ++i) {
+            const float dx = samples[i] - samples[i - 1];
+            energy += dx * dx;
+        }
+        return energy;
+    };
+    CHECK(bass(b) > 1.15f * bass(a), "stronger low orders %.4f versus %.4f", bass(b), bass(a));
+    CHECK(edge(b) < edge(a), "less high frequency noise");
+    CHECK(measureLevels(b, 1).peak[0] < 1.f, "enclosed motor peak");
+}
+
+// Energy of rapid changes during the first 200 ms of a wave entry or motor run.
+static double edgeEnergy(std::span<const float> samples) {
+    double energy = 0;
+    for (std::size_t i = 1; i < std::min<std::size_t>(samples.size(), kRate / 5); ++i) {
+        const float dx = samples[i] - samples[i - 1];
+        energy += dx * dx;
+    }
+    return energy;
+}
+
+QUENCH_TEST(audio_water_spray_gain) {
+    WaterFlow normal(.43f, 619u, 0.f), soft(.43f, 619u, 0.f, .30f);
+    std::vector<float> a(kRate), b(kRate);
+    normal.splash(1.f);
+    soft.splash(1.f);
+    normal.generate(a.data(), kRate);
+    soft.generate(b.data(), kRate);
+    CHECK(edgeEnergy(b) < .55 * edgeEnergy(a), "spray trim softens the noisy attack");
+    CHECK(measureLevels(std::span(b).first(4800), 1).rmsMono() > .03f, "impact survives spray trim");
+    CHECK(measureLevels(std::span(b).subspan(9600, 9600), 1).rmsMono() > .005f, "water tail remains audible");
+}
+
+QUENCH_TEST(audio_marine_exhaust_presence) {
+    EngineProfile profile{.type = EngineProfile::Type::Marine, .cylinders = 6, .ratedRpm = 3500, .hullResonance = .49f};
+    EngineSynth baseline(profile);
+    profile.exhaustPresence = .82f;
+    EngineSynth paired(profile);
+    std::vector<float> a(kRate), b(kRate);
+    auto render = [&](EngineInput input) {
+        baseline.setInput(input);
+        paired.setInput(input);
+        baseline.generate(a.data(), kRate);
+        paired.generate(b.data(), kRate);
+    };
+    render({.rpm = 650});
+    CHECK(a == b, "unloaded engine stays unchanged");
+    for (float rpm : {2400.f, 3000.f}) {
+        render({.rpm = rpm, .load = 1.f});
+        render({.rpm = rpm, .load = 1.f});
+        const float hz = rpm * 6.f / 60.f;
+        const auto harmonic = [hz](const auto& samples) {
+            return dominantFrequency(samples, 1, kRate, hz - 12.f, hz + 12.f).level;
+        };
+        CHECK(harmonic(b) > 1.5f * harmonic(a), "second order follows RPM at %.0f Hz", hz);
+        CHECK(measureLevels(b, 1).peak[0] < 1.f, "paired exhaust peak");
+    }
+}
+
+QUENCH_TEST(audio_rolling_water) {
+    WaterFlow open(.43f, 619u, .49f, .30f);
+    WaterFlow roll(.43f, 619u, .49f, .30f, WaterFlow::Texture::Rolling);
+    WaterFlow split(.43f, 619u, .49f, .30f, WaterFlow::Texture::Rolling);
+    std::vector<float> a(kRate), b(kRate), c(kRate);
+    for (auto* flow : {&open, &roll, &split}) {
+        flow->setFlow(8.f, .35f);
+        flow->splash(.55f);
+    }
+    open.generate(a.data(), kRate);
+    {
+        AllocationCounter counter;
+        roll.generate(b.data(), kRate);
+        for (unsigned pos = 0; pos < kRate; pos += 173) split.generate(c.data() + pos, std::min(173u, kRate - pos));
+        CHECK(counter.count() == 0, "rolling flow avoids callback allocations");
+    }
+    CHECK(b == c, "rolling flow independent of block size");
+    CHECK(edgeEnergy(b) < .45 * edgeEnergy(a), "softer spray under way");
+    CHECK(measureLevels(std::span(b).last(4800), 1).rmsMono() > .018f, "audible wash between entries");
+    roll.setFlow(0, 0);
+    for (int i = 0; i < 4; i++) roll.generate(b.data(), kRate);
+    CHECK(measureLevels(b, 1).peak[0] < .0001f, "ripples settle in still water");
+}
+
+QUENCH_TEST(audio_engine_low_pass) {
+    EngineProfile profile{.type = EngineProfile::Type::Marine, .cylinders = 6, .ratedRpm = 3500};
+    EngineSynth raw(profile);
+    profile.lowPassHz = 1350;
+    EngineSynth filtered(profile);
+    const EngineInput input{.rpm = 2500, .load = 1, .propRpm = 310, .waterSpeed = 9};
+    std::vector<float> a(kRate), b(kRate);
+    raw.setInput(input);
+    filtered.setInput(input);
+    raw.generate(a.data(), kRate);
+    filtered.generate(b.data(), kRate);
+    CHECK(edgeEnergy(b) < .45 * edgeEnergy(a), "less propeller hiss");
+    CHECK(measureLevels(b, 1).rmsMono() > .75f * measureLevels(a, 1).rmsMono(), "preserve low firing orders");
+}
+
+QUENCH_TEST(audio_propeller_slip) {
+    EngineProfile profile{.type = EngineProfile::Type::Marine,
+                          .cylinders = 6,
+                          .blades = 3,
+                          .secondaryBlades = 4,
+                          .ratedPropRpm = 1000.f,
+                          .propPitch = .60f};
+    // Remove the firing tone. 1000 shaft RPM at this pitch advances 10 m/s.
+    const auto run = [&](float rpm, float speed, float immersion) {
+        EngineSynth voice(profile);
+        voice.setInput({.load = 1, .propRpm = rpm, .waterSpeed = speed, .propImmersion = immersion});
+        std::vector<float> a(kRate);
+        voice.generate(a.data(), kRate);
+        return measureLevels(std::span(a).last(kRate / 2), 1).rmsMono();
+    };
+    const float launch = run(1000, 0, 1), matched = run(1000, 10, 1);
+    CHECK(launch > 1.24f * matched, "slip at launch %.4f, matched %.4f", launch, matched);
+    CHECK(run(1000, 0, 0) < .5f * launch, "no churn at dry hub");
+    CHECK(run(-1000, -10, 1) == matched, "reverse at matching advance");
+    CHECK(run(-1000, 10, 1) > matched, "reverse thrust against headway");
+    CHECK(run(0, 10, 1) > .01f && run(0, 0, 1) == 0.f, "coasting wash follows speed with no prop rotation");
+}
+
+QUENCH_TEST(audio_wet_exhaust) {
+    EngineProfile profile{.type = EngineProfile::Type::Marine, .cylinders = 6, .ratedRpm = 3500.f, .propPitch = .70f};
+    const auto render = [&](float wet, float speed, float immersion) {
+        profile.wetExhaust = wet;
+        EngineSynth voice(profile);
+        voice.setInput({.rpm = 650.f, .waterSpeed = speed, .propImmersion = immersion});
+        std::vector<float> block(kRate);
+        voice.generate(block.data(), kRate);
+        return block;
+    };
+    CHECK(render(0, 0, 1) != render(1, 0, 1), "submerged idle changes tone");
+    CHECK(render(0, 0, 0) == render(1, 0, 0), "dry exhaust stays direct");
+    auto dry = render(0, 8, 1), fast = render(1, 8, 1);
+    CHECK(std::equal(dry.begin() + kRate / 2, dry.end(), fast.begin() + kRate / 2), "wet modulation clears at speed");
+}
+
+QUENCH_TEST(audio_stern_block_continuity) {
+    EngineProfile profile{.type = EngineProfile::Type::Marine,
+                          .cylinders = 6,
+                          .ratedRpm = 3500,
+                          .ratedPropRpm = 1089,
+                          .propPitch = .70f,
+                          .wetExhaust = .75f};
+    EngineSynth a(profile), b(profile);
+    std::vector<float> x(kRate), y(kRate);
+    for (const auto input :
+         {EngineInput{.rpm = 650.f}, EngineInput{.rpm = 2500, .load = 1, .propRpm = 1089, .waterSpeed = 4},
+          EngineInput{.rpm = 1200, .load = .4f, .propRpm = -430, .waterSpeed = 3, .propImmersion = .2f}}) {
+        a.setInput(input);
+        b.setInput(input);
+        AllocationCounter counter;
+        a.generate(x.data(), kRate);
+        for (unsigned pos = 0; pos < kRate; pos += 191) b.generate(y.data() + pos, std::min(191u, kRate - pos));
+        CHECK(counter.count() == 0 && x == y, "no allocation or block seams across throttle changes");
+    }
 }

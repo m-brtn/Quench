@@ -9,7 +9,9 @@
 
 #include <quench/audio/AudioSystem.h>
 #include <quench/audio/Device.h>
+#include <quench/audio/EngineSynth.h>
 #include <quench/audio/Spatial.h>
+#include <quench/audio/WaterFlow.h>
 
 #include <glm/geometric.hpp>
 #include <glm/trigonometric.hpp>
@@ -79,6 +81,11 @@ public:
     std::string_view id() const override { return "audio"; }
     std::string_view title() const override { return "Audio"; }
     std::string_view about() const override {
+        if (m_preview == 1)
+            return "Change throttle at low speed to hear propeller slip. Raise speed to hear the wake. Hit wave adds a "
+                   "hull impact.";
+        if (m_preview == 2)
+            return "Try a takeoff. Raise throttle and speed, then clear On water to hear the floats leave the surface.";
         return "3D sound around the head (it faces the way the camera looks): the orange emitter circles, the blue "
                "one passes at speed (Doppler), the green box is a tone the demo computes. Music streams and "
                "crossfades; the buses have volume, mute and pause; the reverb puts the sounds in a room; the HRTF "
@@ -150,6 +157,7 @@ public:
             a.stop(*h, 0.2f);
             *h = {};
         }
+        stopPreview(a);
         a.stopMusic(0.5f);
         if (!c.app.scripted()) a.setMonitor(0.0);
         m_active = false;
@@ -163,12 +171,27 @@ public:
             m_flybyX = std::copysign(2.0f * kFlybyHalfLength, m_flybyX) - m_flybyX;
             m_flybyDirection = -m_flybyDirection;
         }
+        if (m_preview) updatePreview();
         m_toneSource->setFrequency(m_toneHz);
         place(c);
     }
 
     void controls(Context& c) override {
         audio::AudioSystem& a = c.app.audio();
+        int preview = m_preview;
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * .70f);
+        if (ImGui::Combo("Listen", &preview, "Mixer\0Marine diesel\0Floatplane\0")) selectPreview(c, preview);
+        if (m_preview) {
+            ImGui::TextWrapped("Hold speed steady and vary throttle to hear the load.");
+            ImGui::SliderFloat("Throttle", &m_thrust, 0.f, 1.f, "%.2f");
+            ImGui::SliderFloat("Speed", &m_speed, 0.f, m_preview == 1 ? 14.f : 50.f, "%.1f m/s");
+            if (m_preview == 2) ImGui::Checkbox("On water", &m_afloat);
+            ImGui::BeginDisabled(m_preview == 2 && !m_afloat);
+            if (ImGui::Button("Hit wave")) m_flow->splash(.85f);
+            ImGui::EndDisabled();
+            if (ImGui::Button("Back to mixer")) selectPreview(c, 0);
+            return;
+        }
         ImGui::SeparatorText("Buses");
         for (std::uint32_t i = 0; i < a.busCount(); ++i) {
             const audio::BusId bus{std::uint8_t(i)};
@@ -295,6 +318,24 @@ public:
         const std::optional<float> number = parseFloat(value);
         const std::optional<bool> flag = parseBool(value);
         audio::AudioSystem& a = c.app.audio();
+        if (name == "listen") {
+            if (value != "mixer" && value != "diesel" && value != "floatplane") return false;
+            selectPreview(c, value == "diesel" ? 1 : value == "floatplane" ? 2 : 0);
+            return true;
+        }
+        if (m_preview) {
+            if (name == "throttle" && number)
+                m_thrust = std::clamp(*number, 0.f, 1.f);
+            else if (name == "speed" && number)
+                m_speed = std::clamp(*number, 0.f, m_preview == 1 ? 14.f : 50.f);
+            else if (name == "afloat" && flag && m_preview == 2)
+                m_afloat = *flag;
+            else if (name == "wave" && number && (m_preview == 1 || m_afloat))
+                m_flow->splash(*number);
+            else
+                return false;
+            return true;
+        }
         if (name == "orbit" && flag) {
             m_orbitOn = *flag;
             m_orbitAngle = 0.0f;
@@ -406,6 +447,68 @@ private:
     float flybyPitch() const { return audio::spatialize(listener(), emitter(flybyPosition(), flybyVelocity())).pitch; }
 
     // Starts the sounds that are switched on and not playing, stops the ones switched off.
+    void stopPreview(audio::AudioSystem& mix) {
+        if (!m_preview) return;
+        mix.stop(m_driveHandle, .08f);
+        mix.stop(m_flowHandle, .08f);
+        m_engine.reset();
+        m_flow.reset();
+        m_preview = 0;
+    }
+
+    void updatePreview() {
+        const bool boat = m_preview == 1;
+        const float rpm = boat ? 650.f + 2850.f * m_thrust : 800.f + 1850.f * m_thrust;
+        m_engine->setInput({.rpm = rpm,
+                            .load = m_thrust,
+                            .propRpm = boat ? 1100.f * m_thrust : rpm,
+                            .airSpeed = boat ? 0.f : m_speed,
+                            .waterSpeed = boat ? m_speed : 0.f});
+        m_flow->setFlow(boat || m_afloat ? m_speed : 0.f, 0.f);
+    }
+
+    void selectPreview(Context& c, int mode) {
+        if (mode == m_preview) return;
+        auto& mix = c.app.audio();
+        stopPreview(mix);
+        if (!mode) {
+            restart(c);
+            setTrack(c, m_track);
+            return;
+        }
+        for (auto* handle : {&m_orbitSound, &m_flybySound, &m_toneSound}) {
+            mix.stop(*handle, .08f);
+            *handle = {};
+        }
+        mix.stopMusic(.12f);
+        m_preview = mode;
+        m_afloat = true;
+        const bool boat = mode == 1;
+        audio::EngineProfile profile{};
+        if (boat)
+            profile = {.type = audio::EngineProfile::Type::Marine,
+                       .cylinders = 6,
+                       .blades = 3,
+                       .ratedRpm = 3500.f,
+                       .secondaryBlades = 4,
+                       .ratedPropRpm = 1100.f,
+                       .rpmResponse = .4f,
+                       .hullResonance = .52f,
+                       .washGain = .35f,
+                       .exhaustPresence = .12f,
+                       .lowPassHz = 1950.f,
+                       .propPitch = .70f,
+                       .wetExhaust = .75f};
+        m_speed = std::min(m_speed, boat ? 14.f : 50.f);
+        m_engine = std::make_shared<audio::EngineSynth>(profile);
+        m_flow =
+            std::make_shared<audio::WaterFlow>(boat ? .43f : .05f, 619u, .5f, .35f, audio::WaterFlow::Texture::Rolling);
+        updatePreview();
+        const auto bus = mix.bus("effects");
+        m_driveHandle = mix.playGenerator(m_engine, {.bus = bus, .volume = .72f, .fadeIn = .08f});
+        m_flowHandle = mix.playGenerator(m_flow, {.bus = bus, .volume = .5f, .fadeIn = .08f});
+    }
+
     void restart(Context& c) {
         if (!m_active) return;
         audio::AudioSystem& a = c.app.audio();
@@ -508,6 +611,12 @@ private:
     std::array<InstanceId, 2> m_ears;
     LightId m_sun;
     assets::AssetRef<audio::SoundAsset> m_motor, m_siren, m_ping;
+    int m_preview = 0;
+    float m_thrust = .5f, m_speed = 4.f;
+    bool m_afloat = true;
+    std::shared_ptr<audio::EngineSynth> m_engine;
+    std::shared_ptr<audio::WaterFlow> m_flow;
+    audio::SoundHandle m_driveHandle, m_flowHandle;
     std::shared_ptr<Tone> m_toneSource;
     audio::SoundHandle m_orbitSound, m_flybySound, m_toneSound;
     bool m_active = false;

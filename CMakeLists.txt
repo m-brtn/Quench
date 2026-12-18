@@ -5,7 +5,7 @@ if(NOT DEFINED PROJECT_NAME AND CMAKE_HOST_APPLE AND NOT CMAKE_SYSTEM_NAME STREQ
    AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET 14.0 CACHE STRING "Minimum macOS version" FORCE)
 endif()
-project(Quench VERSION 0.29.0 LANGUAGES C CXX)
+project(Quench VERSION 0.30.0 LANGUAGES C CXX)
 if(APPLE)
     enable_language(OBJC)
     enable_language(OBJCXX)
@@ -129,6 +129,8 @@ add_library(quench_audio STATIC
     src/audio/Spatial.cpp
     src/audio/VoiceStream.cpp
     src/audio/Wav.cpp
+    src/audio/EngineSynth.cpp
+    src/audio/WaterFlow.cpp
     src/audio/WeatherAudio.cpp)
 quench_configure_target(quench_audio)
 target_link_libraries(quench_audio PUBLIC quench_core quench_assets quench_glm PRIVATE quench_miniaudio)

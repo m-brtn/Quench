@@ -1339,3 +1339,37 @@ if (quench::fs::assetState("music/menu.mp3") == quench::fs::AssetState::Present)
 A scenario sees them with `asset_state:PATH` (0 missing, 1 present, 2 deferred, 3 fetching, 4 failed) and
 `asset_size:PATH`, and asks with `asset_request PATH [PRIORITY]`; `web_check.mjs --not-found PATH` answers a file
 with 404 to check the failure path.
+
+### Four-stroke engine audio
+
+`<quench/audio/EngineSynth.h>` defines `audio::EngineSynth` (`EngineSynth`), a mono `Generator`.
+Choose `EngineProfile` fields `type` (enum `Type`, `Aircraft` or `Marine`), `cylinders`, propeller
+`blades`, `ratedRpm` and a distinct `seed` per motor. Call `setInput` with `EngineInput` on game updates.
+Supply crank `rpm`, normalized `load`, shaft `propRpm`, `airSpeed` and `waterSpeed` in m/s, and
+`cabin` from 0 outside to 1 inside. The mixer calls `generate` at 48 kHz. See `docs/audio.md`.
+
+`<quench/audio/WaterFlow.h>` provides `WaterFlow` for moving hulls. Give each side a different
+seed. Drive `setFlow` with immersed speed in m/s and wave activity (0..1), then call `splash`
+once per water entry with strength in [0, 1]. The mixer calls `generate` continuously.
+
+For an `EngineProfile` with counter-rotating propellers use `secondaryBlades` and `ratedPropRpm`.
+Set `rpmResponse` in seconds and `washGain` as a linear multiplier for propeller spray and wake.
+For marine slip-driven wash, set `EngineProfile::propPitch` in m/turn and pass signed
+`propRpm` and axial `waterSpeed` (positive ahead). Set `EngineInput::propImmersion` from
+hub depth (0 dry, 1 wet). Use `EngineProfile::wetExhaust` (0..1) for submerged outlets.
+Both optional profile controls default to zero.
+
+`EngineProfile::hullResonance` (`hullResonance`, 0..1) emphasizes the marine engine's low
+firing orders. Raise `EngineProfile::exhaustPresence` (0..1, default 0) to emphasize
+even firing harmonics on a loaded marine engine. `EngineProfile::lowPassHz` filters the
+whole engine voice including the propeller wash. Zero keeps default smoothing.
+The optional third `WaterFlow` argument `streamGain` reduces sustained
+flow and foam while keeping `splash` audible. The fourth argument `sprayGain` (0..1, default 1)
+trims splash hiss independently of low impacts and bubbles. Pass `WaterFlow::Texture::Rolling`
+as the fifth argument for softer, overlapping ripples. The default is `WaterFlow::Texture::Open`.
+Use distinct gains for stern wash and bow flow. A floatplane needs one aircraft motor and a
+WaterFlow at each float. Reduce contact to zero in flight and keep the motor running.
+For twin drives use separate seeds and sample the water at each hub, including steering.
+Test acceleration at rest, coasting, reversing and a dry hub. The Quench demo's
+`examples/demo/scenarios/audio_engines.txt` shows how to compare throttle and speed,
+trigger an impact, isolate the dry engine and check for clipping or leftover voices.

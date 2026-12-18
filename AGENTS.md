@@ -6,11 +6,15 @@ people who want to make games: what the engine does and where it runs; verificat
 
 ## Project overview
 
-**Current release (2026-12-18) · [0.29.0](docs/releases/v0.29.0.md).** Trees respond to wind
+**Current release (2026-12-18) · [0.30.0](docs/releases/v0.30.0.md).** Use one
+[EngineSynth](docs/audio.md#procedural-engines) per motor and WaterFlow per hull side
+or float. The Audio demo lets you vary throttle and speed independently.
+
+**Previous release (2026-12-18) · [0.29.0](docs/releases/v0.29.0.md).** Trees respond to wind
 across weather presets. Use the shared stem and branch functions and optional filtered loads
 for custom plant surfaces. Strong winds also drive sea foam and distant rain.
 
-**Previous release (2026-12-18) · [0.28.0](docs/releases/v0.28.0.md).** Keep the view clear
+**Earlier release (2026-12-18) · [0.28.0](docs/releases/v0.28.0.md).** Keep the view clear
 through clouds and tune the density of distant precipitation. High cameras no longer
 project the rain map boundary onto the ground or water.
 

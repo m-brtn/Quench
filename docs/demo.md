@@ -116,7 +116,7 @@ What of the engine the demo shows, and where (audit of 2026-11-06; "added" marks
 | Cache budgets, upload budget | assets | budgets per type, evictions, uploads per frame |
 | Streaming by distance | assets | the tile grid around a moving focus; the load and keep rings on the ground and every model's load state (added) |
 | Hot reload (Mac; a device through the asset overlay of a development build) | assets | the hot reload switch (on with `--hot-reload`), "Reload all", and a note "Assets reloaded: N" over the scene (added) |
-| Audio | audio | buses, 3D sound, Doppler, a generator, streamed music with a crossfade, voice stealing, meters, reverb, HRTF |
+| Audio | audio | [marine diesel, floatplane and water](audio.md#procedural-engines), buses, 3D sound, Doppler, a generator, streamed music with a crossfade, voice stealing, meters, reverb, HRTF |
 | Animation | animation | blending, state machine, layers, IK, foot placement, attachments, events, root motion, a crowd on the job system, GPU skinning |
 | Ray tracing, MetalFX | raytracing | ray-traced sun and lamp shadows, occlusion, reflections, the probe grid and per-pixel indirect light, the spatial and temporal denoisers, MetalFX spatial, temporal and denoising, the path tracer, each with its fallback and the reason |
 | Navigation: navmesh building on jobs, area costs, off-mesh links, obstacles, paths, crowds, debug geometry | navigation | the level's navmesh built at run time and drawn by area, the mud's cost changing the paths, jumps down the ledges, moving obstacles rebuilding their tiles, two groups with avoidance sent by a click or tap (since 2026-11-07) |

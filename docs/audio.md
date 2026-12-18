@@ -141,6 +141,104 @@ its own `Format` and follows the audio thread's rules (no allocation, locks, log
 demo's tone is one. `PcmStream` is a generator fed from the game thread through a single-producer single-consumer
 ring (`push`, `writable`, `queued`, `finish`); when it runs empty it plays silence and counts an underrun.
 
+### Procedural engines
+
+Try **Audio → Listen** in the [demo](https://m-brtn.github.io/Quench/).
+Select **Marine diesel** and raise **Throttle** at zero speed. Increase **Speed** while
+holding throttle to hear the propeller load change. Use **Hit wave** for a short impact.
+Select **Floatplane** and turn **On water** off to hear the engine without float spray.
+**Back to mixer** restores the regular audio scene. The
+[example script](../examples/demo/scenarios/audio_engines.txt) measures the offline mix,
+including clipping, engine frequency and silence after leaving the preview.
+
+`<quench/audio/EngineSynth.h>` provides a continuous mono generator at 48 kHz. Each instance models
+a four-stroke engine and a propeller. Set up one per motor, with a different seed and emitter position
+for each. Keep the generator and handle between frames to preserve phase.
+
+```cpp
+auto engine = std::make_shared<audio::EngineSynth>(audio::EngineProfile{
+    .type = audio::EngineProfile::Type::Marine, .cylinders = 12,
+    .blades = 5, .ratedRpm = 1950.f, .seed = 173});
+auto handle = app.audio().playGenerator(engine, {.spatial = true, .emitter = emitter});
+// Each game update
+engine->setInput({.rpm = crankRpm, .load = throttleMagnitude, .propRpm = shaftRpm,
+                  .waterSpeed = speedThroughWater});
+app.audio().setEmitter(handle, emitter);
+// On leaving the scene
+app.audio().stop(handle, .06f);
+```
+
+The default aircraft profile has four cylinders and two blades. For aircraft send absolute air and water speeds
+in m/s and normalized load and cabin mix in [0, 1]. Set water speed to zero on liftoff.
+Zero crank RPM stops ignition while wind, wash and a spinning propeller can still sound.
+The game thread publishes independent targets. The mixer smooths them and renders combustion,
+resonances, blade tones and noise without sample files. Use `--audio-capture` to audition the mix.
+
+For a coaxial drive, set `secondaryBlades` to the aft rotor blade count. Both propellers
+follow `propRpm` with opposing rotation. Set `ratedPropRpm` to the maximum shaft speed and
+`rpmResponse` to the crank time constant in seconds, or use zero for the type defaults.
+`washGain` scales wake and marine propeller spray independently of engine load and blade tones.
+For an enclosed marine diesel, raise `hullResonance` from zero toward one to emphasize
+the 68 Hz and 129 Hz hull modes driven by firing pulses and soften upper mechanical noise.
+The optional marine `exhaustPresence` (0..1, default 0) blends in a second pulse half
+a firing period later through a 265 Hz bandpass. This emphasizes even harmonics under
+load without changing the unloaded sound or crank speed.
+The optional `EngineProfile::lowPassHz` smooths the combined motor, propeller and wake
+with a one-pole filter. Zero keeps default smoothing. Positive settings are clamped to
+20–24000 Hz at the generator's 48 kHz rate.
+The mode frequencies are sound design choices. Use the same input sequence for comparisons.
+
+### Marine propeller wash and exhaust
+
+For a marine engine set `EngineProfile::propPitch` to the propeller advance in metres
+per revolution to enable slip-driven wash. Zero retains the original mix. Send signed
+`propRpm` and signed `waterSpeed` projected along the shaft, positive ahead for both.
+Drive `EngineInput::propImmersion` from local water height at the hub (0 dry, 1 fully wet).
+The wash compares shaft advance with axial flow, surges during acceleration and trails off
+while coasting. This is a sound model and does not change thrust or predict cavitation.
+A separate `EngineProfile::wetExhaust` (0..1, default 0) modulates submerged exhaust pulses
+and the surrounding wash, fading with load and speed. Both layers share the spatial engine
+voice. Keep hull wave entries on separate spatial water voices.
+
+### Water along a hull
+
+`<quench/audio/WaterFlow.h>` provides a continuous mono generator at 48 kHz. Create one
+`audio::WaterFlow(size, seed)` per spatial region. Use size near 0 for floats and 1 for
+a heavy hull, with distinct seeds for port and starboard. The optional third constructor
+argument `streamGain` (0..1, default 1) scales the steady flow and foam. A value of zero
+isolates the transient splashes. Use this trim when sustained noise masks wave entries.
+The fourth argument `sprayGain` (0..1, default 1) trims the noisy sheet and mist in each
+splash while retaining low impacts and bubble resonance. Use `splash(strength)` for the
+overall impact level. Keep the instances alive between hits.
+
+The fifth argument defaults to `WaterFlow::Texture::Open`. Use `WaterFlow::Texture::Rolling`
+for softer spray. Sparse impulses excite two short, overlapping ripple modes whose
+pitches depend on hull size. The pressure and foam layers have separate filters.
+Both textures use the same bubble resonators. Rolling excites them mainly after wave
+entries, with sparse, quieter bubbles in steady foam. Rolling also brightens spray with
+speed and excites a damped 64–116 Hz hull mode on each `splash`. Trigger it from the rate
+of change of local immersion to avoid repeated impacts on a steady plane.
+
+```cpp
+auto water = std::make_shared<audio::WaterFlow>(1.f, 311u);
+auto sound = app.audio().playGenerator(water, {.spatial = true, .emitter = shoulder});
+// Each game update
+water->setFlow(speedThroughWater * immersion, localWaveActivity);
+if (enteringWave) water->splash(impact);
+app.audio().setEmitter(sound, shoulder);
+```
+
+Speed is in m/s. Wave activity and impact are in [0, 1]. Sample the height of the water
+relative to the moving hull. Smooth the rate of immersion for agitation and trigger a splash
+on entry, with a short cooldown per side. The strongest impact between mixer calls wins.
+Setting both flow parameters to zero lets foam and spray decay. Stop the handle on scene exit.
+Keep propeller wash at the stern and omit `EngineInput::waterSpeed` for aircraft with separate float audio.
+
+This is a perceptual approximation. The filtered flow and spray layers draw on
+[Tez et al.](https://aes.org/publications/elibrary-page/?id=21678), with a small bank of damped
+oscillators inspired by [van den Doel](https://persianney.com/kvdoelcsubc/publications/tap05.pdf).
+The spatial split follows [Richard King's notes on recording boats](https://blog.prosoundeffects.com/recording-boat-sound-effects-with-richard-king).
+
 ## Streamed playback
 
 `audio::VoiceStream` (`include/quench/audio/VoiceStream.h`, 2026-11-14, released with 0.19.0) plays a voice that arrives in
