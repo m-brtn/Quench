@@ -807,6 +807,24 @@ m_sea.stir = 0.0f;           // ripples of decimetres that pumps and eddies keep
   when a body falls in, or waves as geometry in the acceleration structures.
   `docs/water.md`, "Limitations"; the demo's Water section (`examples/demo/sections/WaterSection.cpp`).
 
+### Composable boats
+
+Link `quench_physics` and include `<quench/physics/BoatDynamics.h>`. Keep
+a `quench::BoatDynamics` per boat. Set `mass` in kg. Put one `Hull` per
+displacement centre in `hulls`, each keel or rudder as a `Foil` in `foils`,
+and each `Sail` in `sails`. Each `Drive` in `drives` selects
+`Propulsion::Propeller` or `Propulsion::Waterjet`. Local stations use metres from the centre of mass,
+X starboard, Y up, bow along negative Z. Set mass to the rigid body mass.
+
+Call `step` once per fixed tick with `Motion` (world pose and velocities), `Control`,
+downwind velocity and a `Buoyancy::Water` sampler. Apply the force and torque from
+`Loads` at the centre of mass before integration. Skip the regular
+buoyancy pass for that hull. The sails and auxiliary have separate controls.
+Use `Control::canvas` for area, `Control::sheetLimit` for maximum sheet angle
+and `Drive::command` for signed throttle. Set `Control::balance` to the transverse
+weight shift in metres for crew hiking or leaning. Check both tacks, a dead run, zero
+wind, a dry intake and reverse. See `docs/water.md`, Boat dynamics.
+
 ## Physics
 
 ```cpp

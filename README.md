@@ -6,7 +6,7 @@
 
 <p align="center">
   A game engine designed for making games entirely with AI coding agents.<br>
-  Version 0.31.0 · macOS, iOS and Windows · MIT
+  Version 0.32.0 · macOS, iOS and Windows · MIT
 </p>
 
 <p align="center">
@@ -42,8 +42,13 @@ Steer with **A/D** and look at the breaking wave on the outside of the turn.
 Press **B** to compare the single outboard, twin stern drives and the yacht's fixed shafts.
 **C** changes the camera, **R** resets the run and **P** pauses it.
 
-The [Water guide](docs/water.md#bow-spray) shows how to add spray and propeller wash
-to a boat in your own game. See [what changed in 0.31.0](docs/releases/v0.31.0.md).
+Try a hard turn at speed. The cruiser banks into the turn and takes a wider
+arc as its speed climbs. If the hull overturns, it loses power and starts to
+sink. Press **R** to get back on the water.
+
+For your own boats, [combine hulls, sails, rudders and drives](docs/water.md#boat-dynamics)
+and [add spray and propeller wash](docs/water.md#bow-spray). One boat can sail,
+use a motor or do both at once. See [what changed in 0.32.0](docs/releases/v0.32.0.md).
 
 ## Make your game with AI agents
 

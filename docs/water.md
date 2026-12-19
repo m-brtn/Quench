@@ -686,6 +686,55 @@ by a wave that goes over it), and the buoyancy pushes straight up. A boat's engi
 forces (the demo's: a thrust along the hull, a force against sideways motion, a yaw rate from the rudder and the
 speed).
 
+## Boat dynamics
+
+`quench::BoatDynamics` in `quench/physics/BoatDynamics.h` supplies force and
+torque for a rigid body. Create one persistent instance per craft. The host
+steps gravity and collision response. Apply the returned world force at the
+centre of mass and the world torque once before each fixed physics tick.
+Skip `Buoyancy::apply` on that body while using the hull stations.
+
+Give the component the body's mass in kg. Positions are metres from its
+centre of mass with positive X to starboard, Y up and negative Z forward.
+Use the orientation from local to world, world velocity in m/s and angular
+velocity in radians per second. Return water height in world coordinates
+and current velocity for each sample. Wind points downwind in world space.
+
+- A hull carries a relative share of total displacement across six samples.
+  Set `centre` on its equilibrium waterline and `draft` to the design immersion
+  of the hull. A catamaran has two offset hulls, each sampling its own wave
+  heights. A dry station loses both lift and drag. A positive `planingSpeed`
+  enables speed-dependent lift. Use zero for a displacement hull.
+- A foil at a fixed angle resists leeway. A positive steering lock makes it
+  a rudder. Each sail sees the apparent wind at its moving centre of effort,
+  including rotation of the hull. The lift and drag approximation loses drive
+  head to wind. Automatic trim is limited by the sheets, with a dead band
+  around a dead run. `canvas` scales area independently of the drives.
+- Each drive has its own signed demand. A propeller loses thrust as its disc
+  leaves the water. A jet needs a wet intake. Its nozzle steers the discharge
+  and a reversing bucket redirects it while the pump keeps spinning forward.
+  At full power, the static value `jetSpeed` sets hydraulic power equal to
+  half the product of water density, nozzle area and the cube of that speed.
+  The solver subtracts the incoming momentum at the intake.
+- `Control::balance` shifts the weight relative to the buoyant support, in
+  metres towards starboard. Use the crew's transverse displacement times
+  their share of total mass. This changes the righting moment while the
+  hull is in contact with water. It applies no airborne correction.
+- The total includes `Loads::air` and `Loads::propulsion`. Those fields are
+  diagnostics. Use the signed load of each drive for wake effects. Reset
+  sheet angles, shaft speeds and bucket states when replacing a boat.
+
+The model uses approximate polars, uncoupled sails and sample-based hydrostatics.
+It omits sail shadow, elastic cloth, cavitation curves, flooded compartments and
+the true submerged hull mesh. Games provide grounding, damage and capsize policy.
+The parameters need tuning for the intended hull and loading.
+
+The [ORC VPP documentation](https://orc.org/uploads/files/Rules-Regulations/2026/ORC-VPP-Documentation-2026.pdf#page=37)
+informs the treatment of individual sails. The [dynamic sailboat model](https://tuprints.ulb.tu-darmstadt.de/8471/7/sailboat_model_irsc.pdf#page=4)
+describes the local flow at each foil. The [ITTC waterjet procedure](https://www.ittc.info/media/9667/75-02-05-031.pdf#page=7)
+describes the momentum balance. The [HamiltonJet design manual](https://propulsionhydrojet.com/wp-content/uploads/2019/03/HJ-Designers-Manual-Eng-2013-HQ-Print-1.pdf?x46517=#page=5)
+illustrates steering and reversing. No measured performance curves are shipped.
+
 ## Under the water
 
 When the camera's lens can reach the water (within the significant wave height, four near planes and 0.3 m of the

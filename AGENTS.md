@@ -6,12 +6,17 @@ people who want to make games: what the engine does and where it runs; verificat
 
 ## Project overview
 
-**Current release (2026-12-19) · [0.31.0](docs/releases/v0.31.0.md).** Use one
+**Current release (2026-12-19) · [0.32.0](docs/releases/v0.32.0.md).** Use one
+[BoatDynamics](docs/water.md#boat-dynamics) per boat to combine hulls, foils,
+sails and drives. Apply its force and torque once per fixed tick. Skip the
+separate buoyancy pass on that body. Games decide what happens after a capsize.
+
+**Previous release (2026-12-19) · [0.31.0](docs/releases/v0.31.0.md).** Use one
 [BowSpray](docs/water.md#bow-spray) per moving hull. Supply WakePropellers
 to Scene::setWakeWithLoads for individual jets. The Water demo shows the
 three profiles at the helm. Game code supplies the running trim.
 
-**Previous release (2026-12-18) · [0.30.1](docs/releases/v0.30.1.md).** The playable
+**Earlier release (2026-12-18) · [0.30.1](docs/releases/v0.30.1.md).** The playable
 [Water demo](docs/water.md#demo-and-tests) uses procedural sound on all three boats.
 The Moon uses a baked near-side albedo lookup and preserves the sky on the unlit limb.
 

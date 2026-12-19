@@ -5,7 +5,7 @@ if(NOT DEFINED PROJECT_NAME AND CMAKE_HOST_APPLE AND NOT CMAKE_SYSTEM_NAME STREQ
    AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET 14.0 CACHE STRING "Minimum macOS version" FORCE)
 endif()
-project(Quench VERSION 0.31.0 LANGUAGES C CXX)
+project(Quench VERSION 0.32.0 LANGUAGES C CXX)
 if(APPLE)
     enable_language(OBJC)
     enable_language(OBJCXX)
@@ -87,8 +87,8 @@ endif()
 
 # ------------------------------------------------------------------ physics
 # Headless: Jolt Physics wrapper.
-add_library(quench_physics STATIC src/physics/Buoyancy.cpp src/physics/JoltJobSystem.cpp src/physics/PhysicsWorld.cpp
-                                  src/physics/WindDrag.cpp)
+add_library(quench_physics STATIC src/physics/BoatDynamics.cpp src/physics/Buoyancy.cpp src/physics/JoltJobSystem.cpp
+                                  src/physics/PhysicsWorld.cpp src/physics/WindDrag.cpp)
 quench_configure_target(quench_physics)
 target_link_libraries(quench_physics PUBLIC quench_core quench_glm Jolt)
 if(EMSCRIPTEN)

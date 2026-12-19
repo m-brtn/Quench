@@ -1,0 +1,108 @@
+#include "Test.h"
+#include <quench/physics/BoatDynamics.h>
+
+#include <cmath>
+
+using namespace quench;
+
+namespace {
+Buoyancy::Water calm(glm::vec3) { return {}; }
+BoatDynamics rig() {
+    BoatDynamics b;
+    b.hulls.push_back({});
+    b.sails.push_back({{0, 3, 0}, 12});
+    b.sails.push_back({{0, 2, -1}, 8});
+    b.drives.push_back({BoatDynamics::Propulsion::Propeller, {0, -.3f, 3}, {}, 650});
+    return b;
+}
+constexpr float tick = 1.f / 120.f;
+} // namespace
+
+QUENCH_TEST(physics_boat_tacks_and_auxiliary) {
+    auto boat = rig();
+    auto other = boat;
+    auto port = boat.step(1, {}, {}, {7, 0, 0}, calm);
+    auto starboard = other.step(1, {}, {}, {-7, 0, 0}, calm);
+    CHECK(port.air.z < -300 && std::abs(port.air.z - starboard.air.z) < .01f, "beam reach %.1f N", double(-port.air.z));
+    CHECK(port.torque.z * starboard.torque.z < 0 && std::abs(port.torque.z + starboard.torque.z) < .1f, "mirror heel");
+    auto reef = boat.step(tick, {}, {.canvas = .5f}, {7, 0, 0}, calm);
+    CHECK(std::abs(reef.air.z - .5f * port.air.z) < .01f, "sail reduction");
+    auto head = boat.step(1, {}, {}, {0, 0, 8}, calm);
+    CHECK(head.force.z >= 0 && std::abs(head.force.y - 9810.f) < .1f, "no propulsion into wind");
+    boat.drives[0].command = 1.f;
+    auto both = boat.step(1, {}, {}, {7, 0, 0}, calm);
+    auto motor = boat.step(1, {}, {.canvas = 0}, {7, 0, 0}, calm);
+    CHECK(both.force.z < port.force.z - 500 && motor.force.z < -600 && motor.air.z == 0,
+          "motor sailing and bare poles");
+    auto still = boat.step(tick, {.velocity = {7, 0, 0}}, {}, {7, 0, 0}, calm);
+    CHECK(glm::length(still.air) < .01f, "apparent wind vanishes");
+}
+
+QUENCH_TEST(physics_boat_split_waterplanes) {
+    BoatDynamics b;
+    for (float x : {-1.7f, 1.7f}) b.hulls.push_back({{x, 0, 0}, 6.84f, 1.2f, .4f});
+    auto flat = b.step(tick, {}, {}, {}, calm);
+    auto swell = b.step(tick, {}, {}, {}, [](glm::vec3 p) { return Buoyancy::Water{.height = .1f * p.x}; });
+    CHECK(std::abs(flat.torque.z) < .01f && swell.torque.z > 5000 && std::abs(swell.force.y - flat.force.y) < .1f,
+          "differential heave");
+    b.foils.push_back({{0, -.4f, 3}, .24f, .5f});
+    auto steer = b.step(tick, {.velocity = {0, 0, -3}}, {.helm = 1}, {}, calm);
+    CHECK(steer.torque.y < 0, "rudder at speed");
+}
+
+QUENCH_TEST(physics_boat_waterjet) {
+    BoatDynamics b;
+    for (float x : {-.5f, .5f})
+        b.drives.push_back({.type = BoatDynamics::Propulsion::Waterjet,
+                            .outlet = {x, -.2f, 2},
+                            .intake = {x, -.28f, 1.5f},
+                            .helm = .4f,
+                            .jetSpeed = 21.f});
+    auto idle = b.step(tick, {.velocity = {0, 0, -10}}, {.helm = 1}, {}, calm);
+    CHECK(glm::length(idle.force) < .01f, "no steering without pump");
+    b.drives[0].command = 1;
+    auto offCentre = b.step(1, {}, {}, {}, calm);
+    CHECK(offCentre.torque.y < 0 && offCentre.force.z < -6000, "independent throttle");
+    auto running = b.step(tick, {.velocity = {0, 0, -10}}, {}, {}, calm);
+    CHECK(running.force.z > offCentre.force.z && running.force.z < 0, "intake momentum");
+    auto dry = b.step(tick, {.position = {0, 2, 0}}, {}, {}, calm);
+    CHECK(glm::length(dry.force) == 0, "dry intake");
+    b.drives[1].command = 1;
+    auto steer = b.step(1, {}, {.helm = 1}, {}, calm);
+    CHECK(steer.torque.y < 0 && steer.force.x < 0, "vector nozzle");
+    b.drives[0].command = b.drives[1].command = -1;
+    auto reverse = b.step(1, {}, {}, {}, calm);
+    CHECK(reverse.force.z > 0 && b.drives[0].rpm > 0, "bucket reverse");
+}
+
+QUENCH_TEST(physics_boat_gybe) {
+    auto boat = rig();
+    BoatDynamics::Loads run;
+    for (int i = 0; i < 240; ++i) run = boat.step(tick, {}, {}, {i % 2 ? .01f : -.01f, 0, -7.f}, calm);
+    CHECK(std::abs(boat.sails.front().sheet) > 1.3f && run.air.z < -450, "dead run %.1f N", double(run.air.z));
+    float side = boat.sails.front().sheet;
+    for (int i = 0; i < 240; ++i) boat.step(tick, {}, {}, {side * 4, 0, -7.f}, calm);
+    CHECK(boat.sails.front().sheet * side < 0, "cross stern");
+    auto luff = boat.step(1, {}, {}, {2, 0, 7}, calm);
+    CHECK(glm::length(luff.air) < .01f, "luff close to headwind");
+}
+
+QUENCH_TEST(physics_boat_partial_propeller) {
+    auto boat = rig();
+    boat.drives[0].command = 1;
+    auto half = boat.step(1, {.position = {0, .3f, 0}}, {}, {}, calm);
+    auto dry = boat.step(1, {.position = {0, .5f, 0}}, {}, {}, calm);
+    CHECK(half.propulsion.z < -300 && half.propulsion.z > -340 && dry.propulsion.z == 0, "disc immersion");
+}
+
+QUENCH_TEST(physics_boat_balance) {
+    BoatDynamics boat;
+    boat.mass = 310;
+    boat.hulls.push_back({});
+    auto right = boat.step(tick, {}, {.balance = .1f}, {}, calm);
+    auto left = boat.step(tick, {}, {.balance = -.1f}, {}, calm);
+    CHECK(std::abs(right.force.y - 310.f * 9.81f) < .01f && right.force == left.force, "unchanged displacement");
+    CHECK(std::abs(right.torque.z + 304.11f) < .01f && std::abs(left.torque.z - 304.11f) < .01f, "crew moment");
+    auto dry = boat.step(tick, {.position = {0, 3, 0}}, {.balance = .1f}, {}, calm);
+    CHECK(dry.torque == glm::vec3(0), "no airborne assistance");
+}
