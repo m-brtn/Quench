@@ -7,8 +7,8 @@
 #include <quench/app/Scenario.h>
 #include <quench/core/FileSystem.h>
 #include <quench/core/Log.h>
+#include <quench/render/BowSpray.h>
 
-#include <demo_breaker_shaders.h>
 #include <demo_checker_shaders.h>
 #include <demo_hits_shaders.h>
 #include <demo_plants_shaders.h>
@@ -137,13 +137,7 @@ Result<void> DemoGame::init(App& app) {
         sand = *surface;
     else
         log::warning("demo", "sand surface: {}; the Water section's island uses the standard surface", surface.error());
-    surface = m_renderer->addSurface({
-        .vertexShader = shaders::demo_breaker.find("surface_vs"),
-        .fragmentShader = shaders::demo_breaker.find("surface_fs"),
-        .basicFragmentShader = shaders::demo_breaker.find("surface_basic_fs"),
-        .localShadowFragmentShader = shaders::demo_breaker.find("surface_local_shadows_fs"),
-        .name = "bow wave",
-    });
+    surface = render::BowSpray::addSurface(*m_renderer);
     if (!surface) log::warning("demo", "bow wave surface: {}", surface.error());
     const auto breaker = surface ? *surface : render::SurfaceId{};
     surface = m_renderer->addSurface({

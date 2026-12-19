@@ -16,6 +16,7 @@
 #include <quench/gpu/CommandBuffer.h>
 #include <quench/gpu/Device.h>
 #include <quench/render/Renderer.h>
+#include <quench/render/Scene.h>
 #include <quench/water/Water.h>
 
 #include <glm/glm.hpp>
@@ -134,6 +135,8 @@ public:
         float planing = 0.0f;
         float bowContact = 1.0f;
         glm::vec2 chineLoads{1.0f};
+        WakePropellers propellers{};
+        float jetFoam = 0.0f; // independent of hull speed
     };
     struct WakeFrame {
         Water quality = Water::Medium;
@@ -211,6 +214,13 @@ private:
     gpu::Texture m_wake[2];
     int m_wakeIndex = 0;
     glm::vec2 m_wakeCentre{0.0f};
+    // Only the near field needs the submerged segment between rotor and boil.
+    static constexpr int kMaxJets = 4;
+    struct Jet {
+        glm::vec4 start, flow;
+    };
+    std::array<Jet, kMaxJets> m_jets{};
+    int m_jetCount = 0;
     glm::dvec2 m_wakeTravel{0.0}; // integrated flow, independent of camera scrolling
     float m_wakeTexel = 0.25f;
     double m_wakeTime = 0.0;

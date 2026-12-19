@@ -18,6 +18,7 @@
 #include <quench/core/FileSystem.h>
 #include <quench/physics/Buoyancy.h>
 #include <quench/physics/PhysicsWorld.h>
+#include <quench/render/BowSpray.h>
 #include <quench/render/Daylight.h>
 #include <quench/render/SceneAssets.h>
 #include <quench/water/Water.h>
@@ -691,45 +692,11 @@ public:
              .material = s.addMaterial({.emissive = glm::vec3(4.9f, 2.19f, 0.86f), .name = "deck lights"}),
              .visible = false,
              .castsShadows = false});
-        m_breakers = {};
-        if (c.breaker) {
-            const auto sheet = addMesh(s, Cruiser::breaker());
-            if (!sheet) return Error{sheet.error()};
-            const auto foam = s.addMaterial({.surface = c.breaker,
-                                             .blend = BlendMode::AlphaBlend,
-                                             .doubleSided = true,
-                                             .name = "aerated bow wave"});
-            for (auto& id : m_breakers)
-                id = s.addInstance({.mesh = *sheet, .material = foam, .visible = false, .castsShadows = false});
-        }
-        m_cruiserWake =
-            s.addWake({.halfLength = 5.64f, .halfWidth = 1.95f, .draft = 0.42f, .foam = 1.14f, .planing = 1.0f});
-        // What the boat does to the water when it moves: its wake, and the spray its bow throws up.
-        m_yachtWake = s.addWake({.halfLength = 15.f, .halfWidth = 3.6f, .draft = 1.05f});
-        m_wake = s.addWake({.halfLength = 2.4f, .halfWidth = 0.8f, .draft = 0.25f});
-        // Use separate air and submerged layers for boat spray and propeller wash.
-        auto drops = s.addParticles({.maxParticles = 1280,
-                                     .seed = 11,
-                                     .rate = 0,
-                                     .lifetime = {0.11f, 0.26f},
-                                     .speed = {0.08f, 0.63f},
-                                     .spread = 1.65f,
-                                     .size = {0.004f, 0.021f},
-                                     .gravity = {0, -9.81f, 0},
-                                     .drag = 1.15f,
-                                     .wind = 0.08f,
-                                     .color = {1.f, 1.08f, 1.12f},
-                                     .opacity = 0.54f,
-                                     .sizeOverLife = {{0, 0.65f}, {0.28f, 1.1f}, {1, 0.22f}},
-                                     .brightnessVariation = 0.38f,
-                                     .blend = particles::Blend::Alpha,
-                                     .sprite = particles::Sprite::Soft,
-                                     .facing = particles::Facing::Velocity,
-                                     .stretch = 0.006f,
-                                     .softness = 0.065f,
-                                     .lit = true});
-        if (!drops) return Error{drops.error()};
-        m_spray = *drops;
+        if (auto r = m_bowSpray.create(s, c.breaker); !r) return r;
+        m_cruiserWake = s.addWake(BowSpray::wakeDesc(BowSprayProfile::Planing));
+        m_yachtWake = s.addWake(BowSpray::wakeDesc(BowSprayProfile::Displacement));
+        m_wake = s.addWake(BowSpray::wakeDesc(BowSprayProfile::Runabout));
+        // Propeller wash has separate air and submerged layers.
         auto foam = s.addParticles(frothDesc());
         if (!foam) return Error{foam.error()};
         m_froth = *foam;
@@ -862,62 +829,6 @@ public:
                   .position = Cruiser::rigOffset + glm::vec3(side * 1.115f, 2.66f, 3.47f),
                   .range = 3.0f},
                  warmGlow, 0.038f, true, true);
-            // Spray detaches along the crest. Let the falling drops
-            // disappear into the wake rather than expanding into a cloud.
-            const auto fan = s.addParticles({.maxParticles = 3072,
-                                             .seed = side > 0 ? 53u : 37u,
-                                             .rate = 0,
-                                             // World-space parcels supply the bulk velocity. Scatter only.
-                                             .lifetime = {0.18f, 0.45f},
-                                             .speed = {0.24f, 1.65f},
-                                             .direction = {0, 1, 0},
-                                             .spread = 2.3f,
-                                             .size = {0.005f, 0.035f},
-                                             .gravity = {0, -9.81f, 0},
-                                             .drag = 1.14f,
-                                             .noise = 0.75f,
-                                             .wind = 0.18f,
-                                             .color = {1.05f, 1.13f, 1.16f},
-                                             .opacity = 0.43f,
-                                             .sizeOverLife = {{0, 0.75f}, {0.28f, 1.24f}, {1, 0.33f}},
-                                             .brightnessVariation = 0.36f,
-                                             .blend = particles::Blend::Alpha,
-                                             .sprite = particles::Sprite::Soft,
-                                             .facing = particles::Facing::Velocity,
-                                             .stretch = 0.010f,
-                                             .softness = 0.13f,
-                                             .lit = true});
-            if (!fan) return Error{fan.error()};
-            // The fine spray scatters light over a group of unresolved drops.
-            // It sheds speed sooner and settles into the water with the larger drops.
-            const auto veil = s.addParticles({.maxParticles = 1024,
-                                              .seed = side > 0 ? 293u : 173u,
-                                              .rate = 0,
-                                              .lifetime = {0.24f, 0.44f},
-                                              .speed = {0.3f, 1.15f},
-                                              .direction = {0, 1, 0},
-                                              .spread = 2.25f,
-                                              .size = {0.085f, 0.22f},
-                                              .gravity = {0, -9.81f, 0},
-                                              .drag = 2.65f,
-                                              .noise = 1.1f,
-                                              .noiseScale = 0.85f,
-                                              .wind = 0.38f,
-                                              .color = {1.25f, 1.34f, 1.37f},
-                                              .opacity = 0.19f,
-                                              .sizeOverLife = {{0, 0.55f}, {0.45f, 1.08f}, {1, 1.26f}},
-                                              .colorOverLife = {{0, {1, 1, 1, 0}},
-                                                                {0.14f, {1, 1, 1, 1}},
-                                                                {0.55f, {1, 1, 1, 0.67f}},
-                                                                {1, {1, 1, 1, 0}}},
-                                              .blend = particles::Blend::Alpha,
-                                              .sprite = particles::Sprite::Soft,
-                                              .softness = 0.22f,
-                                              .lit = true});
-            if (!veil) return Error{veil.error()};
-            m_fans.push_back({*fan, *veil});
-            s.setParticlesVisible(*veil, false);
-            s.setParticlesVisible(*fan, false);
         }
         // A wind-torn veil of short streaks. Keep each drop narrow even as
         // the cloud disperses, including views straight down the wind.
@@ -1440,20 +1351,14 @@ public:
         if (name == "moon") return m_scene->environment().moonDisc ? 1.0 : 0.0;
         if (name == "storm_sky") return settings.stormSky && m_stats.clouds == Clouds::Volumetric ? 1.0 : 0.0;
         if (name == "sea_mist") return m_sky == skyIndex("mist") ? 1.0 : 0.0;
-        if (name == "bow_sheets") return double(m_activeBreakers);
+        if (name == "bow_sheets") return double(m_bowSpray.sheets());
         if (name == "prop_jet") return double(m_jets[0].live + m_jets[1].live);
         if (name == "prop_port") return double(m_jets[0].live);
         if (name == "prop_starboard") return double(m_jets[1].live);
         if (name == "prop_phase") return double(m_propPhase);
         if (name == "prop_bubbles") return m_scene ? double(m_scene->particlesAlive(m_bubbles)) : 0.0;
         if (name == "prop_foam") return m_scene ? double(m_scene->particlesAlive(m_froth)) : 0.0;
-        if (name == "spray") {
-            if (!m_scene) return 0.0;
-            if (!m_cruiser) return double(m_scene->particlesAlive(m_spray));
-            double count = 0;
-            for (auto fan : m_fans) count += m_scene->particlesAlive(fan.drops) + m_scene->particlesAlive(fan.veil);
-            return count;
-        }
+        if (name == "spray") return m_scene ? double(m_bowSpray.drops(*m_scene)) : 0.0;
         return std::nullopt;
     }
 
@@ -1614,7 +1519,8 @@ public:
         m_sound.stop(c.app.audio());
         m_fleet.clear();
         m_cruiserParts.clear();
-        m_fans.clear();
+        if (m_scene) m_bowSpray.reset(*m_scene);
+        m_bowSpray = {};
         m_buoys.clear();
         m_lamps.clear();
 
@@ -2386,25 +2292,14 @@ private:
             m_throttle = throttle;
             m_rudder = rudder;
         }
-        for (auto sheet : m_breakers)
-            if (sheet) m_scene->setVisible(sheet, false);
-        m_activeBreakers = 0;
-        for (auto fan : m_fans) {
-            m_scene->restartParticles(fan.drops);
-            m_scene->restartParticles(fan.veil);
-        }
+        m_bowSpray.reset(*m_scene);
         resetPropWash();
         m_scene->setVisible(m_boat.instance, next == Vessel::Bowrider);
         for (auto id : m_boat.fittings)
             if (id) m_scene->setVisible(id, next == Vessel::Bowrider);
         for (auto id : m_bowParts) m_scene->setVisible(id, next == Vessel::Bowrider);
         for (auto part : m_cruiserParts) m_scene->setVisible(part, on);
-        for (auto fan : m_fans) {
-            m_scene->setParticlesVisible(fan.drops, on);
-            m_scene->setParticlesVisible(fan.veil, on);
-        }
-
-        for (auto id : {m_spray, m_froth, m_bubbles}) m_scene->setParticlesVisible(id, false);
+        for (auto id : {m_froth, m_bubbles}) m_scene->setParticlesVisible(id, false);
         for (auto wake : {m_wake, m_cruiserWake, m_yachtWake}) m_scene->setWake(wake, {}, {0, -1}, 0);
         m_helm = atHelm;
         m_follow = wasFollowing;
@@ -3083,43 +2978,6 @@ private:
     }
     float waterAt(glm::vec2 p) const { return m_surface.height(p, shoalsAt(p)); }
 
-    // Sample the rising face in the same frame as the crest, including
-    // sea slope. Once free, each burst moves in world space under gravity.
-    void shedSpray(std::size_t j, glm::vec2 heading, glm::vec2 out, const glm::mat4& pose, float force, float hit,
-                   float dt) {
-        auto& state = m_chines[j];
-        const float pressure = force * (0.53f + 0.27f * hit + 0.20f * state.impact);
-        const float speed = glm::clamp(m_boatSpeed, 0.f, 16.f);
-        const float rate = pressure * (650.f * speed + 2350.f * state.impact);
-        state.remainder += dt * std::min(6400.f, glm::clamp(settings.particleDensity, 0.f, 2.f) * rate);
-        const int count = int(state.remainder);
-        state.remainder -= count;
-        auto& rng = state.sample;
-        std::array<glm::vec3, 12> points;
-        for (int first = 0; first < count; first += int(points.size())) {
-            const int n = std::min(int(points.size()), count - first);
-            const float v = rng.uniform(0.10f, 0.73f);
-            const float u = rng.uniform(0.14f, 0.45f);
-            const float energy = std::sqrt(pressure) * (1.14f - 0.5f * v) * rng.uniform(0.55f, 1.18f);
-            const float upward = (0.56f - u) * 6.7f + state.impact * 1.15f;
-            const glm::vec2 launch = out * (1.f + 4.8f * energy) + heading * (0.21f * speed);
-            for (int k = 0; k < n; ++k) {
-                const float along = v + rng.uniform(-0.09f, 0.09f);
-                const float flight = u + rng.uniform(-0.075f, 0.075f);
-                auto p = Cruiser::sprayArc(flight, along);
-                p.y *= rng.uniform(0.68f, 1.16f);
-                points[k] = glm::vec3(pose * glm::vec4(p, 1));
-            }
-            const glm::vec3 velocity{launch.x, upward * energy, launch.y};
-            m_scene->emitParticles(m_fans[j].drops, std::span(points).first(n), velocity);
-            // One parcel of fine spray per four drops, including partial batches at low speed.
-            state.carry += n;
-            const int parcels = state.carry / 4;
-            state.carry %= 4;
-            if (parcels) m_scene->emitParticles(m_fans[j].veil, std::span(points).first(parcels), velocity);
-        }
-    }
-
     // Sample a disc upwind of the lens in small batches. Only high, convex ridges shed
     // drops. The scene's wind carries them away, including when the boat turns.
     void spindrift(double dt) {
@@ -3246,8 +3104,21 @@ private:
         }
 
         if (m_model == Vessel::Bowrider) driveBowrider();
+        const bool active = settings.waterWakes && settings.water != Water::Off;
+        const auto profile = isYacht()   ? BowSprayProfile::Displacement
+                             : m_cruiser ? BowSprayProfile::Planing
+                                         : BowSprayProfile::Runabout;
+        const auto loads = m_bowSpray.update(*m_scene,
+                                             {.profile = profile,
+                                              .hull = m_boat.transform,
+                                              .speed = m_boatSpeed,
+                                              .dt = float(passed),
+                                              .density = settings.particleDensity,
+                                              .enabled = active,
+                                              .jumped = jumped},
+                                             [this](glm::vec2 p) { return m_desc.level + waterAt(p); });
         float bowContact = 1.f;
-        if (m_cruiser && m_boatSpeed > 1.f && settings.waterWakes && settings.water != Water::Off) {
+        if (m_cruiser && m_boatSpeed > 1.f && active) {
             // At the raked stem, sample nearer the keel than the spray roots.
             // A rising bow can clear a trough while the propellers keep churning.
             const glm::vec3 stem(m_boat.transform * glm::vec4(0, -0.65f, -5.55f, 1));
@@ -3255,11 +3126,9 @@ private:
             bowContact = glm::smoothstep(-0.02f, 0.56f, depth);
         }
         const glm::vec3 wakeAt(m_boat.position.x, m_desc.level, m_boat.position.y);
+        const WakeId wake = isYacht() ? m_yachtWake : m_cruiser ? m_cruiserWake : m_wake;
+        m_scene->setWakeWithLoads(wake, wakeAt, heading, m_boatSpeed, bowContact, loads);
 
-        if (isYacht()) {
-            m_scene->setWake(m_yachtWake, wakeAt, heading, m_boatSpeed);
-            return;
-        }
         if (m_cruiser) {
             for (auto part : m_cruiserParts) m_scene->setTransform(part, m_boat.transform);
             m_scene->setTransform(m_strips, m_boat.transform);
@@ -3279,80 +3148,7 @@ private:
                     m_needles[k],
                     glm::rotate(glm::rotate(centre, Cruiser::dashTilt, glm::vec3(1, 0, 0)), angle, glm::vec3(0, 0, 1)));
             }
-            // Sample port and starboard independently. As the forefoot clears
-            // the water the root retreats aft, then the whole fan dies away.
-            const float run =
-                settings.waterWakes && settings.water != Water::Off ? glm::smoothstep(1.8f, 8.6f, m_boatSpeed) : 0.f;
-            const glm::vec2 right(-heading.y, heading.x);
-            // Signed lateral acceleration from the actual change of course, including scripted turns.
-            // A turn to starboard loads the outside (port) spray fan.
-            const float dt = jumped || passed <= 1e-5 ? 0.f : std::min(float(passed), 0.1f);
-            if (jumped) {
-                m_trailHeading = heading;
-                m_turnLoad = 0.f;
-            } else if (dt > 0) {
-                const float yawRate = -glm::dot(m_trailHeading, right) / float(passed);
-                const float lateral = glm::clamp(yawRate * m_boatSpeed / 7.f, -1.f, 1.f);
-                m_turnLoad = glm::mix(m_turnLoad, lateral, -std::expm1(-6.f * dt));
-                m_trailHeading = heading;
-            }
-            glm::vec2 loads(1.f);
-            m_activeBreakers = 0;
-            for (std::size_t j = 0; j < m_fans.size(); ++j) {
-                const float side = j == 0 ? -1.f : 1.f;
-                auto& state = m_chines[j];
-                const auto sheet = m_breakers[j];
-                const glm::vec3 chine(model * glm::vec4(side * 1.35f, 0, -3.85f, 1));
-                const float rise = m_desc.level + waterAt({chine.x, chine.z}) - chine.y;
-                if (jumped) {
-                    state = {.rise = rise, .sample = Random{j == 0 ? 7189u : 4927u}};
-                    m_scene->restartParticles(m_fans[j].drops);
-                    m_scene->restartParticles(m_fans[j].veil);
-                }
-                // Follow both chines even while dry. Only closing speed adds a pulse of spray.
-                if (dt > 0.f) {
-                    const float entry = glm::smoothstep(0.16f, 2.7f, (rise - state.rise) / float(passed));
-                    state.impact =
-                        glm::mix(state.impact, entry, -std::expm1(-(entry > state.impact ? 27.f : 8.f) * dt));
-                    state.rise = rise;
-                }
-                const float wet = glm::smoothstep(-0.77f, -0.30f, rise);
-                const float pressure = 0.91f + 0.27f * state.impact - 0.32f * side * m_turnLoad;
-                loads[int(j)] = wet * pressure;
-                const float force = run * wet * glm::clamp(0.55f + pressure * 0.5f, 0.78f, 1.18f);
-                const bool on = force > 0.004f;
-                if (sheet) m_scene->setVisible(sheet, on);
-                if (!on) continue;
-                const float hit = glm::smoothstep(-0.25f, 0.44f, rise);
-                const float retreat = glm::clamp(-rise * 1.75f, -0.45f, 1.3f);
-                const glm::vec2 out = side * right;
-                const auto root = m_boat.position + heading * (4.48f - retreat) + out * (0.94f + retreat * 0.25f);
-                const float y = m_desc.level + waterAt(root);
-                const float breadth = 0.49f + force * (0.96f + hit * 0.45f + 0.30f * state.impact);
-                const float lift = 0.17f + force * (0.58f + hit * 0.29f + 0.43f * state.impact);
-                const float length = 0.57f + 0.48f * run;
-                auto pose = placed({root.x, y, root.y}, {side * breadth, lift, length}, m_boat.yaw);
-                // Match the slope of the sea at the landing line, not the
-                // attitude of the boat. Keep a forward face on steep seas.
-                const float fall = waterAt(root - heading * 5.f * length) + m_desc.level - y;
-                const float slope =
-                    waterAt(root + out * 2.5f * breadth - heading * 5.f * length) + m_desc.level - y - fall;
-                pose[2].y = glm::clamp(fall, -0.84f, 0.84f) / 5.f;
-                pose[0].y = glm::clamp(slope, -0.55f, 0.55f) / 2.5f;
-                if (sheet) {
-                    ++m_activeBreakers;
-                    m_scene->setTransform(sheet, pose, jumped);
-                    m_scene->setInstanceColor(sheet, glm::vec4(1),
-                                              {float(sectionTime),
-                                               glm::smoothstep(0.f, 0.48f, force) * (0.81f + 0.19f * state.impact),
-                                               side * 13.8f, 2.1f});
-                }
-                if (dt > 0.f && !m_lensWet) shedSpray(j, heading, out, pose, force, hit, dt);
-            }
-            m_scene->setWakeWithLoads(m_cruiserWake, wakeAt, heading, m_boatSpeed, bowContact, loads);
-            return;
         }
-        m_scene->setWake(m_wake, wakeAt, heading, m_boatSpeed);
     }
 
     struct JetParcel {
@@ -3397,7 +3193,7 @@ private:
     }
 
     void resetPropWash() {
-        for (auto id : {m_spray, m_froth, m_bubbles}) m_scene->restartParticles(id);
+        for (auto id : {m_froth, m_bubbles}) m_scene->restartParticles(id);
         for (auto& jet : m_jets) {
             for (auto& p : jet.parcels) {
                 if (p.strength > 0) m_scene->setVisible(p.id, false);
@@ -3407,7 +3203,6 @@ private:
             jet.time = -1.f;
             jet.carry = 0;
         }
-        m_dropCarry = {};
     }
 
     // Sample the shaft at a fixed cadence, including between slow frames. Each parcel
@@ -3604,20 +3399,9 @@ private:
         // Particles composite after the water pass. Never draw the air layer through the interface.
         if (submerged != m_lensWet || active != m_washEnabled) resetPropWash();
         if (submerged && !m_lensWet && tempest()) m_scene->restartParticles(m_mist);
-        if (m_cruiser) {
-            for (auto fan : m_fans) {
-                for (auto id : {fan.drops, fan.veil}) {
-                    if (submerged != m_lensWet) m_scene->restartParticles(id);
-                    m_scene->setParticlesVisible(id, !submerged);
-                }
-            }
-            if (submerged)
-                for (auto sheet : m_breakers)
-                    if (sheet) m_scene->setVisible(sheet, false);
-        }
+        m_bowSpray.finishFrame(*m_scene, submerged);
         m_lensWet = submerged;
         m_washEnabled = active;
-        m_scene->setParticlesVisible(m_spray, active && !submerged);
         m_scene->setParticlesVisible(m_froth, active && !submerged);
         m_scene->setParticlesVisible(m_bubbles, active && submerged);
         if (!active || m_sprayDt <= 0.f) return;
@@ -3630,45 +3414,7 @@ private:
         };
         auto& rng = m_sprayRandom;
         const auto& hull = m_boat.transform;
-        const float run = glm::smoothstep(1.6f, 7.f, m_boatSpeed);
-        const glm::vec3 forward = -glm::vec3(hull[2]);
         std::array<glm::vec3, 12> points;
-        if (m_model == Vessel::Bowrider && run > 0 && !submerged) {
-            // Trace the two shoulders of the actual mould. The rail overhangs the lower strakes.
-            // Sample each strip independently so a lifted bow or a bank unloads its dry side.
-            for (std::size_t j = 0; j < m_dropCarry.size(); ++j) {
-                const float side = j < 4 ? -1.f : 1.f;
-                const float t = 0.235f + 0.064f * float(j % 4);
-                const auto rail = [&](float u) {
-                    auto p = Bowrider::sprayRail(u, side);
-                    p.y = -0.22f;
-                    return glm::vec3(hull * glm::vec4(p, 1));
-                };
-                const auto root = rail(t);
-                const float y = height(root);
-                const float load = glm::smoothstep(-0.02f, 0.24f, y - root.y);
-                const float strength = load * (1.f - float(j % 4) * 0.15f);
-                const int n = count(m_dropCarry[j], strength * (690.f * std::sqrt(run)));
-                const glm::vec3 lateral = glm::vec3(hull[0]) * side;
-                const float horizontal = glm::length(glm::vec2(lateral.x, lateral.z));
-                if (horizontal < 0.1f) continue;
-                const glm::vec3 out = glm::vec3(lateral.x, 0, lateral.z) / horizontal;
-                for (int first = 0; first < n; first += int(points.size())) {
-                    const int batch = std::min(n - first, int(points.size()));
-                    for (int k = 0; k < batch; ++k) {
-                        auto p = rail(t + rng.uniform(-0.032f, 0.032f));
-                        // Raising a point to the wave height on a bank can put it inside the hull.
-                        const float rise = y + rng.uniform(0.01f, 0.075f) - p.y;
-                        p.y += rise;
-                        const float clearance = rng.uniform(0.055f, 0.15f);
-                        points[k] = p + out * ((clearance - std::min(rise * lateral.y, 0.f)) / horizontal);
-                    }
-                    auto velocity = out * (1.45f + run * rng.uniform(1.2f, 3.2f)) + forward * (0.25f * m_boatSpeed);
-                    velocity.y = 0.65f + run * rng.uniform(0.5f, 1.46f);
-                    m_scene->emitParticles(m_spray, std::span(points).first(batch), velocity);
-                }
-            }
-        }
 
         // The screw pumps water even before the hull has gathered speed. Reverse sends the jet forward.
         const bool powered = m_sail && std::abs(m_throttle) >= 0.01f;
@@ -4239,18 +3985,7 @@ private:
     std::vector<InstanceId> m_cruiserParts;
     InstanceId m_teak, m_scanner, m_spokes;
     std::array<InstanceId, 4> m_needles{};
-    std::array<InstanceId, 2> m_breakers{};
-    int m_activeBreakers = 0;
-    struct SprayFan {
-        ParticleSystemId drops, veil;
-    };
-    std::vector<SprayFan> m_fans;
-    struct Chine {
-        float rise = 0.f, impact = 0.f, remainder = 0.f;
-        int carry = 0;
-        Random sample;
-    };
-    std::array<Chine, 2> m_chines{};
+    BowSpray m_bowSpray;
     InstanceId m_strips;
     std::array<InstanceId, 3> m_launchLights{};
     WakeId m_cruiserWake;
@@ -4282,10 +4017,9 @@ private:
         JPH::Quat rotation = JPH::Quat::sIdentity();
     };
     WakeId m_wake;
-    ParticleSystemId m_spray, m_froth, m_bubbles;
+    ParticleSystemId m_froth, m_bubbles;
     glm::mat4 m_propPose{1.f};
     Random m_sprayRandom{5749};
-    std::array<float, 8> m_dropCarry{};
     float m_sprayDt = 0.f;
     bool m_lensWet = false, m_washEnabled = false;
     ParticleSystemId m_mist;
@@ -4295,8 +4029,6 @@ private:
     float m_boatSpeed = 0.0f;  // m/s through the water, along its heading
     double m_trailTime = -1.0; // the section's clock when the wake last moved, and where the boat was then
     glm::vec2 m_trailFrom{0.0f};
-    glm::vec2 m_trailHeading{0.f, -1.f};
-    float m_turnLoad = 0.f;
     JobSystem* m_jobs = nullptr;
     std::unique_ptr<PhysicsWorld> m_world;
     Buoyancy m_buoyancy;

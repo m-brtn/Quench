@@ -13,7 +13,6 @@ struct Bowrider : private BoatBuilder {
     static constexpr V lensColor(float side) { return side < 0 ? V(1, 0.012f, 0.006f) : V(0.004f, 1, 0.21f); }
     static constexpr V archLamp{0, 2.329f, 2.422f}, bowLamp{0, 0.785f, -3.202f}, sternLamp{-0.42f, -0.14f, 3.01f};
     static constexpr V right{1, 0, 0}, up{0, 1, 0}, aft{0, 0, 1};
-    static V sprayRail(float t, float side) { return contour(t, side, 1.166f, 0.659f, 3.2f); }
     static constexpr V swivel{0, 0.48f, 3.396f}, shaft{0, -0.472f, 3.809f};
     static constexpr V hub{0.537f, 0.805f, -0.375f}, throttlePivot{0.816f, 0.62f, -0.202f};
     static constexpr float rake = 0.431f;

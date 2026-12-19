@@ -769,7 +769,24 @@ m_sea.stir = 0.0f;           // ripples of decimetres that pumps and eddies keep
   astern between 1 and 4 m/s forward speed. Set `WakeDesc::foam` and `WakeDesc::planing` on creation.
   Call `Scene::setWakeWithLoads(id, position, forwardXz, speed, bowContact, chineLoads)` each frame
   for independent port and starboard foam loads (0 dry, 1 nominal, up to 1.5 on impact).
-  Airborne spray uses game particles. Check decay after stopping.
+  On engine versions with `WakePropellers`, the optional final argument supplies `port`
+  and `starboard` surface outlets in world XZ metres, downstream `direction`, `thrust`
+  per side (0–1 after immersion) and plume `radius` in metres. A single screw uses port and zero
+  starboard thrust. Reverse the direction for astern thrust. This writes height, foam
+  and air even before the hull moves. Omit the argument for the generic stern wash.
+  For submerged jets, supply the downstream rotors' XZ positions instead, their
+  world heights in `rotorY` and a positive horizontal `run` in metres to the boil.
+  Keep airborne spray separate. Check takeoff, reverse and decay after stopping.
+- **Bow spray.** With `quench/render/BowSpray.h`, register `render::BowSpray::addSurface(renderer)`
+  once and call `spray.create(scene, surface)` per hull. Choose `BowSprayProfile::Runabout`,
+  `Planing` or `Displacement` for 6.4, 14.6 or 40 m reference hulls. Pass matching `scale`
+  (beam, height, length) to `BowSpray::wakeDesc` for `Scene::addWake` and to `BowSprayInput`.
+  Each frame call `spray.update(scene, input, sampleHeight)` with a rigid waterline pose
+  (−Z forward), signed m/s, elapsed seconds, density and wakes enabled. Sample absolute Y at
+  world XZ. Feed its two loads to `setWakeWithLoads`, then call `spray.finishFrame(scene, submerged)`
+  after moving the camera. Set `jumped` after teleport. Use `reset(scene)` on hull switches
+  and `remove(scene)` to retire the effect. Check `sheets()` and `drops(scene)` during turns,
+  after disabling wakes and underwater.
 - **Dry cockpit.** From 0.24.7, fill `WaterDesc::dryHull` with one `water::DryHull` before
   `Scene::setWater` each frame. Its rigid transform follows the interpolated visual pose with
   pitch and roll, centred on the interior, X across, Y up, Z aft. Give half length and half height

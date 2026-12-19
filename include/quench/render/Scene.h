@@ -196,6 +196,17 @@ struct WakeDesc {
     float planing = 0.0f;
 };
 
+// Optional jets sharing a hull's wake map stamp. For one screw use port alone.
+struct WakePropellers {
+    glm::vec2 port{0.0f}, starboard{0.0f}; // jet origins (world xz, m)
+    glm::vec2 direction{0.0f};             // flow direction (world xz, normalized where used), forward in reverse
+    glm::vec2 thrust{0.0f};                // port and starboard loads (0..1), including immersion
+    float radius = 0.0f;                   // m at emergence, 0 for the generic stern wash
+    // A positive run starts each jet underwater at its rotor and places the surface boil downstream.
+    glm::vec2 rotorY{0.0f}; // port and starboard world heights (m)
+    float run = 0.0f;       // horizontal distance to the surface boil (m)
+};
+
 // Rect, Disk and Tube are area lights: an emitting rectangle, disk or cylinder (a light strip, a neon tube).
 enum class LightType : std::uint8_t { Directional, Point, Spot, Rect, Disk, Tube };
 
@@ -360,16 +371,17 @@ public:
     // No wake outside the square or with RenderSettings::waterWakes off.
     // A game moves a wake every frame to where its body is: the middle of the body's part in the water (y is not
     // used), its heading (world xz; normalized where used) and its speed through the water (m/s; the foam follows
-    // it). The renderer takes the 16 nearest the camera. A body at rest (slower than 0.05 m/s) leaves the water
-    // alone, and the map is there only while something moves in it and for half a minute after.
+    // it). The renderer takes the 16 nearest the camera. A body at rest (slower than 0.05 m/s) with no propeller
+    // thrust leaves the water alone. The map runs on for half a minute after the last source stops.
     WakeId addWake(const WakeDesc& desc);
     void setWake(WakeId wake, const glm::vec3& position, const glm::vec2& forward, float speed);
     // Scale a planing hull's bow wave from 0 (clear of the water) to 1 (full contact, as in setWake).
     void setWakeWithBowContact(WakeId wake, const glm::vec3& position, const glm::vec2& forward, float speed,
                                float bowContact);
     // Port and starboard loads scale the fresh foam at each chine (0 dry, 1 nominal, up to 1.5 on impact).
+    // Supply propellers every frame for independent stern crests. Other setters restore the generic wash.
     void setWakeWithLoads(WakeId wake, const glm::vec3& position, const glm::vec2& forward, float speed,
-                          float bowContact, glm::vec2 chineLoads);
+                          float bowContact, glm::vec2 chineLoads, const WakePropellers& propellers = {});
     void removeWake(WakeId wake);
 
     // Particle systems (docs/particles.md). A system spawns at its emitter's place (transform: the emitter's space to

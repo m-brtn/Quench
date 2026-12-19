@@ -488,11 +488,30 @@ Use `Scene::setWakeWithLoads(wake, position, forward, speed, bowContact, {port, 
 to vary the two sides independently. Each load is clamped to 0..1.5. Starboard is
 `(-forward.y, forward.x)` in the horizontal plane. The other setters reset both loads to 1.
 The loads change the spread and strength of newly deposited planing foam. They leave the
-displacement, stern wash and earlier track alone. In the demo the cruiser filters lateral
-acceleration from heading changes and speed. Each chine also responds to immersion and
-wave impact on its own side.
+displacement, stern wash and earlier track alone. The Water demo uses the loads from [BowSpray](#bow-spray) for
+all three hulls. Each chine responds to immersion, wave impact and turning acceleration.
 
-Two sheets of foam spread out from the chines. The narrow propeller jet spreads by diffusion.
+The optional last argument of `Scene::setWakeWithLoads`, `WakePropellers`, lets a boat supply
+one or two jets independently of the bow and of hull speed. Give the surface outlets in world
+xz metres, a shared horizontal direction pointing downstream, the port and starboard thrusts
+(0..1, reduced for screws clear of the water) and the plume radius in metres. For a single
+outboard use the port outlet and zero starboard thrust. Reverse the direction for astern thrust.
+Omitting the argument or using a zero radius restores the generic stern wash.
+
+For submerged drives set `port` and `starboard` to the downstream rotors' XZ positions,
+`rotorY` to their world heights and `run` to the horizontal distance to the boil.
+A positive run moves the surface source downstream. Up close, the water shader follows
+the sightline used to show the screws and shades the rising stream before reflection.
+It draws up to four submerged streams within 42 m. The surface map continues beyond
+that distance. The default zero run keeps the supplied positions as surface outlets.
+
+Each active jet raises a widening, pulsing crest between shallow return troughs in the same
+wave map as the bow. At each step the shader deposits the change in this profile. It also
+pushes foam and entrained air down the core and out towards the edges. Earlier crests travel
+and disperse with the map after a turn or throttle cut. Both screws share the hull's stamp.
+A running propeller can churn water even at zero hull speed.
+
+Two sheets of foam spread out from the chines. The generic stern wash spreads by diffusion.
 The outward flow starts on either side of the jet, leaving two lanes of clearer water.
 Metre-scale patches in world space vary the landing width and the speed of that flow.
 The wake map carries both foam and entrained air outward and dilutes them as the sheets stretch. As the current
@@ -517,8 +536,8 @@ neighbouring cells (0.032 m²/s) and applies drag (86% of velocity retained per 
 This makes narrow crests lose energy faster than broad waves, so the two flanks stop
 breaking into fresh foam as they travel. The damping continues after the boat turns or stops.
 A hull pushes the water aside at its
-bow and lets it back at its stern, by its draught times its speed: a body at rest (slower than 0.05 m/s) writes
-nothing. Behind its stern, in an ellipse that narrows from 1.25 times the hull width at zero planing
+bow and lets it back at its stern, by its draught times its speed. A body at rest (slower than 0.05 m/s)
+with idle propellers writes nothing. Behind its stern, in an ellipse that narrows from 1.25 times the hull width at zero planing
 to 0.34 times at full planing, a body churns up foam and beats air into the
 water from 0.6 m/s on (all of it from 3 m/s), at a rate that goes with its speed over its length, so the stern leaves
 the same cover at every speed: the foam unevenly from place to place (a noise of the place in the world: clumps, not
@@ -540,8 +559,50 @@ pattern, and they do not lift what floats (the physics does not read the map). D
 foam and aeration fade together over the last 24 m at each map edge. The renderer discards the track
 outside the square and releases the whole map after half a minute without motion.
 
-In the Water demo, when the bowrider exceeds 1.6 m/s, each side of the bow sheds drops
-outwards as it meets waves. The outboard produces froth on the surface and a stream of bubbles underwater
+### Bow spray
+
+[`render::BowSpray`](../include/quench/render/BowSpray.h) in `quench_render` draws a
+breaking sheet and small ballistic drops at each shoulder. The wake map carries the foam
+that spreads on the surface. Both layers respond to the same port and starboard loads.
+
+Call `BowSpray::addSurface(renderer)` once per renderer and pass the resulting surface
+to `spray.create(scene, surface)` once per hull. Check both results. A null surface
+selects drops alone. The optional third argument caps drops per side (3072 by default).
+Use the same profile and scale for the wake and the spray. The default scale is one
+on each axis. Set X for beam, Y for height and Z for length relative to the reference hull.
+
+| BowSprayProfile | Reference | Spray onset to full strength |
+| --- | --- | --- |
+| `Runabout` | 6.4 m open boat | 1.6–7.0 m/s |
+| `Planing` | 14.6 m sport cruiser | 1.8–8.6 m/s |
+| `Displacement` | 40 m yacht | 1.3–6.8 m/s |
+
+```cpp
+// Once at creation, with a matching render::BowSpray spray for this hull.
+const auto profile = render::BowSprayProfile::Runabout;
+const auto wake = scene.addWake(render::BowSpray::wakeDesc(profile));
+
+// Once per frame. sampleHeight(xz) returns absolute world Y, including sea level.
+const auto loads = spray.update(scene, {.profile = profile, .hull = pose, .speed = speed,
+                                        .dt = dt, .density = settings.particleDensity,
+                                        .enabled = settings.waterWakes && settings.water != render::Water::Off,
+                                        .jumped = teleported}, sampleHeight);
+scene.setWakeWithLoads(wake, position, forwardXz, speed, bowContact, loads);
+// After moving the camera, before rendering the scene.
+spray.finishFrame(scene, eye.y < sampleHeight({eye.x, eye.z}));
+```
+
+Supply a rigid waterline pose with local −Z forward and +Y up, signed through-water
+speed in m/s and simulation seconds. A lifting bow moves the roots aft. The outer
+side of a turn carries more spray. At rest or in reverse the sheets disappear and
+the last drops fall back. The visual `WakeDesc::planing` weight controls foam and
+slope in the map even on a displacement hull. It has no effect on buoyancy or trim.
+Call `reset(scene)` when reusing the effect for another boat, and `remove(scene)`
+if retiring it before its scene. The wake has its own lifetime.
+
+### Propeller wash in the Water demo
+
+The bowrider's outboard produces froth on the surface and a stream of bubbles underwater
 as soon as the player opens the throttle. The stream turns with the motor, changes direction in
 reverse and fades as the propeller leaves the water. Each underwater parcel keeps its exit
 direction as it spreads, slows down and rises. The [wash shader](../examples/demo/shaders/propwash.hlsl)

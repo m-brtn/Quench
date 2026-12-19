@@ -24,20 +24,6 @@ struct Cruiser : private BoatBuilder {
         return glm::mix(roof(side, t * arch), window(side, t, 1), 0.49f) + V(0.055f * side, 0, 0);
     }
 
-    // U follows the water outboard from the chine, V runs aft. The front
-    // of the fan throws farthest. Particles take off along the rising face.
-    static V sprayArc(float u, float v) {
-        const float reach = 1.94f - 0.72f * v;
-        return V(0.52f * v + reach * u, 3.73f * u * (1.f - u) - 0.07f - 0.56f * u * u,
-                 3.65f * v + (2.6f + 0.75f * v) * u);
-    }
-
-    static Mesh breaker() {
-        Mesh mesh;
-        patch(mesh, V(1), 40, 64, sprayArc);
-        return mesh;
-    }
-
     Cruiser() {
         hull();
         canopy();

@@ -192,9 +192,13 @@ set wakes 0
 wait 0.1
 expect water_wake_map == 0
 expect water_wakes == 0
+expect bow_sheets == 0
+expect spray == 0
 set wakes 1
 wait 0.1
 expect water_wake_map == 1
+until bow_sheets == 2 3
+until spray > 0 3
 # Back at the mooring, lying on the waves as before.
 set sail 0
 wait 0.1
@@ -279,28 +283,40 @@ expect boat_pitch < 5
 expect boat_roll > -4
 expect boat_roll < 4
 # Change displacement while under way. Keep motion, steering and the wake source.
+# The old spray clears immediately. Each hull must then throw fresh spray on both sides.
 set view stern
 set cruiser 0
+expect bow_sheets == 0
+expect spray == 0
 wait 0.15
 expect sail == 1
 expect cruiser == 0
-expect bow_sheets == 0
 expect boat_speed > 2
 expect water_wakes == 1
+until bow_sheets == 2 3
+until spray > 0 3
 
 set model yacht
+expect bow_sheets == 0
+expect spray == 0
 wait 0.8
 expect model == 2
 expect sail == 1
 expect boat_submerged > 0.05
 expect boat_speed > 1
 expect water_wakes == 1
+until bow_sheets == 2 3
+until spray > 0 3
 set cruiser 1
+expect bow_sheets == 0
+expect spray == 0
 wait 0.3
 expect sail == 1
 expect boat_speed > 2
 expect boat_submerged > 0.05
 expect water_wakes == 1
+until bow_sheets == 2 3
+until spray > 0 3
 expect imgui_id_conflicts == 0
 set sail 0
 set cruiser 0

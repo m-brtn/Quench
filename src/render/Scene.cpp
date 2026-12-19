@@ -724,7 +724,7 @@ void Scene::setWakeWithBowContact(WakeId wake, const glm::vec3& position, const 
 }
 
 void Scene::setWakeWithLoads(WakeId wake, const glm::vec3& position, const glm::vec2& forward, float speed,
-                             float bowContact, glm::vec2 chineLoads) {
+                             float bowContact, glm::vec2 chineLoads, const WakePropellers& propellers) {
     detail::WakeEntry* entry = lookup(m_impl->wakes, wake, "setWake: stale or null wake");
     if (!entry) return;
     entry->chineLoads = glm::clamp(chineLoads, 0.0f, 1.5f);
@@ -733,6 +733,16 @@ void Scene::setWakeWithLoads(WakeId wake, const glm::vec3& position, const glm::
     if (length > 1e-6f) entry->forward = forward / length;
     entry->speed = speed;
     entry->bowContact = std::clamp(bowContact, 0.0f, 1.0f);
+    entry->propellers = propellers;
+    auto& jets = entry->propellers;
+    const float axis = glm::length(jets.direction);
+    jets.radius = std::max(jets.radius, 0.0f);
+    if (jets.radius > 0.0f && axis > 1e-6f) {
+        jets.direction /= axis;
+        jets.thrust = glm::clamp(jets.thrust, 0.0f, 1.0f);
+    } else {
+        jets = {};
+    }
     entry->placed = true;
 }
 

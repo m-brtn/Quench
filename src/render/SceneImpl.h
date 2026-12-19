@@ -160,6 +160,7 @@ struct WakeEntry {
     float speed = 0.0f;
     float bowContact = 1.0f;
     glm::vec2 chineLoads{1.0f};
+    WakePropellers propellers{};
     bool placed = false; // setWake was called
 };
 

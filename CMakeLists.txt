@@ -377,6 +377,7 @@ if(NOT QUENCH_HEADLESS)
     # ------------------------------------------------------------------ render
     # The retained scene and the standard frame (shadows, HDR pass, sky, fog, TAA, bloom, tone mapping) on quench_gpu.
     add_library(quench_render STATIC
+        src/render/BowSpray.cpp
         src/render/Cascades.cpp
         src/render/Clouds.cpp
         src/render/Daylight.cpp
@@ -456,6 +457,8 @@ if(NOT QUENCH_HEADLESS)
     # and the trails' draws.
     quench_add_shaders(quench_render NAME render_particles SOURCE src/render/shaders/particles.hlsl
         ENTRIES particle_step_cs:compute particle_vs:vertex particle_fs:fragment trail_vs:vertex trail_fs:fragment)
+    quench_add_shaders(quench_render NAME render_bow_spray SOURCE src/render/shaders/bow_spray.hlsl
+        ENTRIES surface_vs:vertex surface_fs:fragment surface_basic_fs:fragment surface_local_shadows_fs:fragment)
     # The water (Scene::setWater; docs/water.md): its waves on the GPU (the spectrum at a time, the inverse FFT's
     # stages, the cascades' textures), the copies of what is behind it and its surface.
     quench_add_shaders(quench_render NAME render_water SOURCE src/render/shaders/water.hlsl

@@ -47,7 +47,7 @@ constexpr float kWakeAirKept = 0.88f;
 constexpr float kWakeFoamSpread = 0.04f;
 constexpr float kWakeAirSpread = 0.12f;
 constexpr double kWakeRunsOn = 30.0;
-// m/s: a body slower than this through the water leaves it alone.
+// m/s: a body slower than this through the water leaves it alone unless it is pumping a jet.
 constexpr float kWakeRest = 0.05f;
 // The grid's triangles as the rasterizer sees them from under the water (SV_IsFrontFace there).
 constexpr bool kUndersideIsFront = false;
@@ -611,9 +611,12 @@ bool WaterRenderer::simulateWakes(gpu::CommandBuffer& commands, const WakeFrame&
     glm::vec2 wanted = eye + frame.ahead * (kWakeAhead * kWakeSide);
     // Keep a lone planing hull and its trailing fan in the map through camera orbits and fly-ins.
     // In traffic the camera still decides which wakes share the map.
+    const auto active = [](const WakeStamp& s) {
+        return std::abs(s.speed) >= kWakeRest || s.propellers.thrust.x > 0.0f || s.propellers.thrust.y > 0.0f;
+    };
     const WakeStamp* moving = nullptr;
     for (const WakeStamp& s : stamps) {
-        if (std::abs(s.speed) < kWakeRest) continue;
+        if (!active(s)) continue;
         if (moving) {
             moving = nullptr;
             break;
@@ -629,14 +632,30 @@ bool WaterRenderer::simulateWakes(gpu::CommandBuffer& commands, const WakeFrame&
     // The bodies that move through the water inside the map: one at rest leaves the water alone, one outside the
     // map is too far to see its wake.
     shader::WaterWakeUniforms ww{};
+    static_assert(kMaxJets == QUENCH_WATER_JETS);
+    m_jetCount = 0;
     std::size_t count = 0;
     for (const WakeStamp& s : stamps) {
         if (count == std::size_t(QUENCH_WATER_WAKES)) break;
         const glm::vec2 from = glm::abs(s.position - anchor);
         const float reach = 0.5f * kWakeSide + std::max(s.halfLength, s.halfWidth);
-        if (std::abs(s.speed) < kWakeRest || from.x > reach || from.y > reach) continue;
+        if (!active(s) || from.x > reach || from.y > reach) continue;
         const float length = glm::length(s.forward);
-        ww.chines[count] = glm::vec4(s.chineLoads, 0.0f, 0.0f);
+        ww.chines[count] = glm::vec4(s.chineLoads, s.propellers.radius, s.jetFoam);
+        const auto& props = s.propellers;
+        const glm::vec2 run = props.direction * std::max(props.run, 0.f);
+        ww.outlets[count] = glm::vec4(props.port + run, props.starboard + run);
+        if (props.run > 0.f && props.radius > 0.f && s.jetFoam > 0.f) {
+            for (int j = 0; j < 2 && m_jetCount < kMaxJets; ++j) {
+                if (props.thrust[j] <= 0.f) continue;
+                const auto p = j == 0 ? props.port : props.starboard;
+                const glm::vec3 hub(p.x, props.rotorY[j], p.y);
+                const float fade = 1.f - glm::smoothstep(26.f, 42.f, glm::distance(hub, frame.camera));
+                if (fade > 0.f)
+                    m_jets[m_jetCount++] = {{hub, props.radius}, {run, props.thrust[j] * s.jetFoam * fade, 0.f}};
+            }
+        }
+        ww.jets[count] = glm::vec4(s.propellers.direction, s.propellers.thrust);
         ww.from[count] = glm::vec4(s.position, length > 1e-4f ? s.forward / length : glm::vec2(0.0f, -1.0f));
         ww.shape[count] =
             glm::vec4(std::max(s.halfLength, texel), std::max(s.halfWidth, texel), s.draft * s.speed, s.foam);
@@ -711,6 +730,9 @@ bool WaterRenderer::simulateWakes(gpu::CommandBuffer& commands, const WakeFrame&
         ww.step = glm::vec4(read ? scroll / float(n) : glm::vec2(0), float(dt), read ? 1.f : 0.f);
         ww.place = glm::vec4(centre, kWakeSide, 1.0f / float(n));
         ww.flow = glm::vec4(glm::vec2(m_wakeTravel), swirl, 0.f);
+        // Backtrack the outlets on multi-step frames. Each step releases a different piece of the trail.
+        const double lag = m_wakeOwed + double(steps - pass - 1) * dt;
+        ww.pulse = glm::vec4(float(std::fmod(frame.time - lag, 128.0)), float(lag), 0.f, 0.f);
         m_wakeCentre = centre;
         p.bindPipeline(m_wakePipeline);
         p.bindSampler(kFragment, 0, {m_wake[m_wakeIndex], pointClamp});
@@ -880,7 +902,14 @@ bool WaterRenderer::draw(gpu::CommandBuffer& commands, const gpu::Texture& hdr, 
     const bool wakes = m_wakeLive && m_wake[m_wakeIndex];
     if (wakes) {
         wd.wake = glm::vec4(m_wakeCentre, 1.0f / kWakeSide, m_wakeTexel);
-        wd.wakeTravel = glm::vec4(glm::vec2(m_wakeTravel), 0.f, 0.f);
+        wd.wakeTravel = glm::vec4(glm::vec2(m_wakeTravel), float(m_jetCount), 0.f);
+        for (int i = 0; i < m_jetCount; ++i) {
+            wd.jetStart[i] = m_jets[i].start;
+            wd.jetFlow[i] = m_jets[i].flow;
+            const float reach = glm::distance(draw.camera, glm::vec3(m_jets[i].start)) +
+                                glm::length(glm::vec2(m_jets[i].flow)) + 2.f * m_jets[i].start.w;
+            wd.wakeTravel.w = std::max(wd.wakeTravel.w, reach);
+        }
     }
     if (desc.bounded()) wd.bounds = glm::vec4(desc.centre, desc.halfExtent);
     const auto& hull = desc.dryHull;

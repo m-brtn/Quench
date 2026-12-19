@@ -248,6 +248,24 @@ float2 bowSection(float station, float across, float width) {
     return gate * float2(crests - weight.z, saturate(crests));
 }
 
+// A screw raises a widening boil with two shallow return troughs. Each cross
+// section has zero signed area before sampling. The pulse travels down the
+// jet even before the hull moves. x is signed lift, y the breaking core.
+float2 jetSection(float2 q, float t, float side, float minWidth, float bend, float breaker) {
+    const float phase = 7.85398163 * t - 1.32 * q.x + side * 2.7 + 1.8 * bend;
+    const float swell = 0.91 + 0.30 * sin(phase) + 0.16 * sin(1.5 * phase - 0.7 * q.x);
+    const float width = max(minWidth, (0.90 + 0.12 * max(q.x, 0.0)) * (1.22 - 0.22 * breaker));
+    const float y = (q.y - 0.24 * sin(0.5 * phase) - 0.61 * bend) / width;
+    const float2 bell = saturate(1.0 - float2(1.0, 0.25) * (y * y));
+    const float2 weight = bell * bell;
+    const float gate = smoothstep(-1.6, 1.65, q.x) * (1.0 - smoothstep(3.0, 10.0, q.x));
+    const float churn = gate * swell * (0.31 + 0.83 * breaker);
+    // A steep boil spills into foam. Limit its lift smoothly across the
+    // whole section while keeping the breaking peaks fully aerated.
+    const float lift = 1.36 * churn / (1.0 + 0.8 * churn);
+    return float2(lift * (2.0 * weight.x - weight.y), churn * weight.y);
+}
+
 float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
     const float texel = ww.place.w;
     float4 s = wakeBefore(i.uv);
@@ -288,12 +306,54 @@ float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
             height += dt * ww.shape[k].z * 4.0 * q.x * inside / ww.shape[k].x;
         }
         const float plane = ww.wash[k].x;
-        // The propeller jet occupies only the centre of a planing transom.
+        // With explicit screws only a little foam still comes from hull closure.
+        const float radius = ww.chines[k].z;
         const float2 stern = float2((q.x + 0.85) / 0.5, q.y / lerp(1.25, 0.34, plane));
-        const float wash = sqrt(saturate(1.0 - dot(stern, stern)));
+        const float wash = sqrt(saturate(1.0 - dot(stern, stern))) * (radius > 0.0 ? 0.17 : 1.0);
         [branch] if (wash > 0.0) {
             foam += dt * ww.shape[k].w * wash * uneven * (1.0 - foam);
             air += dt * ww.shape[k].w * wash * (1.0 - air);
+        }
+        // Deposit each screw separately in the existing wave field. Only a
+        // small patch near the transom needs the two profile evaluations.
+        [branch] if (radius > 0.0) {
+            const float4 jets = ww.jets[k];
+            const float2 axis = jets.xy;
+            const float2 lateral = float2(-axis.y, axis.x);
+            const float metres = ww.place.z * texel;
+            const float2 travel = heading * ww.wash[k].z;
+            const float2 step = dt * float2(dot(travel, axis), dot(travel, lateral)) / radius;
+            const float minWidth = 1.5 * metres / radius;
+            const float reach = 11.0 * radius + 3.0 * metres + abs(ww.wash[k].z) * dt;
+            [unroll] for (int j = 0; j < 2; ++j) {
+                const float drive = j == 0 ? jets.z : jets.w;
+                const float2 outlet = j == 0 ? ww.outlets[k].xy : ww.outlets[k].zw;
+                const float2 delta = world - outlet + travel * ww.pulse.y;
+                [branch] if (drive > 0.0 && dot(delta, delta) < reach * reach) {
+                    const float2 p = float2(dot(delta, axis), dot(delta, lateral)) / radius;
+                    // Sample the water's eddies on the jet axis. Across each
+                    // section both troughs bend with the crest, keeping the
+                    // displaced volume balanced as the boil breaks up.
+                    const float2 slice = waterPos - lateral * dot(delta, lateral);
+                    const float bend = 2.0 * valueNoise(slice * 0.96 + 7.5 * float(j)) - 1.0;
+                    const float breaker = smoothstep(0.15, 0.80, valueNoise(slice * 1.15 + 17.4 * float(j) + 5.3));
+                    const float2 here = jetSection(p, ww.pulse.x, float(j), minWidth, bend, breaker);
+                    const float before = jetSection(p + step, ww.pulse.x - dt, float(j), minWidth, bend, breaker).x;
+                    // Stamp the change only. No piling up on a stationary
+                    // boat, and released crests spread after a turn or cut.
+                    height += drive * min(0.43, 0.56 * radius) * (here.x - before);
+                    const float churn = drive * here.y;
+                    const float rate = 0.83 + 0.22 * abs(ww.wash[k].z) / radius;
+                    spray += ww.chines[k].w * rate * churn * (0.20 + uneven);
+                    // The aerated core runs astern, then spreads as it slows.
+                    const float spread = clamp(p.y * 0.52, -1.0, 1.0);
+                    const float2 jet = (axis * 2.9 + lateral * spread) * (churn / metres);
+                    if (dot(jet, jet) > dot(drift, drift)) {
+                        drift = jet;
+                        dilution = 0.18 * churn * abs(spread);
+                    }
+                }
+            }
         }
         // A planing hull sheds a sheet on either side forward of midships. Carry the froth
         // outwards in the map so the two arms stay behind as the hull turns. Between them the
@@ -878,7 +938,8 @@ WaterVaryings water_vs(uint vid : SV_VertexID) {
         moved.y += lift;
         // The wakes' waves, where the grid is fine enough to show them.
         [branch] if (wd.wake.z > 0.0 && spacing < 4.0 * wd.wake.w) {
-            const float2 uv = (xz - wd.wake.xy) * wd.wake.z + 0.5;
+            // Match the world-space sample used by the normal and foam after horizontal swell.
+            const float2 uv = (xz + moved.xz - wd.wake.xy) * wd.wake.z + 0.5;
             const float envelope = wakeEnvelope(uv);
             [branch] if (envelope > 0.0) {
                 const float4 localWake = vertexWakeTex.SampleLevel(vertexWakeSampler, uv, 0.0);
@@ -2063,6 +2124,39 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
     const float3 glint =
         sun * (ggxSpec(saturate(dot(N, H)), max(NdotV, 1e-3), NdotL, rough) * NdotL * glintF) + localGlint;
 
+    // Submerged streams scatter light before the surface reflects the sky.
+    // Use the same bent sightline and opaque depth as the visible rotors.
+    [branch] if (wd.wakeTravel.z > 0.0 && wd.foam.w > 0.0 && below > 0.01 && surfaceDepth < wd.wakeTravel.w) {
+        const float3 entry = camera + ray * (surfaceDepth / max(dot(ray, quenchFrame.cameraFwd.xyz), 1e-3));
+        for (int j = 0; j < int(wd.wakeTravel.z); ++j) {
+            const float4 hub = wd.jetStart[j];
+            const float4 flow = wd.jetFlow[j];
+            const float3 origin = hub.xyz - entry;
+            // Keep the first bubbles at shaft depth, then bring them up to the boil.
+            const float3 span = float3(flow.x, max(0.0, -origin.y - 0.18 * hub.w), flow.y);
+            const float3 across = span - ray * dot(ray, span);
+            const float t = saturate(-dot(origin, across) / max(dot(across, across), 1e-5));
+            const float3 axis = origin + span * t;
+            const float along = dot(axis, ray);
+            const float travel = clamp(along, 0.0, path);
+            const float3 radial = ray * travel - axis;
+            const float width = hub.w * (0.49 + 0.58 * t);
+            const float r2 = dot(radial, radial) / (width * width);
+            [branch] if (r2 < 1.0 && travel > 0.0) {
+                // Advect grain along the shaft in its own frame so turning the
+                // drive does not swing a time-dependent offset across the plume.
+                const float2 dir = normalize(flow.xy);
+                const float2 p = (ray.xz * travel - origin.xz) / hub.w;
+                const float2 q = float2(dot(p, dir) - quenchFrame.cameraPos.w * 5.5,
+                                        dot(p, float2(-dir.y, dir.x)) + float(j) * 7.3);
+                const float eddy = valueNoise(q * 2.3) + 0.57 * valueNoise(q * 10.5);
+                const float seen = smoothstep(-width, width, path - along);
+                const float air = saturate((1.0 - r2) * (0.12 + eddy) * flow.z) * seen;
+                const float3 scattered = (0.48 * tint + 0.42) * wd.foam.rgb * (entering + localLit);
+                under = lerp(under, scattered * exp(-extinction * travel), 0.52 * air * (1.0 - 0.62 * t));
+            }
+        }
+    }
     float3 color = lerp(under, sky, saturate(fresnel)) + glint;
 
     // The foam: where the surface is, or lately was, folded (the mark), broken up by bubbles that travel with the

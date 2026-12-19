@@ -17,6 +17,7 @@
 #define QUENCH_WATER_BED_RANGE 512.0f
 // Bodies whose wakes are stamped into the wake map in one frame.
 #define QUENCH_WATER_WAKES 16
+#define QUENCH_WATER_JETS 4
 // Steps of a basin's fetch table (also quench/WaterField.h's; water::kFetchSteps).
 #ifndef QUENCH_WATER_FETCH_STEPS
 #define QUENCH_WATER_FETCH_STEPS 12
@@ -75,7 +76,9 @@ struct QUENCH_ALIGN16 WaterDrawUniforms {
     float4 effects;
     // The wake map: xy: its centre (world xz, m), z: 1 / its side (1/m; 0: none), w: its texel (m)
     float4 wake;
-    float4 wakeTravel; // xy: displacement of wake foam detail in world xz (m)
+    float4 wakeTravel; // xy: displacement of wake foam detail in world xz (m), z: jet count, w: far limit (m)
+    float4 jetStart[QUENCH_WATER_JETS]; // xyz: world position of the screw, w: radius at emergence
+    float4 jetFlow[QUENCH_WATER_JETS];  // xy: run along xz to the boil, z: air load, w: unused
     // x: 1 when the camera may be under the surface (both sides of it are shaded), y: 1 when the surface's underside
     // is its triangles' front face, z: -1 to write reflection rays, 1 to read their hits, w: unused
     float4 under;
@@ -123,8 +126,11 @@ struct QUENCH_ALIGN16 WaterWakeUniforms {
     float4 shape[QUENCH_WATER_WAKES];
     // x: planing share, y: outward speed in texels/s, z: forward speed (m/s), w: bow contact (0..1)
     float4 wash[QUENCH_WATER_WAKES];
-    // xy: port and starboard foam loads, zw: unused
+    // xy: port and starboard foam loads, z: propeller plume radius in m (0: generic stern), w: jet foam scale
     float4 chines[QUENCH_WATER_WAKES];
+    float4 outlets[QUENCH_WATER_WAKES]; // xy, zw: port and starboard surface outlets, world xz
+    float4 jets[QUENCH_WATER_WAKES];    // xy: jet direction, zw: port and starboard thrust
+    float4 pulse; // x: time at this step (s, wraps at 128), y: seconds before the current hull pose
     // x: what is left after the step of the air a body has beaten into the water, y: the share of its foam and
     // z: of that air a texel takes from its four neighbours in a step, w: same for vertical velocity
     float4 churned;

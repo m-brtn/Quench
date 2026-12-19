@@ -29,6 +29,7 @@ expect prop_bubbles > 0
 expect prop_jet > 0
 expect prop_foam == 0
 expect spray == 0
+expect bow_sheets == 0
 capture plume.png
 set time_of_day 17.5
 camera -30 32 6
@@ -38,6 +39,7 @@ expect prop_bubbles == 0
 expect prop_jet == 0
 expect prop_foam > 0
 expect spray > 0
+expect bow_sheets == 2
 capture cockpit.png
 set rudder 0.8
 camera -18 50 8
@@ -57,6 +59,7 @@ expect prop_bubbles > 0
 expect prop_jet > 0
 expect spray == 0
 expect prop_foam == 0
+expect bow_sheets == 0
 capture reverse.png
 # Water already ejected disperses after the propeller stops.
 set throttle 0
@@ -89,6 +92,7 @@ camera 20 30 14
 until spindrift > 0 3
 camera 20 -35 14
 wait 0.1
+expect bow_sheets == 0
 expect spindrift == 0
 expect spray == 0
 expect prop_foam == 0
