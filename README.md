@@ -6,7 +6,7 @@
 
 <p align="center">
   A game engine designed for making games entirely with AI coding agents.<br>
-  Version 0.32.0 · macOS, iOS and Windows · MIT
+  Version 0.32.1 · macOS, iOS and Windows · MIT
 </p>
 
 <p align="center">
@@ -48,7 +48,7 @@ sink. Press **R** to get back on the water.
 
 For your own boats, [combine hulls, sails, rudders and drives](docs/water.md#boat-dynamics)
 and [add spray and propeller wash](docs/water.md#bow-spray). One boat can sail,
-use a motor or do both at once. See [what changed in 0.32.0](docs/releases/v0.32.0.md).
+use a motor or do both at once. See [what changed in 0.32.1](docs/releases/v0.32.1.md).
 
 ## Make your game with AI agents
 

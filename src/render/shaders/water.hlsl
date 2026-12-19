@@ -240,7 +240,7 @@ float4 wakeBefore(float2 uv) {
 float2 bowSection(float station, float across, float width) {
     const float run = saturate(1.10 - station);
     const float centre = 0.14 + run * (1.76 - 0.63 * run);
-    const float gate = smoothstep(0.0, 0.13, run) * (1.0 - smoothstep(0.38, 0.96, run));
+    const float gate = smoothstep(0.0, 0.23, run) * (1.0 - smoothstep(0.39, 0.96, run));
     const float3 d = float3(across - centre, across + centre, 0.5 * across) / width;
     const float3 bell = saturate(1.0 - d * d);
     const float3 weight = bell * bell;
@@ -296,8 +296,11 @@ float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
     float dilution = 0.0;
     const int stamps = int(ww.wave.w);
     for (int k = 0; k < stamps; ++k) {
-        const float2 offset = world - ww.from[k].xy;
+        // A fast bow can cross several texels in one rendered frame. Evaluate
+        // every wake step at its own hull position, in phase with the jets.
         const float2 heading = ww.from[k].zw;
+        const float2 travel = heading * ww.wash[k].z;
+        const float2 offset = world - ww.from[k].xy + travel * ww.pulse.y;
         const float2 q = float2(dot(offset, heading) / ww.shape[k].x,
                                 dot(offset, float2(-heading.y, heading.x)) / ww.shape[k].y);
         const float inside = saturate(1.0 - dot(q, q));
@@ -321,7 +324,6 @@ float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
             const float2 axis = jets.xy;
             const float2 lateral = float2(-axis.y, axis.x);
             const float metres = ww.place.z * texel;
-            const float2 travel = heading * ww.wash[k].z;
             const float2 step = dt * float2(dot(travel, axis), dot(travel, lateral)) / radius;
             const float minWidth = 1.5 * metres / radius;
             const float reach = 11.0 * radius + 3.0 * metres + abs(ww.wash[k].z) * dt;
@@ -367,7 +369,9 @@ float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
         const float bow = plane * ww.wash[k].w;
         [branch] if (bow > 0.0 && q.x > -0.5 && q.x < 1.10 && abs(q.y) < 2.5) {
             const float advance = min(0.60, dt * ww.wash[k].z / ww.shape[k].x);
-            const float width = clamp(1.55 * ww.place.z * texel / ww.shape[k].y, 0.33, 0.72);
+            // Keep the signed shoulder and its return trough wide enough
+            // to survive the transition to the second surface ring.
+            const float width = clamp(2.4 * ww.place.z * texel / ww.shape[k].y, 0.45, 0.72);
             const float2 here = bowSection(q.x, q.y, width);
             const float before = bowSection(q.x + advance, q.y, width).x;
             const float draft = ww.shape[k].z / max(ww.wash[k].z, 1.0);
@@ -942,9 +946,18 @@ WaterVaryings water_vs(uint vid : SV_VertexID) {
             const float2 uv = (xz + moved.xz - wd.wake.xy) * wd.wake.z + 0.5;
             const float envelope = wakeEnvelope(uv);
             [branch] if (envelope > 0.0) {
-                const float4 localWake = vertexWakeTex.SampleLevel(vertexWakeSampler, uv, 0.0);
+                // Integrate over the surface cell as it grows across a ring.
+                // Four bilinear taps on a rotated square keep a narrow crest
+                // from alternating between one high vertex and a flat face.
+                const float2 a = float2(0.52, 0.21) * (spacing * wd.wake.z);
+                const float2 b = float2(-a.y, a.x);
+                const float2 mean = 0.25 * (
+                    vertexWakeTex.SampleLevel(vertexWakeSampler, uv + a, 0.0).rb +
+                    vertexWakeTex.SampleLevel(vertexWakeSampler, uv - a, 0.0).rb +
+                    vertexWakeTex.SampleLevel(vertexWakeSampler, uv + b, 0.0).rb +
+                    vertexWakeTex.SampleLevel(vertexWakeSampler, uv - b, 0.0).rb);
                 // Aeration lifts fresh, dense froth above the free surface.
-                moved.y += envelope * (localWake.r + 0.17 * localWake.b * localWake.b) *
+                moved.y += envelope * (mean.x + 0.17 * mean.y * mean.y) *
                            saturate(2.0 - spacing / (2.0 * wd.wake.w));
             }
         }
