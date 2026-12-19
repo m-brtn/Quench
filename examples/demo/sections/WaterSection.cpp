@@ -1017,8 +1017,10 @@ public:
                                : active ? input.axis(m_port, m_starboard)
                                         : 0.f;
             const float dt = float(std::min(frameDt, 0.1));
-            m_throttle = glm::mix(m_throttle, std::max(-0.4f, thrust), 1.f - std::exp(-5.f * dt));
-            m_rudder = glm::mix(m_rudder, turn, 1.f - std::exp(-7.f * dt));
+            if (!capsized()) {
+                m_throttle = glm::mix(m_throttle, std::max(-0.4f, thrust), 1.f - std::exp(-5.f * dt));
+                m_rudder = glm::mix(m_rudder, turn, 1.f - std::exp(-7.f * dt));
+            }
         }
         if (m_freeze) {
             sectionTime = m_clock;
@@ -1200,7 +1202,7 @@ public:
         if (ImGui::Button("Stern view")) sternView();
         bool sail = m_sail;
         if (ImGui::Checkbox("Cast off", &sail)) setSail(sail); // the boat as a body in the water
-        if (m_sail && !m_helm) {
+        if (m_sail && !m_helm && !capsized()) {
             ImGui::SliderFloat("Throttle", &m_throttle, -0.4f, 1.0f, "%.2f");
             ImGui::SliderFloat("Rudder", &m_rudder, -1.0f, 1.0f, "%.2f");
         }
@@ -1283,6 +1285,9 @@ public:
             return step.y - m_desc.level - waterAt({step.x, step.z});
         }
         if (name == "boat_tilt") return double(m_boat.tilt);
+        if (name == "boat_capsized") return double(capsized());
+        if (name == "boat_throttle") return double(m_throttle);
+        if (name == "boat_rudder") return double(m_rudder);
         if (name == "beam_x") return double(m_beaconAxis.x);
         if (name == "buoy_height") return m_buoys.empty() ? 0.0 : double(m_buoys.front().height);
         if (name == "clock") return sectionTime;
@@ -1490,12 +1495,18 @@ public:
         } else if (name == "boat_yaw" && number) {
             m_boat.yaw = glm::radians(*number);
             moveHull();
+        } else if (name == "boat_roll" && number && m_sail) {
+            // Scenario setup only. Rotate the body, letting the next physics tick detect a capsize.
+            const auto yaw = JPH::Quat::sRotation(JPH::Vec3::sAxisY(), m_boat.yaw);
+            const auto roll = JPH::Quat::sRotation(JPH::Vec3::sAxisZ(), glm::radians(*number));
+            m_world->bodies().SetRotation(m_hull, yaw * roll, JPH::EActivation::Activate);
+            readHull(1.f);
         } else if (name == "sail" && flag) {
             setSail(*flag);
         } else if (name == "throttle" && number) {
-            m_throttle = std::clamp(*number, -0.4f, 1.0f);
+            if (!capsized()) m_throttle = std::clamp(*number, -0.4f, 1.0f);
         } else if (name == "rudder" && number) {
-            m_rudder = std::clamp(*number, -1.0f, 1.0f);
+            if (!capsized()) m_rudder = std::clamp(*number, -1.0f, 1.0f);
         } else if (name == "wakes" && flag) {
             settings.waterWakes = *flag;
         } else if (number && setSeaValue(name, *number)) {
@@ -1793,7 +1804,8 @@ private:
         m_scene->setTransform(prop, pivot(leg, Bowrider::shaft, m_propPhase, Bowrider::aft));
         m_scene->setTransform(wheel, pivot(hull, Bowrider::hub, -2.35f * m_rudder, Bowrider::wheelAxis()));
         m_scene->setTransform(lever, pivot(hull, Bowrider::throttlePivot, -0.71f * m_throttle, Bowrider::right));
-        m_scene->setTransform(tach, hull * bowDial(0, m_sail ? 0.12f + 0.83f * std::abs(m_throttle) : 0.f));
+        m_scene->setTransform(tach,
+                              hull * bowDial(0, m_sail && !capsized() ? 0.12f + 0.83f * std::abs(m_throttle) : 0.f));
         m_scene->setTransform(speed, hull * bowDial(1, std::abs(m_boatSpeed) / 14.f));
     }
     Floater bowrider(Scene& scene, glm::vec2 at, float yaw) const {
@@ -2289,6 +2301,7 @@ private:
         // Switching models while running changes the displacement and the inertia.
         const auto old = m_boat;
         const bool running = m_sail;
+        const bool replaceWreck = capsized();
         const auto throttle = m_throttle, rudder = m_rudder;
         JPH::Vec3 velocity = JPH::Vec3::sZero(), spin = JPH::Vec3::sZero();
         JPH::Quat rotation = JPH::Quat::sIdentity();
@@ -2313,7 +2326,11 @@ private:
             m_boat.halfWidth = 3.04f;
         }
         if (docked) m_boat.position = mooring();
-        if (running) {
+        if (replaceWreck) {
+            // A replacement launches at the surface without the wreck's attitude or momentum.
+            m_boat.height = waterAt(m_boat.position) + 0.02f;
+            setSail(true);
+        } else if (running) {
             setSail(true);
             if (isYacht()) {
                 // Keep way and heading, without importing a launch's pitch or heave.
@@ -3139,7 +3156,7 @@ private:
         }
 
         if (m_model == Vessel::Bowrider) driveBowrider();
-        const bool active = settings.waterWakes && settings.water != Water::Off;
+        const bool active = settings.waterWakes && settings.water != Water::Off && !capsized();
         const auto profile = isYacht()   ? BowSprayProfile::Displacement
                              : m_cruiser ? BowSprayProfile::Planing
                                          : BowSprayProfile::Runabout;
@@ -3163,7 +3180,8 @@ private:
         const glm::vec3 wakeAt(m_boat.position.x, m_desc.level, m_boat.position.y);
         const WakeId wake = isYacht() ? m_yachtWake : m_cruiser ? m_cruiserWake : m_wake;
         const float fill = jumped ? 1.f : -std::expm1(-10.f * m_sprayDt);
-        m_scene->setWakeWithLoads(wake, wakeAt, heading, m_boatSpeed, bowContact, loads, propellers(active, fill));
+        m_scene->setWakeWithLoads(wake, wakeAt, heading, capsized() ? 0.f : m_boatSpeed, bowContact, loads,
+                                  propellers(active, fill));
 
         if (m_cruiser) {
             for (auto part : m_cruiserParts) m_scene->setTransform(part, m_boat.transform);
@@ -3357,7 +3375,7 @@ private:
 
     HelmAudio m_sound;
     void helmAudio(audio::AudioSystem& mix, float dt) {
-        if (!m_helm || !m_sail || m_freeze) {
+        if (!m_helm || !m_sail || m_freeze || capsized()) {
             m_sound.stop(mix);
             return;
         }
@@ -3481,7 +3499,7 @@ private:
         const auto height = [&](glm::vec3 p) { return m_desc.level + waterAt({p.x, p.z}); };
         const auto eye = camera.eye();
         const bool submerged = eye.y < height(eye);
-        const bool active = settings.water != Water::Off && settings.waterWakes;
+        const bool active = settings.water != Water::Off && settings.waterWakes && !capsized();
         // Particles composite after the water pass. Never draw the air layer through the interface.
         if (active != m_washEnabled)
             resetPropWash();
@@ -3568,6 +3586,7 @@ private:
         if (on == m_sail || !m_scene) return;
         if (!on && m_helm) releaseHelm();
         m_sail = on;
+        m_flood = 0.f;
         if (on) {
             if (!m_world) { m_world = std::make_unique<PhysicsWorld>(m_jobs); }
             if (isYacht()) trimYacht();
@@ -3615,6 +3634,7 @@ private:
 
     // A script put the boat somewhere else: the body goes there, at rest.
     void moveHull() {
+        m_flood = 0.f;
         m_trailTime = -1.0;
         if (!m_sail) {
             m_yachtRide = {};
@@ -3678,13 +3698,27 @@ private:
                 }
                 return plane;
             };
-            const auto loads = runningLoads(speed);
-            m_buoyancy.add(m_hull, {.linearDrag = loads.drag, .angularDrag = 0.3f});
+            const float buoyancy = floodBuoyancy();
+            const auto loads = capsized() ? RunningLoads{} : runningLoads(speed);
+            m_buoyancy.add(m_hull, {.linearDrag = loads.drag, .angularDrag = 0.3f, .buoyancy = buoyancy});
             m_buoyancy.apply(*m_world, water, kTick);
-            drive(bow, ahead, rate, velocity.GetY() - 0.45f * rise, loads);
+            if (!capsized()) drive(bow, ahead, rate, velocity.GetY() - 0.45f * rise, loads);
+            groundHull(bow);
             m_world->step(kTick);
         }
         readHull(float(m_owed / double(kTick)));
+    }
+
+    // A submerged box floats just as well upside down. Once the deck passes
+    // vertical, cut power and let the hull fill even if waves roll it back.
+    float floodBuoyancy() {
+        const auto up = m_from.rotation * JPH::Vec3::sAxisY();
+        if (!capsized() && up.GetY() >= 0.f) return 0.f; // automatic displacement
+        m_throttle = m_rudder = 0.f;
+        m_flood = std::min(1.f, m_flood + kTick / 6.f);
+        const auto& h = hullSpec();
+        const float intact = 2.f * h.half.y / h.draft();
+        return glm::mix(intact, 0.88f, glm::smoothstep(0.f, 1.f, m_flood));
     }
 
     // One tick's forces on the hull.
@@ -3730,15 +3764,16 @@ private:
             bodies.AddForce(m_hull, JPH::Vec3(0, -mass * 3.1f * heave, 0));
             const glm::vec3 h = kCruiser.half;
             const float pitch = (h.y * h.y + h.z * h.z) / 3.f, roll = (h.x * h.x + h.y * h.y) / 3.f;
-            // The lateral load banks the inside chine into the turn. Use
-            // actual angular speed so the heel trails rudder input and decays
-            // with headway. Roll about the horizontal bow, independent of trim.
-            const float lateral = -along * spin.GetY();
-            const float bank = glm::clamp(lateral * 0.065f, -0.23f, 0.23f);
-            bodies.AddTorque(m_hull, ahead * (mass * roll * 24.f * bank));
-            bodies.AddTorque(
-                m_hull,
-                (starboard * (pitch * 3.35f * spin.Dot(starboard)) + ahead * (roll * 3.95f * spin.Dot(ahead))) * -mass);
+            // Turn load sets a target heel. A constant banking torque can
+            // overpower the shrinking righting arm as the hull planes.
+            const auto up = m_from.rotation * JPH::Vec3::sAxisY();
+            const float heel = std::atan2(up.Dot(starboard), up.GetY());
+            constexpr float maxBank = 0.24f; // target in radians, the hull can still roll with the waves
+            const float bank = glm::clamp(-along * spin.GetY() * 0.060f, -maxBank, maxBank);
+            const float underway = glm::smoothstep(0.f, 4.f, std::abs(along));
+            const float rollAccel = 24.f * underway * (bank - heel) - (3.95f + 3.f * underway) * spin.Dot(ahead);
+            bodies.AddTorque(m_hull,
+                             mass * (ahead * (roll * rollAccel) - starboard * (pitch * 3.35f * spin.Dot(starboard))));
         } else {
             // The short launch used to resonate with the chop. Damp heave, pitch
             // and roll in proportion to the mass and the two moments of inertia.
@@ -3752,9 +3787,19 @@ private:
         }
         // The rudder turns the boat by the water that flows past it.
         const float helm = outboard ? std::sin(angle) / std::sin(kOutboardLock) : m_rudder;
-        const float turn = -helm * along / hullSpec().turnRadius;
+        float radius = hullSpec().turnRadius;
+        // Widen high-speed turns without changing the low-speed turning circle.
+        constexpr float maxCruiserLateral = 5.2f; // target lateral acceleration (m/s²) at full helm
+        if (m_cruiser) radius = std::max(radius, along * along / maxCruiserLateral);
+        const float turn = -helm * along / radius;
         spin.SetY(spin.GetY() + (turn - spin.GetY()) * (1.0f - std::exp(-2.5f * kTick)) * grip);
         bodies.SetAngularVelocity(m_hull, spin);
+    }
+
+    void groundHull(JPH::Vec3 bow) {
+        auto& bodies = m_world->bodies();
+        const auto at = m_from.position;
+        const auto v = bodies.GetLinearVelocity(m_hull);
         // The bed under the bow, the middle and the stern holds the hull up and brakes it: the boat runs aground on
         // the beach instead of sailing through the island.
         for (const float station : {-0.8f, 0.0f, 0.8f}) {
@@ -4124,6 +4169,8 @@ private:
     JobSystem* m_jobs = nullptr;
     std::unique_ptr<PhysicsWorld> m_world;
     Buoyancy m_buoyancy;
+    float m_flood = 0.f; // fraction flooded, latched per hull until relaunched
+    bool capsized() const { return m_flood > 0.f; }
     JPH::BodyID m_hull;
     Pose m_from; // the body a tick ago
     bool m_sail = false;

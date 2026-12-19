@@ -637,6 +637,15 @@ pitching moment. The curves are tuned to these hulls. They release as the
 boat leaves the water and supply no planing lift in reverse. The yacht keeps
 its displacement model. The visual spray profile is independent of these forces.
 
+In a turn the Sport Cruiser uses speed and yaw rate to choose a target
+bank. Roll torque follows the error in heel and damps the roll rate.
+The minimum turn radius grows with speed squared. On all three boats,
+an inverted deck cuts power and disables the helm. The demo reduces the
+buoyancy factor over six seconds, keeping water drag and seabed contact.
+Press **R** to relaunch. The [capsize scenario](../examples/demo/scenarios/water_capsize.txt)
+checks hard turns, inverts the hull with the keys held and verifies sinking
+and recovery. These flooding rules belong to the demo.
+
 ## Buoyancy
 
 `quench::Buoyancy` (`quench/physics/Buoyancy.h`, in `quench_physics`, as `WindDrag` is for the wind) pushes the

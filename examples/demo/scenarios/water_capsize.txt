@@ -1,0 +1,89 @@
+# Check inclination from the deck normal. Side slope alone reads zero upside down.
+section water
+windows off
+set helm 1
+set quality medium
+set clouds off
+set sea calm
+set wind 0
+set swell 0
+set model cruiser
+set boat_x -60
+# South of the outer banks so the high-speed turn and coast stay in deep water.
+set boat_z -1400
+set boat_yaw 0
+down D
+wait 1
+expect boat_rudder > 0.99
+expect boat_speed < 0.1
+down W
+wait 6
+expect boat_speed > 6
+expect boat_roll < -2
+expect boat_tilt < 16
+wait 5
+expect boat_tilt < 16
+expect boat_capsized == 0
+capture full-lock.png
+
+# Start a fresh run due north. Accelerate straight for ten seconds
+# and measure the first second of the turn before the heading wraps.
+up D
+up W
+wait 1
+set boat_x -60
+set boat_z -1400
+set boat_yaw 0
+down W
+wait 10
+expect boat_speed > 13
+expect boat_tilt < 6
+down A
+wait 1
+expect boat_rudder < -0.99
+expect boat_yaw > 9
+expect boat_yaw < 18
+expect boat_roll > 6
+wait 2
+expect boat_roll > 7.5
+expect boat_tilt < 16
+wait 7
+expect boat_speed > 5
+expect boat_tilt < 16
+expect boat_capsized == 0
+capture planing-turn.png
+
+# Keep the keys down and physically invert the moving body. The engine
+# stops, the hull coasts and floods, and only a relaunch restores control.
+set boat_roll 180
+wait 0.2
+expect boat_tilt > 140
+expect boat_capsized == 1
+expect boat_throttle == 0
+expect boat_rudder == 0
+expect bow_sheets == 0
+mark prop_phase
+mark boat_height
+capture inverted.png
+wait 8
+expect boat_capsized == 1
+expect boat_throttle == 0
+expect boat_rudder == 0
+expect d_prop_phase == 0
+expect boat_speed < 2
+expect boat_speed > -2
+expect boat_submerged > 0.98
+expect d_boat_height < -1
+capture flooded.png
+up A
+up W
+tap R
+wait 0.5
+expect boat_capsized == 0
+expect boat_tilt < 12
+expect boat_speed < 1
+down W
+until boat_speed > 3 6
+expect boat_throttle > 0.8
+up W
+quit
