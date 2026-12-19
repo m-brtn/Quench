@@ -172,7 +172,8 @@ set throttle 1
 until boat_speed > 3 8
 expect water_wakes == 1
 expect water_wake_map == 1
-expect water_wake_steps >= 1
+# The wake map runs at 60 Hz and can be between steps on this frame.
+until water_wake_steps >= 1 0.1
 until spray > 40 4
 set rudder 0.7
 wait 2
@@ -276,12 +277,14 @@ expect night == 0
 expect lamps == 0
 expect water_wakes == 1
 expect storm_sky == 0
-# The deck is clear and trim is bounded in this daylight run.
-expect stern_clearance > 0.08
+# Check trim while the stern squats under acceleration.
 expect boat_pitch > -5
 expect boat_pitch < 5
 expect boat_roll > -4
 expect boat_roll < 4
+# Once on plane the swim platform must clear the water.
+until boat_speed > 11 8
+expect stern_clearance > 0.08
 # Change displacement while under way. Keep motion, steering and the wake source.
 # The old spray clears immediately. Each hull must then throw fresh spray on both sides.
 set view stern

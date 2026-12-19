@@ -6,12 +6,12 @@
 
 <p align="center">
   A game engine designed for making games entirely with AI coding agents.<br>
-  Version 0.30.1 · macOS, iOS and Windows · MIT
+  Version 0.31.0 · macOS, iOS and Windows · MIT
 </p>
 
 <p align="center">
   <a href="https://m-brtn.github.io/Quench/"><b>Try the demo in your browser</b></a> ·
-  <a href="https://m-brtn.github.io/Quench/?--helm"><b>Drive the cruiser</b></a> ·
+  <a href="https://m-brtn.github.io/Quench/?--helm"><b>Drive the Cruiser</b></a> ·
   <a href="https://m-brtn.github.io/Quench/games/outpost/"><b>Play Outpost, a micro game made on it</b></a><br>
   Experimental: needs WebGPU; run in Chrome and Safari on a Mac so far.
 </p>
@@ -33,6 +33,17 @@
   Filmed in the Water demo on Mac with a separate soundtrack and a custom twilight sky for the yacht shot.
   <a href="docs/water.md#demo-and-tests">Controls and camera views</a>
 </p>
+
+## Drive the Cruiser
+
+[Take the helm in a WebGPU browser](https://m-brtn.github.io/Quench/?--helm).
+Hold **W** from rest and watch the bow rise, then settle as the cruiser picks up speed.
+Steer with **A/D** and look at the breaking wave on the outside of the turn.
+Press **B** to compare the single outboard, twin stern drives and the yacht's fixed shafts.
+**C** changes the camera, **R** resets the run and **P** pauses it.
+
+The [Water guide](docs/water.md#bow-spray) shows how to add spray and propeller wash
+to a boat in your own game. See [what changed in 0.31.0](docs/releases/v0.31.0.md).
 
 ## Make your game with AI agents
 
@@ -71,9 +82,9 @@ flower-lined paths, discover old ruins and glide above the clouds, with animated
   later the farther it struck.
 - **Water:** a sea with waves from the wind you set, from a calm lagoon to a storm, and a swell from afar; light
   through the crests, foam, the sky's and the scene's reflection, depth you can see into, caustics on the sand;
-  shores with surf and washes that run up the sand and leave it wet; rain rings and gusts on it; wakes behind
-  boats; things that float; the view from under the surface; lamps that glint on it and make it glow from below at
-  night.
+  shores with surf and washes that run up the sand and leave it wet; rain rings and gusts on it; bow spray and wakes
+  driven by individual propellers, floating bodies and an underwater view. Lamps reflect on the surface and
+  light the water from below at night.
 - **Particles and trails:** sparks, smoke, dust, fireflies and twinkling fields of light that drift in the wind and
   glow, and glowing ribbons behind moving things that fade toward the tail and shed sparkles.
 - **Physics:** Jolt Physics, multithreaded on the engine's job system; wind that pushes the bodies you choose.

@@ -617,10 +617,25 @@ Its rudders turn independently of the shafts. In forward gear, each jet bends on
 the rudder. The hull uses one throttle, combined thrust and assisted yaw. The two streams
 are visual effects and apply no additional force.
 
-Each jet keeps up to 40 parcels, sampled every 20 ms while viewed underwater. Above water,
-foam surfaces aft of the swim platform. Switching boats clears the old wash.
+Each jet keeps up to 40 parcels at 20 ms intervals. On the Sport Cruiser, the two
+streams begin at the downstream rotors. The water shader traces their first 1.3 m
+below the surface and the wake map carries the foam downstream. The same parcels
+survive a dive through the surface. The Bowrider and yacht sample parcels in the
+underwater view and add short bursts of froth at the surface. Switching boats
+clears the old wash.
 [The twin-drive scenario](../examples/demo/scenarios/water_drives.txt) checks idle, rotation,
 both jets, surface foam, reverse and the wakes switch.
+
+### Running trim in the demo
+
+The [standing start scenario](../examples/demo/scenarios/water_planing.txt)
+measures hull pitch and height in calm water. On the two smaller boats
+the shaft line sits below the centre of mass, so thrust pitches the boat up
+even before it has gathered speed. As forward speed increases, the demo uses
+speed divided by the square root of gravity times beam to vary lift, drag and
+pitching moment. The curves are tuned to these hulls. They release as the
+boat leaves the water and supply no planing lift in reverse. The yacht keeps
+its displacement model. The visual spray profile is independent of these forces.
 
 ## Buoyancy
 
@@ -1153,7 +1168,13 @@ Scenarios can use `set model bowrider`, `set model cruiser` or `set model yacht`
 Changing hulls under way preserves the controls and motion and replaces the displacement and wake profile.
 The yacht returns to anchor when another model is selected.
 
-[Drive the cruiser](https://m-brtn.github.io/Quench/?--helm) uses one motor voice per
+In [Drive the Cruiser](https://m-brtn.github.io/Quench/?--helm), start with **R** and
+hold **W**. The Sport Cruiser and Bowrider lift their bows under thrust. As speed
+builds the hull rides higher and the bow settles. The 40 m yacht remains in
+displacement. Release **W** to coast. Follow the [bow spray](#bow-spray) and
+[wash from each drive](#propeller-wash-in-the-water-demo) as the boat slows.
+
+The helm uses one motor voice per
 drive and two water voices for the bow. At idle the Bowrider has three voices, the
 Sport Cruiser and the yacht four each. Press P to pause. Switching boats fades the
 previous sources out. To compare engine load and boat speed independently, use
@@ -1220,7 +1241,7 @@ The earlier timing tables above describe the scenes used for those runs.
 
 ### Water tree models
 
-Both Water and Drive the cruiser use the same Saltwind export. Five coconut palms,
+Both Water and Drive the Cruiser use the same Saltwind export. Five coconut palms,
 three fan palms and seven broadleaf models each carry LOD 1, 2 and 3. The meshes
 share a ground pivot. Each crown uses the matching material and opacity texture
 at its selected level. The wind shader applies motion to the authored pose.
@@ -1396,14 +1417,16 @@ Not built (the rest of part 4 of the [Roadmap](roadmap.md), and what the parts l
   the water, none from local lights. The water pass only lights submerged surfaces.
   Above water a custom material can use the [wave slopes](#wave-slopes-for-custom-materials).
 - **Wakes**: one wave speed (no Kelvin pattern), one shared 128 m square with finite history; they do not
-  move what floats, and there is no splash when a body falls into the water or leaves it. Spray is a game's
-  particles.
-- **Buoyancy**: the surface under a body is a plane and the whole shape displaces water: no swamping, no planing, no
-  added mass, no slamming; the wake map and the surf do not reach the physics. No velocity query on
+  move what floats, and there is no splash when a body falls into the water or leaves it.
+  [BowSpray](#bow-spray) draws a breaking sheet and emits drops for a moving hull.
+- **Buoyancy** approximates the surface under a body with a plane. The whole shape displaces water.
+  Swamping, planing, added mass and slamming are outside the base model.
+  The Water demo supplies its own [lift and trim forces](#running-trim-in-the-demo).
+  The wake map and the surf do not reach the physics. No velocity query on
   `water::Surface` (a game that needs the water's orbital motion takes two heights a moment apart).
-- **Under water**: no shafts of light, no bubbles, no change of the sound; particles and transparent surfaces are
-  drawn after the water and are not dimmed by it; the scene's shadows are not bent or rippled; the waterline on the
-  lens is a rim of three pixels, not a meniscus with drops.
+- **Underwater views** lack light shafts and automatic audio filtering. The [propeller wash](#propeller-wash-in-the-water-demo)
+  in the demo supplies its own bubbles. Particles and transparent surfaces draw after the water and receive
+  no water attenuation. Shadows stay straight and the lens waterline is a three-pixel rim.
 - **Rain and snow**: the rings are near the camera only; snow does not lie on the water, and no ice.
 - **Local lights without shadows, and point and spot lights only**: a hull does not shadow a lamp's glow or glint
   (the glint of a lamp that shows as its image is hidden by what the water's mirrored ray met on the screen);

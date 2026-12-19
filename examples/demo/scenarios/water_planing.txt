@@ -1,0 +1,127 @@
+# Standing starts with the player's throttle ramp. No wind, swell or drift
+# so changes in pitch and height come from the running hull alone.
+section water
+windows off
+set helm 1
+set quality medium
+set clouds off
+set sea calm
+set wind 0
+set swell 0
+set model cruiser
+set boat_x -60
+set boat_z -520
+set boat_yaw 0
+camera 90 2 14
+wait 2
+expect significant_height < 0.01
+expect boat_speed < 0.1
+mark boat_pitch
+mark boat_height
+down W
+wait 0.5
+expect d_boat_pitch > 0.3
+wait 0.5
+expect d_boat_pitch > 1
+expect boat_speed < 4
+capture cruiser-start.png
+wait 2.4
+expect boat_pitch > 3
+expect boat_pitch < 6
+mark boat_pitch
+wait 6.6
+# The bow settles down as the hull rises onto the plane.
+expect boat_speed > 12
+expect d_boat_pitch < -0.8
+expect boat_pitch > 1
+expect d_boat_height > 0.2
+# Both crests shed spray at speed. Disabling wakes also clears airborne drops.
+camera 90 2 14
+wait 0.1
+expect bow_sheets == 2
+expect spray > 40
+capture cruiser-spray.png
+set wakes 0
+wait 0.1
+expect bow_sheets == 0
+expect spray == 0
+set wakes 1
+until bow_sheets == 2 3
+until spray > 0 3
+up W
+wait 6
+expect d_boat_height < 0.05
+expect boat_pitch < 1
+set sail 0
+
+set helm 1
+set quality medium
+set clouds off
+set sea calm
+set wind 0
+set swell 0
+set model bowrider
+set boat_x -60
+set boat_z -520
+set boat_yaw 0
+camera 90 2 8
+wait 2
+expect significant_height < 0.01
+expect boat_speed < 0.1
+mark boat_pitch
+mark boat_height
+down W
+wait 0.5
+expect d_boat_pitch > 0.25
+wait 0.5
+expect d_boat_pitch > 0.7
+expect boat_speed < 2
+capture bowrider-start.png
+wait 5.5
+expect boat_pitch > 4
+expect boat_pitch < 7
+mark boat_pitch
+wait 7.5
+expect boat_speed > 8
+expect d_boat_pitch < -0.8
+expect boat_pitch > 1
+expect d_boat_height > 0.15
+camera 90 2 8
+wait 0.1
+expect bow_sheets == 2
+expect spray > 0
+capture bowrider-spray.png
+up W
+wait 6
+expect d_boat_height < 0.05
+expect boat_pitch < 2
+set sail 0
+
+# The 40 m yacht remains in displacement even at speed.
+set helm 1
+set quality medium
+set clouds off
+set sea calm
+set wind 0
+set swell 0
+set model yacht
+set boat_x -60
+set boat_z -520
+set boat_yaw 0
+wait 2
+mark boat_height
+down W
+wait 10
+expect boat_speed > 7
+expect boat_pitch < 0.5
+expect boat_pitch > -0.5
+expect d_boat_height < 0.05
+expect d_boat_height > -0.05
+# The displacement hull still throws spray without lifting onto the plane.
+camera 110 6 40
+wait 0.1
+expect bow_sheets == 2
+expect spray > 0
+capture yacht-spray.png
+up W
+quit

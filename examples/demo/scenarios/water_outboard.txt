@@ -18,6 +18,8 @@ expect spray == 0
 set throttle 1
 wait 0.25
 expect prop_foam > 0
+expect prop_load_port > 0
+expect prop_load_starboard == 0
 expect prop_bubbles == 0
 expect prop_jet == 0
 expect spray == 0

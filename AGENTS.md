@@ -6,11 +6,16 @@ people who want to make games: what the engine does and where it runs; verificat
 
 ## Project overview
 
-**Current release (2026-12-18) · [0.30.1](docs/releases/v0.30.1.md).** The playable
+**Current release (2026-12-19) · [0.31.0](docs/releases/v0.31.0.md).** Use one
+[BowSpray](docs/water.md#bow-spray) per moving hull. Supply WakePropellers
+to Scene::setWakeWithLoads for individual jets. The Water demo shows the
+three profiles at the helm. Game code supplies the running trim.
+
+**Previous release (2026-12-18) · [0.30.1](docs/releases/v0.30.1.md).** The playable
 [Water demo](docs/water.md#demo-and-tests) uses procedural sound on all three boats.
 The Moon uses a baked near-side albedo lookup and preserves the sky on the unlit limb.
 
-**Previous release (2026-12-18) · [0.30.0](docs/releases/v0.30.0.md).** Use one
+**Earlier release (2026-12-18) · [0.30.0](docs/releases/v0.30.0.md).** Use one
 [EngineSynth](docs/audio.md#procedural-engines) per motor and WaterFlow per hull side
 or float. The Audio demo lets you vary throttle and speed independently.
 

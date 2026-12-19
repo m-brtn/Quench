@@ -17,8 +17,16 @@ wait 0.25
 expect prop_jet == 0
 expect prop_phase == 0
 capture idle.png
+camera 24 6 16
 set throttle 0.78
-wait 0.7
+wait 0.10
+# The cruiser churns water at the rotors. prop_foam counts airborne sprites.
+expect prop_foam == 0
+expect prop_load_port > 0
+expect prop_load_starboard > 0
+capture throttle.png
+camera 4 -19 11
+wait 0.60
 expect prop_port > 0
 expect prop_starboard > 0
 expect prop_phase > 0
@@ -30,8 +38,15 @@ wait 0.6
 capture helm.png
 camera 12 20 17
 wait 0.5
-expect prop_foam > 0
+expect water_wake_map == 1
+expect prop_foam == 0
 capture top.png
+camera 4 -19 11
+wait 0.05
+# Diving reveals the stream already in progress, sampled every 20 ms per screw.
+expect prop_port > 5
+expect prop_starboard > 5
+capture dive.png
 # A model switch should clear the surface layer.
 set model yacht
 set boat_yaw 0
@@ -46,6 +61,8 @@ wait 0.9
 expect prop_port > 0
 expect prop_starboard > 0
 expect prop_phase > 0
+expect prop_load_port > 0
+expect prop_load_starboard > 0
 capture sail.png
 camera -27 -16 32
 set rudder -0.75
@@ -67,6 +84,8 @@ expect prop_starboard > 0
 capture astern.png
 set wakes 0
 wait 0.1
+expect prop_load_port == 0
+expect prop_load_starboard == 0
 expect prop_jet == 0
 expect prop_foam == 0
 quit

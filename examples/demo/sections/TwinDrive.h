@@ -15,6 +15,7 @@ struct TwinDrive : private BoatBuilder {
     static constexpr V up{0, 1, 0}, across{1, 0, 0}, aft{0, 0, 1};
     static constexpr V bronze{0.51f, 0.31f, 0.115f}, nickel{0.53f, 0.58f, 0.62f}, enamel{0.075f, 0.097f, 0.12f};
     static constexpr float lock = 0.43f;
+    static constexpr float rotorSpacing = 0.164f;
     static constexpr float shaftPitch = 0.135f;
     static constexpr V sternPivot{0.87f, 0, 5.86f}, screw{0, -0.73f, 0.46f};
     static constexpr V yachtHub{1.98f, -2.03f, 15.46f}, rudder{1.98f, -1.96f, 16.76f};
@@ -125,7 +126,8 @@ struct TwinDrive : private BoatBuilder {
                                                   : glm::translate(pose, -screw));
             scene.setTransform(unit.rotor, glm::rotate(pose, side * phase, aft));
             if (unit.second)
-                scene.setTransform(unit.second, glm::rotate(glm::translate(pose, 0.164f * aft), -side * phase, aft));
+                scene.setTransform(unit.second,
+                                   glm::rotate(glm::translate(pose, rotorSpacing * aft), -side * phase, aft));
         }
     }
 };
