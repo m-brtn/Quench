@@ -40,8 +40,8 @@ struct OptionInfo {
     Kind kind;
     double min; // the range a value is kept in (Choice: the index, Flag: 0 or 1)
     double max;
-    std::array<const char*, 4> choices{}; // Choice: the names in settings.json, by value
-    std::array<const char*, 4> labels{};  // Choice: the names in the panel
+    std::array<const char*, 5> choices{}; // Choice: the names in settings.json, by value
+    std::array<const char*, 5> labels{};  // Choice: the names in the panel
 };
 
 using O = GraphicsOption;
@@ -132,9 +132,9 @@ constexpr std::array<OptionInfo, kGraphicsOptions> kOptions{{
      "Indirect light",
      Kind::Choice,
      0,
-     2,
-     {"sky", "probes", "rt"},
-     {"Sky", "Probe grid", "Ray traced"}},
+     4,
+     {"sky", "probes", "rt", "screen", "hybrid"},
+     {"Sky", "Probe grid", "Ray traced", "Screen gather", "Hybrid"}},
     {O::ProbeSpacing, "probe_spacing", "probe spacing", "Probe spacing", Kind::Number, 0.25, 16},
     // The index of RenderSettings::probeUpdatePeriod 1, 2, 4 or 8.
     {O::ProbeUpdates,
@@ -765,7 +765,15 @@ void DemoGame::graphicsContents(App& app, bool sheet) {
         rows.row(O::ReflectionRoughness, [&] { return slider(s.reflectionRoughness, 0.0f, 1.0f, "%.2f"); });
         if (e.reflections != render::Reflections::Sky) note("Rougher surfaces fade into the sky's reflection", false);
         rows.row(O::IndirectLight, [&] { return combo(O::IndirectLight, int(s.indirectLight)); });
-        if (s.indirectLight != render::IndirectLight::Sky && e.indirectLight == render::IndirectLight::Sky)
+        const bool gathers =
+            e.indirectLight == render::IndirectLight::ScreenSpace || e.indirectLight == render::IndirectLight::Hybrid;
+        const bool grid =
+            e.indirectLight != render::IndirectLight::Sky && e.indirectLight != render::IndirectLight::ScreenSpace;
+        if (s.indirectLight == render::IndirectLight::Hybrid && e.indirectLight != s.indirectLight)
+            note(gathers ? "Using screen gather only" : grid ? "Using probe grid only" : "Using sky only", true);
+        else if (s.indirectLight == render::IndirectLight::ScreenSpace && !gathers)
+            note("No screen gather support. Using sky only.", true);
+        else if (s.indirectLight != render::IndirectLight::Sky && e.indirectLight == render::IndirectLight::Sky)
             note(std::format("-> the sky's ambient light: {}",
                              caps.rayTracing ? reason(s.indirectLight == render::IndirectLight::Probes
                                                           ? "the probe grid"
@@ -773,18 +781,19 @@ void DemoGame::graphicsContents(App& app, bool sheet) {
                                                       "no ray tracing here")
                                              : whyNot),
                  true);
-        else if (e.indirectLight != render::IndirectLight::Sky)
+        if (gathers) note(stats.screenIndirect ? "Screen gather active" : "Gather waiting for a source frame", false);
+        if (grid)
             note(std::format("{} of {} probes traced this frame, 16 x 8 x 16 per cascade around the camera's focus",
                              stats.probes, 2048 * std::clamp(s.probeCascades, 1, render::kMaxProbeCascades)),
                  false);
         rows.row(O::ProbeSpacing, [&] { return slider(s.probeSpacing, 0.5f, 8.0f, "%.2f m"); });
         rows.row(O::ProbeUpdates, [&] { return combo(O::ProbeUpdates, int(graphicsValue(s, O::ProbeUpdates))); });
-        if (e.indirectLight != render::IndirectLight::Sky && s.probeUpdatePeriod > 1)
+        if (grid && s.probeUpdatePeriod > 1)
             note(std::format("Every probe once in {} frames: the light follows changes {} times more slowly",
                              s.probeUpdatePeriod, s.probeUpdatePeriod),
                  false);
         rows.row(O::ProbeCascades, [&] { return sliderInt(s.probeCascades, 1, render::kMaxProbeCascades); });
-        if (e.indirectLight != render::IndirectLight::Sky && s.probeCascades > 1) {
+        if (grid && s.probeCascades > 1) {
             const int cascades = std::clamp(s.probeCascades, 1, render::kMaxProbeCascades);
             note(std::format("Spacing doubles per cascade: {:.0f} m of grid around the focus, {:.2f} m apart near it",
                              16.0f * s.probeSpacing * float(1 << (cascades - 1)), s.probeSpacing),
@@ -792,7 +801,7 @@ void DemoGame::graphicsContents(App& app, bool sheet) {
         }
         rows.row(O::ProbeRelocation, [&] { return checkbox(s.probeRelocation); });
         rows.row(O::ProbeClassification, [&] { return checkbox(s.probeClassification); });
-        if (e.indirectLight != render::IndirectLight::Sky && s.probeClassification)
+        if (grid && s.probeClassification)
             note("Probes with no surface near them trace a quarter of their rays and light nothing", false);
         rows.row(O::RayDenoiser, [&] { return combo(O::RayDenoiser, int(s.rayDenoiser)); });
         if (e.upscaling == render::Upscaling::TemporalDenoised)

@@ -91,7 +91,8 @@ struct QUENCH_ALIGN16 FrameUniforms {
     // occlusion, bit 2: sampler 9 holds the shadows of the local lights whose LocalLight::cone.y is non-zero, bit 3:
     // sampler 7 the reflections (rgb radiance, a: weight), bit 4: sampler 8 the indirect light (rgb, irradiance /
     // pi), bit 5: the probe grid (samplers 10 and 11, probeGrid) lights what bit 4 does not, bit 6: sampler 7 the
-    // screen-space reflections (rgb radiance, a: confidence, which scales their weight).
+    // screen-space reflections (rgb radiance, a: confidence, which scales their weight), bit 7: sampler 8 holds
+    // screen-space diffuse light (rgb cosine-weighted radiance, alpha the share of the hemisphere covered).
     float4 options;
     // Translucent casters (render::ShadowMode::Translucent) in the transmittance maps: x: the cascades that have them
     // (bit n: cascade n; 0: none, the maps are not read), y: 1 / transmittance map size, zw: unused.
@@ -106,8 +107,12 @@ struct QUENCH_ALIGN16 FrameUniforms {
     // without surfaces near them left out (with either, the irradiance atlas has a row of data per probe row).
     float4 probeAtlas;
     // x: the roughness above which surfaces reflect the sky instead of the traced (or screen-space) reflections,
-    // yzw: unused
+    // y: probe grid follows a moving frame, z: inverse range of the near diffuse solution (0: no limit).
     float4 rayLighting;
+    // xyz: local-to-world basis columns. w: components of the probe frame origin.
+    float4 probeX;
+    float4 probeY;
+    float4 probeZ;
     // The local lights' shadow maps (sampler 13): x: texels per side, y: 1 / x, z: the normal offset (texels), w: the
     // tangent of half the field of view of a point light's six maps (a little over 1, so that the filter's taps at a
     // map's edge stay inside it).

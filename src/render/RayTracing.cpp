@@ -936,18 +936,21 @@ void RayTracing::traceShadows(gpu::CommandBuffer& commands, const shader::RayTra
     commands.endTiming();
 }
 
-ProbeGridState RayTracing::placeProbes(const glm::vec3& center, float spacing, int cascades, std::uint32_t flags) {
+ProbeGridState RayTracing::placeProbes(const glm::vec3& center, float spacing, int cascades, std::uint32_t flags,
+                                       bool local) {
     ProbeGridState g;
     g.spacing = std::max(spacing, 0.1f);
     g.counts = kProbeCounts;
     g.cascades = std::clamp(cascades, 1, QUENCH_MAX_PROBE_CASCADES);
     g.flags = flags;
+    g.local = local;
     float s = g.spacing;
     for (int c = 0; c < g.cascades; ++c, s *= 2.0f) {
         const glm::ivec3 cell(glm::floor(center / s));
         g.first[std::size_t(c)] = cell - kProbeCounts / 2;
     }
-    if (std::abs(g.spacing - m_grid.spacing) > 1e-4f || g.cascades != m_grid.cascades || g.flags != m_grid.flags)
+    if (std::abs(g.spacing - m_grid.spacing) > 1e-4f || g.cascades != m_grid.cascades || g.flags != m_grid.flags ||
+        g.local != m_grid.local)
         m_probesValid = false;
     m_grid = g;
     return g;
@@ -970,7 +973,8 @@ std::uint32_t RayTracing::updateProbes(gpu::CommandBuffer& commands, shader::Ray
     const int turn = int(m_probeTurn++ % std::uint32_t(n));
     const std::uint32_t probes = std::uint32_t(kProbeCounts.x * kProbeCounts.y * kProbeCounts.z);
     const std::uint32_t band = probes / std::uint32_t(n);
-    uniforms.probes = glm::vec4(float(kProbeRays), m_grid.spacing * 2.0f, 0.97f, restart ? 1.0f : 0.0f);
+    uniforms.probes =
+        glm::vec4(float(kProbeRays), m_grid.spacing * 2.0f, m_grid.local ? 0.90f : 0.97f, restart ? 1.0f : 0.0f);
     for (std::size_t c = 0; c < cascades; ++c)
         uniforms.previousGrid[c] = glm::vec4(glm::vec3(m_previousFirst[c]), 0.0f);
     // Probes can be without a value in frames in turns (or after them) and where classification leaves them out.

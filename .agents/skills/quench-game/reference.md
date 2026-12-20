@@ -131,6 +131,13 @@ private:
 
 - Settings: `m_renderer->setSettings(render::RenderSettings{...})` (anti-aliasing, shadows, bloom, tone curve,
   render scale, the traced effects). `effects()` is what runs after the device's fallbacks, `fallbacks()` says why.
+- In checkouts with `IndirectLight::ScreenSpace`, `RenderSettings::screenBounceRadius` limits the diffuse gather
+  in metres around each receiver. `indirectRange` limits its distance from the eye (zero keeps the whole view).
+  `screenSpaceRange` independently bounds GTAO and screen reflections in metres. Only use finite ranges if
+  the fade over the last quarter is acceptable. A shared depth pass respects the longest requested distance.
+  `IndirectLight::Hybrid` also uses the probe grid for off-screen light on ray tracing devices. A rigid
+  `View::indirectFrame` can carry the grid and screen history with a vehicle. Keep `probeCenter` in world
+  space. `Renderer::stats().screenIndirect` is false while history warms up, including on a camera cut.
 - Handles are plain values; removing a mesh or material needs its instances removed first. `setTransform(...,
   teleport = true)` for a respawn (no motion blur from the old place).
 - `render::reversedPerspective(fovY, aspect, near)` is the renderer's projection, for picking and projecting points

@@ -504,8 +504,14 @@ bool DemoGame::setRenderSetting(std::string_view name, std::string_view value) {
             s.indirectLight = render::IndirectLight::Probes;
         else if (value == "rt")
             s.indirectLight = render::IndirectLight::RayTraced;
+        else if (value == "screen")
+            s.indirectLight = render::IndirectLight::ScreenSpace;
+        else if (value == "hybrid")
+            s.indirectLight = render::IndirectLight::Hybrid;
         else
             return false;
+    } else if (name == "bounce_radius" && number) {
+        s.screenBounceRadius = std::clamp(*number, 0.1f, 10.0f);
     } else if (name == "probe_spacing" && number) {
         s.probeSpacing = std::clamp(*number, 0.25f, 16.0f);
     } else if (name == "probe_updates" && (value == "1" || value == "2" || value == "4" || value == "8")) {
@@ -782,6 +788,7 @@ std::optional<double> DemoGame::scenarioValue(std::string_view name) const {
     if (name == "local_maps") return double(s.localShadowMaps);
     if (name == "local_map_draws") return double(s.localShadowDraws);
     if (name == "screen_occlusion") return s.screenOcclusion ? 1.0 : 0.0;
+    if (name == "screen_indirect") return s.screenIndirect ? 1.0 : 0.0;
     if (name == "screen_reflections") return s.screenReflections ? 1.0 : 0.0;
     if (name == "screen_prepass_draws") return double(s.screenPrepassDraws);
     if (name == "reflections") return double(int(e.reflections));
@@ -992,12 +999,17 @@ std::string DemoGame::perfDetails(App& app) {
         e.reflections == render::Reflections::RayTraced     ? "rt"
         : e.reflections == render::Reflections::ScreenSpace ? "screen"
                                                             : "sky",
-        e.indirectLight == render::IndirectLight::RayTraced ? "rt"
-        : e.indirectLight == render::IndirectLight::Probes  ? "probes"
-                                                            : "sky",
+        e.indirectLight == render::IndirectLight::RayTraced     ? "rt"
+        : e.indirectLight == render::IndirectLight::Probes      ? "probes"
+        : e.indirectLight == render::IndirectLight::ScreenSpace ? "screen"
+        : e.indirectLight == render::IndirectLight::Hybrid      ? "hybrid"
+                                                                : "sky",
         e.rayDenoiser == render::RayDenoiser::Temporal ? "temporal" : "spatial", e.pathTracer ? 1 : 0,
         double(s.rayMemoryBytes) / (1024.0 * 1024.0));
-    if (e.indirectLight == render::IndirectLight::Probes) {
+    if (e.indirectLight == render::IndirectLight::ScreenSpace || e.indirectLight == render::IndirectLight::Hybrid)
+        details += std::format(" screen_indirect={} bounce_radius={:.2f}", s.screenIndirect ? 1 : 0,
+                               m_renderer->settings().screenBounceRadius);
+    if (e.indirectLight == render::IndirectLight::Probes || e.indirectLight == render::IndirectLight::Hybrid) {
         const render::RenderSettings& rs = m_renderer->settings();
         details += std::format(" probe_spacing={:.2f} probe_updates={} probe_cascades={} probe_relocation={} "
                                "probe_classification={}",

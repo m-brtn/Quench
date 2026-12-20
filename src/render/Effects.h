@@ -16,6 +16,7 @@ struct DeviceSupport {
     bool rayTracing = false;         // gpu::Caps::rayTracing and the ray query shaders in the build
     bool rayLighting = false;        // also the reflection, indirect light and path tracer shaders
     bool screenSpace = false;        // sampledDepth, 16-bit float targets and the screen-space effects' pipelines
+    bool screenBounce = true;        // depends on screenSpace, disabled on failure of either gather pipeline
     bool spatialUpscaling = false;   // gpu::Caps::spatialUpscaling
     bool temporalUpscaling = false;  // gpu::Caps::temporalUpscaling
     bool denoisedUpscaling = false;  // gpu::Caps::denoisedUpscaling

@@ -117,6 +117,12 @@ enum class IndirectLight : std::uint8_t {
     // One ray per pixel over the hemisphere, its hits lit with the probe grid (also running): contact detail the grid
     // is too coarse for. gpu::Caps::rayTracing; else Sky.
     RayTraced,
+    // At half resolution, integrate radiance from nearby visible surfaces. The sky lights the uncovered
+    // directions. Needs a sampleable depth buffer and half-float targets, else Sky.
+    ScreenSpace,
+    // Cover the directions beyond the screen gather with the probe grid. With only one technique available
+    // uses that one, with neither Sky. The screen and per-pixel traced terms share one surface binding.
+    Hybrid,
 };
 
 // The clouds of the scene's weather (Scene::setWeather; docs/weather.md).
@@ -242,6 +248,18 @@ struct RenderSettings {
     Reflections reflections = Reflections::Sky;
     float reflectionRoughness = 0.5f; // traced (or screen-space) reflections up to this roughness, the sky's above
     IndirectLight indirectLight = IndirectLight::Sky;
+    // Radius of the diffuse screen gather in meters (0.1..10). Off-screen and distant light comes from
+    // the sky or probes. Smaller radii emphasize contact rather than color bleeding across a room.
+    float screenBounceRadius = 2.2f;
+    // Optional distance from the eye (m) within which to evaluate ScreenSpace or Hybrid. Fade out over
+    // the outer fifth. 0 keeps the entire view. This also bounds the extra depth pass and the hybrid
+    // grid's caster set when those passes have no other clients. Distant objects then do not occlude
+    // probe rays. Other traced passes such as sun shadows always keep their complete caster set.
+    float indirectRange = 0.0f;
+    // Positive camera radius (metres) fades screen-space occlusion and reflections over its last
+    // quarter. Limits their depth pass only when every other consumer also has a finite reach.
+    // Sky reflections, shadow maps and colour draws keep the full view. Zero is unbounded.
+    float screenSpaceRange = 0.0f;
     float probeSpacing = 2.0f; // m between the probes of the grid (its first cascade)
     // 1..kMaxProbeCascades grids of 16 x 8 x 16 probes around the same point, each twice the spacing of the one
     // before: a surface takes the finest one around it (dense light near the point, coarse light far), blended into
@@ -494,9 +512,13 @@ struct View {
     // A camera cut: no motion from the previous frame; the TAA history, the jitter and the noise sequences restart.
     bool cut = false;
     double time = 0.0; // seconds, for animated surfaces (FrameUniforms::cameraPos.w)
-    // The center of the probe grid (IndirectLight::Probes and RayTraced); unset: the camera. A camera high above
-    // the ground (top-down, strategy) sets the point it looks at, so the grid covers the ground.
+    // The center of the probe grid (IndirectLight::Probes, RayTraced and Hybrid); unset: the camera. A camera high
+    // above the ground (top-down, strategy) sets the point it looks at, so the grid covers the ground.
     std::optional<glm::vec3> probeCenter{};
+    // Rigid local-to-world transform of a moving interior. The screen gather reprojects nearby surfaces in
+    // this frame, and the hybrid grid follows the same origin and axes. Set cut on a change of vehicle.
+    // Unset for a stationary world. ProbeCenter is always specified in world coordinates.
+    std::optional<glm::mat4> indirectFrame{};
 };
 
 struct RenderStats {
@@ -558,6 +580,7 @@ struct RenderStats {
     // prepass gave the depth).
     bool screenOcclusion = false;
     bool screenReflections = false;
+    bool screenIndirect = false; // a diffuse gather with previous radiance this frame (false after a cut)
     std::uint32_t screenPrepassDraws = 0;
     std::uint32_t renderWidth = 0; // the 3D resolution
     std::uint32_t renderHeight = 0;
@@ -582,7 +605,8 @@ struct RenderStats {
     std::uint32_t hitTextures = 0; // material textures in the hit texture arrays
     // Instances in the top level whose hits run their surface's function (SurfaceDesc::rayHit) this frame.
     std::uint32_t rayHitSurfaces = 0;
-    std::uint32_t probes = 0;      // probes traced this frame, in every cascade (IndirectLight::Probes and RayTraced)
+    std::uint32_t probes =
+        0; // probes traced this frame, in every cascade (IndirectLight::Probes, RayTraced and Hybrid)
     std::uint32_t pathSamples = 0; // samples in the path tracer's mean
     // The clouds drawn this frame (Off: none, or no weather on the scene), the size of the volumetric march, how
     // overcast it is around the camera (the weather's mean coverage within 6 km, 0..1: the sky's ambient light moves

@@ -1111,6 +1111,57 @@ by default until measured on the iPhone, and each runs from the prepass at the r
   floors in the walls' shadow and lit only by the other wall's sunlit face; the 1 m grid puts corridor A's probes in
   the walls and the ground, corridor B's in its middle. A's floor is 0.0000 without relocation and 0.2380 with it, B's
   0.2716; with classification on top A 0.2431 (the means of 8 frames after 250).
+- **Diffuse gather.** With `IndirectLight::ScreenSpace`, a nearby wall or screen can colour a diffuse surface
+  even on a GPU without ray tracing. The default stays `Sky`. Select `IndirectLight::Hybrid` to combine the gather
+  with the probe grid for light outside the image. Hybrid uses the available part if only one is supported,
+  or Sky if neither is supported. Check `Renderer::effects().indirectLight` and `Renderer::fallbacks()`.
+  The screen path needs sampled depth, HDR history and two half-float colour attachments.
+
+  ```cpp
+  settings.indirectLight = quench::render::IndirectLight::Hybrid;
+  settings.screenBounceRadius = 2.2f;
+  settings.indirectRange = 24.f;
+  settings.probeSpacing = .55f;
+  settings.probeRelocation = true;
+  settings.probeClassification = true;
+  settings.probeUpdatePeriod = 4;
+  renderer.setSettings(settings);
+  // For an eye in a moving cabin, pass the same rigid local-to-world frame on every render.
+  view.indirectFrame = cabinToWorld;
+  view.probeCenter = glm::vec3(cabinToWorld * glm::vec4(localCenter, 1));
+  ```
+
+  `screenBounceRadius` in metres (0.1 to 10, default 2.2) is the distance from a receiver to the furthest
+  sampled surface. `indirectRange` in metres (default 0, unlimited) is the distance from the eye. The outer
+  fifth of that range blends back to the sky ambient. The renderer can omit distant meshes from the extra
+  depth and ray scene builds only if no other effect needs them. Use a range large enough to include the room
+  and its occluders. Small ranges can miss distant shadowing and light sources.
+
+  `screenSpaceRange` in metres (default 0, unlimited) separately bounds GTAO and screen-space reflections.
+  It fades receivers and reflected hits over the outer quarter. For example, 64 m preserves both effects to
+  48 m and then returns smoothly to the environment response. The extra depth pass keeps a guard band for
+  occluders and takes the union of the effects' ranges. A full-range client, a shared Hi-Z pyramid, a
+  temporal ray pass or a denoised upscale keeps that pass complete. The colour draws, shadow casters, probe
+  rays and water reflections are independent. Compare the furthest visible contact shadows and mirrors in a
+  moving view before opting into a finite range.
+
+  Each half-resolution sample sweeps two slices in both directions. Each step covers a finite interval
+  ([visibility bitmask](https://arxiv.org/abs/2301.11376)). Its bits represent equal projected area in that
+  slice. Only directions not already covered contribute. Depth and orientation at a hit decide whether
+  to reuse its previous HDR radiance. The gather stores reflected light and the fraction of the hemisphere it
+  replaced. A temporal filter rejects unrelated receivers before interpolation. A depth-, plane- and normal-aware
+  reconstruction passes this result to opaque shading through the per-pixel indirect binding (bit 128). Screen
+  AO and the covered fraction overlap. Applying both in full would count the contact shadow twice. Hybrid
+  retains some probe light even at a valid screen hit to reduce the transition as objects leave the image.
+
+  With no `indirectFrame`, the grid stays world aligned. A rigid matrix (unit orthogonal axes and translation,
+  no scale or shear) moves the Hybrid grid, probe directions and offsets, and screen history together.
+  `probeCenter` stays in world coordinates. Use `View::cut` for discontinuities. The first frame after a cut
+  warms history, so `stats().screenIndirect` is false then. The image history assumes one reference frame at
+  a time. Independent motion, thin geometry, hidden objects and sharp highlights can cause errors. The screen
+  path only sees the visible surfaces of the previous image. Probes see the tracing scene and can lag changes
+  by several frames. This is diffuse light. Specular reflections and direct shadows remain separate settings.
+  See `renderer_diffuse_gather` and `renderer_hybrid_offscreen` for colour transfer, motion, range and cuts.
 - **Per-pixel indirect light** (`IndirectLight::RayTraced`): one cosine-weighted ray per pixel, its hit lit as above
   with the probe grid (which runs too); contact detail the grid is too coarse for (sampler 8, bit 16).
 - **Tests.** `renderer_indirect_light_bounces`: the ground next to a red wall turns red with the grid and the
@@ -1517,6 +1568,15 @@ scene.addMaterial({.surface = checker, .params = {...}});
   spot lights in `quenchDirectLight`. With ambient lighting, downward-facing sheets also transmit
   a share of the skylight from above, scaled by occlusion. Probe and per-pixel indirect lighting,
   area lights and path-traced hits keep their usual shading.
+- Define `QUENCH_SURFACE_ENVIRONMENT` before that include to name a function
+  `float4 f(QuenchSurfaceInput i, QuenchSurface s, float3 R, float roughness, float3 sunlight, inout float3 ambient)`.
+  In a forward pass it receives the reflection direction and perceptual roughness of the specular lobe, the
+  sun colour under the clouds, and the diffuse light from the sky or probes before material occlusion.
+  Adjust that light for local visibility or a precomputed transfer field. Return linear specular radiance
+  in RGB and how much of the sky reflection to replace in alpha. The engine still applies the material BRDF
+  and ambient occlusion, and gives priority to traced diffuse light and high-confidence reflection hits.
+  Direct lights and emissive radiance are independent. Guard the function with
+  `#if defined(QUENCH_STAGE_FRAGMENT) && !QUENCH_SURFACE_HIT`. See `tests/render/shaders/custom.hlsl`.
 - Define `QUENCH_SURFACE_SUN_FILTER` before that include to name a function
   `float f(QuenchSurfaceInput i, float visibility)`. It receives the cascaded map's sun visibility
   and returns a replacement clamped to 0..1, before the translucent shadow tint. It runs only in the

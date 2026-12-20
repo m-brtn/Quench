@@ -117,15 +117,17 @@ void effectsPanel(Context& c, const render::RenderSettings& settings, const rend
                        s.transmittanceDraws);
     if (e.localLightShadows > 0 || e.reflections != render::Reflections::Sky ||
         e.indirectLight != render::IndirectLight::Sky)
-        ImGui::TextWrapped("Traced lighting: %d local light shadows, reflections %s, indirect light %s (%u probes); "
+        ImGui::TextWrapped("Lighting: %d local light shadows, reflections %s, indirect light %s (%u probes); "
                            "%s denoiser",
                            e.localLightShadows,
                            e.reflections == render::Reflections::RayTraced     ? "traced"
                            : e.reflections == render::Reflections::ScreenSpace ? "screen space (SSR)"
                                                                                : "sky",
-                           e.indirectLight == render::IndirectLight::RayTraced ? "traced"
-                           : e.indirectLight == render::IndirectLight::Probes  ? "probes"
-                                                                               : "sky",
+                           e.indirectLight == render::IndirectLight::RayTraced     ? "traced"
+                           : e.indirectLight == render::IndirectLight::Probes      ? "probes"
+                           : e.indirectLight == render::IndirectLight::ScreenSpace ? "screen gather"
+                           : e.indirectLight == render::IndirectLight::Hybrid      ? "hybrid"
+                                                                                   : "sky",
                            s.probes, e.rayDenoiser == render::RayDenoiser::Temporal ? "temporal" : "spatial");
     if (e.pathTracer) ImGui::TextWrapped("Path tracer: %u samples", s.pathSamples);
     ImGui::TextWrapped("Anti-aliasing: %s", antiAliasingName(e.antiAliasing));

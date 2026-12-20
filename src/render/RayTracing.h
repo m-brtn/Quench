@@ -91,6 +91,7 @@ struct ProbeGridState {
     glm::ivec3 counts{16, 8, 16};                              // per cascade
     float spacing = 2.0f;                                      // of cascade 0; each next one twice the one before
     int cascades = 1;
+    bool local = false;
     std::uint32_t flags = 0; // FrameUniforms::probeAtlas.w: 1 relocation, 2 classification
     friend bool operator==(const ProbeGridState&, const ProbeGridState&) = default;
 };
@@ -197,7 +198,7 @@ public:
 
     // The probe grid's cascades around a point for this frame (FrameUniforms probeGrid, probeCounts, probeAtlas);
     // flags as ProbeGridState::flags. Another spacing, count of cascades or flags restarts the grid.
-    ProbeGridState placeProbes(const glm::vec3& center, float spacing, int cascades, std::uint32_t flags);
+    ProbeGridState placeProbes(const glm::vec3& center, float spacing, int cascades, std::uint32_t flags, bool local);
     bool probesValid() const { return m_probesValid; }
     std::uint64_t memoryBytes() const;
 

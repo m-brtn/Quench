@@ -37,6 +37,20 @@ float3 quenchOctDecode(float2 e) {
     return normalize(n);
 }
 
+// For a moving grid the lookup, history, ray directions and relocation offsets all live in
+// the same rigid frame. Only the rays themselves and their hit lighting are evaluated in world space.
+float3 quenchProbeOrigin() {
+    return float3(quenchFrame.probeX.w, quenchFrame.probeY.w, quenchFrame.probeZ.w);
+}
+
+float3 quenchProbeWorldDirection(float3 d) {
+    return d.x * quenchFrame.probeX.xyz + d.y * quenchFrame.probeY.xyz + d.z * quenchFrame.probeZ.xyz;
+}
+
+float3 quenchProbeLocalDirection(float3 d) {
+    return float3(dot(d, quenchFrame.probeX.xyz), dot(d, quenchFrame.probeY.xyz), dot(d, quenchFrame.probeZ.xyz));
+}
+
 int3 quenchProbeCounts() { return int3(quenchFrame.probeCounts.xyz); }
 int quenchProbeCascades() { return clamp(int(quenchFrame.probeAtlas.z), 1, QUENCH_MAX_PROBE_CASCADES); }
 uint quenchProbeFlags() { return uint(quenchFrame.probeAtlas.w); }
@@ -136,6 +150,11 @@ float3 quenchProbeCascadeLight(Texture2D<float4> irradiance, Texture2D<float4> d
 // has there, `fallback` beyond it.
 float3 quenchProbeIrradiance(Texture2D<float4> irradiance, Texture2D<float4> distances, SamplerState s, float3 P,
                              float3 N, float3 V, float3 fallback) {
+    [branch] if (quenchFrame.rayLighting.y > 0.5) {
+        P = quenchProbeLocalDirection(P - quenchProbeOrigin());
+        N = quenchProbeLocalDirection(N);
+        V = quenchProbeLocalDirection(V);
+    }
     const int cascades = quenchProbeCascades();
     const int3 counts = quenchProbeCounts();
     const float3 shift = N * 0.2 + V * 0.8;

@@ -165,6 +165,22 @@ QUENCH_TEST(effects_screen_space_fallbacks) {
     CHECK(selectEffects(s, full).upscaling == Upscaling::Temporal,
           "nothing traced for the denoising upscaler: temporal upscaling");
 
+    RenderSettings diffuse;
+    diffuse.indirectLight = IndirectLight::Hybrid;
+    CHECK(selectEffects(diffuse, full).indirectLight == IndirectLight::Hybrid, "hybrid with both techniques");
+    CHECK(selectEffects(diffuse, maps).indirectLight == IndirectLight::ScreenSpace, "hybrid without ray queries");
+    CHECK(selectEffects(diffuse, noDepth).indirectLight == IndirectLight::Sky, "hybrid without either technique");
+    auto gridOnly = full;
+    gridOnly.screenBounce = false;
+    CHECK(selectEffects(diffuse, gridOnly).indirectLight == IndirectLight::Probes, "independent grid fallback");
+    diffuse.indirectLight = IndirectLight::ScreenSpace;
+    diffuse.upscaling = Upscaling::TemporalDenoised;
+    CHECK(selectEffects(diffuse, full).indirectLight == IndirectLight::ScreenSpace &&
+              selectEffects(diffuse, full).upscaling == Upscaling::Temporal,
+          "a screen gather never requests ray denoising inputs");
+    CHECK(selectEffects(diffuse, gridOnly).indirectLight == IndirectLight::Sky,
+          "a screen gather must not switch on the more expensive grid");
+
     // Reflections: ray traced, else screen space with the fallbacks, else the sky's.
     RenderSettings r;
     r.reflections = Reflections::RayTraced;

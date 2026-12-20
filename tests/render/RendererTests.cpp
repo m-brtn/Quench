@@ -1441,6 +1441,39 @@ QUENCH_TEST(renderer_custom_surface_shader) {
     CHECK(below.g < 200 || below.b > 60, "nothing at the unlifted place: %d %d %d", below.r, below.g, below.b);
 }
 
+// Black scene, no lamps. Only local specular (red) and diffuse (blue) can reach the eye.
+QUENCH_TEST(renderer_surface_environment) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings());
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Result<SurfaceId> surface = renderer->addSurface({.vertexShader = shaders::render_test.find("surface_vs"),
+                                                      .fragmentShader = shaders::render_test.find("surface_fs"),
+                                                      .name = "local environment"});
+    REQUIRE(surface, "%s", surface.error().c_str());
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    MaterialDesc local{.surface = *surface};
+    local.params[2] = {0, 0, .5f, 1};
+    local.params[3] = {20, 0, 0, 1};
+    const auto material = scene.addMaterial(local);
+    scene.addInstance({.mesh = addMesh(scene, planeMesh(glm::vec2(4))), .material = material});
+    auto target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const auto center = [&]() {
+        return at(renderOnce(device, *renderer, scene, kTopView, *target), glm::ivec2(kSize / 2));
+    };
+    const auto both = center();
+    local.params[3].a = 0;
+    scene.setMaterial(material, local);
+    const auto blue = center();
+    local.params[2].a = 0;
+    scene.setMaterial(material, local);
+    const auto dark = center();
+    CHECK(both.r > 50 && both.b > 100 && both.g < 12, "missing local radiance: %d %d %d", both.r, both.g, both.b);
+    CHECK(blue.r < 12 && blue.b > 100 && blue.g < 12, "local specular weight: %d %d %d", blue.r, blue.g, blue.b);
+    CHECK(sum(dark) < 6, "local light survived disabling: %d", sum(dark));
+}
+
 // quench/Wind.hlsli: a stem 0.5 m above its root at 10 m stands upright without a weather and in a calm, and bends
 // downwind (about 0.77 radians at its top in the 9.7 m/s at 10.5 m of a 20 m/s wind) either way the wind blows.
 QUENCH_TEST(renderer_wind_sways_plants) {
@@ -4305,6 +4338,176 @@ QUENCH_TEST(renderer_ray_traced_reflections) {
           sum(o), sum(at(sky, open)));
 }
 
+// A luminous surface with no matching Light in a black room. A white floor can turn red only
+// through the material's radiance. Repeat the test in a translated, rotated frame and after a cut.
+QUENCH_TEST(renderer_diffuse_gather) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    settings.indirectLight = IndirectLight::ScreenSpace;
+    settings.screenBounceRadius = 2.4f;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    if (renderer->effects().indirectLight != IndirectLight::ScreenSpace)
+        QUENCH_SKIP("no depth sampling or half-float targets");
+
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    const auto floor =
+        scene.addInstance({.mesh = addMesh(scene, planeMesh(glm::vec2(7.0f))),
+                           .material = scene.addMaterial({.baseColor = glm::vec4(0.9f), .roughness = 1})});
+    const auto panel = scene.addInstance(
+        {.mesh = addMesh(scene, boxMesh(glm::vec3(0.6f))),
+         .material = scene.addMaterial({.baseColor = glm::vec4(0, 0, 0, 1), .emissive = glm::vec3(3.0f, 0, 0)})});
+    auto target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const View camera = lookAt({0, 1.65f, 3.2f}, {0, 0.18f, 0.3f});
+    const glm::ivec2 near = pixelOf(camera, {0, 0, 0.88f}), far = pixelOf(camera, {1.8f, 0, -0.5f});
+    const auto move = [&](const glm::mat4& t) {
+        scene.setTransform(floor, t);
+        scene.setTransform(panel, glm::translate(t, {0, 0.60f, -0.28f}));
+        View eye = camera;
+        eye.view = camera.view * glm::inverse(t);
+        eye.indirectFrame = t;
+        eye.probeCenter = glm::vec3(t * glm::vec4(0, .5f, 0, 1));
+        return eye;
+    };
+    View view = move(glm::mat4(1));
+    const auto first = renderOnce(device, *renderer, scene, view, *target);
+    REQUIRE(first.size() == kSize * kSize, "%zu pixels", first.size());
+    CHECK(!renderer->stats().screenIndirect && renderer->stats().screenPrepassDraws > 0,
+          "first frame should only remember geometry and radiance");
+    const auto steady = settle(device, *renderer, scene, view, *target, 16);
+    REQUIRE(steady.size() == first.size(), "%zu pixels", steady.size());
+    CHECK(renderer->stats().screenIndirect && renderer->stats().probes == 0, "missing screen-only gather");
+    const Rgba8 a = at(steady, near), b = at(steady, far);
+    std::printf("  gather near (%d %d %d), far (%d %d %d), cold %d\n", a.r, a.g, a.b, b.r, b.g, b.b, at(first, near).r);
+    CHECK(a.r > at(first, near).r + 25 && a.r > a.g + 25 && a.r > a.b + 25, "missing red bounce");
+    CHECK(a.r > b.r + 10, "light does not fall off with distance");
+    view = move(glm::rotate(glm::translate(glm::mat4(1), {.56f, .32f, 0}), .21f, {0, 1, 0}));
+    const auto moving = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(renderer->stats().screenIndirect && std::abs(int(at(moving, near).r) - int(a.r)) < 32,
+          "light did not follow the rigid frame: %d vs %d", at(moving, near).r, a.r);
+    scene.setVisible(panel, false);
+    view.cut = true;
+    const auto cut = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(!renderer->stats().screenIndirect && sum(at(cut, near)) < 6, "retained an old bounce on a cut");
+    view.cut = false;
+    const auto clean = settle(device, *renderer, scene, view, *target, 3);
+    CHECK(sum(at(clean, near)) < 6, "retained radiance of missing panel");
+    scene.setVisible(panel, true);
+
+    settings.indirectRange = .8f;
+    renderer->setSettings(settings);
+    const auto limited = settle(device, *renderer, scene, view, *target, 12);
+    CHECK(sum(at(limited, near)) < 6, "gather escaped range: %d", sum(at(limited, near)));
+    // A neighbouring effect may require the full depth even when the gather is range limited.
+    settings.ambientOcclusion = AmbientOcclusion::ScreenSpace;
+    renderer->setSettings(settings);
+    const auto shared = settle(device, *renderer, scene, view, *target, 4);
+    CHECK(renderer->stats().screenOcclusion && sum(at(shared, near)) < 6, "shared depth expanded the gather");
+    // An unbounded screen effect needs both objects, even when the gather alone would cull the panel.
+    // Once both supports are finite only the large plane reaches the camera sphere.
+    settings.screenBounceRadius = .25f;
+    settings.occlusionRadius = .25f;
+    settings.reflections = Reflections::ScreenSpace;
+    renderer->setSettings(settings);
+    settle(device, *renderer, scene, view, *target, 3);
+    const auto fullDraws = renderer->stats().screenPrepassDraws;
+    settings.screenSpaceRange = .8f;
+    renderer->setSettings(settings);
+    settle(device, *renderer, scene, view, *target, 3);
+    CHECK(fullDraws == 2 && renderer->stats().screenPrepassDraws == 1, "full %u local %u prepass draws", fullDraws,
+          renderer->stats().screenPrepassDraws);
+    settings.indirectRange = 0;
+    settings.screenBounceRadius = 2.4f;
+    renderer->setSettings(settings);
+    const auto wide = settle(device, *renderer, scene, view, *target, 12);
+    CHECK(renderer->stats().screenPrepassDraws == fullDraws && at(wide, near).r >= 25,
+          "local AO removed a hit from unbounded GI");
+    settings.screenSpaceRange = 0;
+    settings.indirectLight = IndirectLight::Hybrid;
+    settings.probeSpacing = .42f;
+    settings.probeRelocation = true;
+    settings.probeClassification = true;
+    settings.probeUpdatePeriod = 4;
+    settings.reflections = Reflections::ScreenSpace;
+    settings.ambientOcclusion = AmbientOcclusion::ScreenSpace;
+    renderer->setSettings(settings);
+    const bool hybrid = renderer->effects().indirectLight == IndirectLight::Hybrid;
+    view = move(glm::rotate(glm::translate(glm::mat4(1), {40, -7, -15}), 1.17f, {0, 1, 0}));
+    const auto combined = settle(device, *renderer, scene, view, *target, 16);
+    const auto& stats = renderer->stats();
+    CHECK(stats.screenIndirect && stats.screenOcclusion && stats.screenReflections,
+          "missing shared screen-space effects");
+    CHECK(hybrid ? stats.probes == 512 : stats.probes == 0, "hybrid %d, probes %u", int(hybrid), stats.probes);
+    CHECK(at(combined, near).r > at(combined, near).b + 20, "missing bounce with shared depth");
+    settings.indirectLight = IndirectLight::Sky;
+    renderer->setSettings(settings);
+    renderOnce(device, *renderer, scene, view, *target);
+    CHECK(!renderer->stats().screenIndirect && renderer->stats().probes == 0, "gather survived disabling");
+}
+
+// The light is entirely outside a downward-facing camera's frustum, even at its nearest
+// corner. Only the probe rays can find it. Roll, yaw and translate the whole room and carry
+// its irradiance field with it. An incorrectly world-aligned field goes black or samples sky.
+QUENCH_TEST(renderer_hybrid_offscreen) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    settings.indirectLight = IndirectLight::Hybrid;
+    settings.indirectRange = 4;
+    settings.screenBounceRadius = 1.8f;
+    settings.probeSpacing = .28f;
+    settings.probeRelocation = true;
+    settings.probeClassification = true;
+    settings.probeUpdatePeriod = 4;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    if (renderer->effects().indirectLight != IndirectLight::Hybrid) QUENCH_SKIP("requires tracing and a screen gather");
+
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    const auto floor =
+        scene.addInstance({.mesh = addMesh(scene, planeMesh(glm::vec2(4.0f))),
+                           .material = scene.addMaterial({.baseColor = glm::vec4(.8f), .roughness = 1})});
+    const auto wall =
+        scene.addInstance({.mesh = addMesh(scene, boxMesh({.32f, .56f, .76f})),
+                           .material = scene.addMaterial({.baseColor = glm::vec4(0, 0, 0, 1), .emissive = {3, 0, 0}})});
+    auto target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const View camera = lookAt({0, 1.35f, 0}, {0, 0, 0}, {0, 0, -1});
+    const auto near = pixelOf(camera, {.36f, 0, 0});
+    const auto far = pixelOf(camera, {-.52f, 0, 0});
+    REQUIRE(pixelOf(camera, {1.25f - .32f, 0, 0}).x > int(kSize), "emitter visible");
+    const auto move = [&](const glm::mat4& t) {
+        scene.setTransform(floor, t);
+        scene.setTransform(wall, glm::translate(t, {1.25f, .56f, 0}));
+        View eye = camera;
+        eye.view = camera.view * glm::inverse(t);
+        eye.indirectFrame = t;
+        eye.probeCenter = glm::vec3(t * glm::vec4(0, .5f, 0, 1));
+        return eye;
+    };
+    View view = move(glm::mat4(1));
+    const auto initial = settle(device, *renderer, scene, view, *target, 24);
+    const auto a = at(initial, near), b = at(initial, far);
+    CHECK(a.r > 28 && a.r > a.g + 25 && a.r > a.b + 25 && a.r > b.r + 10,
+          "missing indirect lighting from a hidden wall");
+    const auto t =
+        glm::rotate(glm::rotate(glm::translate(glm::mat4(1), {50, -6, 67}), 1.23f, {0, 1, 0}), -.37f, {0, 0, 1});
+    view = move(t);
+    const auto first = at(renderOnce(device, *renderer, scene, view, *target), near);
+    const auto steady = at(settle(device, *renderer, scene, view, *target, 24), near);
+    CHECK(renderer->stats().screenIndirect && renderer->stats().probes == 512, "lost moving grid");
+    CHECK(std::abs(int(a.r) - int(first.r)) < 22 && std::abs(int(a.r) - int(steady.r)) < 22,
+          "lighting shifted in a rigid frame");
+    settings.indirectLight = IndirectLight::ScreenSpace;
+    renderer->setSettings(settings);
+    const auto plain = at(settle(device, *renderer, scene, view, *target, 8), near);
+    CHECK(sum(plain) < 6, "found offscreen source with no tracing");
+    std::printf("  hidden panel, near %d %d %d, far %d, moving %d, steady %d, screen only %d\n", a.r, a.g, a.b, b.r,
+                first.r, steady.r, plain.r);
+}
+
 // Screen-space reflections on every backend, on the mirror floor of the traced ones: from the second frame (the first
 // keeps its image for the next one's hits) the emissive box's mirror image where the sky's reflection was, from a
 // prepass of their own. With screenSpaceFallbacks they replace ray-traced reflections where the device cannot trace;
@@ -5281,7 +5484,11 @@ QUENCH_TEST(renderer_indirect_light_furnace) {
                     traced = measure(IndirectLight::RayTraced);
     std::printf("  floor / sphere: sky %.3f %.3f, probes %.3f %.3f, traced %.3f %.3f\n", double(sky.x), double(sky.y),
                 double(probes.x), double(probes.y), double(traced.x), double(traced.y));
-    for (const glm::vec2 v : {probes, traced}) {
+    const auto gathered = measure(IndirectLight::ScreenSpace);
+    const auto hybrid = measure(IndirectLight::Hybrid);
+    std::printf("  floor / sphere: screen %.3f %.3f, hybrid %.3f %.3f\n", double(gathered.x), double(gathered.y),
+                double(hybrid.x), double(hybrid.y));
+    for (const glm::vec2 v : {probes, traced, gathered, hybrid}) {
         CHECK(std::abs(v.x / sky.x - 1.0f) < 0.06f, "the open floor as with the sky's light: %.3f vs %.3f", double(v.x),
               double(sky.x));
         CHECK(v.y / sky.y > 0.85f && v.y / sky.y < 1.03f, "the sphere about as with the sky's light: %.3f vs %.3f",

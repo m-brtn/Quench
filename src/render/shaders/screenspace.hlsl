@@ -66,6 +66,12 @@ float3 ssViewAt(float2 pixel, float d) {
     return (ss.rayOrigin.xyz + pixel.x * ss.rayX.xyz + pixel.y * ss.rayY.xyz) / d;
 }
 
+// Fade receivers and reflected hits before their geometry leaves the local prepass.
+// Squared distance keeps the same sphere on wide displays as at the centre.
+float ssDetail(float3 P) {
+    return 1.0 - smoothstep(0.5625, 1.0, dot(P, P) * ss.reflectionParams.w);
+}
+
 #if defined(QUENCH_ENTRY_ss_gtao_fs)
 Texture2D<float> depthTex : QUENCH_TEXTURE(0);
 SamplerState depthSampler : QUENCH_SAMPLER(0);
@@ -92,6 +98,8 @@ float4 ss_gtao_fs(FullscreenOut vin) : SV_Target0 {
     const float d = depthTex.Load(int3(p, 0));
     if (d <= 0.0) return float4(1.0, 0.0, 0.0, 1.0);
     const float3 surface = ssViewAt(float2(p) + 0.5, d);
+    const float fade = ssDetail(surface);
+    if (fade <= 0.0) return float4(1.0, d, 0.0, 1.0);
     // The normal from the depth: the smaller difference on each axis keeps edges from bending it.
     const float3 R = ssPositionAt(p + int2(1, 0)) - surface, L = surface - ssPositionAt(p - int2(1, 0));
     const float3 D = ssPositionAt(p + int2(0, 1)) - surface, U = surface - ssPositionAt(p - int2(0, 1));
@@ -165,7 +173,7 @@ float4 ss_gtao_fs(FullscreenOut vin) : SV_Target0 {
     }
     visibility /= sliceCount;
     visibility = pow(saturate(visibility), 2.2);
-    return float4(max(0.03, visibility), d, 0.0, 1.0);
+    return float4(lerp(1.0, max(0.03, visibility), fade), d, 0.0, 1.0);
 }
 #endif
 
@@ -320,6 +328,8 @@ float4 ss_reflect_fs(FullscreenOut vin) : SV_Target0 {
     const float4 g = normalTex.Load(int3(p, 0));
     if (g.w >= ss.reflection.w || dot(g.xyz, g.xyz) <= 0.0) return float4(0.0, 0.0, 0.0, 0.0);
     const float3 P = ssViewAt(float2(p) + 0.5, d);
+    const float fade = ssDetail(P);
+    if (fade <= 0.0) return float4(0.0, 0.0, 0.0, 0.0);
     const float3 V = normalize(-P);
     const float3 N = normalize(g.xyz);
     uint seed = rtSeed(uint2(h), uint(ss.reflectionParams.x), 0x55e1u);
@@ -394,7 +404,8 @@ float4 ss_reflect_fs(FullscreenOut vin) : SV_Target0 {
     const float far = saturate((steps - i) / (steps * 0.25));
     const float3 previous = ssProject(ss.previousViewProj, origin + R * hi);
     if (previous.z <= 1e-4) return float4(0.0, 0.0, 0.0, 0.0);
-    const float confidence = facing * away * far * ssEdge(hitUv) * ssEdge(previous.xy);
+    const float confidence = facing * away * far * ssEdge(hitUv) * ssEdge(previous.xy) *
+                             min(fade, ssDetail(origin + R * hi));
     if (confidence <= 0.0) return float4(0.0, 0.0, 0.0, 0.0);
     float3 color = historyTex.SampleLevel(historySampler, previous.xy, 0.0).rgb;
     const float l = max(max(color.r, color.g), color.b);
@@ -476,3 +487,4 @@ float4 ss_reflect_resolve_fs(FullscreenOut vin) : SV_Target0 {
     return float4(sum.rgb / colorWeight, sum.a / weight);
 }
 #endif
+#include "ScreenBounce.hlsli"

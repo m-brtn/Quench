@@ -18,6 +18,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 
 namespace quench::render::detail {
 
@@ -34,6 +35,7 @@ public:
         bool ownDepth = false; // a depth prepass of its own (frames where nothing is traced), and its G-buffer
         bool occlusion = false;
         bool reflections = false;
+        bool diffuse = false;
         bool localShadows = false;
         friend bool operator==(const Targets&, const Targets&) = default;
     };
@@ -45,6 +47,7 @@ public:
     const gpu::Texture& gbufferNormal() const { return m_gbufferNormal; }
     const gpu::Texture& gbufferAlbedo() const { return m_gbufferAlbedo; }
     const gpu::Texture& reflections() const { return m_reflections; }
+    const gpu::Texture& diffuse() const { return m_diffuse; }
     const gpu::Texture& localShadows() const { return m_localShadows; }
 
     // GTAO from `depth` (at half resolution), accumulated over frames, into alpha of `mask` (an Rgba8Unorm target of
@@ -77,6 +80,17 @@ public:
     void reflect(gpu::CommandBuffer& commands, const gpu::Texture& depth, const gpu::Texture& normal,
                  const shader::ScreenSpaceUniforms& uniforms, const shader::LightUniforms& lights);
 
+    // Keep the half-resolution geometry even on a cut. The next frame needs it to reject hidden light
+    // sources. Normal and depth come from the same depth prepass as GTAO. No G-buffer is needed.
+    bool initBounce(std::uint32_t& pipelines);
+    bool bounceReady() const { return static_cast<bool>(m_gatherPipeline) && static_cast<bool>(m_upsamplePipeline); }
+    void dropBounceHistory() { m_bounceFrames = 0; }
+    bool bounceHistory(const std::optional<glm::mat4>& frame) const {
+        return m_bounceFrames > 0 && m_historyValid && frame.has_value() == m_bounceFrame.has_value();
+    }
+    void bounce(gpu::CommandBuffer& commands, const gpu::Texture& depth, shader::ScreenSpaceUniforms params,
+                const glm::vec3& cameraPos, const std::optional<glm::mat4>& frame, float radius);
+
     // The shadows of the lights with shadow maps (LocalLight::cone.y = channel + 1) from `depth` (at half resolution,
     // the shadow maps through `mapSampler`) into localShadows() (Rgba8Unorm, the render size, blurred and upsampled).
     void resolveLocalShadows(gpu::CommandBuffer& commands, const gpu::Texture& depth, const gpu::Texture& maps,
@@ -95,6 +109,8 @@ private:
     gpu::GraphicsPipeline m_blurAlphaPipeline; // writes its alpha only
     gpu::GraphicsPipeline m_reflectPipeline;
     gpu::GraphicsPipeline m_resolvePipeline;
+    gpu::GraphicsPipeline m_gatherPipeline;
+    gpu::GraphicsPipeline m_upsamplePipeline;
     gpu::GraphicsPipeline m_localPipeline;
     gpu::GraphicsPipeline m_localBlurPipeline;
     gpu::Texture m_depth, m_term, m_mask, m_localTerm, m_localShadows;
@@ -105,6 +121,12 @@ private:
     bool m_occlusionValid = false;
     std::uint32_t m_occlusionFrame = 0;
     gpu::Texture m_gbufferNormal, m_gbufferAlbedo, m_reflectTerm, m_reflections, m_history;
+    std::array<gpu::Texture, 2> m_gather;
+    std::array<gpu::Texture, 2> m_guide;
+    gpu::Texture m_diffuse;
+    std::optional<glm::mat4> m_bounceFrame;
+    std::uint32_t m_bounceFrames = 0;
+    std::size_t m_gatherIndex = 0;
     Targets m_targets{};
     glm::mat4 m_historyViewProj{1.0f};
     glm::vec3 m_historyCamera{0.0f};

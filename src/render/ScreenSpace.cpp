@@ -108,11 +108,18 @@ bool ScreenSpace::ensureTargets(const Targets& targets) {
     if (ok && targets.reflections)
         ok = createTarget(m_reflectTerm, kReflectionFormat, target, (w + 1) / 2, (h + 1) / 2, "render ssr term") &&
              createTarget(m_reflections, kReflectionFormat, target, w, h, "render ssr") &&
-             createTarget(m_history, targets.imageFormat, TextureUsage::Sampled, w, h, "render ssr history") &&
              (!targets.ownDepth || (createTarget(m_gbufferNormal, RayTracing::gbufferNormalFormat(), target, w, h,
                                                  "render screen-space gbuffer normal") &&
                                     createTarget(m_gbufferAlbedo, RayTracing::gbufferAlbedoFormat(), target, w, h,
                                                  "render screen-space gbuffer albedo")));
+    if (ok && (targets.reflections || targets.diffuse))
+        ok = createTarget(m_history, targets.imageFormat, TextureUsage::Sampled, w, h, "render screen radiance");
+    if (ok && targets.diffuse) {
+        for (std::size_t i = 0; i < m_gather.size() && ok; ++i)
+            ok = createTarget(m_gather[i], kHistoryFormat, target, (w + 1) / 2, (h + 1) / 2, "render diffuse gather") &&
+                 createTarget(m_guide[i], kHistoryFormat, target, (w + 1) / 2, (h + 1) / 2, "render gather geometry");
+        if (ok) ok = createTarget(m_diffuse, kHistoryFormat, target, w, h, "render screen diffuse");
+    }
     if (ok && targets.localShadows)
         ok = createTarget(m_localTerm, kMaskFormat, target, (w + 1) / 2, (h + 1) / 2, "render local shadows term") &&
              createTarget(m_localShadows, kMaskFormat, target, w, h, "render local shadows");
@@ -135,6 +142,10 @@ void ScreenSpace::releaseTargets() {
     m_reflectTerm = {};
     m_reflections = {};
     m_history = {};
+    m_diffuse = {};
+    m_gather = {};
+    m_guide = {};
+    dropBounceHistory();
     m_localTerm = {};
     m_localShadows = {};
     m_targets = {};
@@ -237,6 +248,81 @@ void ScreenSpace::reflect(gpu::CommandBuffer& commands, const gpu::Texture& dept
         pass.draw(3);
         pass.end();
     }
+}
+
+bool ScreenSpace::initBounce(std::uint32_t& pipelines) {
+    // Defer both extra pipelines until a game requests diffuse light.
+    const ShaderBlob* fullscreen = shaders::render_frame.find("fullscreen_vs");
+    const auto make = [&](gpu::GraphicsPipeline& out, const char* entry, std::size_t count) {
+        const ShaderBlob* shader = shaders::render_screenspace.find(entry);
+        if (!shader) {
+            log::error("render", "pipeline '{}': the shader is not in this build", entry);
+            return false;
+        }
+        const gpu::ColorTargetDesc outputs[] = {{kHistoryFormat}, {kHistoryFormat}};
+        auto p = m_device->createPipeline(
+            {.vertexShader = fullscreen, .fragmentShader = shader, .colorTargets = {outputs, count}, .name = entry});
+        if (!p) {
+            log::error("render", "pipeline '{}': {}", entry, p.error());
+            return false;
+        }
+        out = std::move(*p);
+        ++pipelines;
+        return true;
+    };
+    return make(m_gatherPipeline, "ss_bounce_fs", 2) && make(m_upsamplePipeline, "ss_bounce_resolve_fs", 1);
+}
+
+void ScreenSpace::bounce(gpu::CommandBuffer& commands, const gpu::Texture& depth, shader::ScreenSpaceUniforms params,
+                         const glm::vec3& cameraPos, const std::optional<glm::mat4>& frame, float radius) {
+    const bool history = bounceHistory(frame);
+    if (!history) m_bounceFrames = 0;
+    params.bounce = glm::vec4(std::clamp(radius, 0.1f, 10.0f), float(m_bounceFrames % 64),
+                              float(std::min(m_bounceFrames, 2u)), float(std::min(m_bounceFrames, 8u)));
+    glm::mat4 motion(1.0f);
+    if (history) {
+        if (frame) {
+            // current camera-relative world -> local -> previous camera-relative world. Subtract the
+            // origins before rotating, so the precision of small motions survives a large world.
+            const glm::mat3 rotation = glm::mat3(*m_bounceFrame) * glm::transpose(glm::mat3(*frame));
+            motion = glm::mat4(rotation);
+            motion[3] = glm::vec4(rotation * (cameraPos - glm::vec3((*frame)[3])) +
+                                      (glm::vec3((*m_bounceFrame)[3]) - m_historyCamera),
+                                  1.0f);
+        } else {
+            motion[3] = glm::vec4(cameraPos - m_historyCamera, 1.0f);
+        }
+    }
+    params.bounceTransform = motion;
+    params.bounceViewProj = m_historyViewProj * motion;
+    const auto next = m_gatherIndex;
+    const auto prior = 1 - next;
+    const gpu::ColorTarget outputs[] = {{.texture = m_gather[next], .load = gpu::LoadOp::DontCare},
+                                        {.texture = m_guide[next], .load = gpu::LoadOp::DontCare}};
+    if (gpu::RenderPass pass = commands.beginRenderPass(outputs, nullptr)) {
+        const gpu::TextureSamplerBinding samplers[] = {
+            {depth, *m_point}, {m_history, *m_linear}, {m_guide[prior], *m_point}, {m_gather[prior], *m_point}};
+        pass.bindPipeline(m_gatherPipeline);
+        pass.bindSamplers(kFragment, 0, samplers);
+        pass.pushUniforms(kFragment, 1, params);
+        pass.draw(3);
+        pass.end();
+    }
+    if (history) {
+        const gpu::ColorTarget color{.texture = m_diffuse, .load = gpu::LoadOp::DontCare, .cycle = true};
+        if (gpu::RenderPass pass = commands.beginRenderPass(color)) {
+            const gpu::TextureSamplerBinding samplers[] = {
+                {depth, *m_point}, {m_guide[next], *m_point}, {m_gather[next], *m_point}};
+            pass.bindPipeline(m_upsamplePipeline);
+            pass.bindSamplers(kFragment, 0, samplers);
+            pass.pushUniforms(kFragment, 1, params);
+            pass.draw(3);
+            pass.end();
+        }
+    }
+    m_gatherIndex = prior;
+    m_bounceFrame = frame;
+    ++m_bounceFrames;
 }
 
 void ScreenSpace::resolveLocalShadows(gpu::CommandBuffer& commands, const gpu::Texture& depth, const gpu::Texture& maps,

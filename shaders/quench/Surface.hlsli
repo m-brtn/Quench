@@ -430,6 +430,13 @@ float3 quenchLampHighlight(QuenchSurface s, float3 V, float3 toLamp, float radiu
 float QUENCH_SURFACE_SUN_FILTER(QuenchSurfaceInput i, float visibility);
 #endif
 
+#ifdef QUENCH_SURFACE_ENVIRONMENT
+// A local environment returns incoming specular radiance and its weight. Adjust the low-frequency
+// diffuse field in place. Local occlusion, screen hits and traced reflection confidence still apply.
+float4 QUENCH_SURFACE_ENVIRONMENT(QuenchSurfaceInput i, QuenchSurface s, float3 R, float roughness,
+                                  float3 sunlight, inout float3 ambient);
+#endif
+
 // The engine's lighting of a surface: the sun with its shadows, the local and area lights, the sky as ambient and as
 // a reflection blurred toward the ambient with roughness (TrailForge's shadeSplitEnv without its game terms). The
 // shape of an area light (MaterialUniforms::shading.w) shows its radiance only, on its emitting faces.
@@ -607,14 +614,30 @@ float3 quenchShade(QuenchSurface s, QuenchSurfaceInput i) {
     // The indirect light: traced per pixel (it has its own occlusion), the probe grid, or the sky's ambient.
     const bool tracedIndirect = (rayTraced & 16u) != 0u;
     float3 ambient = quenchAmbient(N);
-    [branch] if (tracedIndirect) {
-        ambient = quenchRayIndirect.SampleLevel(quenchRayIndirectSampler, screenUv, 0.0).rgb;
-    } else if ((rayTraced & 32u) != 0u) {
-        ambient = quenchProbeIrradiance(quenchProbeIrradianceAtlas, quenchProbeDistanceAtlas, quenchProbeSampler,
-                                        i.world, N, V, ambient);
+    [branch] if (!tracedIndirect && (rayTraced & 32u) != 0u) {
+        const float range = saturate(5.0 - 5.0 * quenchFrame.rayLighting.z * length(i.world - quenchFrame.cameraPos.xyz));
+        [branch] if (range > 0.0) {
+            const float3 field = quenchProbeIrradiance(quenchProbeIrradianceAtlas, quenchProbeDistanceAtlas,
+                                                      quenchProbeSampler, i.world, N, V, ambient);
+            ambient = lerp(ambient, field, range);
+        }
     }
-    const float occlusion = (rayTraced & 2u) != 0u && !tracedIndirect ? s.occlusion * rayMask.a : s.occlusion;
-    color += ambient * s.albedo * (1.0 - s.metallic) * occlusion;
+    const float3 R = reflect(-V, lobeNormal);
+#ifdef QUENCH_SURFACE_ENVIRONMENT
+    const float4 localLight = QUENCH_SURFACE_ENVIRONMENT(i, s, R, lobeRoughness, sun, ambient);
+#endif
+    const float visible = (rayTraced & 2u) != 0u && !tracedIndirect ? rayMask.a : 1.0;
+    const float occlusion = s.occlusion * visible;
+    // Both paths share the irradiance binding. Screen AO and the covered solid angle
+    // overlap. Remove only the uncovered part of the former from the coarse lighting.
+    float3 indirect = ambient * visible;
+    [branch] if ((rayTraced & 144u) != 0u) {
+        const float4 bounce = quenchRayIndirect.SampleLevel(quenchRayIndirectSampler, screenUv, 0.0);
+        const float hidden = saturate(visible + bounce.a - 1.0);
+        const float local = (rayTraced & 32u) != 0u ? 0.58 : 1.0;
+        indirect = tracedIndirect ? bounce.rgb : indirect + (bounce.rgb - ambient * hidden) * local;
+    }
+    color += indirect * s.albedo * (1.0 - s.metallic) * s.occlusion;
 #ifdef QUENCH_SURFACE_BACKLIGHT
     // The far side of a downward-facing leaf also receives diffuse skylight under cloud.
     // Use the same shelter as the visible side, and leave traced indirect light alone.
@@ -623,9 +646,11 @@ float3 quenchShade(QuenchSurface s, QuenchSurfaceInput i) {
     }
 #endif
     // Sun-shadowed areas see less of the bright sky in their reflection.
-    const float3 R = reflect(-V, lobeNormal);
     const float3 sky = quenchSkyReflection(quenchSkyCube, quenchSkyCubeSampler, R, lobeRoughness);
     float3 env = lerp(sky, ambient, saturate(lobeRoughness * 1.2)) * lerp(0.35, 1.0, shadow);
+#ifdef QUENCH_SURFACE_ENVIRONMENT
+    env = lerp(env, localLight.rgb, saturate(localLight.w));
+#endif
     float envOcclusion = occlusion;
     // Traced reflections up to the roughness cutoff, faded into the sky's over its last quarter; screen-space ones
     // (bit 6) also by their confidence in alpha.

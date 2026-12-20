@@ -25,7 +25,7 @@ struct QUENCH_ALIGN16 ScreenSpaceUniforms {
     // roughness cutoff (RenderSettings::reflectionRoughness)
     float4 reflection;
     // x: the noise's frame, y: depth tolerance of the resolve (relative to the view depth), z: the growth of the
-    // march's steps, w: unused
+    // march's steps, w: inverse square of the GTAO / SSR camera radius (0 keeps the full view)
     float4 reflectionParams;
     float4x4 viewProj;         // camera-relative position -> clip of this frame (with the TAA jitter)
     float4x4 previousViewProj; // camera-relative position (this frame's camera) -> clip of the previous frame's image
@@ -33,6 +33,12 @@ struct QUENCH_ALIGN16 ScreenSpaceUniforms {
     // both without the TAA jitter, so that a still camera reads each texel's own history.
     float4x4 occlusionViewProj;
     float4x4 occlusionHistoryViewProj;
+    // Diffuse gather: x: radius (m), y: sampling sequence, z: 0 on a cut, 1 with a source image, 2 with
+    // accumulated diffuse light as well. w: blend length. Reproject into the source frame, optionally moving
+    // with an interior. Normals follow the same rigid rotation without the translation.
+    float4 bounce;
+    float4x4 bounceViewProj;
+    float4x4 bounceTransform;
 };
 
 // The lamps that draw their own image (LightUniforms::lamps), which the reflections' rays pass.

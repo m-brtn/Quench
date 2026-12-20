@@ -36,13 +36,20 @@ ActiveEffects selectEffects(const RenderSettings& settings, const DeviceSupport&
     e.reflections = settings.reflections == Reflections::RayTraced && lighting ? Reflections::RayTraced
                     : screenReflections && screenSpace                         ? Reflections::ScreenSpace
                                                                                : Reflections::Sky;
-    e.indirectLight = lighting ? settings.indirectLight : IndirectLight::Sky;
+    const bool bounce = screenSpace && support.screenBounce;
+    if (settings.indirectLight == IndirectLight::Hybrid)
+        e.indirectLight = lighting ? (bounce ? IndirectLight::Hybrid : IndirectLight::Probes)
+                                   : (bounce ? IndirectLight::ScreenSpace : IndirectLight::Sky);
+    else if (settings.indirectLight == IndirectLight::ScreenSpace)
+        e.indirectLight = bounce ? IndirectLight::ScreenSpace : IndirectLight::Sky;
+    else
+        e.indirectLight = lighting ? settings.indirectLight : IndirectLight::Sky;
     e.pathTracer = lighting && settings.pathTracer;
     e.antiAliasing = settings.antiAliasing;
     const bool temporalInputs = support.sampledDepth && support.velocityTarget;
     const bool traced = e.sunShadows == SunShadows::RayTraced || e.ambientOcclusion == AmbientOcclusion::RayTraced ||
                         e.localLightShadows > 0 || e.reflections == Reflections::RayTraced ||
-                        e.indirectLight != IndirectLight::Sky;
+                        (e.indirectLight != IndirectLight::Sky && e.indirectLight != IndirectLight::ScreenSpace);
     e.rayDenoiser =
         settings.rayDenoiser == RayDenoiser::Temporal && temporalInputs ? RayDenoiser::Temporal : RayDenoiser::Spatial;
     if (e.antiAliasing == AntiAliasing::Taa && !temporalInputs) e.antiAliasing = AntiAliasing::Fxaa;

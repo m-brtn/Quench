@@ -1188,7 +1188,14 @@ void RendererImpl::applySettings() {
         next.reflections == Reflections::Sky)
         fallbacks.emplace_back("screen-space reflections: need a depth buffer to sample and 16-bit float targets, or "
                                "their pipelines failed; the sky's");
-    if (settings.indirectLight != IndirectLight::Sky && next.indirectLight == IndirectLight::Sky)
+    if (settings.indirectLight == IndirectLight::Hybrid && next.indirectLight != IndirectLight::Hybrid) {
+        const auto active = next.indirectLight == IndirectLight::ScreenSpace ? "screen gather"
+                            : next.indirectLight == IndirectLight::Probes    ? "probe grid"
+                                                                             : "sky";
+        fallbacks.push_back(std::format("hybrid light needs ray lighting and a screen gather, using {}", active));
+    } else if (settings.indirectLight == IndirectLight::ScreenSpace && next.indirectLight == IndirectLight::Sky)
+        fallbacks.emplace_back("screen gather needs sampleable depth and half-float targets, using sky");
+    else if (settings.indirectLight != IndirectLight::Sky && next.indirectLight == IndirectLight::Sky)
         fallbacks.push_back(std::format("{}: {}; the sky's ambient light",
                                         settings.indirectLight == IndirectLight::Probes ? "the probe grid"
                                                                                         : "ray-traced indirect light",
@@ -3184,6 +3191,11 @@ void RendererImpl::buildBatches(const SceneImpl& scene, std::vector<Item>& items
                                                item.depthMaterial,
                                                shared,
                                                fixed});
+        // Distance-limited gathers can omit a whole batch's depth only if all its instances are far.
+        if (item.depth && !last->depth) {
+            last->depth = item.depth;
+            last->depthMaterial = item.depthMaterial;
+        }
         last->meshId = item.proxy ? item.proxy : inst.desc.mesh;
         last->count++;
         instanceData.push_back({inst.desc.transform, normalMatrices[item.slot], inst.desc.color, inst.desc.custom});
@@ -3488,7 +3500,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     bool rayOcclusion = effects.ambientOcclusion == AmbientOcclusion::RayTraced && !pathTracing;
     int localShadows = pathTracing ? 0 : effects.localLightShadows;
     bool rayReflections = !pathTracing && effects.reflections == Reflections::RayTraced;
-    bool probes = !pathTracing && effects.indirectLight != IndirectLight::Sky;
+    bool probes = !pathTracing && effects.indirectLight != IndirectLight::Sky &&
+                  effects.indirectLight != IndirectLight::ScreenSpace;
     const int probeCascades = std::clamp(settings.probeCascades, 1, kMaxProbeCascades);
     const std::uint32_t probeFlags = (settings.probeRelocation ? 1u : 0u) | (settings.probeClassification ? 2u : 0u);
     bool rayIndirect = !pathTracing && effects.indirectLight == IndirectLight::RayTraced;
@@ -3532,7 +3545,9 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     if (!pathTracing) pathTracer.release();
     bool screenOcclusion = !pathTracing && effects.ambientOcclusion == AmbientOcclusion::ScreenSpace;
     bool screenReflections = !pathTracing && effects.reflections == Reflections::ScreenSpace;
-    if ((screenOcclusion || screenReflections) && !screenSpace.ready()) {
+    bool screenDiffuse = !pathTracing && (effects.indirectLight == IndirectLight::ScreenSpace ||
+                                          effects.indirectLight == IndirectLight::Hybrid);
+    if ((screenOcclusion || screenReflections || screenDiffuse) && !screenSpace.ready()) {
         if (!screenSpaceTried && !screenSpace.init(*device, pipelineCount, pointClamp, linearClamp)) {
             support.screenSpace = false; // logged
             applySettings();
@@ -3540,6 +3555,12 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         screenSpaceTried = true;
         screenOcclusion = screenOcclusion && screenSpace.ready();
         screenReflections = screenReflections && screenSpace.ready();
+    }
+    screenDiffuse = screenDiffuse && screenSpace.ready();
+    if (screenDiffuse && !screenSpace.bounceReady() && !screenSpace.initBounce(pipelineCount)) {
+        support.screenBounce = false;
+        screenDiffuse = false;
+        applySettings();
     }
     // The clouds of the scene's weather: their pipelines when they are first drawn.
     Clouds cloudMode = scene.weather ? effects.clouds : Clouds::Off;
@@ -3750,7 +3771,24 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     const bool sceneHiZ = !settings.clusterVisibilityBuffer && settings.gpuDrivenClusters && settings.gpuClusterLod &&
                           settings.clusterLodErrorPixels > 0 && settings.clusterLodHiZ && settings.clusterCulling &&
                           support.sampledDepth && device->caps().indexedCommandLists;
-    const bool screenPrepass = (screenOcclusion || screenReflections || screenLocal) && !rayTraced;
+    const bool screenPrepass = (screenOcclusion || screenReflections || screenDiffuse || screenLocal) && !rayTraced;
+    // The local solution has a finite support. Its outer shell supplies hits for the last receivers.
+    // Never cut the depth or TLAS of another effect, Hi-Z build or denoiser down to that range.
+    const bool nearLight = screenDiffuse && settings.indirectRange > 0.0f;
+    const float nearReach =
+        std::max(settings.indirectRange, 0.1f) + std::clamp(settings.screenBounceRadius, 0.1f, 10.0f);
+    const bool nearGrid =
+        nearLight && !shadowQueries && !rayReflections && !rayWater && !rayMirror && !rayIndirect && !pathTracing;
+    const bool screenDetail = screenOcclusion || screenReflections;
+    const float detailRange = screenDetail ? std::max(0.f, settings.screenSpaceRange) : 0.f;
+    const float invDetail2 = detailRange > 0 ? 1.f / std::max(1e-6f, detailRange * detailRange) : 0.f;
+    // A full-view consumer (including unbounded GI) keeps the entire G-buffer. The tracing
+    // acceleration structure and screen effects have independent supports.
+    const bool nearDepth = (screenDiffuse || screenDetail) && (!screenDiffuse || nearLight) &&
+                           (!screenDetail || detailRange > 0) && (!rayTraced || nearGrid) && !screenLocal &&
+                           !sceneHiZ && !denoisedUpscale && !rayTemporal;
+    const float aoShell = screenOcclusion ? std::max(settings.occlusionRadius, .01f) * kGtaoRadiusMultiplier : 0.f;
+    const float depthReach = std::max(nearLight ? nearReach : 0.f, detailRange + aoShell);
     // When effects already need current Z, keep using it. User opaque passes
     // can write arbitrary depth without scene bounds, so never cache them.
     bool temporal = sceneHiZ && settings.clusterLodTemporalHiZ && !pathTracing && !rayTraced && !screenPrepass;
@@ -3769,7 +3807,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     nextCasters.clear();
     if (reuse)
         for (auto& rows : dirtyRows) rows = glm::uvec4(0);
-    if (!screenOcclusion && !screenReflections && !screenLocal) screenSpace.releaseTargets();
+    if (!screenOcclusion && !screenReflections && !screenDiffuse && !screenLocal) screenSpace.releaseTargets();
     Cascades shadow;
     if (cascades > 0)
         shadow = computeCascades(view.view, view.fovY, aspect, view.nearPlane, towardSun,
@@ -3871,7 +3909,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 const bool skinnedHere = skinnedOffset(*inst, i, *mesh) != kNotSkinned;
                 Item item{0, glm::length(center - cameraPos), i, pipeline};
                 if ((rayTraced || screenPrepass || (sceneHiZ && !temporal)) && !pathTracing &&
-                    m.blend == BlendMode::Opaque) {
+                    m.blend == BlendMode::Opaque && (!nearDepth || item.distance - radius <= depthReach)) {
                     const bool cutOut = m.alphaCutoff > 0.0f;
                     const bool withGbuffer = gbuffer && (rayTraced || screenReflections);
                     item.depth = withGbuffer ? surfaceGbufferPipeline(*surface, m.doubleSided)
@@ -3918,7 +3956,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         const bool caster = inst->desc.castsShadows && shadowMode != ShadowMode::None;
         // The shapes of area lights are seen by path rays only (the other rays get their light by shading).
         const bool seen = material->light > 0 ? pathTracing : hitData && m.blend != BlendMode::Additive;
-        if (rayTraced && (caster || seen)) {
+        if (rayTraced && (caster || seen) && (!nearGrid || glm::length(center - cameraPos) - radius <= nearReach)) {
             // Every caster is in the top level (and with hit shading every surface rays can see); skinned ones only
             // near the camera (they are posed for it).
             const bool skinnedMesh = deformed(*mesh) && skinPipeline;
@@ -4222,12 +4260,22 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     }
     const bool pathFrame = pathTracing && rayMask && pathTracer.ensureTargets(rw, rh);
     std::uint32_t rayBits = 0;
+    if (nearLight) fu.rayLighting.z = 1.0f / std::max(settings.indirectRange, .1f);
     if (rayMask && !pathFrame) {
         rayBits = (rayShadows ? 1u : 0u) | (rayOcclusion ? 2u : 0u) | (localShadows > 0 ? 4u : 0u) |
                   (rayReflections ? 8u : 0u) | (rayIndirect ? 16u : 0u) | (probes ? 32u : 0u);
         if (probes) {
-            const ProbeGridState grid = rayTracing.placeProbes(view.probeCenter.value_or(cameraPos),
-                                                               settings.probeSpacing, probeCascades, probeFlags);
+            glm::vec3 center = view.probeCenter.value_or(cameraPos);
+            const bool local = effects.indirectLight == IndirectLight::Hybrid && view.indirectFrame.has_value();
+            if (local) {
+                const auto& frame = *view.indirectFrame;
+                center = glm::transpose(glm::mat3(frame)) * (center - glm::vec3(frame[3]));
+                fu.probeX = glm::vec4(glm::vec3(frame[0]), frame[3].x);
+                fu.probeY = glm::vec4(glm::vec3(frame[1]), frame[3].y);
+                fu.probeZ = glm::vec4(glm::vec3(frame[2]), frame[3].z);
+                fu.rayLighting.y = 1.0f;
+            }
+            const auto grid = rayTracing.placeProbes(center, settings.probeSpacing, probeCascades, probeFlags, local);
             float spacing = grid.spacing;
             for (std::size_t c = 0; c < std::size_t(grid.cascades); ++c, spacing *= 2.0f)
                 fu.probeGrid[c] = glm::vec4(glm::vec3(grid.first[c]), spacing);
@@ -4235,12 +4283,12 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             fu.probeAtlas = glm::vec4(float(RayTracing::kDistanceTile), kProbeBias * grid.spacing, float(grid.cascades),
                                       float(grid.flags));
         }
-        fu.rayLighting = glm::vec4(std::clamp(settings.reflectionRoughness, 0.05f, 1.0f), 0.0f, 0.0f, 0.0f);
+        fu.rayLighting.x = std::clamp(settings.reflectionRoughness, 0.05f, 1.0f);
     }
     // Screen-space occlusion: into alpha of the traced mask (its rgb the sun's when traced), else of its own mask.
     // Screen-space reflections: read where the previous frame's image is there to take the hits' color from.
     const bool tracedPrepass = rayMask && !pathFrame;
-    const bool screenTargets = (screenOcclusion || screenReflections || screenLocal) &&
+    const bool screenTargets = (screenOcclusion || screenReflections || screenDiffuse || screenLocal) &&
                                (tracedPrepass || screenPrepass) &&
                                screenSpace.ensureTargets({.width = rw,
                                                           .height = rh,
@@ -4249,17 +4297,22 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                                                           .ownDepth = !tracedPrepass,
                                                           .occlusion = screenOcclusion,
                                                           .reflections = screenReflections,
+                                                          .diffuse = screenDiffuse,
                                                           .localShadows = screenLocal});
     const bool screenAo = screenOcclusion && screenTargets;
     const bool screenShadows = screenLocal && screenTargets;
     if (screenShadows) rayBits |= 4u;
-    const bool screenHistory = screenReflections && screenTargets; // this frame's image is kept for the next
-    const bool screenReflect = screenHistory && screenSpace.historyValid() && !cut;
+    const bool gather = screenDiffuse && screenTargets;
+    const bool screenHistory = (screenReflections || screenDiffuse) && screenTargets;
+    const bool screenReflect = screenReflections && screenTargets && screenSpace.historyValid() && !cut;
+    if (!gather || cut) screenSpace.dropBounceHistory();
+    stats.screenIndirect = gather && screenSpace.bounceHistory(view.indirectFrame);
+    if (stats.screenIndirect) rayBits |= 128u;
     if (screenAo) rayBits |= 2u;
     if (!screenAo) screenSpace.dropOcclusionHistory();
     if (screenReflect) {
         rayBits |= 64u;
-        fu.rayLighting = glm::vec4(std::clamp(settings.reflectionRoughness, 0.05f, 1.0f), 0.0f, 0.0f, 0.0f);
+        fu.rayLighting.x = std::clamp(settings.reflectionRoughness, 0.05f, 1.0f);
     }
     stats.screenOcclusion = screenAo;
     stats.screenReflections = screenReflect;
@@ -4576,7 +4629,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     // by the local shadow maps' screen pass), then GTAO and the reflections. Positions are camera-relative (precise far
     // from the origin).
     const glm::mat4 relativeViewProj = projJ * glm::mat4(glm::mat3(view.view));
-    if (screenPrepass && (screenAo || screenReflect || screenShadows)) {
+    if (screenPrepass && (screenAo || screenReflect || gather || screenShadows)) {
         commands.beginTiming("prepass");
         const gpu::DepthTarget dt{
             .texture = screenSpace.depth(), .store = gpu::StoreOp::Store, .clearDepth = 0.0f, .cycle = true};
@@ -4613,7 +4666,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         }
         commands.endTiming();
     }
-    if (screenAo || screenReflect) {
+    if (screenAo || screenReflect || gather) {
         // The camera rays at reversed depth 1 from the jittered projection and the view's rotation.
         const glm::mat4 invProj = glm::inverse(projJ);
         const glm::mat3 rotation(invView);
@@ -4638,16 +4691,24 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             glm::vec4((rayAt(float(rw), 0.0f) - rayOrigin) / float(rw), 0.0f),
             glm::vec4((rayAt(0.0f, float(rh)) - rayOrigin) / float(rh), 0.0f),
             glm::vec4(kSsrSteps, kSsrFirstStep, kSsrThickness, std::clamp(settings.reflectionRoughness, 0.05f, 1.0f)),
-            glm::vec4(noiseFrame, kSsrResolveTolerance, kSsrGrowth, 0.0f),
+            glm::vec4(noiseFrame, kSsrResolveTolerance, kSsrGrowth, invDetail2),
             relativeViewProj,
             screenReflect ? screenSpace.historyViewProj(cameraPos) : relativeViewProj,
             stableRelativeViewProj,
-            occlusionHistory ? screenSpace.occlusionHistoryViewProj(cameraPos) : stableRelativeViewProj};
+            occlusionHistory ? screenSpace.occlusionHistoryViewProj(cameraPos) : stableRelativeViewProj,
+            {},
+            {},
+            {}};
         const gpu::Texture& screenDepth = tracedPrepass ? rayTracing.depth() : screenSpace.depth();
         if (screenAo) {
             commands.beginTiming("gtao");
             screenSpace.occlusion(commands, screenDepth, tracedPrepass ? rayTracing.mask() : screenSpace.mask(),
                                   tracedPrepass && rayShadows, su, stableRelativeViewProj, cameraPos);
+            commands.endTiming();
+        }
+        if (gather) {
+            commands.beginTiming("gather");
+            screenSpace.bounce(commands, screenDepth, su, cameraPos, view.indirectFrame, settings.screenBounceRadius);
             commands.endTiming();
         }
         if (screenReflect) {
@@ -4971,7 +5032,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             const gpu::TextureSamplerBinding opaqueTraced[] = {
                 traced(3u, tracedPrepass ? rayTracing.mask() : screenSpace.mask()),
                 (rayBits & 64u) != 0 ? traced(64u, screenSpace.reflections()) : traced(8u, rayTracing.reflections()),
-                traced(16u, rayTracing.indirect()),
+                stats.screenIndirect ? traced(128u, screenSpace.diffuse()) : traced(16u, rayTracing.indirect()),
                 traced(4u, screenShadows ? screenSpace.localShadows() : rayTracing.localShadows())};
             const gpu::TextureSamplerBinding noTraced[] = {
                 {white, pointClamp}, {white, pointClamp}, {white, pointClamp}, {white, pointClamp}};
@@ -5135,9 +5196,9 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         stats.rainShafts = true;
         stats.rainbow = settings.rainbow;
     }
-    // The image the next frame's screen-space reflections take their hits' color from.
+    // The image the next frame's reflections and diffuse gather take their radiance from.
     if (screenHistory) {
-        commands.beginTiming("ssr history");
+        commands.beginTiming(screenReflections ? "ssr history" : "gather history");
         screenSpace.keepHistory(commands, hdr, relativeViewProj, cameraPos);
         commands.endTiming();
     } else {
@@ -5474,6 +5535,11 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept = default;
 Renderer::~Renderer() = default;
 
 void Renderer::setSettings(const RenderSettings& settings) {
+    const auto& prior = m_impl->settings;
+    if (prior.screenSpaceRange != settings.screenSpaceRange) m_impl->screenSpace.dropOcclusionHistory();
+    if (prior.indirectLight != settings.indirectLight || prior.indirectRange != settings.indirectRange ||
+        prior.screenBounceRadius != settings.screenBounceRadius)
+        m_impl->screenSpace.dropBounceHistory();
     m_impl->settings = settings;
     m_impl->applySettings();
 }

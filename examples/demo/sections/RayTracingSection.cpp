@@ -308,9 +308,14 @@ public:
         if (ImGui::Combo("Indirect light", &indirect,
                          "Sky\0"
                          "Probe grid\0"
-                         "Ray traced\0"))
+                         "Ray traced\0"
+                         "Screen gather\0"
+                         "Hybrid\0"))
             settings.indirectLight = IndirectLight(indirect);
-        fallback(settings.indirectLight == e.indirectLight, "the sky's ambient light");
+        fallback(settings.indirectLight == e.indirectLight,
+                 e.indirectLight == IndirectLight::ScreenSpace ? "screen gather"
+                 : e.indirectLight == IndirectLight::Probes    ? "probe grid"
+                                                               : "the sky's ambient light");
         int denoiser = int(settings.rayDenoiser);
         if (ImGui::Combo("Denoiser", &denoiser,
                          "Spatial\0"

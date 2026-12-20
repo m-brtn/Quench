@@ -433,7 +433,7 @@ if(NOT QUENCH_HEADLESS)
     # them).
     quench_add_shaders(quench_render NAME render_screenspace SOURCE src/render/shaders/screenspace.hlsl
         ENTRIES ss_gtao_fs:fragment ss_gtao_temporal_fs:fragment ss_gtao_blur_fs:fragment ss_reflect_fs:fragment
-            ss_reflect_resolve_fs:fragment)
+            ss_reflect_resolve_fs:fragment ss_bounce_fs:fragment ss_bounce_resolve_fs:fragment)
     # The local lights' shadow maps read in screen space (frames where an area light has maps).
     quench_add_shaders(quench_render NAME render_localshadow SOURCE src/render/shaders/localshadow.hlsl
         ENTRIES local_shadow_fs:fragment local_shadow_blur_fs:fragment)

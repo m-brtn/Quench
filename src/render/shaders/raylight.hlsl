@@ -285,7 +285,11 @@ float4 rt_probe_trace_fs(FullscreenOut vin) : SV_Target0 {
         origin += data.xyz;
         if (rtProbeLeftOut(data.w) && (ray & 3u) != 0u) return float4(0.0, 0.0, 0.0, 0.0);
     }
-    const float3 dir = rtProbeRay(ray, uint(rtHit.probes.x), rtHit.rotation);
+    float3 dir = rtProbeRay(ray, uint(rtHit.probes.x), rtHit.rotation);
+    [branch] if (quenchFrame.rayLighting.y > 0.5) {
+        origin = quenchProbeOrigin() + quenchProbeWorldDirection(origin);
+        dir = quenchProbeWorldDirection(dir);
+    }
     uint seed = rtSeed(uint2(ray, row), uint(quenchFrame.options.y), 0x2545u);
     const RtHit hit = rtTraceClosest(origin, dir, rtHit.params.z, QUENCH_RT_MASK_VISIBLE, seed);
     if (!hit.hit) return float4(rtClampRadiance(quenchCloudySky(dir)), rtHit.params.z);
