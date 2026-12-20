@@ -311,40 +311,45 @@ float quenchAreaShadow(Texture2DArray<float> maps, SamplerState s, LocalLight li
     return total > 0.0 ? lit / total : 1.0;
 }
 
-// rgb: the part of the sun's light that reaches P through translucent casters (1: none in front of P). The map is
-// read bilinearly (four taps with the 4 and 12 tap filters); P is behind the casters when its depth is more than
-// FrameUniforms::transmittanceBias beyond the nearest caster of the texels its taps read. A receiver between two
-// translucent casters gets the light of both (the map keeps one depth per texel).
+// A translucent texel covers one depth interval. Test it before filtering: if the nearest
+// depth gates the entire footprint, tilting the caster makes whole rows of texels switch at once.
+float3 quenchShadowLoss(float4 film, float z, float bias) {
+    const float behind = saturate((z - (1.0 - film.a)) / bias - 1.0);
+    return (1.0 - film.rgb) * behind;
+}
+
+// The part of the sunlight that reaches P (white in front of every caster). A receiver
+// between two translucent casters in one texel still takes the tint of both.
 float3 shadowTransmittance(Texture2DArray<float4> tm, SamplerState s, float3 P, float3 N) {
     QuenchShadowCoord sc;
     if (!quenchShadowCoord(P, N, sc)) return float3(1.0, 1.0, 1.0);
     const uint cascade = uint(sc.layer);
     if ((uint(quenchFrame.shadowTransmittance.x) & (1u << cascade)) == 0u) return float3(1.0, 1.0, 1.0);
-    const float3 at = float3(sc.uv, sc.layer);
     const float bias = quenchFrame.transmittanceBias[cascade];
-    float3 t;
-    float nearest;
-    if (int(quenchFrame.shadowParams.z) == 0) {
-        const float4 w = tm.GatherAlpha(s, at);
-        nearest = 1.0 - max(max(w.x, w.y), max(w.z, w.w));
-        t = tm.SampleLevel(s, at, 0.0).rgb;
-    } else {
-        // The nearest caster of every texel the four taps read: with that of the texels around P alone, P stopped
-        // being behind a caster while the taps still read it, and the shadow's edge was a staircase of texels.
-        const float o = quenchFrame.shadowTransmittance.y * 0.5;
-        float alpha = 0.0;
-        t = float3(0.0, 0.0, 0.0);
-        for (int i = 0; i < 4; ++i) {
-            const float3 tap = at + float3((i & 1) != 0 ? o : -o, (i & 2) != 0 ? o : -o, 0.0);
-            const float4 w = tm.GatherAlpha(s, tap);
-            alpha = max(alpha, max(max(w.x, w.y), max(w.z, w.w)));
-            t += tm.SampleLevel(s, tap, 0.0).rgb;
+    const float size = round(1.0 / quenchFrame.shadowTransmittance.y);
+    const float2 tex = sc.uv * size;
+    const bool wide = int(quenchFrame.shadowParams.z) != 0;
+    const float2 p = wide ? tex : tex - 0.5;
+    const float2 f = frac(p);
+    const int2 first = int2(floor(p)) - (wide ? 1 : 0);
+    // Four bilinear reads centred at +/- half a texel overlap on three columns and
+    // three rows. Along one axis the weights add up to (1-f, 1, f) / 2. The single
+    // bilinear read at filter 0 needs only the first two columns and rows.
+    const float3 wx = wide ? float3(1.0 - f.x, 1.0, f.x) * 0.5 : float3(1.0 - f.x, f.x, 0.0);
+    const float3 wy = wide ? float3(1.0 - f.y, 1.0, f.y) * 0.5 : float3(1.0 - f.y, f.y, 0.0);
+    float3 loss = float3(0.0, 0.0, 0.0);
+    [unroll]
+    for (int y = 0; y < 3; ++y) {
+        [unroll]
+        for (int x = 0; x < 3; ++x) {
+            if (wide || (x < 2 && y < 2)) {
+                const int2 at = clamp(first + int2(x, y), 0, int(size) - 1);
+                const float4 tap = tm.Load(int4(at, int(cascade), 0));
+                loss += wx[x] * wy[y] * quenchShadowLoss(tap, sc.z, bias);
+            }
         }
-        nearest = 1.0 - alpha;
-        t *= 0.25;
     }
-    const float behind = saturate((sc.z - nearest) / bias - 1.0);
-    return lerp(float3(1.0, 1.0, 1.0), t, behind * (1.0 - sc.fade));
+    return 1.0 - loss * (1.0 - sc.fade);
 }
 
 #endif

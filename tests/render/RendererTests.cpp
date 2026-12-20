@@ -1196,6 +1196,51 @@ QUENCH_TEST(renderer_normal_and_emissive_maps) {
     CHECK(glow.r > 120 && glow.g < 8 && glow.b < 8, "emissive map: %u %u %u", glow.r, glow.g, glow.b);
 }
 
+// At this distance one transmittance texel spans about five receiver pixels. A single
+// depth test for the whole footprint left sharp teeth on the console behind a windscreen.
+QUENCH_TEST(renderer_glazing_filters_depth_per_texel) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = shadowSettings();
+    settings.sky = false;
+    settings.shadowCascades = 1;
+    settings.shadowMapSize = 256;
+    settings.shadowDistance = 9.f;
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    const View view = lookAt({0, 1.5f, 0}, {0, 0, 0}, {0, 0, -1});
+    const MaterialId grey = scene.addMaterial({.baseColor = glm::vec4(.55f, .55f, .55f, 1), .roughness = .93f});
+    scene.addInstance({.mesh = addMesh(scene, planeMesh(glm::vec2(4))), .material = grey});
+    // The camera is beside the vertical panel. Only its shadow is in the measured area.
+    const MaterialId pane = scene.addMaterial(
+        {.baseColor = glm::vec4(.5f, .5f, .5f, .68f), .blend = BlendMode::AlphaBlend, .doubleSided = true});
+    const glm::mat4 place = glm::rotate(glm::translate(glm::mat4(1), {-.41f, .84f, 0}), glm::radians(90.f), {0, 0, 1});
+    scene.addInstance({.mesh = addMesh(scene, planeMesh({1.0f, 3.0f})), .material = pane, .transform = place});
+    addSun(scene, glm::normalize(glm::vec3(1.f, -1.f, .75f)));
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    for (int filter : {0, 1, 2}) {
+        settings.shadowFilter = filter;
+        Result<Renderer> renderer = Renderer::create(device, settings);
+        REQUIRE(renderer, "%s", renderer.error().c_str());
+        if (!renderer->effects().shadowCascades || renderer->effects().translucentShadows != TranslucentShadows::Map)
+            QUENCH_SKIP("no translucent shadow maps on this device");
+        const auto pixels = renderOnce(device, *renderer, scene, view, *target);
+        REQUIRE(pixels.size() == kSize * kSize, "pixels: %zu", pixels.size());
+        int largest = 0, low = 255, high = 0;
+        for (int y = 9; y < 55; ++y) {
+            for (int x = 18; x < 53; ++x) {
+                const int red = at(pixels, {x, y}).r;
+                low = std::min(low, red);
+                high = std::max(high, red);
+                largest = std::max(largest, std::abs(red - int(at(pixels, {x, y + 1}).r)));
+            }
+        }
+        std::printf("  filter %d, intensity %d..%d, largest vertical step %d\n", filter, low, high, largest);
+        CHECK(high - low >= 24, "see both lit and tinted areas");
+        CHECK(largest <= 7, "the glazing casts a continuous shadow along its length, step %d", largest);
+    }
+}
+
 QUENCH_TEST(renderer_translucent_shadows_follow_opacity) {
     QUENCH_GPU_DEVICE(device);
     RenderSettings settings = shadowSettings();

@@ -676,10 +676,12 @@ lets through, `(1 - a) * lerp(1, hue, a)` with `a` its opacity and `hue` its alb
 grey surface passes `1 - a` in every channel, a colored one tints toward its color as far as it is opaque), blended
 by multiplying, so overlapping casters multiply; alpha keeps `1 - depth` of the caster nearest to the sun (blend
 `Max`).
-A receiver lit by the sun takes the map's color from 2 map texels behind that caster on (in shadow depth; fully from
-4), so the caster's own surface and anything between it and the sun stay untinted; the sun's direct light is
-multiplied by it and the ambient darkens by its luminance, as in a solid shadow. A receiver in the solid shadow does
-not read the map. The map is read with 4 bilinear taps (1 with `shadowFilter = 0`), the depth with one `GatherAlpha`.
+For each sampled texel a receiver lit by the sun starts to take the tint two map texels behind the caster
+(in shadow depth) and takes the full tint at four. The renderer filters the light lost at each texel after
+the depth test. This keeps the shadow continuous when a sloping pane is close to the receiver. The footprint
+matches four bilinear reads centred half a texel either side of the projected point (nine texel loads in all).
+With `shadowFilter = 0` it matches one bilinear read (four texel loads). The sun's direct light takes the
+filtered tint and the ambient darkens by its luminance. A receiver in solid shadow skips the map.
 
 Why a map and not dithering alone: the map gives a smooth, colored shadow whose darkness follows the opacity
 (`render.renderer_translucent_shadows_follow_opacity`: opacity 0.25, 0.5 and 0.75 pass 0.749, 0.504 and 0.249 of the
