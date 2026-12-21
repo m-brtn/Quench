@@ -3,7 +3,7 @@
 // "Web runs"). No window on the screen: Chrome starts with --headless=new and a temporary profile.
 //
 //   node tools/web_check.mjs --page examples/demo/quench-demo.html [--build build/web] [--out DIR]
-//        [--golden DIR --compare quench_image_compare] [--timeout SECONDS] [--chrome PATH] [--repo DIR]
+//        [--golden DIR --compare quench_image_compare [--reference PNG]] [--timeout SECONDS] [--chrome PATH] [--repo DIR]
 //        [--onscreen] [--system-user-dir] [--databases N,N,...] [--not-found PATH]... [--fake-microphone]
 //        -- APP ARGUMENTS...
 //        [-- APP ARGUMENTS...]
@@ -16,7 +16,8 @@
 //        --script /repo/scenarios/smoke.txt
 // It adds --offscreen and --user-dir /user to the arguments, prints the page's log (the shell's quenchLog), waits
 // for the program's end (quenchExit) and saves the log and the captures of /user into --out. With --golden every
-// capture that has a golden image of its name is compared with it. With --onscreen the program runs as on a page a
+// capture that has a golden image of its name is compared with it. --reference selects a separate golden for
+// one capture by file name and requires that capture to exist. With --onscreen the program runs as on a page a
 // person opened (no --offscreen: the canvas fills the page, the frames follow the display, the sound output opens),
 // still in headless Chrome; give it a --quit-after.
 //
@@ -47,7 +48,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { dirname, extname, join, normalize, resolve } from 'node:path';
+import { basename, dirname, extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -57,6 +58,7 @@ const options = {
     page: '',
     out: '',
     golden: '',
+    reference: '',
     compare: '',
     timeout: 900,
     chrome: process.env.QUENCH_CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -111,6 +113,11 @@ const loads = [];
         }
         options[key] = key === 'timeout' ? Number(argv[++i]) : argv[++i];
     }
+}
+// A backend-specific reference must be explicit, on disk and exercised.
+if (options.reference && (!options.golden || !existsSync(resolve(options.reference)))) {
+    console.error('web_check: --reference needs --golden and an existing capture');
+    process.exit(2);
 }
 if (loads.length === 0) loads.push([]);
 if (databases.length && (databases.length !== loads.length || databases.some((n) => !Number.isInteger(n)))) {
@@ -407,10 +414,16 @@ if (options.golden) {
         process.exit(2);
     }
     let compared = 0;
+    const specific = basename(options.reference);
+    if (specific && !captures.includes(specific)) {
+        console.error(`web_check: FAIL no capture for ${options.reference}`);
+        ++failures;
+    }
     for (const name of captures) {
-        if (!existsSync(join(golden, name))) continue;
+        const reference = name === specific ? resolve(options.reference) : join(golden, name);
+        if (!existsSync(reference)) continue;
         ++compared;
-        const result = spawnSync(compare, [join(resolve(options.out), name), join(golden, name)],
+        const result = spawnSync(compare, [join(resolve(options.out), name), reference],
             { encoding: 'utf8' });
         const line = (result.stdout || result.stderr || '').split('\n')[0];
         if (result.status !== 0) {
@@ -420,7 +433,8 @@ if (options.golden) {
             console.log(`web_check: ok   ${name}: ${line}`);
         }
     }
-    console.log(`web_check: ${compared} captures compared with ${options.golden}`);
+    const override = specific ? ` (${specific} from ${options.reference})` : '';
+    console.log(`web_check: ${compared} captures compared with ${options.golden}${override}`);
 }
 console.log(`web_check: ${failures === 0 ? 'passed' : `${failures} failed`}`);
 process.exit(failures === 0 ? 0 : 1);

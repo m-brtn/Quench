@@ -4275,6 +4275,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 fu.probeZ = glm::vec4(glm::vec3(frame[2]), frame[3].z);
                 fu.rayLighting.y = 1.0f;
             }
+            fu.probeCenter = glm::vec4(center, 0.0f);
             const auto grid = rayTracing.placeProbes(center, settings.probeSpacing, probeCascades, probeFlags, local);
             float spacing = grid.spacing;
             for (std::size_t c = 0; c < std::size_t(grid.cascades); ++c, spacing *= 2.0f)

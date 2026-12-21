@@ -4447,6 +4447,63 @@ QUENCH_TEST(renderer_diffuse_gather) {
     CHECK(!renderer->stats().screenIndirect && renderer->stats().probes == 0, "gather survived disabling");
 }
 
+// A constant emitter fills the upper hemisphere above a diffuse floor. The moving
+// grid ends halfway across the image. Renormalising the last probe to full strength
+// until it drops out makes a silhouette inside a perfectly flat surface.
+QUENCH_TEST(renderer_hybrid_edge) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    settings.indirectLight = IndirectLight::Hybrid;
+    settings.indirectRange = 4;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    if (renderer->effects().indirectLight != IndirectLight::Hybrid) QUENCH_SKIP("requires tracing and a screen gather");
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    scene.addInstance({.mesh = addMesh(scene, planeMesh(glm::vec2(12))),
+                       .material = scene.addMaterial({.baseColor = glm::vec4(.8f), .roughness = 1})});
+    scene.addInstance({.mesh = addMesh(scene, boxMesh({8, .05f, 8})),
+                       .material = scene.addMaterial({.baseColor = glm::vec4(0, 0, 0, 1), .emissive = {.7f, 0, 0}}),
+                       .transform = glm::translate(glm::mat4(1), {0, 1.65f, 0})});
+    auto target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    View view = lookAt({0, 1.5f, 0}, {0, 0, 0}, {0, 0, -1});
+    view.indirectFrame = glm::mat4(1);
+    for (const int cascades : {1, 2}) {
+        // The coarsest spacing stays fixed as the inner cascade comes and goes.
+        settings.probeCascades = cascades;
+        settings.probeSpacing = .2f / float(cascades);
+        renderer->setSettings(settings);
+        view.probeCenter = glm::vec3(-1.51f, .25f, .05f);
+        const auto image = settle(device, *renderer, scene, view, *target, 16);
+        const auto red = [&](int x) { return int(at(image, {x, 32}).r); };
+        const int inner = red(18), outer = red(46);
+        int step = 0;
+        for (int x = 18; x < 46; ++x) step = std::max(step, std::abs(red(x + 1) - red(x)));
+        CHECK(inner > 80 && outer < 6, "%d cascades: expected probe light and sky, got %d and %d", cascades, inner,
+              outer);
+        CHECK(step * 4 < inner, "%d cascades: %d level jump from an interior of %d", cascades, step, inner);
+        // A whole-cell boundary is now stationary. A half-cell crossing
+        // advances the ring buffer. Neither should move the lighting edge.
+        int flicker = 0;
+        for (const float x : {-1.6f, -1.5f}) {
+            view.probeCenter->x = x - .001f;
+            const auto before = settle(device, *renderer, scene, view, *target, 8);
+            view.probeCenter->x = x + .001f;
+            const auto first = renderOnce(device, *renderer, scene, view, *target);
+            const auto steady = settle(device, *renderer, scene, view, *target, 8);
+            for (int i = 8; i < 56; ++i) {
+                const int reference = int(at(before, {i, 32}).r);
+                flicker = std::max(flicker, std::abs(int(at(first, {i, 32}).r) - reference));
+                flicker = std::max(flicker, std::abs(int(at(steady, {i, 32}).r) - reference));
+            }
+        }
+        std::printf("  %d cascades: peak spatial step %d, peak scroll step %d, centre %d, outside %d\n", cascades, step,
+                    flicker, inner, outer);
+        CHECK(flicker < 12, "%d cascades: edge jumped %d levels for a 2 mm scroll", cascades, flicker);
+    }
+}
+
 // The light is entirely outside a downward-facing camera's frustum, even at its nearest
 // corner. Only the probe rays can find it. Roll, yaw and translate the whole room and carry
 // its irradiance field with it. An incorrectly world-aligned field goes black or samples sky.
@@ -5113,18 +5170,28 @@ QUENCH_TEST(renderer_probe_grid_updates_in_turns) {
               "%d turns: %d frames to halfway, about %d times %d", 1 << i, halfway[i], 1 << i, halfway[0]);
     }
 
+    // With the focus at -6 m the strip at 2..2.4 m now lies beyond the
+    // continuous footprint, even though its outermost taps still reach it.
+    view.probeCenter = glm::vec3(-6.0f, 2.0f, 0.0f);
+    const float outside = light(150);
+    CHECK(std::abs(outside - direct) < 0.02f * low, "beyond the footprint: %.4f, direct %.4f", double(outside),
+          double(direct));
+
+    // Straddle the scroll by 2 mm. Keep the strip in the fade on both sides
+    // so a change in coverage cannot mask a drop from the untraced probes.
+    const glm::vec3 before(-5.501f, 2.0f, 0.0f), after(-5.499f, 2.0f, 0.0f);
     // The grid ends at x 1.5 (its last probes before the strip), then scrolls a cell: the probes at x 2.5 come in,
     // one in 8 of them traced in that frame. Taken as black, the others would darken the strip in the frames whose
     // turn has none of its new probes; left out, the strip keeps its light or gets more from the traced ones nearer
     // the wall. The grid scrolls back and forth so that the scroll comes in every turn.
-    view.probeCenter = glm::vec3(-6.0f, 2.0f, 0.0f);
+    view.probeCenter = before;
     const float edge = light(150);
     setTurns(8);
     float darkest = edge * 10.0f;
     for (int turn = 0; turn < 8; ++turn) {
-        view.probeCenter = glm::vec3(-6.0f, 2.0f, 0.0f);
+        view.probeCenter = before;
         light(2);
-        view.probeCenter = glm::vec3(-5.0f, 2.0f, 0.0f);
+        view.probeCenter = after;
         darkest = std::min(darkest, light(1));
         CHECK(renderer->stats().probes == 256u, "a scroll by a cell: %u probes traced", renderer->stats().probes);
     }

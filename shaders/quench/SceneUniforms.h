@@ -113,6 +113,8 @@ struct QUENCH_ALIGN16 FrameUniforms {
     float4 probeX;
     float4 probeY;
     float4 probeZ;
+    // Unsnapped centre in the probes' frame (m), shared by all cascades.
+    float4 probeCenter;
     // The local lights' shadow maps (sampler 13): x: texels per side, y: 1 / x, z: the normal offset (texels), w: the
     // tangent of half the field of view of a point light's six maps (a little over 1, so that the filter's taps at a
     // map's edge stay inside it).

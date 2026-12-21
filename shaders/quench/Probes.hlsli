@@ -145,9 +145,18 @@ float3 quenchProbeCascadeLight(Texture2D<float4> irradiance, Texture2D<float4> d
     return sum;
 }
 
+// Clearance in cells to the unsnapped footprint. Normalising a partial
+// set of probes cancels the last row's falloff. Fading against the integer
+// first cell instead would move that edge by a whole cell on every scroll.
+float quenchProbeEdge(float3 biased, int cascade) {
+    const float3 offset = abs(biased - quenchFrame.probeCenter.xyz) / quenchProbeSpacing(cascade);
+    const float3 inside = 0.5 * float3(quenchProbeCounts()) - offset;
+    return min(min(inside.x, inside.y), inside.z);
+}
+
 // The light the grid gives a surface at P with normal N seen from V (irradiance / pi): from the finest cascade
-// whose probes surround the point (blended into the next over its last cell), from the last one with what probes it
-// has there, `fallback` beyond it.
+// whose probes surround the point (a cell of overlap with the next), fading to `fallback` over the final
+// cascade's outermost cell.
 float3 quenchProbeIrradiance(Texture2D<float4> irradiance, Texture2D<float4> distances, SamplerState s, float3 P,
                              float3 N, float3 V, float3 fallback) {
     [branch] if (quenchFrame.rayLighting.y > 0.5) {
@@ -156,26 +165,23 @@ float3 quenchProbeIrradiance(Texture2D<float4> irradiance, Texture2D<float4> dis
         V = quenchProbeLocalDirection(V);
     }
     const int cascades = quenchProbeCascades();
-    const int3 counts = quenchProbeCounts();
     const float3 shift = N * 0.2 + V * 0.8;
     float bias = quenchFrame.probeAtlas.y;
     if (cascades == 1) {
+        const float3 biased = P + shift * bias;
+        const float blend = smoothstep(0.0, 1.0, quenchProbeEdge(biased, 0));
+        [branch] if (blend <= 0.0) return fallback;
         float weights;
-        const float3 sum = quenchProbeCascadeLight(irradiance, distances, s, 0, P, N, P + shift * bias, weights);
-        return weights > 1e-5 ? sum / weights : fallback;
+        const float3 sum = quenchProbeCascadeLight(irradiance, distances, s, 0, P, N, biased, weights);
+        return weights > 1e-5 ? lerp(fallback, sum / weights, blend) : fallback;
     }
     float3 light = float3(0.0, 0.0, 0.0);
     float left = 1.0;
     for (int c = 0; c < cascades; ++c, bias *= 2.0) {
         const float3 biased = P + shift * bias;
-        float blend = 1.0;
-        if (c + 1 < cascades) {
-            // How far (cells) inside the region where all 8 probes around a point are in the cascade.
-            const float3 g = biased / quenchProbeSpacing(c) - 0.5 - float3(quenchProbeFirst(c));
-            const float3 inside = min(g, float3(counts - 1) - g);
-            blend = saturate(min(min(inside.x, inside.y), inside.z));
-            if (blend <= 0.0) continue;
-        }
+        const float edge = quenchProbeEdge(biased, c);
+        const float blend = c + 1 < cascades ? saturate(edge - 1.0) : smoothstep(0.0, 1.0, edge);
+        if (blend <= 0.0) continue;
         float weights;
         const float3 sum = quenchProbeCascadeLight(irradiance, distances, s, c, P, N, biased, weights);
         if (weights > 1e-5) {

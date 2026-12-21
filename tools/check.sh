@@ -141,9 +141,12 @@ run_step() {
             fail "web: the microphone (log: $mic_log)"
         }
         grep -E "audio: microphone|mic_web.txt: |mic_take|web_check: (passed|[0-9]+ failed)" "$mic_log"
-        # The demo's captures are compared with the Metal golden images (the sample's shows the backend's name).
+        # Check the full meshes against Metal. The simplified meshes have
+        # different triangles after meshoptimizer on wasm and arm64.
+        # The 1.5 px view keeps its own WebGPU reference and the same tolerances.
         node tools/web_check.mjs --page examples/demo/quench-demo.html --out build/web/check/demo \
-            --golden tests/golden/metal/apple-m4-pro --compare build/release/tests/quench_image_compare -- \
+            --golden tests/golden/metal/apple-m4-pro --compare build/release/tests/quench_image_compare \
+            --reference tests/golden/webgpu/apple-m4-pro/demo_clusters.png -- \
             --window 960x540 --hdr-headroom 4 --script /repo/examples/demo/scenarios/batch.txt \
             >"$demo_log" 2>&1 || {
             grep -E "FAIL|ERROR: gpu|web_check:" "$demo_log" | tail -60

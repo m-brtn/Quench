@@ -14,11 +14,15 @@ until ui == 0 1
 wait 0.3
 expect detail_pages == 5
 capture demo_clusters.png
+# Keep the same five pages and camera. Cross-check the unsimplified
+# geometry too, independently of platform-specific proxy triangulation.
+set detail_error 0
+wait 0.3
+expect detail_pages == 5
+expect detail_proxies == 0
+capture demo_clusters_full.png
 tap H
 until ui == 1 1
-set detail_error 0
-wait 0.1
-expect detail_proxies == 0
 set detail_distance 20
 until detail_pages == 0 3
 expect detail_evictions >= 1

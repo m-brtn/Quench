@@ -1043,7 +1043,8 @@ by default until measured on the iPhone, and each runs from the prepass at the r
   "The floor by rays"). Alone it makes the frame build the acceleration structures, but not one that traces rays
   for its light: the lamps' images get no shadow rays for it.
 - **Probe grid** (`IndirectLight::Probes`): 16 x 8 x 16 probes `probeSpacing` apart (2 m) at the cell centers of a
-  world-aligned grid around `View::probeCenter` (default the camera; a top-down camera sets the point it looks at).
+  grid around `View::probeCenter` (default the camera). Its axes follow `View::indirectFrame` if supplied,
+  or the world axes. A top-down camera can centre the grid on the point it looks at.
   Every frame each probe traces 64 rays (a spherical Fibonacci set turned per frame), and two passes blend them into
   its octahedral irradiance map (8 x 8 texels with the border, stored as irradiance / pi) and distance map (16 x 16,
   mean and mean square), so light does not leak through walls (DDGI: Majercik et al. 2019). Hits are lit by the
@@ -1084,11 +1085,14 @@ by default until measured on the iPhone, and each runs from the prepass at the r
   of the same 16 x 8 x 16 probes around the same point, each twice the spacing of the one before, so the probes are
   dense near `View::probeCenter` and the grid reaches far (three cascades from 1 m cover 64 x 32 x 64 m). Each
   cascade has its own rows of the atlases and of the probe ray target, scrolls on its own and is traced in the same
-  turns. A surface takes the finest cascade whose 8 probes surround it, blended into the next one over the last cell
-  before that cascade's edge (`Probes.hlsli`); a cascade whose probes around the point have no value (all left out,
-  or not traced yet) passes the point on to the next one, and beyond the last one surfaces have the sky's ambient
-  light, as beyond one grid. The sampling bias and the distance cap double with the spacing. One cascade runs its own path in
-  the shading, without the cascade loop. `RenderStats::probes` counts every cascade's traced probes.
+  turns. Each grid snaps to the nearest cell boundary. Shading measures distance to the continuous footprint
+  around the requested centre (`FrameUniforms::probeCenter`, in the probes' frame). This keeps the transition
+  in place when a row of probes scrolls. A finer cascade blends into the next from two cells to one cell
+  inside its footprint, where the complete set of eight neighbours is still available. A cascade without valid
+  samples passes the point to the next one. The outermost grid fades to sky ambient across its last cell.
+  Allow room for that cell and the sampling bias when choosing a spacing for a moving subject.
+  Sampling bias and distance cap double with spacing. A single cascade skips the cascade loop.
+  `RenderStats::probes` counts all traced probes across cascades.
 - **Probe relocation** (`probeRelocation`, default off; 2026-11-07): each traced probe moves inside its cell out of
   geometry (Majercik et al. 2021, "Scaling Probe-Based Real-Time Dynamic Global Illumination for Production"): a
   probe whose rays see more than a quarter back faces is inside and moves through the nearest one, a probe nearer than
@@ -1161,7 +1165,9 @@ by default until measured on the iPhone, and each runs from the prepass at the r
   a time. Independent motion, thin geometry, hidden objects and sharp highlights can cause errors. The screen
   path only sees the visible surfaces of the previous image. Probes see the tracing scene and can lag changes
   by several frames. This is diffuse light. Specular reflections and direct shadows remain separate settings.
-  See `renderer_diffuse_gather` and `renderer_hybrid_offscreen` for colour transfer, motion, range and cuts.
+  For an orbit or a head turn, keep `probeCenter` on the subject in world space even if the camera target moves.
+  See `renderer_diffuse_gather`, `renderer_hybrid_offscreen` and `renderer_hybrid_edge` for colour transfer,
+  motion, range, cuts and a grid scroll across a uniformly lit surface.
 - **Per-pixel indirect light** (`IndirectLight::RayTraced`): one cosine-weighted ray per pixel, its hit lit as above
   with the probe grid (which runs too); contact detail the grid is too coarse for (sampler 8, bit 16).
 - **Tests.** `renderer_indirect_light_bounces`: the ground next to a red wall turns red with the grid and the
@@ -1889,8 +1895,7 @@ through MoltenVK and the native Metal backend, and `scene_assets_blend_shapes`.
   lights only by rays or shadow maps (at most 4), at most 64 local lights per frame (8 of them area lights), shaded by
   screen tiles without depth slices ([Many lights](#many-lights)); ray hits use the nearest 16.
 - One render per scene and frame (several views of one scene need a scene per view).
-- Not in this stage, listed in the roadmap: Ashfall's other screen-space effects (bounce light, sun shafts) as
-  fallbacks for devices without ray tracing (GTAO and SSR are there since 2026-11-07), terrain, projected decals
+- Still on the roadmap: Ashfall's sun shafts, terrain, projected decals
   (flat ones are there since 2026-11-14, [Decals](#decals)), quality
   presets (particles are there since 2026-11-08, [Particles](particles.md#limitations)). GPU timing per pass exists only on the
   native Metal backend (SDL GPU has no timestamps inside a command buffer).

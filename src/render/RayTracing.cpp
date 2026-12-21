@@ -946,7 +946,10 @@ ProbeGridState RayTracing::placeProbes(const glm::vec3& center, float spacing, i
     g.local = local;
     float s = g.spacing;
     for (int c = 0; c < g.cascades; ++c, s *= 2.0f) {
-        const glm::ivec3 cell(glm::floor(center / s));
+        // An even grid has its centre between two probes. Snap to the closest
+        // such point, keeping the continuous footprint within the last row's
+        // trilinear support even at a half-cell crossing (see Probes.hlsli).
+        const glm::ivec3 cell(glm::floor(center / s + .5f));
         g.first[std::size_t(c)] = cell - kProbeCounts / 2;
     }
     if (std::abs(g.spacing - m_grid.spacing) > 1e-4f || g.cascades != m_grid.cascades || g.flags != m_grid.flags ||
