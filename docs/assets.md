@@ -127,6 +127,11 @@ original files or delete the app.
   the formats `gpu::Caps` allow, and one log line per `SceneAssets` says what each codec becomes on the device.
   `SceneAssetsSettings::textureSkipLevels` leaves out the largest mip levels.
 - `ModelAsset`: a `.qmodel` file: one scene mesh and material per part, its textures loaded as `TextureAsset`s.
+  `SceneAssetsSettings::configureMaterial` optionally receives the model path and a mutable
+  `MaterialDesc&` after the loader fills in its textures and material values. This runs on
+  the main thread for each authored material, including reloads. Pick a surface by path and
+  `desc.name` here to retain the cooked maps and factors. The views are borrowed during
+  the call. Keep captured state alive as long as the scene assets.
   `SceneAssetsSettings::modelLod` picks the initial cooked level of detail. On the main thread,
   `ModelAsset::requestLod(level)` queues a reload for all placements of the same path. Level zero is
   full detail. Parts with fewer levels use their last one. The call returns false if the level is

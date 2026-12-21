@@ -19,6 +19,7 @@
 #include <glm/vec3.hpp>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -158,6 +159,10 @@ struct SceneAssetsSettings {
     assets::AssetMemory modelBudget = assets::AssetManager::kUnlimited;
     std::vector<std::string> clusterLodModels{}; // exact paths, rigid opaque parts built during decode
     bool clusterAllRigidModels = false;          // automatically prepare rigid opaque parts during decode
+    // Main thread, once per authored material on upload and reload. The
+    // model path and desc.name are borrowed for the duration of the call.
+    // Bind a surface without replacing the model's textures or PBR values.
+    std::function<void(std::string_view, MaterialDesc&)> configureMaterial{};
 };
 
 class SceneAssets {

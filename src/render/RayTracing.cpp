@@ -524,9 +524,14 @@ bool RayTracing::build(gpu::CommandBuffer& commands, const SceneImpl& scene, std
         want(colorWanted, m.textures[0]);
     }
     if (hitData) {
+        // Keep silhouettes first, then the base colours of large subjects
+        // in the view. A late upload should not lose its paint to a distant
+        // prop. Leave TLAS order, layer count and cached assignments intact.
+        for (const RayCaster& c : casters)
+            if (c.prominent) want(colorWanted, c.material->desc.textures[0]);
         for (const RayCaster& c : casters) {
             const MaterialDesc& m = c.material->desc;
-            want(colorWanted, m.textures[0]);
+            if (!c.prominent) want(colorWanted, m.textures[0]);
             want(colorWanted, m.textures[3]);
             want(linearWanted, m.textures[1]);
             want(linearWanted, m.textures[2]);

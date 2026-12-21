@@ -3964,6 +3964,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 if (skinnedMesh) skinnedOffset(*inst, i, *mesh);
                 const bool translucent =
                     caster ? shadowMode == ShadowMode::Translucent : m.blend == BlendMode::AlphaBlend;
+                const glm::vec3 range = center - cameraPos;
+                const bool prominent = hitData && inFrustum && glm::dot(range, range) < 144.f * radius * radius;
                 rayCasters.push_back({i,
                                       inst,
                                       mesh,
@@ -3973,7 +3975,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                                       translucent,
                                       m.doubleSided,
                                       surface->rayHit,
-                                      surface->shadowVertex != nullptr});
+                                      surface->shadowVertex != nullptr,
+                                      prominent});
             }
         }
         if (waterMode != Water::Off && inst->desc.waterBed) {

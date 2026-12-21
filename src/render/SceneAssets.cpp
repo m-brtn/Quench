@@ -262,6 +262,7 @@ Result<void> ModelAsset::finish() {
         desc.textures[2] = texture(m.normalTexture);
         desc.textures[3] = texture(m.emissiveTexture);
         desc.name = m.name;
+        if (m_owner.m_settings.configureMaterial) m_owner.m_settings.configureMaterial(path(), desc);
         materials.push_back(scene.addMaterial(desc));
     }
     std::vector<Part> parts;

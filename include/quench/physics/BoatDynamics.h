@@ -44,6 +44,9 @@ struct BoatDynamics {
         float command = 0.f;                    // independent signed demand [-1,1]
         float rpm = 0.f, bucket = 0.f;          // normalised shaft speed and reverse deployment
         float load = 0.f;                       // signed axial thrust (N) on the last tick
+        // Before the reverse bucket and intake momentum. Distinguish a
+        // working pump at zero net thrust from an idle or dry intake.
+        float exitSpeed = 0.f, massFlow = 0.f; // waterjet, m/s and kg/s on the last tick
     };
     struct Motion {
         glm::vec3 position{};

@@ -39,6 +39,7 @@ struct RayCaster {
     // Its surface has a vertex function (SurfaceDesc::shadowVertexShader): it is drawn away from where its mesh, and
     // so its bottom level, is. Rays pass the back of such an instance when it is single-sided.
     bool moved = false;
+    bool prominent = false; // large in the current view, prefer its maps to background maps on overflow
 };
 
 struct RayTracingStats {

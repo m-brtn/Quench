@@ -977,7 +977,10 @@ has looked at them on the iPhone
 - **Shadow textures**. Sun, local shadow and occlusion queries bind the first eight distinct caster
   masks at their original resolution. Additional masks use the base-color hit array (256 × 256,
   up to 64 layers shared with other color textures). Cut-out and translucent textures get priority
-  over opaque colors when the array fills. Reflections alone use the hit arrays without preparing
+  over opaque colors when the array fills. With hit shading, the remaining color budget goes
+  first to base maps of objects in the view within twelve bounding radii of the camera.
+  This helps late-loading foreground models keep their paint in reflections.
+  Reflections alone use the hit arrays without preparing
   the direct shadow bindings. The cut-out test checks both halves of a sixteenth mask while toggling
   ray-traced reflections.
 - **Denoise**: `RayDenoiser::Temporal` (the default since stage 11) or `Spatial` (below, "Denoising"). Hard shadows

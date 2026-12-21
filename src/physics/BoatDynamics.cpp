@@ -129,11 +129,14 @@ BoatDynamics::Loads BoatDynamics::step(float dt, const Motion& body, const Contr
                             (3.f * exit * exit - inlet * inlet);
             float flux = glm::smoothstep(0.f, .2f, drive.rpm) * grip * rho * glm::quarter_pi<float>() * drive.diameter *
                          drive.diameter * exit;
+            drive.exitSpeed = flux > 0.f ? exit : 0.f;
+            drive.massFlow = flux;
             discharge = flux * exit * axis;
             discharge.z *= 1.f - 1.52f * drive.bucket;
             discharge.x *= 1.f - .35f * drive.bucket;
             capture.z = flux * inlet;
         } else {
+            drive.exitSpeed = drive.massFlow = 0.f;
             float advance = ahead / std::max(.1f, drive.freeSpeed);
             float push = drive.rpm * std::max(0.f, std::abs(drive.rpm) - std::copysign(1.f, drive.rpm) * advance);
             discharge = grip * drive.thrust * push * axis;

@@ -736,7 +736,11 @@ and current velocity for each sample. Wind points downwind in world space.
   and a reversing bucket redirects it while the pump keeps spinning forward.
   At full power, the static value `jetSpeed` sets hydraulic power equal to
   half the product of water density, nozzle area and the cube of that speed.
-  The solver subtracts the incoming momentum at the intake.
+  The solver subtracts the incoming momentum at the intake. On each step,
+  `Drive::exitSpeed` (m/s) and `Drive::massFlow` (kg/s) give the discharge
+  before the bucket diverts it. Use them for a nozzle jet, including the
+  interval where the bucket brings net thrust close to zero. A dry intake
+  or a propeller reports zero for both fields.
 - `Control::balance` shifts the weight relative to the buoyant support, in
   metres towards starboard. Use the crew's transverse displacement times
   their share of total mass. This changes the righting moment while the
