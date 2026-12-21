@@ -759,6 +759,9 @@ m_sea.stir = 0.0f;           // ripples of decimetres that pumps and eddies keep
   surface shader (damp sand, ripple marks: the demo's `examples/demo/shaders/sand.hlsl`).
 - **Reflections and caustics** are on at `Medium` and `High` (`RenderSettings::waterReflections`, `waterCaustics`).
   The default reflection uses screen space. TAA helps resolve thin objects in the image.
+  Set `RenderSettings::waterReflectionFilter` to true on the open sea to filter the scene ray by
+  distance and wave scale. Short waves still modulate reflectance. The setting defaults to false,
+  applies to both screen and traced hits and leaves Low and bounded water unchanged.
   Set `RenderSettings::waterRayReflections` as well for nearby geometry outside the view when ray lighting
   is available. Check `renderer.effects().waterRayReflections`, `renderer.stats().waterReflectionsTraced`
   and the GPU range `water_reflections`. Misses and distant water use screen space and the sky.

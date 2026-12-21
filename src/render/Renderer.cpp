@@ -5132,6 +5132,9 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                          .linearClamp = &linearClamp,
                          .pointClamp = &pointClamp,
                          .reflectionSteps = waterReflectionSteps,
+                         .reflectionHeight = settings.waterReflectionFilter && (mirrored || rayMirror)
+                                                 ? std::max(0.f, sceneTop - scene.water->level) + 1.f
+                                                 : 0.f,
                          .refractToFloor = waterMode != Water::Low,
                          .tracedFloor = waterFloorTraced ? gpu::TextureRef(rayTracing.waterFloor()) : gpu::TextureRef{},
                          .caustics = waterCaustics ? 1.0f : 0.0f,

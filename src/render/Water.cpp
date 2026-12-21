@@ -897,6 +897,7 @@ bool WaterRenderer::draw(gpu::CommandBuffer& commands, const gpu::Texture& hdr, 
     // The wash up a shore: how high over the level the water runs up it (a calm sea laps a few centimetres; the
     // height is bounded so that the lifted mesh stays near the level).
     wd.waves.w = washReach();
+    wd.under.w = desc.bounded() ? 0.f : draw.reflectionHeight;
     wd.effects = glm::vec4(float(std::max(draw.reflectionSteps, 0)), std::max(draw.caustics, 0.0f),
                            draw.rain ? 1.0f : 0.0f, draw.gusts ? 1.0f : 0.0f);
     const bool wakes = m_wakeLive && m_wake[m_wakeIndex];
@@ -1054,7 +1055,8 @@ bool WaterRenderer::draw(gpu::CommandBuffer& commands, const gpu::Texture& hdr, 
     // follows from the grid's winding (wd.under.y: 1 when the underside is the front face).
     const bool under = draw.under && m_underPipeline;
     if (under) {
-        wd.under = glm::vec4(1.0f, kUndersideIsFront ? 1.0f : 0.0f, 0.0f, 0.0f);
+        wd.under.x = 1.f;
+        wd.under.y = kUndersideIsFront ? 1.f : 0.f;
         wd.ring = glm::vec4(0.0f, 0.0f, m_firstCell, float(cells));
         const gpu::TextureSamplerBinding sources[] = {{m_behind, *draw.pointClamp},
                                                       {m_behindDepth, *draw.pointClamp},

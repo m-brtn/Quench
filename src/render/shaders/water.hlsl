@@ -1248,40 +1248,56 @@ bool waterLampAt(float3 through, float seen) {
     return false;
 }
 
-float4 waterReflectScene(float3 P, float3 R, int steps, float dither, out float met) {
+// cone: spread of a filtered hit in pixels at unit ray length / view depth. Zero under the surface.
+float4 waterReflectScene(float3 P, float3 R, int steps, float dither, float cone, out float met) {
     met = 1e9;
-    const float reach = clamp(2.0 * quenchViewDepth(P) + 30.0, 30.0, 900.0);
+    // Project the starting point and the direction once. Up to the perspective divide the ray is
+    // linear in t in both clip space and view depth, including the five refinements at a hit.
+    const float4 base = mul(quenchFrame.viewProj, float4(P, 1.0));
+    const float4 delta = mul(quenchFrame.viewProj, float4(R, 0.0));
+    const float start = quenchViewDepth(P);
+    const float advance = dot(R, quenchFrame.cameraFwd.xyz);
+    const float reach = clamp(2.0 * start + 30.0, 30.0, 900.0);
+    // No new hit above the highest opaque object. Keep the original spacing and the first sample
+    // above that bound to bracket the last possible intersection. The ray from below points down.
+    int end = steps;
+    [branch] if (wd.under.w > 0.0 && R.y > 0.0) {
+        const float rise = wd.place.x + wd.under.w - P.y;
+        const float limit = sqrt(saturate(rise / max(reach * R.y, 1e-4)));
+        end = min(steps, int(ceil(limit * float(steps))) + 1);
+    }
     float before = 0.0;
-    for (int k = 0; k < steps; ++k) {
+    for (int k = 0; k < end; ++k) {
         const float s = (float(k) + 0.35 + 0.65 * dither) / float(steps);
         const float t = reach * s * s;
-        const float3 Q = P + R * t;
-        const float4 clip = mul(quenchFrame.viewProj, float4(Q, 1.0));
+        const float4 clip = base + delta * t;
         [branch] if (clip.w <= 0.0) break;
         const float2 at = float2(0.5 + 0.5 * clip.x / clip.w, 0.5 - 0.5 * clip.y / clip.w);
         [branch] if (any(at < 0.0) || any(at > 1.0)) break;
-        const float depth = quenchViewDepth(Q);
+        const float depth = start + advance * t;
         const float behind = depth - waterBehindDepth(at);
         [branch] if (behind > 0.0) {
             // How far the ray went into the depth in this step bounds how far behind a surface it can be if it went
             // through that surface in this step; farther behind, it passes behind something in front of it.
-            const float stride = abs(depth - quenchViewDepth(P + R * before));
+            const float stride = abs(advance) * (t - before);
             [branch] if (behind > 1.5 * stride + 0.4 + 0.02 * depth) {
                 before = t;
                 continue;
             }
             float lo = before, hi = t;
+            float2 hu = at;
             for (int h = 0; h < 5; ++h) {
                 const float mid = 0.5 * (lo + hi);
-                const float3 M = P + R * mid;
-                const float4 mc = mul(quenchFrame.viewProj, float4(M, 1.0));
+                const float4 mc = base + delta * mid;
                 const float2 mu = float2(0.5 + 0.5 * mc.x / mc.w, 0.5 - 0.5 * mc.y / mc.w);
-                if (quenchViewDepth(M) > waterBehindDepth(mu)) hi = mid;
-                else lo = mid;
+                if (start + advance * mid > waterBehindDepth(mu)) {
+                    hi = mid;
+                    hu = mu;
+                } else {
+                    lo = mid;
+                }
             }
             const float3 H = P + R * hi;
-            const float4 hc = mul(quenchFrame.viewProj, float4(H, 1.0));
-            const float2 hu = float2(0.5 + 0.5 * hc.x / hc.w, 0.5 - 0.5 * hc.y / hc.w);
             [branch] if (waterLampAt(H, waterBehindDepth(hu))) {
                 before = t;
                 continue;
@@ -1289,6 +1305,23 @@ float4 waterReflectScene(float3 P, float3 R, int steps, float dither, out float 
             const float2 rim = min(hu, 1.0 - hu);
             const float shown = saturate(min(rim.x, rim.y) * 12.0);
             met = hi;
+            // Keep a footprint on the image of the far bank. A single bilinear tap can pick one leaf or a
+            // gap to the sky even when a whole tree is in the reflected lobe. Keep contact at the waterline
+            // sharp and bound the taps so colour from in front of the hit does not spread across the water.
+            const float radius = min(2.4, cone * hi / max(0.5, base.w + delta.w * hi));
+            [branch] if (radius > 0.25) {
+                const float2 extent = quenchFrame.screen.zw * radius;
+                const float2 a = float2(0.84, 0.38) * extent;
+                float3 pair = behindTex.SampleLevel(behindSampler, hu - a, 0.0).rgb +
+                              behindTex.SampleLevel(behindSampler, hu + a, 0.0).rgb;
+                [branch] if (steps > 12) {
+                    const float2 b = float2(-0.38, 0.84) * extent;
+                    pair += behindTex.SampleLevel(behindSampler, hu - b, 0.0).rgb +
+                            behindTex.SampleLevel(behindSampler, hu + b, 0.0).rgb;
+                    return float4(0.25 * pair, shown);
+                }
+                return float4(0.5 * pair, shown);
+            }
             return float4(behindTex.SampleLevel(behindSampler, hu, 0.0).rgb, shown);
         }
         before = t;
@@ -1298,7 +1331,7 @@ float4 waterReflectScene(float3 P, float3 R, int steps, float dither, out float 
 
 float4 waterReflectScene(float3 P, float3 R, int steps, float dither) {
     float met;
-    return waterReflectScene(P, R, steps, dither, met);
+    return waterReflectScene(P, R, steps, dither, 0.0, met);
 }
 
 #if defined(QUENCH_WATER_BOUNDED)
@@ -1499,6 +1532,18 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
     float floorLever = 0.0;
     float floorCosT = 1.0;
     float2 calm = float2(0.0, 0.0);
+#if defined(QUENCH_WATER_BOUNDED)
+    const bool filterImage = false;
+#else
+    // One ray per pixel cannot resolve the image in the shortest waves. Low-pass only the slope used to
+    // look up the scene, using the same cascade samples as the surface. The transition wavelength (m)
+    // grows with distance and the pixel footprint. Keep swells even on a long view across a channel.
+    const bool filterImage = wd.under.w > 0.0;
+    const float rangeToEye = length(toCamera);
+    const float reachScale = lerp(0.052, 0.11, smoothstep(13.0, 34.0, rangeToEye));
+    const float imageSpan = min(12.0, 0.28 + reachScale * rangeToEye) + min(2.5, 12.0 * shortSide);
+    float2 imageSlope = float2(0.0, 0.0);
+#endif
     float ruffled = 0.0;
 #if defined(QUENCH_WATER_BOUNDED)
     [branch] if (wd.shore.x > 1.5 && i.open.y <= 1e-4 && camera.y > wd.place.x) {
@@ -1559,6 +1604,12 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
                 }
             }
         }
+#if !defined(QUENCH_WATER_BOUNDED)
+        [branch] if (filterImage) {
+            const float span = 13.2 * wd.patches[c] * imageSpan;
+            imageSlope += (slope - slopeBefore) / (1.0 + span * span);
+        }
+#endif
         // Of this cascade's waves (from a sixth of its patch down to kCascadeRatio times shorter; 13.2 of their
         // middle length fit into the patch): what bends the view of the floor and what blurs it, by the pixels'
         // longer side on the water over that length.
@@ -1588,6 +1639,7 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
     const float jxx = 1.0 + stretch.x, jzz = 1.0 + stretch.y, jxz = stretch.z;
     const float det = max(jxx * jzz - jxz * jxz, 0.2);
     float2 steep = float2(jzz * slope.x - jxz * slope.y, jxx * slope.y - jxz * slope.x) / det;
+    const float2 windSlope = steep;
     // The rings of the rain's drops where it rains on this water (the weather's precipitation here, and nothing
     // over it: the rain occlusion map), near the camera; farther away, where they are finer than the pixels, a
     // little more roughness. With them the drops' splashes: white water for an instant where a drop fell.
@@ -1727,10 +1779,23 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
     const float3 seen = normalize(N + across * (leaning / max(length(across), 1e-4)));
     float3 R = reflect(-V, seen);
     R = normalize(float3(R.x, abs(R.y) + 0.02, R.z));
+    // The sky lobe leans away from the horizon. For the image of a low shoreline, reflect the actual
+    // line of sight about the longer waves instead. Keep some of the disturbance from rain and wakes.
+    float3 imageRay = R;
+    float2 facet = float2(0.0, 0.0);
+#if !defined(QUENCH_WATER_BOUNDED)
+    [branch] if (filterImage) {
+        imageSlope = imageSlope * wavesLeft + 0.72 * (steep - windSlope);
+        const float3 imageNormal = normalize(float3(-imageSlope.x, 1.0, -imageSlope.y));
+        imageRay = reflect(-V, imageNormal);
+        imageRay.y = abs(imageRay.y);
+        facet = steep - imageSlope;
+    }
+#endif
     // Directions and eye distance only for visible nearby waves. Leave the underside to Snell's window.
     [branch] if (wd.under.z < 0.0) {
         const float reach = length(toCamera);
-        return (reach < 64.0 && (reach < 16.0 || fresnel > 0.03)) ? float4(R, reach) : float4(0, 0, 0, 0);
+        return (reach < 64.0 && (reach < 16.0 || fresnel > 0.03)) ? float4(imageRay, reach) : float4(0, 0, 0, 0);
     }
 
     // The sun on the surface, under the clouds and the scene's shadows.
@@ -2070,6 +2135,7 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
 #else
     const float mirrorLike = 1.0;
 #endif
+    const float3 environment = sky;
     float4 traced = float4(0, 0, 0, 0);
     float weight = 0.0;
     [branch] if (wd.under.z > 0.0) {
@@ -2083,9 +2149,10 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
 #if defined(QUENCH_WATER_BOUNDED)
         const float dither = lerp(0.4, 0.6, valueNoise(i.rest.xy * 1.7));
 #else
-        const float dither = waterMarchDither(i.position.xy);
+        const float dither = filterImage ? lerp(0.4, 0.6, valueNoise(i.rest.xy * 1.7)) : waterMarchDither(i.position.xy);
 #endif
-        const float4 mirrored = waterReflectScene(i.world, R, int(wd.effects.x), dither, mirrorMet);
+        const float cone = filterImage ? min(8.0, 0.4 * quenchFrame.screen.y * max(sigma - 0.0023, 0.0)) : 0.0;
+        const float4 mirrored = waterReflectScene(i.world, imageRay, int(wd.effects.x), dither, cone, mirrorMet);
         mirrorShown = mirrored.a * mirrorLike;
         sky = lerp(sky, mirrored.rgb, mirrorShown);
     }
@@ -2093,6 +2160,16 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
         sky = lerp(sky, traced.rgb, weight * mirrorLike);
         mirrorShown = lerp(mirrorShown, mirrorLike, weight);
         mirrorMet = traced.a;
+    }
+    [branch] if (filterImage && mirrorShown > 0.0) {
+        // Keep the same Fresnel term on both sides of the silhouette. The short slopes left out of
+        // the scene ray move energy back to the sky, most strongly along the view. At the waterline
+        // a turn of the ray barely shifts the hit, so let the contact stay sharp.
+        const float path = mirrorMet / (1.4 + mirrorMet);
+        const float swing = dot(facet, V.xz);
+        const float spread = 1.0 / (1.0 + path * (17.0 * swing * swing + 4.0 * dot(facet, facet) + 1.8 * variance));
+        sky = lerp(environment, sky, spread);
+        mirrorShown *= spread;
     }
     // The lamps that show as their image (LightDesc::highlightRange): the glint of a sphere that glows as the lamp
     // does, as far as the image's range, over the roughness of the waves the pixel does not resolve (the

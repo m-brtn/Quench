@@ -351,6 +351,9 @@ struct RenderSettings {
     // Trace reflections from nearby waves. Requires waterReflections and Medium or High water.
     // Misses and distant water keep the screen-space and sky fallbacks.
     bool waterRayReflections = false;
+    // On the open sea, filter the reflected scene over short waves. Applies to screen and ray hits.
+    // Sky, sun, refraction and bounded water keep their own normals.
+    bool waterReflectionFilter = false;
     // What a water with an end shows of its floor: the frame's image, or what rays bent at its level meet (on a
     // device that traces rays; docs/water.md, "The floor by rays"). RenderStats::waterFloorTraced says which.
     WaterRefraction waterRefraction = WaterRefraction::Screen;

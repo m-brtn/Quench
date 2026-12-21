@@ -1081,6 +1081,10 @@ QUENCH_TEST(renderer_water_mirrors_what_stands_over_it) {
     CHECK(renderer->stats().water == Water::Medium && renderer->stats().waterReflectionSteps == 12,
           "water %d with %u reflection steps", int(renderer->stats().water), renderer->stats().waterReflectionSteps);
     RenderSettings plain = plainSettings(Water::Medium);
+    plain.waterReflectionFilter = true;
+    renderer->setSettings(plain);
+    const auto filtered = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(renderer->stats().waterReflectionSteps == 12, "filter keeps the Medium march");
     plain.waterReflections = false;
     renderer->setSettings(plain);
     const std::vector<Rgba8> skyOnly = renderOnce(device, *renderer, scene, view, *target);
@@ -1099,8 +1103,59 @@ QUENCH_TEST(renderer_water_mirrors_what_stands_over_it) {
     std::printf("  the box: %d pixels; red in the water under it: %d mirrored, %d with reflections off, %d at Low\n",
                 boxPixels, inMirror, inSky, inLow);
     CHECK(boxPixels > 150, "the box is in the picture: %d pixels", boxPixels);
+    const int inFiltered = count(filtered, dry);
+    CHECK(inFiltered > boxPixels / 4, "filtered reflection: %d pixels", inFiltered);
     CHECK(inMirror > boxPixels / 4, "the box's image lies in the water: %d pixels", inMirror);
     CHECK(inSky == 0 && inLow == 0, "no image without the march: %d and %d pixels", inSky, inLow);
+
+    // Isolate the red image under the box. Short ripples must no longer alternate between sky and
+    // hull at single pixels, but filtering the image away entirely would also reduce its variation.
+    desc.sea.windSpeed = 4.f;
+    scene.setWater(desc);
+    int firstRow = 0;
+    for (int y = 0; y < int(kSize); ++y)
+        for (int x = 0; x < int(kSize); ++x)
+            if (isRed(at(dry, x, y))) firstRow = y + 1;
+    struct Image {
+        int area = 0;
+        int variation = 0;
+        int interior = 0;
+        int ripple = 0;
+    };
+    const auto image = [&](bool filter) {
+        auto waves = plainSettings(Water::High);
+        waves.waterReflectionFilter = filter;
+        renderer->setSettings(waves);
+        const auto frame = renderOnce(device, *renderer, scene, view, *target);
+        Image result;
+        for (int y = firstRow; y < int(kSize); ++y) {
+            int before = 0;
+            for (int x = 0; x < int(kSize); ++x) {
+                const auto c = at(frame, x, y);
+                const int redLight = std::max(0, int(c.r) - int(std::max(c.g, c.b)));
+                result.area += redLight;
+                result.variation += std::abs(redLight - before);
+                // Exclude the silhouette. Even a perfectly flat patch can have a very wavy outline.
+                if (redLight > 24 && before > 24) {
+                    result.interior += redLight + before;
+                    result.ripple += std::abs(redLight - before);
+                }
+                before = redLight;
+            }
+        }
+        return result;
+    };
+    const auto raw = image(false);
+    const auto smooth = image(true);
+    std::printf("  red area %d -> %d, horizontal roughness %d -> %d\n", raw.area, smooth.area, raw.variation,
+                smooth.variation);
+    // Compare contrast inside the red patch at equal brightness. Over-filtering the normal
+    // flattened this detail even when the area and the edge variation both looked plausible.
+    const auto contrast = [](const Image& i) { return double(i.ripple) / std::max(1, i.interior); };
+    CHECK(contrast(raw) > 0.0 && contrast(smooth) > contrast(raw) * (2.0 / 3.0),
+          "ripples inside the image: %.4f -> %.4f", contrast(raw), contrast(smooth));
+    CHECK(raw.area > 0 && smooth.area > raw.area / 2, "the image survives filtering");
+    CHECK(smooth.variation < raw.variation, "fewer isolated hits on wind waves");
 }
 
 // A red face above the top edge of the frame. Only a world-space reflection can see it.
@@ -1135,6 +1190,8 @@ QUENCH_TEST(renderer_water_reflects_offscreen_geometry) {
     };
     const int screen = reds();
     CHECK(screen == 0 && !renderer->stats().waterReflectionsTraced, "screen only: %d", screen);
+    settings.waterReflectionFilter = true;
+    CHECK(reds() == 0, "a filtered miss keeps the sky");
     settings.waterRayReflections = true;
     const int waves = reds();
     const bool traced = renderer->effects().waterRayReflections;
@@ -1146,6 +1203,9 @@ QUENCH_TEST(renderer_water_reflects_offscreen_geometry) {
     const int pool = reds();
     std::printf("  red pixels: SSR %d, hybrid sea %d, hybrid basin %d\n", screen, waves, pool);
     CHECK(traced ? pool > 100 : pool == 0, "red pixels in the basin: %d", pool);
+    settings.waterReflectionFilter = false;
+    CHECK(reds() == pool, "the open sea filter leaves bounded water alone");
+    settings.waterReflectionFilter = true;
     settings.waterReflections = false;
     CHECK(reds() == 0 && !renderer->stats().waterReflectionsTraced, "master switch");
     settings.waterReflections = true;

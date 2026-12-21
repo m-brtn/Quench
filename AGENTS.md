@@ -6,10 +6,17 @@ people who want to make games: what the engine does and where it runs; verificat
 
 ## Project overview
 
-**Current release (2026-12-19) · [0.32.1](docs/releases/v0.32.1.md).** Moving hulls and jets
+**Current release (2026-12-21) · [0.34.0](docs/releases/v0.34.0.md).** Set
+`RenderSettings::waterReflectionFilter` to filter the scene image on the open sea.
+Screen and ray hits share the same direction. Short waves still modulate Fresnel.
+
+**Previous release (2026-12-21) · [0.33.0](docs/releases/v0.33.0.md).** Screen-space
+gather and moving probe volumes support indirect lighting in vehicle interiors.
+
+**Earlier release (2026-12-19) · [0.32.1](docs/releases/v0.32.1.md).** Moving hulls and jets
 advance together on each wake step. The water surface filters bow crests across grid rings.
 
-**Previous release (2026-12-19) · [0.32.0](docs/releases/v0.32.0.md).** Use one
+**Earlier release (2026-12-19) · [0.32.0](docs/releases/v0.32.0.md).** Use one
 [BoatDynamics](docs/water.md#boat-dynamics) per boat to combine hulls, foils,
 sails and drives. Apply its force and torque once per fixed tick. Skip the
 separate buoyancy pass on that body. Games decide what happens after a capsize.

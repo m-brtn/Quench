@@ -221,7 +221,8 @@ Link what the game uses beside `quench_add_game()`:
   A shore: mark the ground under the water (`InstanceDesc{.waterBed = true}`: a seabed, an island, rocks; not a pier
   or a boat) and the waves fade over the shallows and surf washes up the beach. At `Medium` and `High` the water
   mirrors what stands over it and the sun's caustics lie on the bed (`RenderSettings::waterReflections`,
-  `waterCaustics`). A moving hull leaves a wake: `scene.addWake({...})` once and `scene.setWake(id, position,
+  `waterCaustics`). On open seas, `RenderSettings::waterReflectionFilter` keeps the hull and shoreline
+  coherent while the short waves still modulate their brightness. A moving hull leaves a wake: `scene.addWake({...})` once and `scene.setWake(id, position,
   forwardXz, speed)` every frame. A pond, a lake or a pool: `WaterDesc::centre` and `halfExtent` (one water per scene), a basin
   whose wind raises its own waves over it (leave the swell at 0), `wallReflection` for upright walls that send the
   waves back (0.9 for a pool), `lee` for the calm strip behind the edge the wind crosses, `gustiness` (the gusts'

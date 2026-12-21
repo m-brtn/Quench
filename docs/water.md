@@ -339,6 +339,27 @@ missed by their neighbours'. With TAA each pixel's march starts at a different p
 to frame (a cycle of 16 frames) and the accumulation resolves that into a soft image; with FXAA or without
 anti-aliasing the starts are fixed and such an image is stippled.
 
+For an open sea, enable `RenderSettings::waterReflectionFilter` to keep the image of a hull or a low
+shoreline together in short waves. The switch defaults to false. It applies to Medium and High with
+scene reflections enabled. It reuses the four wave samples to form a second slope for the reflected
+scene. The shortest waves lose influence with distance and the size of a pixel on the water. Swell,
+wakes and rain still move the reflection. The sky, sun glints, refraction and wave displacement keep
+their existing detail. The scene ray follows the long-wave normal without the sky lobe's upward bias.
+
+Pixels inside and outside the reflected silhouette share the full wave normal for Fresnel. The
+scene ray keeps more of the short slopes near the camera. The slope left out of the ray softens its
+contribution towards the sky, particularly along the view direction and away from contact with the
+water. The same weight applies to a screen hit and a traced hit. This keeps fine ripples visible
+across a broad hull image without marching a second ray.
+
+The filtered screen march starts with a small variation fixed to the water's rest coordinates. It projects
+the ray origin and direction once and can finish above the highest visible opaque bound with a metre to
+spare. This keeps the original spacing and the first step past the bound for intersection refinement.
+A hit near the waterline can use a single bilinear sample. As the reflected footprint grows, Medium
+takes two samples and High takes four within 2.4 pixels of the hit. The nearby ray-query path uses
+the same scene direction. A miss still falls back to the screen march and then the sky. Thin objects,
+disocclusions and geometry beyond the edge of the screen can still interrupt an image.
+
 A water with an end mirrors the scene only where it is a mirror (since 2026-12-11). One ray a pixel stands for the
 whole reflection of the pixel: where the waves a pixel does not resolve spread it widely, or the waves it does
 resolve turn the ray by much from one pixel to the next (a storm's chop a few pixels long), each pixel's ray meets
@@ -347,7 +368,7 @@ every frame. The scene's image is taken by `1 - smoothstep(0.03, 0.10, v)`, wher
 unresolved slopes plus the squared change of the resolved slope from pixel to pixel, and the sky's light, which is
 filtered by the roughness, shows in its place; where that is 0 the march is not made. A calm or rippled pool
 mirrors its court as before (Serein Baths' clear day, rain and overcast); its squall's and thunderstorm's chop
-shows the sky. A sea is drawn as before.
+shows the sky. This variance gate is specific to bounded water.
 
 ### Ray-traced reflections on nearby water
 

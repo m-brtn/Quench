@@ -75,8 +75,9 @@ public:
         const shader::LightUniforms* lights = nullptr;
         const gpu::Sampler* linearClamp = nullptr;
         const gpu::Sampler* pointClamp = nullptr;
-        int reflectionSteps = 0;     // of the scene's reflection (0: the sky's only)
-        bool refractToFloor = false; // a water with an end: the bent line of sight followed to its floor
+        int reflectionSteps = 0;      // of the scene's reflection (0: the sky's only)
+        float reflectionHeight = 0.f; // top of the reflected scene above sea level (m), 0 without filtering
+        bool refractToFloor = false;  // a water with an end: the bent line of sight followed to its floor
         // RayTracing::waterFloor() of this frame, for a water with an end (null: the frame's image only).
         gpu::TextureRef tracedFloor;
         float caustics = 0.0f; // 0: none

@@ -80,7 +80,8 @@ struct QUENCH_ALIGN16 WaterDrawUniforms {
     float4 jetStart[QUENCH_WATER_JETS]; // xyz: world position of the screw, w: radius at emergence
     float4 jetFlow[QUENCH_WATER_JETS];  // xy: run along xz to the boil, z: air load, w: unused
     // x: 1 when the camera may be under the surface (both sides of it are shaded), y: 1 when the surface's underside
-    // is its triangles' front face, z: -1 to write reflection rays, 1 to read their hits, w: unused
+    // is its triangles' front face, z: -1 to write reflection rays, 1 to read their hits,
+    // w: top of the filtered scene above sea level (m), 0 in a basin or without filtering
     float4 under;
     // A water with an end: xy: its rectangle's centre (world xz), zw: its half extents (m; 0: a sea without end)
     float4 bounds;
