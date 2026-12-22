@@ -310,7 +310,8 @@ public:
                          "Probe grid\0"
                          "Ray traced\0"
                          "Screen gather\0"
-                         "Hybrid\0"))
+                         "Hybrid\0"
+                         "Screen probes\0"))
             settings.indirectLight = IndirectLight(indirect);
         fallback(settings.indirectLight == e.indirectLight,
                  e.indirectLight == IndirectLight::ScreenSpace ? "screen gather"

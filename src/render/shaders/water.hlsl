@@ -211,11 +211,64 @@ float4 water_bed_fs(FullscreenOut i) : SV_Target0 {
 }
 #endif
 
+// ---------------------------------------------------------------- the light the waves throw back
+
+#if defined(QUENCH_ENTRY_water_light_vs) || defined(QUENCH_ENTRY_water_light_fs)
+#include "quench/WaterLight.hlsli"
+
+cbuffer WaterLightBlock : QUENCH_UNIFORM(1) {
+    WaterLightUniforms wl;
+};
+
+struct WaterLightVaryings {
+    float4 position : SV_Position;
+    float2 from : TEXCOORD0; // where on the patch the light left the water (in texels of the tile)
+    float2 at : TEXCOORD1;   // where it goes through the water's level again, sent back along the flat water's ray
+};
+#endif
+
+#if defined(QUENCH_ENTRY_water_light_vs)
+Texture2DArray<float4> lightWavesTex : QUENCH_TEXTURE(0);
+SamplerState lightWavesSampler : QUENCH_SAMPLER(0);
+
+// A grid of the water's facets over a patch and a little around it, each vertex moved to where its light is after
+// the way wl.way.w.
+WaterLightVaryings water_light_vs(uint vid : SV_VertexID) {
+    const uint side = uint(wl.grid.x) + 1u;
+    const float2 g = float2(float(vid % side), float(vid / side)) / wl.grid.x;
+    const float2 uv = g * (1.0 + 2.0 * wl.grid.y) - wl.grid.y;
+    const float4 d = lightWavesTex.SampleLevel(lightWavesSampler, float3(uv + 0.5 * wl.patch.z, wl.patch.y), wl.patch.w);
+    const float2 steep = d.xy / max(1.0 + d.zw, 0.5);
+    const float3 L = wl.way.xyz;
+    const float3 r = reflect(-L, normalize(float3(-steep.x, 1.0, -steep.y)));
+    const float2 off = wl.way.w * (r.xz + L.xz * (r.y / L.y));
+    WaterLightVaryings o;
+    o.from = uv * QUENCH_WATER_LIGHT_TILE;
+    o.at = o.from + off * (QUENCH_WATER_LIGHT_TILE / wl.patch.x);
+    const float tile = QUENCH_WATER_LIGHT_TILE + 2.0 * QUENCH_WATER_LIGHT_BORDER;
+    const float2 texel = o.at + QUENCH_WATER_LIGHT_BORDER;
+    o.position = float4((texel.x + wl.grid.z * tile) / tile - 1.0, 1.0 - 2.0 * texel.y / tile, 0.5, 1.0);
+    return o;
+}
+#endif
+
+#if defined(QUENCH_ENTRY_water_light_fs)
+// The light of a facet over the area it lands on: as many times denser as that is smaller. Facets whose light crosses
+// land on one another and add up; the narrowest are held (the sun is half a degree wide).
+float4 water_light_fs(WaterLightVaryings i) : SV_Target0 {
+    if (any(i.at < -QUENCH_WATER_LIGHT_BORDER) || any(i.at > QUENCH_WATER_LIGHT_TILE + QUENCH_WATER_LIGHT_BORDER))
+        discard;
+    const float2 a = ddx(i.from), b = ddy(i.from);
+    return wl.channel * min(abs(a.x * b.y - a.y * b.x), 9.0);
+}
+#endif
+
 // ---------------------------------------------------------------- the wake map
 
 #if defined(QUENCH_ENTRY_water_wake_fs)
 #include "quench/Common.hlsli"
 #include "quench/Fullscreen.hlsli"
+#include "quench/WaterField.h"
 
 cbuffer WaterWakeBlock : QUENCH_UNIFORM(1) {
     WaterWakeUniforms ww;
@@ -294,6 +347,8 @@ float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
     float2 drift = 0.0;
     float spray = 0.0;
     float dilution = 0.0;
+    float hollow = 0.0;
+    float clean = 0.0;
     const int stamps = int(ww.wave.w);
     for (int k = 0; k < stamps; ++k) {
         // A fast bow can cross several texels in one rendered frame. Evaluate
@@ -303,6 +358,16 @@ float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
         const float2 offset = world - ww.from[k].xy + travel * ww.pulse.y;
         const float2 q = float2(dot(offset, heading) / ww.shape[k].x,
                                 dot(offset, float2(-heading.y, heading.x)) / ww.shape[k].y);
+        const float4 transom = ww.transoms[k];
+        [branch] if (transom.w > 0.0) {
+            const float2 behind = transom.xy - world - travel * ww.pulse.y;
+            const float astern = dot(behind, heading), across = dot(behind, float2(-heading.y, heading.x));
+            hollow = max(hollow, quenchTransomHollow(astern, across / transom.z, transom.w, ww.wash[k].z));
+            // What the sides have thrown up did not pass under the bottom: the sheet that runs off it is clear.
+            const float edge = smoothstep(-0.8, -0.4, astern) * (1.0 - smoothstep(0.0, 0.3, astern));
+            clean = max(clean, edge * (1.0 - smoothstep(0.85, 1.05, abs(across) / transom.z)) *
+                                   quenchTransomHollow(0.0, 0.0, transom.w, ww.wash[k].z) / transom.w);
+        }
         const float inside = saturate(1.0 - dot(q, q));
         [branch] if (inside > 0.0) {
             // The hull's depth is draught * inside^2; the surface takes what its change in time displaces.
@@ -343,7 +408,7 @@ float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
                     const float before = jetSection(p + step, ww.pulse.x - dt, float(j), minWidth, bend, breaker).x;
                     // Stamp the change only. No piling up on a stationary
                     // boat, and released crests spread after a turn or cut.
-                    height += drive * min(0.43, 0.56 * radius) * (here.x - before);
+                    height += ww.boils[k].x * drive * min(0.43, 0.56 * radius) * (here.x - before);
                     const float churn = drive * here.y;
                     const float rate = 0.83 + 0.22 * abs(ww.wash[k].z) / radius;
                     spray += ww.chines[k].w * rate * churn * (0.20 + uneven);
@@ -443,6 +508,15 @@ float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
         foam *= exp(-dt * dilution * 2.0);
         air *= exp(-dt * dilution * 1.5);
     }
+    // The hull holds the hollow behind its transom open whatever else moves the water there. Only a part of the
+    // sides' speed outlives it: they meet in a low ridge.
+    [branch] if (hollow > 0.0) {
+        const float held = smoothstep(0.0, 0.06, hollow);
+        height = lerp(height, -hollow, held);
+        speed *= 1.0 - 0.6 * held;
+    }
+    foam *= 1.0 - clean;
+    air *= 1.0 - clean;
     foam += saturate(dt * spray * 1.65) * (1.0 - foam);
     air += saturate(dt * spray) * (1.0 - air);
     foam += dt * 2.0 * saturate((height - 0.06) / 0.1) * uneven * (1.0 - foam);
@@ -467,6 +541,11 @@ float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
 #elif defined(QUENCH_ENTRY_water_hull_fs)
 #define QUENCH_ENTRY_water_fs 1
 #define water_fs water_hull_fs
+#endif
+// The open sea's own entries leave a basin's walls, lee and shifted reads out: code that never runs there still costs
+// each of their pixels time.
+#if defined(QUENCH_ENTRY_water_fs) && !defined(QUENCH_WATER_BOUNDED)
+#define QUENCH_WATER_OPEN 1
 #endif
 
 #if defined(QUENCH_ENTRY_water_vs) || defined(QUENCH_ENTRY_water_fs) || defined(QUENCH_ENTRY_water_under_fs)
@@ -555,6 +634,7 @@ WaterBasinAt waterBasinAt(float2 xz) {
         b.at[k] = xz;
         b.flip[k] = float2(1.0, 1.0);
     }
+#if !defined(QUENCH_WATER_OPEN)
     [branch] if (wd.basin.x >= 0.0) {
         const float2 wind = wd.basin.yz;
         const float lee = wd.basin.x;
@@ -580,6 +660,7 @@ WaterBasinAt waterBasinAt(float2 xz) {
                           waterFetchShares(quenchWaterFetch(corner, wd.bounds, wind, lee));
         }
     }
+#endif
     return b;
 }
 
@@ -598,6 +679,7 @@ WaterTaps waterTaps(float2 xz, int c) {
     t.weight[0] = 1.0;
     t.weight[1] = 0.0;
     t.weight[2] = 0.0;
+#if !defined(QUENCH_WATER_OPEN)
     [branch] if (wd.basin.x >= 0.0) {
         const QuenchWaterTaps q = quenchWaterTaps(xz, 1.0 / wd.patches[c], c);
         t.uv[0].xy += q.shifts.xy;
@@ -607,6 +689,7 @@ WaterTaps waterTaps(float2 xz, int c) {
         t.weight[1] = q.weights.y;
         t.weight[2] = q.weights.z;
     }
+#endif
     return t;
 }
 
@@ -858,8 +941,8 @@ float waterGustAt(float2 xz) {
 
 // The cat's paw of a basin at a place (WaterDrawUniforms::paws): the eddies of the air in a court come down on the
 // water as patches of ripples drawn out along the wind, which travel with the air over the water (paws.w of the
-// wind's speed) and change within a second or two, with smooth lanes between them. Two noises, the finer one fraying the patches' edges; the
-// middle of the range is stretched so that most of the water lies in a paw or in a lane.
+// wind's speed) and change within a second or two, with smooth lanes between them. Two noises, the finer one fraying
+// the patches' edges; the middle of the range is stretched so that most of the water lies in a paw or in a lane.
 float waterPawAt(float2 xz) {
     float paw = 0.0;
     [branch] if (wd.effects.w > 0.5 && wd.paws.x > 0.0) {
@@ -1135,6 +1218,89 @@ float waterFoamLace(float2 at, float cover, float footprint) {
     return saturate(cover * 2.1 - (1.0 - lace) * 1.05 * (1.0 - cover * cover));
 }
 
+// The sheet of water that runs off a planing hull's bottom. Bubbles that its strakes and drives draw in are a pale veil
+// at the transom, combed by the flow; they come up as froth as fine as sand, dense beside the drives' wash and sparse
+// farther out. `p`: across the hull and along the way it has made (m), `astern`: behind the transom (m), `froth`: the
+// foam the wake map holds here, `footprint`: the pixel's size (m). x: the froth's cover, y: the veil, z: the sheet's
+// slope across.
+float3 waterSheet(float2 p, float astern, float froth, float footprint) {
+    p.x += 0.12 * valueNoise(p * float2(0.9, 0.7) + 3.0) + 0.04 * valueNoise(p * float2(2.6, 1.9) + 9.0);
+    const float2 q = p * float2(9.0, 1.7) + 31.0;
+    const float comb = valueNoise(q), beside = valueNoise(q + float2(0.6, 0.0));
+    const float veil = smoothstep(0.25, 1.1, 0.62 * valueNoise(p * float2(1.9, 0.5) + 11.0) + 0.38 * comb);
+    const float patches = valueNoise(p * float2(2.7, 1.3) + 57.0);
+    const float dense = saturate(1.25 * froth + 0.30 * veil * patches);
+    const float sharp = 1.0 - smoothstep(0.010, 0.034, footprint);
+    // Two nets of points at an angle to each other, so that neither shows.
+    const float2 g = float2(p.x, 0.68 * p.y), aslant = float2(0.79 * g.x - 0.61 * g.y, 0.61 * g.x + 0.79 * g.y);
+    const float small = lerp(valueNoise(aslant * 91.0), 0.5, smoothstep(0.004, 0.012, footprint));
+    const float grain = lerp(small, 0.5 * valueNoise(g * 43.0 + 5.0) + 0.5 * valueNoise(aslant * 37.0 + 71.0),
+                             0.45 + 0.35 * dense);
+    const float rest = lerp(0.80, 0.28, dense);
+    const float cover = lerp(dense * (0.35 + 0.65 * dense), smoothstep(rest, rest + 0.13, grain), sharp);
+    return float3(0.9 * cover, veil * exp(-0.55 * max(astern, 0.0)), 0.12 * (comb - beside) * sharp);
+}
+
+// Heaps of froth: a round top over each of the points scattered one per unit cell, melting into each other where they
+// meet. xy: the slope per unit of `p`; z: the height, about 0 between the heaps to 1 on a top.
+float3 waterHeaps(float2 p) {
+    const float2 cell = floor(p);
+    const float2 f = p - cell;
+    float4 sum = float4(0.0, 0.0, 0.0, 1.0);
+    for (int j = -1; j <= 1; ++j) {
+        for (int k = -1; k <= 1; ++k) {
+            const float2 o = float2(float(k), float(j));
+            const float2 h = waterHash2(cell + o);
+            const float2 d = o + h - f;
+            const float size = 0.62 + 0.55 * frac(h.x * 13.7 + h.y * 5.3);
+            const float high = saturate(1.0 - dot(d, d) / (size * size));
+            const float weight = exp2(6.5 * high) - 1.0;
+            sum += float4(2.0 * d / (size * size), high, 1.0) * weight;
+        }
+    }
+    return sum.xyz / sum.w;
+}
+
+// Gradient noise about -0.7 to 0.7 with a mean of 0. Unlike value noise it leaves no squares in a net of lines.
+float waterCurls(float2 p) {
+    const float2 cell = floor(p);
+    const float2 f = p - cell;
+    const float2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    float4 n;
+    [unroll] for (int k = 0; k < 4; ++k) {
+        const float2 o = float2(float(k & 1), float(k >> 1));
+        const float turn = 6.2831853 * waterHash2(cell + o).x;
+        n[k] = dot(float2(cos(turn), sin(turn)), f - o);
+    }
+    return lerp(lerp(n.x, n.y, u.x), lerp(n.z, n.w, u.x), u.y);
+}
+
+// White water a hull or a drive has just thrown up: thick, in heaps of half a metre and less with round outer edges,
+// frayed into a net of small holes where it thins. `body`: how much of it the wake left here (0..1). `at`: a place
+// that travels with the water (m). x: the cover; y: how much of the light around reaches it (creases are darker);
+// zw: the slope of its relief.
+float4 waterFroth(float2 at, float body, float footprint, float time) {
+    const float2 warp = float2(waterCurls(at * 1.1 + 0.19 * time), waterCurls(at * 1.1 + 41.0 - 0.16 * time));
+    const float2 q = at + 0.30 * warp;
+    const float3 large = waterHeaps(q * 1.45 + 3.0);
+    const float3 middle = waterHeaps(q * 3.9 + 17.0);
+    const float near = saturate(1.6 - footprint * 14.0);
+    float3 small = float3(0.0, 0.0, 0.45);
+    [branch] if (near > 0.0) small = lerp(small, waterHeaps(q * 10.5 + 29.0), near);
+    // Thick on the heaps' tops, thin between them; a metre and more across it varies as well.
+    const float broad = valueNoise(at * 0.55 + 9.0);
+    const float thick = 1.16 * body * body + 0.20 * body - 0.66 + 0.55 * large.z + 0.85 * (broad - 0.5);
+    // The holes: strands left between bubbles of many sizes.
+    const float strands = 0.85 * abs(waterCurls(q * 2.6 + 7.0)) + 0.70 * abs(waterCurls(q * 6.3 + 31.0)) +
+                          0.62 * lerp(0.22, abs(waterCurls(q * 15.0 + 13.0)), near);
+    const float edge = 0.10 + min(footprint * 1.6, 0.5);
+    const float open = thick - 1.75 * strands * (1.0 - 0.25 * large.z) + 0.20 * middle.z;
+    const float cover = saturate(open / edge + 0.5) * smoothstep(0.02, 0.10, body);
+    const float2 slope = 0.26 * large.xy * 1.45 + 0.085 * middle.xy * 3.9 + 0.028 * small.xy * 10.5 * near;
+    const float light = saturate(0.10 + 0.38 * large.z + 0.34 * middle.z + 0.34 * (small.z - 0.45) + 0.38 * saturate(open));
+    return float4(cover, light, slope);
+}
+
 #if !defined(QUENCH_WATER_BOUNDED)
 // Fresh breaking crests run across the wind. Remnant foam stretches along it. Use the same
 // compression history as the crest, so the streaks cannot appear on unbroken water or dry sand.
@@ -1166,6 +1332,44 @@ float waterHidden(int cascade, float lod) {
     const int k = int(l);
     const int next = min(k + 1, QUENCH_WATER_SLOPE_LEVELS - 1);
     return lerp(wd.slopes[k][cascade], wd.slopes[next][cascade], l - float(k));
+}
+
+// The ripples shorter than the last cascade's waves, near the eye: that cascade's own slopes twice more, as many
+// times shorter as kWaterRippleRatios says and turned by the angles whose cosines and sines are in kWaterRippleTurns
+// (short waves run at a wide angle to the wind on both sides of it, and the two patches together do not show their
+// repeats). They drift downwind by what waves that short run faster than the shrunk image of longer ones. `share`:
+// how much of the variance of the sub-cascade slopes (wd.waves.x) they hold at this pixel's size.
+static const float2 kWaterRippleRatios = float2(4.23, 6.71);
+static const float4 kWaterRippleTurns = float4(0.829, 0.559, 0.743, -0.669);
+static const float kWaterRippleShare = 0.78;
+
+float2 waterRipples(float2 rest, float2 dx, float2 dy, float shortSide, float longSide, float2 longer,
+                    out float share) {
+    const int c = int(wd.place.y) - 1;
+    const float all = wd.slopes[QUENCH_WATER_SLOPE_LEVELS - 1][c];
+    const float2 wind = wd.basin.yz;
+    // The wind raises ripples on the faces it presses on and on the crests' lee, few in the troughs.
+    const float seat = clamp(1.0 - 1.7 * dot(longer, wind), 0.45, 1.6);
+    float2 sum = float2(0.0, 0.0);
+    share = 0.0;
+    [unroll] for (int k = 0; k < 2; ++k) {
+        const float side = wd.patches[c] * kWaterRippleRatios[k];
+        const float texels = side * wd.place.z;
+        const float across = log2(max(max(shortSide, longSide / kWaterAnisotropy) * texels, 1e-6));
+        [branch] if (across < 4.0) {
+            const float2 t = k == 0 ? kWaterRippleTurns.xy : kWaterRippleTurns.zw;
+            const float2 at = rest - wind * (0.17 * quenchFrame.cameraPos.w);
+            const float2 p = float2(t.x * at.x + t.y * at.y, t.x * at.y - t.y * at.x) * side + 0.37 * float(k + 1);
+            const float2 gx = float2(t.x * dx.x + t.y * dx.y, t.x * dx.y - t.y * dx.x) * side;
+            const float2 gy = float2(t.x * dy.x + t.y * dy.y, t.x * dy.y - t.y * dy.x) * side;
+            const float2 d = derivativesTex.SampleGrad(derivativesSampler, float3(p, float(c)), gx, gy).xy;
+            sum += float2(t.x * d.x - t.y * d.y, t.y * d.x + t.x * d.y);
+            const float left = 1.0 - 0.5 * (waterHidden(c, across) +
+                                            waterHidden(c, log2(max(longSide * texels, 1e-6)))) / all;
+            share += 0.5 * kWaterRippleShare * saturate(left);
+        }
+    }
+    return sum * (seat * sqrt(0.5 * kWaterRippleShare * wd.waves.x / all));
 }
 
 // What ground that the water has just left keeps of its colour: wet sand and stone are darker than dry (the water
@@ -1223,15 +1427,15 @@ float waterMarchDither(float2 pixel) {
 }
 
 // The scene's reflection in the water: a march from a point of the surface along the reflected direction through the
-// depth of what was drawn before the water, in `steps` steps that grow with the distance, then a few halvings to the
-// place where the ray goes behind something. rgb: what the copy of the image shows there, a: how much of it there is
-// (0: the ray left the screen, went behind something much nearer than itself, or met nothing: the sky's reflection
-// stays). `dither` (0..1) moves the steps from pixel to pixel. `met`: how far along the ray that place is (m; 1e9:
-// none). The glowing shape of a lamp that shows as its own image (LightUniforms::lamps) is passed: a few pixels of
-// it are dots in a surface whose normals change from pixel to pixel, and the lamp's glint is drawn in their place.
-// `through`: a point on the camera's line through the pixel the ray ended at, `seen`: the view depth of what the
-// image shows there. The march takes a ray that passes well behind something thin for a hit, so the place the ray
-// reached says little: the lamp is what the pixel shows.
+// depth of what was drawn before the water, in `steps` steps that grow with the distance and a few long ones after
+// them, then a few halvings to the place where the ray goes behind something. rgb: what the copy of the image shows
+// there, a: how much of it there is (0: the ray left the screen, went behind something much nearer than itself, or
+// met nothing: the sky's reflection stays). `dither` (0..1) moves the steps from pixel to pixel. `met`: how far along
+// the ray that place is (m; 1e9: none). The glowing shape of a lamp that shows as its own image
+// (LightUniforms::lamps) is passed: a few pixels of it are dots in a surface whose normals change from pixel to
+// pixel, and the lamp's glint is drawn in their place. `through`: a point on the camera's line through the pixel the
+// ray ended at, `seen`: the view depth of what the image shows there. The march takes a ray that passes well behind
+// something thin for a hit, so the place the ray reached says little: the lamp is what the pixel shows.
 bool waterLampAt(float3 through, float seen) {
     const int lamps = int(waterLights.images.w);
     if (lamps == 0) return false;
@@ -1248,6 +1452,12 @@ bool waterLampAt(float3 through, float seen) {
     return false;
 }
 
+// A shore a few hundred metres off is wide and deep: five long steps find it where the fine ones end. Without them its
+// image ended on a line across the water, a dark pool of trees before the beach.
+static const int kWaterFarSteps = 5;
+static const float kWaterFarGrowth = 1.8;
+static const float kWaterFarthest = 900.0;
+
 // cone: spread of a filtered hit in pixels at unit ray length / view depth. Zero under the surface.
 float4 waterReflectScene(float3 P, float3 R, int steps, float dither, float cone, out float met) {
     met = 1e9;
@@ -1257,19 +1467,24 @@ float4 waterReflectScene(float3 P, float3 R, int steps, float dither, float cone
     const float4 delta = mul(quenchFrame.viewProj, float4(R, 0.0));
     const float start = quenchViewDepth(P);
     const float advance = dot(R, quenchFrame.cameraFwd.xyz);
-    const float reach = clamp(2.0 * start + 30.0, 30.0, 900.0);
+    const float reach = clamp(2.0 * start + 30.0, 30.0, kWaterFarthest);
     // No new hit above the highest opaque object. Keep the original spacing and the first sample
     // above that bound to bracket the last possible intersection. The ray from below points down.
     int end = steps;
+    float farthest = R.y > 0.0 ? kWaterFarthest : 0.0;
     [branch] if (wd.under.w > 0.0 && R.y > 0.0) {
         const float rise = wd.place.x + wd.under.w - P.y;
         const float limit = sqrt(saturate(rise / max(reach * R.y, 1e-4)));
         end = min(steps, int(ceil(limit * float(steps))) + 1);
+        farthest = min(farthest, rise / max(R.y, 1e-4));
     }
+    if (farthest > reach) end = steps + kWaterFarSteps;
     float before = 0.0;
     for (int k = 0; k < end; ++k) {
+        const bool fine = k < steps;
         const float s = (float(k) + 0.35 + 0.65 * dither) / float(steps);
-        const float t = reach * s * s;
+        const float t = fine ? reach * s * s : min(before * kWaterFarGrowth, farthest);
+        [branch] if (t <= before) break;
         const float4 clip = base + delta * t;
         [branch] if (clip.w <= 0.0) break;
         const float2 at = float2(0.5 + 0.5 * clip.x / clip.w, 0.5 - 0.5 * clip.y / clip.w);
@@ -1280,7 +1495,7 @@ float4 waterReflectScene(float3 P, float3 R, int steps, float dither, float cone
             // How far the ray went into the depth in this step bounds how far behind a surface it can be if it went
             // through that surface in this step; farther behind, it passes behind something in front of it.
             const float stride = abs(advance) * (t - before);
-            [branch] if (behind > 1.5 * stride + 0.4 + 0.02 * depth) {
+            [branch] if (behind > (fine ? 1.5 : 1.0) * stride + 0.4 + 0.02 * depth) {
                 before = t;
                 continue;
             }
@@ -1333,6 +1548,51 @@ float4 waterReflectScene(float3 P, float3 R, int steps, float dither) {
     float met;
     return waterReflectScene(P, R, steps, dither, 0.0, met);
 }
+
+#if !defined(QUENCH_WATER_BOUNDED)
+// How much of the reflection's true spread (twice the slopes') the image of what stands on the water takes: all of it
+// leaves next to nothing of a low bank a few hundred metres away, whose reflection people see and expect.
+static const float kWaterImageSpread = 0.62;
+
+// The image of what stands on the open sea in waves finer than the pixels: their slopes draw it out up and down (the
+// long streaks under a mast or a quay), far more than sideways. A march along the lowest ray of that spread finds what
+// stands there; places up its front, as high as the other rays reach at that distance, make the mean. `loose`: the
+// spread of the reflected directions (one standard deviation, rad). rgb: the scene's light, a: the share of the
+// spread that meets the scene (the rest sees the sky).
+float4 waterReflectBank(float3 P, float3 R, int steps, float dither, float loose, out float met) {
+    const float flat = max(length(R.xz), 1e-3);
+    const float rise = R.y / flat;
+    const float low = max(rise - 1.35 * loose, min(rise, 0.004));
+    const float3 ahead = float3(R.x / flat, 0.0, R.z / flat);
+    const float4 first = waterReflectScene(P, normalize(ahead + float3(0.0, low, 0.0)), steps, dither, 0.0, met);
+    [branch] if (first.a <= 0.0 || loose * met < 0.01) return first;
+    const float away = met * rsqrt(1.0 + low * low);
+    const float high = rise + 1.35 * loose;
+    const float4 base = mul(quenchFrame.viewProj, float4(P + ahead * away, 1.0));
+    const float4 up = mul(quenchFrame.viewProj, float4(0.0, away, 0.0, 0.0));
+    const float expected = base.w;
+    float3 light = float3(0.0, 0.0, 0.0);
+    float hit = 0.0, all = 0.0;
+    const int kPlaces = 7;
+    [loop] for (int k = 0; k < kPlaces; ++k) {
+        const float s = (float(k) + 0.2 + 0.6 * dither) / float(kPlaces);
+        const float tilt = lerp(low, high, s);
+        const float off = (tilt - rise) / max(loose, 1e-4);
+        const float w = exp(-0.5 * off * off);
+        all += w;
+        const float4 clip = base + up * tilt;
+        const float2 at = float2(0.5 + 0.5 * clip.x / clip.w, 0.5 - 0.5 * clip.y / clip.w);
+        [branch] if (any(at < 0.0) || any(at > 1.0)) continue;
+        // Something stands there (not the sky behind it), and not something in front of what the ray met.
+        const float depth = waterBehindDepth(at);
+        [branch] if (depth > 2e4 || depth < 0.6 * expected - 2.0) continue;
+        light += behindTex.SampleLevel(behindSampler, at, 0.0).rgb * w;
+        hit += w;
+    }
+    [branch] if (hit <= 0.0) return float4(first.rgb, 0.0);
+    return float4(light / hit, first.a * hit / all);
+}
+#endif
 
 #if defined(QUENCH_WATER_BOUNDED)
 // What the line of sight meets under contained water once the surface has bent it: a march from a point of the
@@ -1418,10 +1678,11 @@ bool waterRefractBed(float3 P, float3 T, float reach, float floorDepth, out floa
 
 #if defined(QUENCH_WATER_BOUNDED)
 // The rain's drops on contained water: each leaves a train of capillary rings that spreads at about a quarter of a
-// metre a second and is gone within half a second, some 10 cm out, its crests about 2 cm apart; heavy rain covers
-// the water with them (about a hundred a second on a square metre in the heaviest; a real downpour's drops are
-// many more and most of them too small to leave rings one can tell apart). Followed in metres on the moving water. A pixel looking along a crest can resolve it even
-// when the same pixel looking across one cannot: filter along each wave's radial direction.
+// metre a second and is gone within half a second, some 10 cm out, its crests about 2 cm apart; heavy rain covers the
+// water with them (about a hundred a second on a square metre in the heaviest; a real downpour's drops are many more
+// and most of them too small to leave rings one can tell apart). Followed in metres on the moving water. A pixel
+// looking along a crest can resolve it even when the same pixel looking across one cannot: filter along each wave's
+// radial direction.
 float2 waterImpactSlopes(float2 xz, float t, float rain, float2 dx, float2 dy, out float splash) {
     // One drop at a time in each 20 cm of the water; its rings spread for 0.4 to 0.8 s, to 11 to 19 cm from where
     // it fell (a front that lives longer would leave its own cell's neighbours, which is as far as a place looks).
@@ -1535,14 +1796,13 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
 #if defined(QUENCH_WATER_BOUNDED)
     const bool filterImage = false;
 #else
-    // One ray per pixel cannot resolve the image in the shortest waves. Low-pass only the slope used to
-    // look up the scene, using the same cascade samples as the surface. The transition wavelength (m)
-    // grows with distance and the pixel footprint. Keep swells even on a long view across a channel.
+    // One ray per pixel cannot resolve the image in waves of a few pixels. Leave them out of the slope that looks up
+    // the scene (from the wavelength imageSpan down, m) and spread the image over their slopes instead (imageLoose,
+    // waterReflectBank). Longer ones break it up as they break up the sky's.
     const bool filterImage = wd.under.w > 0.0;
-    const float rangeToEye = length(toCamera);
-    const float reachScale = lerp(0.052, 0.11, smoothstep(13.0, 34.0, rangeToEye));
-    const float imageSpan = min(12.0, 0.28 + reachScale * rangeToEye) + min(2.5, 12.0 * shortSide);
+    const float imageSpan = 0.05 + 3.0 * shortSide + 0.35 * min(longSide, 40.0 * shortSide);
     float2 imageSlope = float2(0.0, 0.0);
+    float imageLoose = 0.0;
 #endif
     float ruffled = 0.0;
 #if defined(QUENCH_WATER_BOUNDED)
@@ -1585,6 +1845,7 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
             slope += d.xy * own * (1.0 + 0.64 * squall * smoothstep(2.0, 9.0, texels));
             stretch += float3(d.z, d.w, e.x) * own;
             mark += e.y * own;
+#if !defined(QUENCH_WATER_OPEN)
             // The walls' waves: a slope across a wall changes its sign in the mirror, and with both the shear.
             [unroll] for (int k = 0; k < 3; ++k) {
                 const float w = basin.weight[k][c] * shares[c] * follow[c];
@@ -1603,16 +1864,21 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
                     mark += em.y * w;
                 }
             }
+#endif
         }
 #if !defined(QUENCH_WATER_BOUNDED)
         [branch] if (filterImage) {
             const float span = 13.2 * wd.patches[c] * imageSpan;
-            imageSlope += (slope - slopeBefore) / (1.0 + span * span);
+            const float keep = 1.0 / (1.0 + span * span);
+            imageSlope += (slope - slopeBefore) * keep;
+            const float drawn = max(wd.slopes[QUENCH_WATER_SLOPE_LEVELS - 1][c] - waterHidden(c, lod), 0.0);
+            imageLoose += drawn * shares[c] * shares[c] * (1.0 - keep) * (1.0 - keep);
         }
 #endif
         // Of this cascade's waves (from a sixth of its patch down to kCascadeRatio times shorter; 13.2 of their
         // middle length fit into the patch): what bends the view of the floor and what blurs it, by the pixels'
         // longer side on the water over that length.
+#if defined(QUENCH_WATER_BOUNDED)
         [branch] if (floorOwn.a > 0.0) {
             const float left = shares[c] * basin.shares[c] * follow[c] * i.rest.z;
             const float mss = wd.slopes[QUENCH_WATER_SLOPE_LEVELS - 1][c] * left * left;
@@ -1620,7 +1886,25 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
             calm += (slope - slopeBefore) * (i.rest.z * keep);
             ruffled += mss * (1.0 - keep * keep);
         }
+#endif
     }
+    // The ripples too short for any cascade: about a third of a light wind's slopes, from a hand's width down to a
+    // couple of centimetres. Near the eye they are drawn, and there the reflection of a cloud's edge breaks up as it
+    // does on the sea instead of lying on the water in flat scraps; farther away they stay a part of the roughness.
+    float drawnRipples = 0.0;
+#if !defined(QUENCH_WATER_BOUNDED)
+    [branch] if (count > 1 && wd.waves.x > 0.0 && wd.slopes[QUENCH_WATER_SLOPE_LEVELS - 1][count - 1] > 0.0) {
+        const float2 ripples = waterRipples(i.rest.xy, rx, ry, shortSide, longSide, slope, drawnRipples);
+        const float2 slopeBefore = slope;
+        slope += ripples * lerp(0.3, 1.0, shares.w) * sqrt(clamp(1.0 + 1.8 * i.rest.w, 0.4, 2.6));
+        [branch] if (filterImage) {
+            const float span = 13.2 * wd.patches[count - 1] * kWaterRippleRatios.x * imageSpan;
+            const float keep = 1.0 / (1.0 + span * span);
+            imageSlope += (slope - slopeBefore) * keep;
+            imageLoose += wd.waves.x * drawnRipples * (1.0 - keep) * (1.0 - keep);
+        }
+    }
+#endif
     const float wavesLeft = i.rest.z;
     slope *= wavesLeft;
     stretch *= wavesLeft;
@@ -1632,7 +1916,9 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
     // a shore as far as its waves do.
     const float ruffle = clamp(1.0 + 1.8 * i.rest.w, 0.4, 2.6);
     float variance =
-        (hidden + wd.waves.x * lerp(0.3, 1.0, shares.w * min(basin.shares.w, 1.0)) * pawGain * pawGain) * ruffle;
+        (hidden + wd.waves.x * (1.0 - drawnRipples) * lerp(0.3, 1.0, shares.w * min(basin.shares.w, 1.0)) * pawGain *
+                      pawGain) *
+        ruffle;
 
     // The normal: the height's slope over the moved water (through the inverse of rest -> moved, as
     // water::Surface::normal).
@@ -1675,6 +1961,7 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
     // into the water (churned water is smoother than the sea around it: the short waves die in it).
     float wakeFoam = 0.0;
     float wakeAir = 0.0;
+    float grains = 0.0;
     [branch] if (wd.wake.z > 0.0) {
         const float2 at = (i.world.xz - wd.wake.xy) * wd.wake.z + 0.5;
         const float envelope = wakeEnvelope(at);
@@ -1688,13 +1975,45 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
             // Waves finer than the pixel leave the reflection alone (they would flicker).
             const float shown = envelope * saturate(1.5 - longSide / (2.0 * wd.wake.w));
             const float2 slope = float2(right.r - left.r, up.r - down.r);
+            // The sheet that shoots out from under a hull is as smooth as its bottom.
+            const float sunk = -(left.r + right.r + down.r + up.r);
+            const float pressed =
+                saturate(min(1.7 * sunk - 0.1, 0.0) + max(1.7 * sunk - 0.3, 1.4 * length(slope) / wd.wake.w - 0.5)) *
+                envelope;
+            steep *= 1.0 - 0.8 * pressed;
+            variance *= 1.0 - 0.8 * pressed;
+            // The flow ruffles its steep sides: a sheen there, not a few blinding patches of the sun.
+            variance += 0.06 * envelope * saturate(8.0 * sunk) * smoothstep(0.08, 0.40, 0.5 * length(slope) / wd.wake.w);
             const float2 froth = float2(right.b * right.b - left.b * left.b, up.b * up.b - down.b * down.b);
             steep += (slope + 0.17 * froth) * (0.5 / wd.wake.w) * shown;
             const float2 churned = envelope * wakeTex.SampleLevel(wakeSampler, at, 0.0).ba;
             wakeFoam = churned.x;
-            // Sparse bubbles leave clear water between the jet and the broken flanks.
-            wakeAir = churned.y * smoothstep(0.0, 0.45, churned.y);
+            // Clouds of fine bubbles hang some decimetres under the foam, with clear water between them.
+            [branch] if (churned.y > 0.01) {
+                const float2 p = i.world.xz - wd.wakeTravel.xy - V.xz * (0.35 / max(V.y, 0.25));
+                const float2 bent = p + 0.75 * float2(waterCurls(p * 0.7), waterCurls(p * 0.7 + 23.0));
+                const float puff = 0.62 * waterCurls(bent * 0.95 + 5.0) + 0.45 * waterCurls(bent * 2.1 + 13.0) +
+                                   0.25 * waterCurls(bent * 4.7 + 29.0);
+                const float dense = churned.y * smoothstep(0.0, 0.45, churned.y);
+                wakeAir = saturate(dense * 1.10 - 0.10 + 1.25 * puff) * smoothstep(0.03, 0.30, churned.y);
+            }
             variance *= 1.0 - 0.5 * saturate(wakeAir);
+            [branch] if (wd.sheet.z > 0.0) {
+                const float2 behind = wd.sheetEdge.xy - i.world.xz;
+                const float astern = dot(behind, wd.sheetEdge.zw), on = astern * wd.sheet.y;
+                const float across = dot(behind, float2(-wd.sheetEdge.w, wd.sheetEdge.z)), rim = abs(across) * wd.sheet.x;
+                [branch] if (rim < 1.0 && astern > -0.5 && on < 1.2) {
+                    // They run together where the hollow closes.
+                    const float narrow = 1.0 - 0.4 * saturate(on) * saturate(on);
+                    const float3 sheet = waterSheet(float2(across / narrow, wd.sheet.w - astern), astern, wakeFoam,
+                                                    longSide) *
+                                         (wd.sheet.z * (1.0 - smoothstep(0.6, 1.2, on)) *
+                                          (1.0 - smoothstep(0.80, 1.0, rim)));
+                    grains = sheet.x;
+                    wakeAir = max(wakeAir, 0.62 * sheet.y);
+                    steep += float2(-wd.sheetEdge.w, wd.sheetEdge.z) * sheet.z;
+                }
+            }
         }
     }
     variance = clamp(variance, 1e-5, 0.6);
@@ -1782,14 +2101,12 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
     // The sky lobe leans away from the horizon. For the image of a low shoreline, reflect the actual
     // line of sight about the longer waves instead. Keep some of the disturbance from rain and wakes.
     float3 imageRay = R;
-    float2 facet = float2(0.0, 0.0);
 #if !defined(QUENCH_WATER_BOUNDED)
     [branch] if (filterImage) {
         imageSlope = imageSlope * wavesLeft + 0.72 * (steep - windSlope);
         const float3 imageNormal = normalize(float3(-imageSlope.x, 1.0, -imageSlope.y));
         imageRay = reflect(-V, imageNormal);
         imageRay.y = abs(imageRay.y);
-        facet = steep - imageSlope;
     }
 #endif
     // Directions and eye distance only for visible nearby waves. Leave the underside to Snell's window.
@@ -2151,8 +2468,14 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
 #else
         const float dither = filterImage ? lerp(0.4, 0.6, valueNoise(i.rest.xy * 1.7)) : waterMarchDither(i.position.xy);
 #endif
-        const float cone = filterImage ? min(8.0, 0.4 * quenchFrame.screen.y * max(sigma - 0.0023, 0.0)) : 0.0;
-        const float4 mirrored = waterReflectScene(i.world, imageRay, int(wd.effects.x), dither, cone, mirrorMet);
+        float4 mirrored;
+#if !defined(QUENCH_WATER_BOUNDED)
+        [branch] if (filterImage) {
+            const float loose = kWaterImageSpread * sqrt(variance + imageLoose * wavesLeft * wavesLeft);
+            mirrored = waterReflectBank(i.world, imageRay, int(wd.effects.x), dither, loose, mirrorMet);
+        } else
+#endif
+            mirrored = waterReflectScene(i.world, imageRay, int(wd.effects.x), dither, 0.0, mirrorMet);
         mirrorShown = mirrored.a * mirrorLike;
         sky = lerp(sky, mirrored.rgb, mirrorShown);
     }
@@ -2160,16 +2483,6 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
         sky = lerp(sky, traced.rgb, weight * mirrorLike);
         mirrorShown = lerp(mirrorShown, mirrorLike, weight);
         mirrorMet = traced.a;
-    }
-    [branch] if (filterImage && mirrorShown > 0.0) {
-        // Keep the same Fresnel term on both sides of the silhouette. The short slopes left out of
-        // the scene ray move energy back to the sky, most strongly along the view. At the waterline
-        // a turn of the ray barely shifts the hit, so let the contact stay sharp.
-        const float path = mirrorMet / (1.4 + mirrorMet);
-        const float swing = dot(facet, V.xz);
-        const float spread = 1.0 / (1.0 + path * (17.0 * swing * swing + 4.0 * dot(facet, facet) + 1.8 * variance));
-        sky = lerp(environment, sky, spread);
-        mirrorShown *= spread;
     }
     // The lamps that show as their image (LightDesc::highlightRange): the glint of a sphere that glows as the lamp
     // does, as far as the image's range, over the roughness of the waves the pixel does not resolve (the
@@ -2267,7 +2580,8 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
     // it, the sky's, the lamps'.
     const float3 lit = sun * ((0.25 + 0.75 * NdotL) / QUENCH_PI) + ambient + localLit;
     [branch] if (amount > 0.0 &&
-                 (broken > 0.0 || streaks || hiddenShare > 0.35 || surf > 0.0 || wakeFoam > 0.01 || wakeAir > 0.01)) {
+                 (broken > 0.0 || streaks || hiddenShare > 0.35 || surf > 0.0 || wakeFoam > 0.01 || wakeAir > 0.01 ||
+                  grains > 0.0)) {
         // Air under the surface around the foam, and in water a body has churned: the water is paler and greener
         // there.
         const float aerated =
@@ -2282,23 +2596,18 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
         cover = lerp(cover, wd.waves.z * min(caps, 2.0), smoothstep(0.35, 0.9, hiddenShare));
         // The surf's foam lies on water that the waves hardly move: its bubbles are the world's.
         [branch] if (surf > 0.0) cover = max(cover, waterFoamLace(i.world.xz * 1.4 + 3.7, surf, longSide));
-        // A dense wake still has windows of water between the breaking
-        // filaments. Vary their width as the surface stretches and folds.
+        color = lerp(color, wd.foam.rgb * lit, saturate(max(cover, grains * min(amount, 1.2))));
+        // What a hull and its drives throw up stands over the water: it has a relief of its own.
         [branch] if (wakeFoam > 0.01) {
             const float2 p = lerp(i.world.xz, i.rest.xy, 0.33) - wd.wakeTravel.xy;
-            const float t = quenchFrame.cameraPos.w;
-            const float2 curl = float2(valueNoise(p * 1.8 + t * 0.53), valueNoise(p * 2.1 - t * 0.46)) - 0.5;
-            const float2 q = p + 0.39 * curl;
-            const float plume = valueNoise(q * 2.9 + 3.1);
-            const float fleck = valueNoise(q * 13.2 + 0.26 * t);
-            const float brokenUp = 0.24 + 0.53 * plume + 0.45 * fleck;
             const float body = saturate(wakeFoam * min(amount, 1.5));
-            const float clumps = body * lerp(brokenUp, 0.65, smoothstep(0.18, 0.55, longSide));
-            const float lace = waterFoamLace(q * 3.8 + 9.1, min(clumps, 0.78), longSide);
-            const float skin = saturate(0.18 * body + 0.80 * lace);
-            cover = max(cover, skin * (0.72 + 0.28 * saturate(N.y + 0.85 * dot(N.xz, quenchFrame.sunDir.xz))));
+            const float4 froth = waterFroth(p, body, longSide, quenchFrame.cameraPos.w);
+            const float3 out_ = normalize(float3(N.x - froth.z, N.y, N.z - froth.w));
+            const float toSun = dot(out_, quenchFrame.sunDir.xyz);
+            const float3 white = wd.foam.rgb * (sun * ((0.18 + 0.82 * saturate(toSun)) * froth.y / QUENCH_PI) +
+                                                (ambient + localLit) * (0.35 + 0.65 * froth.y));
+            color = lerp(color, white, froth.x);
         }
-        color = lerp(color, wd.foam.rgb * lit, saturate(cover));
     }
     // The splashes of the rain's drops (quenchRipplesAt), whatever the foam's amount.
     color = lerp(color, wd.foam.rgb * lit, saturate(splashes));

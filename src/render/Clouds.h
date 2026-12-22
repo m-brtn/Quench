@@ -24,8 +24,8 @@ namespace quench::render::detail {
 
 class CloudRenderer {
 public:
-    // Pipelines, samplers and the 2D noise; false when one fails (logged): no clouds. `pipelines` counts the ones
-    // made. The 3D noise is made when volumetric clouds are first drawn.
+    // Pipelines, samplers and the 2D layer's noise; false when one fails (logged): no clouds. `pipelines` counts the
+    // ones made. The 3D noise is made when volumetric clouds are first drawn, the high clouds' with the first clouds.
     bool init(gpu::Device& device, gpu::TextureFormat hdrFormat, gpu::TextureFormat depthFormat,
               std::uint32_t& pipelines);
     bool ready() const { return static_cast<bool>(m_skyLayerPipeline); }
@@ -64,6 +64,9 @@ public:
                   const shader::FrameUniforms& fu);
     // This frame's shadow is in the weather maps (surface sampler 14).
     bool shadows() const { return m_shadows; }
+    // How much longer this frame is exposed for the light that the clouds over the camera take away
+    // (RenderSettings::cloudAdaptation; 1 without clouds).
+    float exposure() const { return m_exposure; }
     // Surface sampler 15 (the sky cube); a placeholder when there is none.
     gpu::TextureSamplerBinding cubeBinding(const gpu::Texture& noCube, const gpu::Sampler& sampler) const;
     // The weather map of this frame (precipitation in b, with mips; the rain's shafts) and where it is: xy its corner
@@ -79,28 +82,41 @@ public:
 
 private:
     bool ensureNoise(gpu::CommandBuffer& commands);
-    bool ensureTargets(std::uint32_t width, std::uint32_t height);
+    bool ensureHigh(gpu::CommandBuffer& commands);
+    // The march's size and the accumulated clouds'.
+    bool ensureTargets(std::uint32_t width, std::uint32_t height, std::uint32_t fullWidth, std::uint32_t fullHeight);
     bool ensureCube(std::uint32_t size);
+    bool drawHeaps(gpu::CommandBuffer& commands, const shader::WeatherUniforms& wu, glm::vec2 camXz, bool fresh);
     bool createTexture(gpu::Texture& out, const gpu::TextureDesc& desc);
 
     gpu::Device* m_device = nullptr;
-    gpu::Sampler m_weatherSampler, m_noiseSampler, m_cubeSampler, m_pointSampler, m_linearSampler;
-    gpu::GraphicsPipeline m_noisePipeline, m_weatherPipeline, m_shadowPipeline, m_shadowLayerPipeline, m_marchPipeline,
-        m_temporalPipeline, m_skyPipeline, m_skyLayerPipeline, m_overPipeline, m_overLayerPipeline, m_cubePipeline,
-        m_cubeLayerPipeline;
-    gpu::Texture m_layerNoise, m_shapeNoise, m_detailNoise;
+    gpu::Sampler m_weatherSampler, m_noiseSampler, m_highSampler, m_cubeSampler, m_pointSampler, m_linearSampler;
+    gpu::GraphicsPipeline m_noisePipeline, m_volumeNoisePipeline, m_heapPipeline, m_weatherPipeline, m_shadowPipeline,
+        m_shadowLayerPipeline, m_marchPipeline, m_temporalPipeline, m_skyPipeline, m_skyLayerPipeline, m_overPipeline,
+        m_overLayerPipeline, m_cubePipeline, m_cubeLayerPipeline;
+    gpu::Texture m_layerNoise, m_highNoise, m_shapeNoise, m_detailNoise;
     bool m_noiseFailed = false;
+    // The heaped clouds from above (clouds.hlsl, cloud_heaps_fs), a near map and a wide one, drawn strip by strip in
+    // turns; the weather and the place in the air (m) of the last frame.
+    std::array<gpu::Texture, 2> m_heapMaps;
+    shader::WeatherUniforms m_heapWeather{};
+    glm::vec2 m_heapCentre{0.0f};
+    std::uint32_t m_heapTurn = 0;
+    bool m_heapValid = false;
     gpu::Texture m_weatherMap;
     glm::vec2 m_weatherOrigin{0.0f}, m_shadowOrigin{0.0f}; // of the maps' contents
     float m_shadowHeight = 0.0f;                           // the plane the shadow map lies on
     bool m_weatherValid = false, m_shadowValid = false;
     std::uint64_t m_frame = 0; // the maps are drawn in turns
-    // The march and where its clouds are along each ray (clouds.hlsl, CloudMarchOut), and both over the frames.
+    // The march and where its clouds are along each ray (clouds.hlsl, CloudMarchOut), and both over the frames, at up
+    // to twice the march's size. Once the history has built up only a corner of the march's targets is drawn.
     gpu::Texture m_march, m_marchWhere;
     std::array<gpu::Texture, 2> m_history, m_whereHistory;
     int m_historyIndex = 0;
     bool m_historyValid = false;
-    std::uint32_t m_width = 0, m_height = 0;
+    std::uint32_t m_historyFrames = 0; // blended into the history since it began
+    glm::vec2 m_air{0.0f};             // how far the air had moved in the last frame
+    std::uint32_t m_width = 0, m_height = 0, m_fullWidth = 0, m_fullHeight = 0;
     gpu::Texture m_cube;
     std::uint32_t m_cubeSize = 0;
     int m_cubeFace = 0;              // the next face to draw
@@ -108,6 +124,7 @@ private:
     Clouds m_skyMode = Clouds::Off;  // what drawSky draws this frame
     Clouds m_lastMode = Clouds::Off; // last frame's (the history and cube belong to it)
     bool m_shadows = false;
+    float m_exposure = 1.0f;
     shader::CloudUniforms m_uniforms{};
     std::vector<weather::Strike> m_strikes; // the lightning's of this frame
 };

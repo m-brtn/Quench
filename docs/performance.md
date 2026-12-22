@@ -138,6 +138,76 @@ starts the vertex stage of a pass while the previous pass still shades fragments
 demo's frame panel shows the last frame's ranges with their start and end in the frame. Not in the ranges: the
 skinning compute pass (its own command buffer, `RenderStats::skinningGpuMs`) and `Device::upload`s.
 
+### Shader code that never runs
+
+A heavy formula behind a branch on a uniform costs every pixel of the shader time even in frames that never take the
+branch. Measured on 2026-12-22 in Cruiser at the helm (1080p offscreen, native Metal, M4 Pro, frame p50, two or three
+runs each within 0.4 ms of each other):
+
+| The open sea and the surfaces | Frame | Range `water` |
+| --- | ---: | ---: |
+| with the sky's formulas as the fallback of a cube that every frame had | 14.5 ms | 4.8 ms |
+| without them (`SkyCube` draws the clear sky into a cube where the clouds draw none) | 12.9 ms | 3.8 ms |
+| and without a basin's walls and lee in the open sea's own entries (`QUENCH_WATER_OPEN`) | 12.3 ms | 3.4 ms |
+
+The picture is the same. Not every block is dear: the sea's lamps (off by day) cost about 0.2 ms and its view from
+below nothing. So measure by leaving a block out of the build for a run. Where one costs, move it to an entry of its
+own that the frame selects, or into a texture.
+
+### Rays where the picture can have changed
+
+A frame with every traced effect on spends most of its time in rays: the sun's, those of the diffuse light, the mirrors
+of surfaces, panes and water. Two things took them down on 2026-12-22, in Cruiser's cabin under way (1080p offscreen,
+native Metal, M4 Pro, all effects traced, frame p50, two runs each):
+
+| Build | Frame |
+| --- | ---: |
+| a ray for every pixel | 32.4 to 32.6 ms |
+| one ray for four pixels of a pane, sun rays only where their light can have changed, histories that follow what moves with the camera (`docs/render.md`, "Ray-traced shadows and ambient occlusion", "Denoising") | 28.8 to 29.3 ms |
+
+A second ray toward the sun (`RenderSettings::shadowRays`, 2 by default) cost 1.85 ms of the same view at 1080p and
+2.6 ms at 2560 x 1440. With the temporal denoiser nothing of it showed: frame to frame the picture changed as much with
+one ray as with two in the cabin (2.28 levels) and 7% more under trees in the wind (0.87 against 0.81). Cruiser takes
+one.
+
+What the attempts taught on this GPU:
+
+- **A shader that can trace is slow to start**, also where it returns at once. A first pass without rays marks the
+  pixels in a depth target, and the ray pipeline tests against it.
+- **Leave out blocks of 2 x 2 pixels, not single ones.** A checkerboard traced as long as the whole picture.
+- **Rays that end early were cheap already.** Leaving out the clouds behind the scenery saved nothing: their march
+  was short.
+- **Ranges overlap.** Ranges of one frame run at the same time, and the next frame starts before the last one ends.
+  The sum of the ranges is more than the frame, and a range that loses 2 ms can leave the frame as it was. Compare
+  whole frames.
+- **The top level's refit is not what a frame waits for.** Two structures in turn, or a fifth of the instances (the ones
+  too small to see in a mirror left out), left the frame time where it was, although the range `tlas` read 1 to 3.6 ms.
+- **Compare in turns inside one running program.** Separate runs of the same build drift by 2 ms while the Mac does
+  other work. A switch flipped every second or so gives the difference to about half a millisecond.
+
+### Finer tiles
+
+An Apple GPU shades a render pass tile by tile, and the pass ends with its last tile. A pass of one triangle that
+traces rays or marches clouds has few tiles of very different cost, so cores run out of work before it ends. Since
+2026-12-22 the native Metal backend asks for tiles of 16 x 16 pixels in targets of up to 4 million pixels (`kFineTile`,
+`src/gpu/metal/MetalCommands.mm`), four times as many as the driver's own choice. The picture stays the same. Measured
+in turns inside one process (Cruiser, offscreen, M4 Pro, frame p50, the median difference of five or six pairs):
+
+| View | Driver's tiles | 16 x 16 | Difference |
+| --- | ---: | ---: | ---: |
+| cabin under way, everything traced, 1080p | 28.10 | 26.03 | -2.53 |
+| the same, 2560 x 1440 | 42.43 | 41.28 | -2.35 |
+| the same, 3024 x 1964 | 57.14 | 56.47 | -1.68 (-4.65 to +0.63) |
+| the town's dock, 1080p | 30.05 | 27.57 | -2.52 |
+| the town's roofs, 1080p | 19.02 | 18.52 | -0.56 |
+| the helm at sea, 1080p | 13.88 | 12.95 | -0.91 |
+| under the crowns of Tern Spit, 1080p | 23.78 | 22.53 | -1.17 |
+| Tern Spit from the air, 1080p | 16.50 | 14.92 | -1.51 |
+| Strategy from 250 m, 1080p | 7.79 | 7.78 | -0.08 |
+
+In every target, also the larger ones, the same tiles gained nothing at 3024 x 1964 (-1.0 and +0.9 ms, within the
+noise). A phone's GPU has fewer cores and was not measured: it keeps the driver's tiles.
+
 ## Profiling with Tracy
 
 [Tracy](https://github.com/wolfpld/tracy) (0.15.0, [Dependencies](dependencies.md#added-for-profiling)) records
@@ -343,6 +413,9 @@ The same game as a web page in headless Chrome 157 on the Mac, offscreen at the 
 (one thread, no SIMD, Asyncify) is not what limits this game.
 
 ### Clouds
+
+The clouds of 2026-12-22 cost about twice as much at the same settings: `docs/weather.md`, "Cost", has both in one
+session. What follows was measured before them.
 
 2026-11-07 20:55-20:58, the Mac (Apple M4 Pro), offscreen, the native backend, `--window 1920x1080` and
 `--window 1206x2622` (the iPhone 17's native size in portrait), `--audio-device null`,

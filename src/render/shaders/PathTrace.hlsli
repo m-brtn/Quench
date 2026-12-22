@@ -36,11 +36,11 @@ float ptSmithG1Anisotropic(float3 N, float3 T, float3 B, float3 X, float2 alpha)
 }
 
 // The density (per solid angle) of the BRDF sampling below choosing L: the visible normals of the GGX lobe with
-// probability `specular`, else the cosine lobe.
-float ptBrdfPdf(RtSurface s, float3 V, float3 L, float specular) {
+// probability `specular`, else the cosine lobe, over the other side with probability `passing`.
+float ptBrdfPdf(RtSurface s, float3 V, float3 L, float specular, float passing) {
     const float3 N = s.normal;
     const float NdotL = dot(N, L);
-    if (NdotL <= 0.0) return 0.0;
+    if (NdotL <= 0.0) return (1.0 - specular) * passing * -NdotL / QUENCH_PI;
     const float NdotV = max(dot(N, V), 1e-4);
     const float3 H = normalize(V + L);
     float D, G1;
@@ -62,7 +62,7 @@ float ptBrdfPdf(RtSurface s, float3 V, float3 L, float specular) {
         G1 = ptSmithG1(NdotV, alpha);
     }
     // Visible normals: G1(V) D(H) max(V.H, 0) / N.V per solid angle of H, divided by 4 V.H for L.
-    return specular * G1 * D / (4.0 * NdotV) + (1.0 - specular) * NdotL / QUENCH_PI;
+    return specular * G1 * D / (4.0 * NdotV) + (1.0 - specular) * (1.0 - passing) * NdotL / QUENCH_PI;
 }
 
 // Light from a local light toward P (unshadowed): the direction and irradiance on a surface facing it.
@@ -92,9 +92,9 @@ float4 pt_fs(FullscreenOut vin) : SV_Target0 {
     uint seed = rtSeed(uint2(p), uint(rtHit.path.y), 0x7f4au);
     const float2 pixel = vin.position.xy - 0.5 + float2(rtRandom(seed), rtRandom(seed));
     const float2 ndc = float2(pixel.x * quenchFrame.screen.z * 2.0 - 1.0, 1.0 - pixel.y * quenchFrame.screen.w * 2.0);
-    const float4 far = mul(quenchFrame.invViewProj, float4(ndc, 1e-6, 1.0));
+    const float4 away = mul(quenchFrame.invViewProj, float4(ndc, 1e-6, 1.0));
     float3 origin = quenchFrame.cameraPos.xyz;
-    float3 dir = normalize(far.xyz / far.w - origin);
+    float3 dir = normalize(away.xyz / away.w - origin);
     float3 throughput = float3(1.0, 1.0, 1.0);
     float3 radiance = float3(0.0, 0.0, 0.0);
     float brdfPdf = 0.0; // the density the last bounce chose `dir` with (0: the camera ray)
@@ -139,6 +139,9 @@ float4 pt_fs(FullscreenOut vin) : SV_Target0 {
         const float3 F0 = lerp(((float3)(0.04)), s.albedo, s.metallic);
         const float3 Fv = fresnelSchlick(F0, NdotV);
         const float specular = clamp(lerp(luminance(Fv), 1.0, s.metallic), 0.05, 0.95);
+        // A thin surface: the light that comes through it, by its share of what leaves the surface.
+        const float passing = luminance(s.through) / max(luminance(s.through) + luminance(s.albedo), 1e-6);
+        const float3 far = s.position - N * (0.0005 * max(hit.t, 1.0));
 
         // The sun: a random point of its disc.
         if (quenchFrame.sunDir.w > 0.0) {
@@ -151,6 +154,9 @@ float4 pt_fs(FullscreenOut vin) : SV_Target0 {
             if (dot(N, L) > 0.0) {
                 const float3 sunLight = quenchFrame.sunColor.rgb * quenchOvercastSun();
                 radiance += throughput * rtDirectLight(s, V, L, sunLight * rtVisibility(P, L, 1e4));
+            } else if (passing > 0.0) {
+                const float3 sunLight = quenchFrame.sunColor.rgb * quenchOvercastSun();
+                radiance += throughput * s.through * sunLight * rtVisibility(far, L, 1e4) * (-dot(N, L) / QUENCH_PI);
             }
         }
         // One local light, chosen uniformly (its contribution times the count).
@@ -168,7 +174,7 @@ float4 pt_fs(FullscreenOut vin) : SV_Target0 {
                 const float window = quenchAreaWindow(light, P);
                 if (cosLight > 0.0 && dot(N, L) > 0.0 && window > 0.0) {
                     const float lightPdf = d2 / (cosLight * rtAreaOf(light)) / float(lights);
-                    const float weight = ptPowerHeuristic(lightPdf, ptBrdfPdf(s, V, L, specular)) / lightPdf;
+                    const float weight = ptPowerHeuristic(lightPdf, ptBrdfPdf(s, V, L, specular, passing)) / lightPdf;
                     const float3 visible = rtVisibility(P, L, distance * 0.999);
                     radiance += throughput * rtDirectLight(s, V, L, light.color.rgb * window * visible) * weight;
                 }
@@ -194,8 +200,9 @@ float4 pt_fs(FullscreenOut vin) : SV_Target0 {
             }
         }
 
-        // The next direction: GGX visible normals or the cosine lobe.
+        // The next direction: GGX visible normals or the cosine lobe, for a thin surface also over its other side.
         float3 next;
+        origin = P;
         if (rtRandom(seed) < specular) {
             const float2 u = float2(rtRandom(seed), rtRandom(seed));
             if (s.anisotropy > 0.0) {
@@ -217,15 +224,20 @@ float4 pt_fs(FullscreenOut vin) : SV_Target0 {
             }
         } else {
             next = rtCosineDirection(N, float2(rtRandom(seed), rtRandom(seed)));
-            throughput *= (1.0 - Fv) * (1.0 - s.metallic) * s.albedo / (1.0 - specular);
+            if (passing > 0.0 && rtRandom(seed) < passing) {
+                next = -next;
+                origin = far;
+                throughput *= s.through / (passing * (1.0 - specular));
+            } else {
+                throughput *= (1.0 - Fv) * (1.0 - s.metallic) * s.albedo / ((1.0 - passing) * (1.0 - specular));
+            }
         }
-        brdfPdf = ptBrdfPdf(s, V, next, specular);
+        brdfPdf = ptBrdfPdf(s, V, next, specular, passing);
         if (bounce >= 2) {
             const float survive = clamp(max(max(throughput.r, throughput.g), throughput.b), 0.05, 0.95);
             if (rtRandom(seed) > survive) break;
             throughput /= survive;
         }
-        origin = P;
         dir = next;
     }
     radiance = min(radiance, (float3)1e4);

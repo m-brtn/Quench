@@ -63,6 +63,7 @@ std::array<WeatherPreset, 6> makeWeatherPresets() {
     // shows in the clouds, one in two or three minutes within 4 km, where it lights the court, and the farther ones
     // are a flicker on the horizon.
     p[1].settings.lightning = 0.016f;
+    p[1].adaptation = 0.06f; // it stays the darkest of them
     p[2] = {.name = "Rain",
             .key = "rain",
             .settings = sky(1.0f, CloudType::Stratus, 0.32f, 7.0f, 0.5f, 0.4f),

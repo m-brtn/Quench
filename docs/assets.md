@@ -186,7 +186,9 @@ budget for the extra cells that can be active along the path.
   blend shapes, 2026-11-07) adds per mesh its morph targets: per target a name, a default weight and one offset per
   vertex (`ModelMorphVertex`: position, normal and tangent offsets, 36 bytes, compressed with the vertex codec).
   The cook writes version 4; version 3 files are still read (as models without blend shapes), so files cooked by
-  an earlier engine keep loading, but an engine before version 4 cannot read the new files. Versions 1 and 2 are
+  an earlier engine keep loading, but an engine before version 4 cannot read the new files. A material's clear layer
+  (`KHR_materials_clearcoat`: its factor and roughness, not its textures, which the cook notes) sits in two bytes of
+  version 4 that were 0 before, so older files read as uncoated. Versions 1 and 2 are
   rejected with an error that says to cook the source again (they have no tangents; a cooked file is rebuilt from
   its source by `quench_cook_assets()` whenever the cook changes, so only files cooked by hand need it). At most
   256 targets per mesh.
@@ -244,6 +246,10 @@ quench_cook navmesh levels/yard.gltf assets/levels/yard.qnav [--settings FILE]  
   fetch, and `meshopt_simplify` makes the levels of detail (each about `--lod-ratio` of the one before, while the
   error stays below `--lod-error`). The model's images are cooked next to it as `<model>_<image>.ktx2` (sRGB) or
   `<model>_<image>_linear.ktx2` (data), and the materials name them by asset path (relative to `--asset-root`).
+  The base color of a masked material keeps its coverage: the alpha of every smaller mip is scaled so that as large
+  a part of it passes the cutoff as in level 0. Averaged alpha falls under the cutoff on thin shapes, so crowns and
+  fences lost their leaves and wires with the distance. `KHR_materials_clearcoat` gives the material its clear
+  layer (factor and roughness; its textures are left out with a note).
   Skinned meshes (stage 8) keep their skin: joint names, inverse bind matrices, four joints and weights per vertex
   (`JOINTS_0` and `WEIGHTS_0`, renormalized; a `JOINTS_1` set is dropped with a note); `--scale` is refused for
   them (scale the source).

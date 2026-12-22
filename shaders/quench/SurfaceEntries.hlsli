@@ -99,9 +99,19 @@ float4 QUENCH_SURFACE_FS(QuenchVaryings v, bool front : SV_IsFrontFace) : SV_Tar
 #ifndef QUENCH_SURFACE_NO_SNOW
     quenchApplySnow(s, i);
 #endif
-    const float3 lit = quenchShade(s, i);
+    float3 glaze;
+    float through;
+    float3 lit = quenchShadeLayers(s, i, glaze, through);
+    float cover = saturate(s.opacity);
+    [branch] if (s.coat > 0.0) {
+        // What a pane's clear layer mirrors does not get thinner with the opacity of the glass under it, and what lies
+        // behind the pane is dimmed by what the layer sends back.
+        const float whole = 1.0 - (1.0 - cover) * through;
+        lit = (lit * cover + glaze) / max(whole, 1e-3);
+        cover = whole;
+    }
     const float4 fog = fogAt(v.world, quenchFrame.cameraPos.xyz);
-    return float4(lerp(lit, fog.rgb, fog.a), saturate(s.opacity));
+    return float4(lerp(lit, fog.rgb, fog.a), cover);
 }
 #endif
 
@@ -109,11 +119,26 @@ float4 QUENCH_SURFACE_FS(QuenchVaryings v, bool front : SV_IsFrontFace) : SV_Tar
 // The ray tracing prepass with a G-buffer (ray-traced reflections and indirect light, the denoising upscaler): the
 // surface's shading normal and roughness, its albedo and metallic, cut out as in the HDR pass.
 struct QuenchGbuffer {
-    float4 normal : SV_Target0; // xyz: unit shading normal (world), w: roughness
+    float4 normal : SV_Target0; // xyz: unit shading normal (world), w: roughness, plus 2 where light passes through
     float4 albedo : SV_Target1; // rgb: albedo, a: metallic
 };
 
 QuenchGbuffer surface_gbuffer_fs(QuenchVaryings v, bool front : SV_IsFrontFace) {
+    // Beyond the reach of all that starts on the prepass, and deep under an open sea, the surface's own function is not
+    // worth a second run: its mesh says which way it faces. What the function discards by itself is in
+    // QUENCH_SURFACE_CUT(i), a call that does just that.
+    [branch] if (quenchMaterial.surface.z <= 0.0 &&
+                 (v.world.y < quenchFrame.shadowTransmittance.w ||
+                  length(v.world - quenchFrame.cameraPos.xyz) * quenchFrame.shadowTransmittance.z >= 1.0)) {
+#ifdef QUENCH_SURFACE_CUT
+        QuenchSurfaceInput cut = quenchSurfaceInput(v, front, normalize(quenchFrame.cameraPos.xyz - v.world));
+        QUENCH_SURFACE_CUT(cut);
+#endif
+        QuenchGbuffer far;
+        far.normal = float4(normalize(v.normal) * (front ? 1.0 : -1.0), 1.0);
+        far.albedo = float4(0.0, 0.0, 0.0, 0.0);
+        return far;
+    }
     const QuenchSurfaceInput i = quenchSurfaceInput(v, front, normalize(quenchFrame.cameraPos.xyz - v.world));
     QuenchSurface s = QUENCH_SURFACE(i);
     if (quenchMaterial.surface.z > 0.0 && s.opacity < quenchMaterial.surface.z) discard;
@@ -124,7 +149,12 @@ QuenchGbuffer surface_gbuffer_fs(QuenchVaryings v, bool front : SV_IsFrontFace) 
     quenchApplySnow(s, i);
 #endif
     QuenchGbuffer o;
-    o.normal = float4(s.normal, saturate(s.roughness));
+    // The rays and the screen's reflections follow the lobe on top.
+    o.normal = float4(s.normal, saturate(s.coat > 0.05 ? s.coatRoughness : s.roughness));
+#ifdef QUENCH_SURFACE_BACKLIGHT
+    // A leaf is lit from both sides and has no mirror image of its own.
+    if (QUENCH_SURFACE_BACKLIGHT > 0.0) o.normal.w += 2.0;
+#endif
     o.albedo = float4(saturate(s.albedo), saturate(s.metallic));
     return o;
 }

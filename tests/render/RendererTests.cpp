@@ -10,6 +10,7 @@
 #include <quench/render/Renderer.h>
 #include <quench/render/ToneMap.h>
 
+#include <render_leaf_shaders.h>
 #include <render_sway_shaders.h>
 #include <render_test_hits_shaders.h>
 #include <render_test_shaders.h>
@@ -61,6 +62,13 @@ std::vector<Rgba8> renderOnce(gpu::Device& device, Renderer& renderer, Scene& sc
 
 View lookAt(glm::vec3 eye, glm::vec3 at, glm::vec3 up = glm::vec3(0, 1, 0)) {
     return {.view = glm::lookAt(eye, at, up), .fovY = 0.9f, .nearPlane = 0.1f};
+}
+
+std::vector<Rgba8> settle(gpu::Device& device, Renderer& renderer, Scene& scene, const View& view,
+                          const gpu::Texture& target, int frames) {
+    std::vector<Rgba8> pixels;
+    for (int frame = 0; frame < frames; ++frame) pixels = renderOnce(device, renderer, scene, view, target);
+    return pixels;
 }
 
 // The pixel a world point lands on (the renderer's projection, square target).
@@ -154,6 +162,66 @@ QUENCH_TEST(renderer_draws_surfaces_over_the_sky) {
     const RenderStats& stats = renderer->stats();
     CHECK(stats.instances == 1 && stats.draws == 1 && stats.renderWidth == kSize, "stats: %u instances, %u draws",
           stats.instances, stats.draws);
+}
+
+// Cut-outs draw after every solid: behind drawn ground a leaf fails the depth test before it is shaded. Of two equal
+// boxes in one place the later one shows, here the one whose material came first.
+QUENCH_TEST(renderer_cutouts_after_solids) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    settings.sky = false;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    Scene scene(device);
+    const MeshId box = addMesh(scene, boxMesh(glm::vec3(0.5f)));
+    const glm::vec4 black(0, 0, 0, 1);
+    const MaterialId leaf = scene.addMaterial({.baseColor = black, .emissive = {0, 1, 0}, .alphaCutoff = 0.5f});
+    const MaterialId wall = scene.addMaterial({.baseColor = black, .emissive = {1, 0, 0}});
+    scene.addInstance({.mesh = box, .material = leaf});
+    scene.addInstance({.mesh = box, .material = wall});
+    const auto pixels = renderOnce(device, *renderer, scene, lookAt({0, 0, 3}, {0, 0, 0}), *target);
+    const Rgba8 p = at(pixels, glm::ivec2(kSize / 2));
+    CHECK(p.g > 200 && p.r < 60, "the cut-out is drawn last: %d %d %d", p.r, p.g, p.b);
+}
+
+// Many triangles of cut-outs get a pass of their own after the solids. The picture is the same as from one pass, with
+// what is drawn before and after them: solids, the sky and glass. A few levels are left to the GPU, whose screen
+// derivatives at the edges of triangles can depend on what else a pass draws.
+QUENCH_TEST(renderer_plant_pass) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings());
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    Scene scene(device);
+    const MeshId crown = addMesh(scene, sphereMesh(0.6f, 100, 200));
+    const MeshId box = addMesh(scene, boxMesh(glm::vec3(0.5f)));
+    const MeshId pane = addMesh(scene, planeMesh(glm::vec2(0.5f)));
+    const MaterialId leaf = scene.addMaterial({.baseColor = {0.1f, 0.6f, 0.1f, 1}, .alphaCutoff = 0.5f});
+    const MaterialId wall = scene.addMaterial({.baseColor = {0.7f, 0.3f, 0.2f, 1}});
+    const MaterialId glass =
+        scene.addMaterial({.baseColor = glm::vec4(0.5f), .blend = BlendMode::AlphaBlend, .doubleSided = true});
+    addSun(scene, glm::normalize(glm::vec3(1, -1, -1)));
+    scene.addInstance({.mesh = box, .material = wall, .transform = glm::translate(glm::mat4(1), {0.5f, 0, 0})});
+    scene.addInstance({.mesh = pane,
+                       .material = glass,
+                       .transform = glm::rotate(glm::translate(glm::mat4(1), {-0.4f, 0, 1}), 1.5f, {1, 0, 0})});
+    // Equal crowns in one place: more triangles, no other picture.
+    std::vector<InstanceId> crowns;
+    for (int i = 0; i < 40; ++i) crowns.push_back(scene.addInstance({.mesh = crown, .material = leaf}));
+    const View view = lookAt({0, 0.5f, 3}, {0, 0, 0});
+    const auto own = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(renderer->stats().plantPass, "1.6 million triangles have a pass of their own");
+    for (std::size_t i = 1; i < crowns.size(); ++i) scene.setVisible(crowns[i], false);
+    const auto shared = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(!renderer->stats().plantPass, "one crown shares the pass of the solids");
+    int most = 0;
+    for (std::size_t i = 0; i < own.size(); ++i)
+        most = std::max({most, std::abs(own[i].r - shared[i].r), std::abs(own[i].g - shared[i].g),
+                         std::abs(own[i].b - shared[i].b)});
+    CHECK(most <= 8, "the same picture, %d levels apart", most);
 }
 
 QUENCH_TEST(renderer_distance_detail) {
@@ -365,6 +433,16 @@ QUENCH_TEST(renderer_shadow_cache_and_proxy) {
     scene.removeMesh(proxy);
     frame();
     CHECK(!renderer->stats().shadowProxies && renderer->stats().shadowTriangles == triangles, "stale proxy falls back");
+    // Small casters leave the cascades beyond the first: the two boxes, not the ground.
+    settings.shadowLod = false;
+    renderer->setSettings(settings);
+    frame();
+    const auto casters = renderer->stats().shadowInstances;
+    settings.shadowCasterMinSize = 0.5f;
+    renderer->setSettings(settings);
+    frame();
+    CHECK(renderer->stats().shadowInstances + 2 == casters, "%u casters, %u without the small ones", casters,
+          renderer->stats().shadowInstances);
 }
 
 QUENCH_TEST(renderer_cluster_page_feedback) {
@@ -794,7 +872,8 @@ QUENCH_TEST(renderer_cluster_lod) {
         CHECK(renderer->stats().clusterDepthReused, "guarded reuse for small eye motion");
         reset.view = glm::translate(reset.view, glm::vec3(.2f, 0, 0));
         renderOnce(device, *renderer, copies, reset, *target);
-        CHECK(!renderer->stats().clusterDepthReused, "large translation invalidates history");
+        CHECK(renderer->stats().clusterDepthReused && renderer->stats().clusterLodDispatches == 12,
+              "a longer step keeps the history and looks again");
 
         // Force two cuts under scratch pressure. The cached depth must never
         // change which LOD remains when a split run cannot fit.
@@ -885,8 +964,9 @@ QUENCH_TEST(renderer_cluster_lod) {
         settings = saved;
     }
 
-    // Virtual occluders isolate visibility from depth testing. Neither half covers
-    // the whole grid. Together they cover the viewport until a slit opens.
+    // Virtual occluders isolate visibility from depth testing. Narrow panels side by side: none hides a cluster by
+    // itself, all together hide those behind them. A strip at the left edge stays open, so that the grid as a whole is
+    // never hidden.
     Scene panels(device);
     panels.setEnvironment(sunOnly());
     const auto panelMesh = panels.addMesh(desc);
@@ -894,10 +974,16 @@ QUENCH_TEST(renderer_cluster_lod) {
     panels.addInstance({.mesh = *panelMesh, .material = panels.addMaterial({.emissive = {5, 0, 0}})});
     settings.clusterCulling = settings.occlusionCulling = true;
     settings.clusterLodAudit = true;
+    settings.clusterLodErrorPixels = .00001f;
+    const auto row = [](float slit) {
+        std::vector<Occluder> covers;
+        for (float x = -.35f; x < .6f; x += .05f)
+            if (std::abs(x) >= slit) covers.push_back({{x, 0, 2.4f}, {.05f, 0, 0}, {0, 2, 0}});
+        return covers;
+    };
     for (bool compute : {false, true}) {
         settings.gpuClusterLod = compute;
-        Occluder covers[] = {{{-.95f, 0, 2.4f}, {1.22f, 0, 0}, {0, 2, 0}}, {{.95f, 0, 2.4f}, {1.22f, 0, 0}, {0, 2, 0}}};
-        panels.setOccluders(covers);
+        panels.setOccluders(row(0));
         settings.clusterLodHiZ = false;
         renderer->setSettings(settings);
         auto visible = renderOnce(device, *renderer, panels, view, *target);
@@ -906,13 +992,21 @@ QUENCH_TEST(renderer_cluster_lod) {
         settings.clusterLodHiZ = true;
         renderer->setSettings(settings);
         auto hidden = renderOnce(device, *renderer, panels, view, *target);
-        CHECK(at(hidden, {32, 32}).r < 100 && renderer->stats().clusterLodHiZCulled == n * n * 2,
-              "the depth hierarchy combines the panels, red %d, culled %u", int(at(hidden, {32, 32}).r),
-              unsigned(renderer->stats().clusterLodHiZCulled));
-        covers[0].halfU.x = covers[1].halfU.x = .76f;
-        panels.setOccluders(covers);
+        const unsigned culled = renderer->stats().clusterLodHiZCulled;
+        CHECK(at(hidden, {32, 32}).r < 100 && at(hidden, {20, 32}).r > 100 && culled > n * n && culled < n * n * 2,
+              "the depth hierarchy combines the panels, red %d, beside them %d, culled %u", int(at(hidden, {32, 32}).r),
+              int(at(hidden, {20, 32}).r), culled);
+        panels.setOccluders(row(.13f));
         auto open = renderOnce(device, *renderer, panels, view, *target);
-        CHECK(at(open, {32, 32}).r > 100 && !renderer->stats().clusterLodHiZCulled, "uncovered cells preserve a slit");
+        CHECK(at(open, {32, 32}).r > 100 && renderer->stats().clusterLodHiZCulled < culled,
+              "uncovered cells preserve a slit");
+        // Two walls that cover the picture hide the whole grid before its clusters are looked at.
+        const Occluder covers[] = {{{-.95f, 0, 2.4f}, {1.22f, 0, 0}, {0, 2, 0}},
+                                   {{.95f, 0, 2.4f}, {1.22f, 0, 0}, {0, 2, 0}}};
+        panels.setOccluders(covers);
+        renderOnce(device, *renderer, panels, view, *target);
+        CHECK(renderer->stats().occluded == 1 && !renderer->stats().clusterLodHiZCulled,
+              "the walls hide the grid together: %u", renderer->stats().occluded);
         panels.setOccluders({});
         auto clear = renderOnce(device, *renderer, panels, view, *target);
         CHECK(at(clear, {32, 32}).r > 100 && !renderer->stats().clusterLodCulled, "no stale depth");
@@ -946,6 +1040,317 @@ QUENCH_TEST(renderer_cluster_lod) {
     const auto gpuPixels = renderOnce(device, *renderer, relief, oblique, *target);
     CHECK(!std::memcmp(cpuPixels.data(), gpuPixels.data(), kSize * kSize * sizeof(Rgba8)),
           "oblique relief matches the CPU cut");
+}
+
+// Every page of a full pool can still be wanted. The one that is needed least must not keep out one needed far more.
+QUENCH_TEST(renderer_cluster_page_pressure) {
+    QUENCH_GPU_DEVICE(device);
+    auto settings = plainSettings();
+    settings.clusterLodErrorPixels = 1.5f;
+    auto renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    auto target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    Scene scene(device);
+    JobSystem jobs({.workerThreads = 0});
+    const auto data = boxMesh(glm::vec3(1));
+    const auto bytes = data.vertices.size() * sizeof(Vertex) + data.indices.size() * sizeof(std::uint32_t);
+    MeshStream stream(scene, jobs, {.residentBytes = bytes});
+    const auto base = scene.addMesh(data.desc());
+    REQUIRE(base, "base mesh");
+    const auto material = scene.addMaterial({});
+    struct Placement {
+        MeshStream::Id page;
+        InstanceId instance;
+    };
+    const auto place = [&](float x, float error) {
+        const auto id = stream.add([&] { return std::vector<MeshStream::Part>{{data}}; });
+        const auto instance = scene.addInstance(
+            {.mesh = *base, .material = material, .transform = glm::translate(glm::mat4(1), {x, 0, 0})});
+        stream.bindCluster(instance, {.radius = 1, .error = error}, false, id);
+        return Placement{id, instance};
+    };
+    // One frame of a game that shows the detail of a page as long as it is wanted.
+    const auto frames = [&](int count, std::span<const Placement> placements) {
+        for (int i = 0; i < count; ++i) {
+            renderOnce(device, *renderer, scene, lookAt({0, 0, 5}, {0, 0, 0}), *target);
+            stream.update();
+            CHECK(stream.stats().bytes <= bytes, "hard published page budget");
+            for (const auto& p : placements) {
+                const auto detail = stream.meshes(p.page);
+                const bool show = !detail.empty() && stream.clusterWanted(p.instance);
+                stream.setClusterMesh(p.instance, show ? detail.front() : *base, show);
+            }
+            jobs.waitAll();
+        }
+    };
+    std::array placements{place(-1, .15f), Placement{}, Placement{}};
+    frames(4, std::span(placements).first(1));
+    REQUIRE(stream.meshes(placements[0].page).size() == 1, "the only page of the pool");
+    placements[1] = place(0, .2f);
+    frames(6, std::span(placements).first(2));
+    CHECK(!stream.meshes(placements[0].page).empty() && !stream.stats().evictions,
+          "a similar need does not swap pages");
+    placements[2] = place(1, 1.5f);
+    frames(6, placements);
+    CHECK(stream.meshes(placements[2].page).size() == 1 && stream.meshes(placements[0].page).empty(),
+          "the page with ten times the error on the screen gets the place");
+    const auto uploads = stream.stats().uploads;
+    frames(12, placements);
+    CHECK(stream.stats().uploads == uploads && stream.meshes(placements[2].page).size() == 1, "and keeps it");
+}
+
+// Pages that yield must make enough room for the one that waits. Otherwise they would only go and come back.
+QUENCH_TEST(renderer_cluster_page_no_room) {
+    QUENCH_GPU_DEVICE(device);
+    auto settings = plainSettings();
+    settings.clusterLodErrorPixels = 1.5f;
+    auto renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    auto target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    Scene scene(device);
+    JobSystem jobs({.workerThreads = 0});
+    const auto data = boxMesh(glm::vec3(1));
+    const auto bytes = data.vertices.size() * sizeof(Vertex) + data.indices.size() * sizeof(std::uint32_t);
+    MeshStream stream(scene, jobs, {.residentBytes = 2 * bytes});
+    const auto base = scene.addMesh(data.desc());
+    REQUIRE(base, "base mesh");
+    const auto material = scene.addMaterial({});
+    struct Placement {
+        MeshStream::Id page;
+        InstanceId instance;
+    };
+    std::vector<Placement> placements;
+    // The first two fit together. The third takes the whole pool, and only the first is needed much less.
+    for (const auto& [parts, error] : {std::pair{1u, .15f}, {1u, 1.5f}, {2u, 2.f}}) {
+        const auto id = stream.add([&data, parts] { return std::vector<MeshStream::Part>(parts, {data}); });
+        const auto instance = scene.addInstance({.mesh = *base, .material = material});
+        stream.bindCluster(instance, {.radius = 1, .error = error}, false, id);
+        placements.push_back({id, instance});
+        for (int i = 0; i < 8; ++i) {
+            renderOnce(device, *renderer, scene, lookAt({0, 0, 5}, {0, 0, 0}), *target);
+            stream.update();
+            for (const auto& p : placements) {
+                const auto detail = stream.meshes(p.page);
+                const bool show = !detail.empty() && stream.clusterWanted(p.instance);
+                stream.setClusterMesh(p.instance, show ? detail.front() : *base, show);
+            }
+            jobs.waitAll();
+        }
+    }
+    CHECK(stream.stats().deferred == 1 && !stream.stats().evictions && stream.stats().uploads == 2,
+          "%u deferred, %u evictions, %u uploads", stream.stats().deferred, stream.stats().evictions,
+          stream.stats().uploads);
+}
+
+// The size of a mesh must not take it off the GPU: above 512 leaves of 512 triangles the leaves grow instead.
+QUENCH_TEST(renderer_cluster_large_mesh) {
+    QUENCH_GPU_DEVICE(device);
+    if (!device.caps().computeShaders || !device.caps().indirectDraw) QUENCH_SKIP("no GPU selection on this device");
+    auto settings = plainSettings();
+    settings.gpuClusterLod = true;
+    settings.clusterLodHiZ = false;
+    auto renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    auto target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    Scene scene(device);
+    MeshData grid;
+    constexpr std::uint32_t n = 370, triangles = n * n * 2;
+    for (std::uint32_t y = 0; y <= n; ++y)
+        for (std::uint32_t x = 0; x <= n; ++x) {
+            grid.vertices.push_back({{float(x) * 2 / n - 1, float(y) * 2 / n - 1, 0}, {0, 0, 1}});
+            const auto i = y * (n + 1) + x;
+            if (x && y) grid.indices.insert(grid.indices.end(), {i - n - 2, i - n - 1, i, i - n - 2, i, i - 1});
+        }
+    auto desc = grid.desc();
+    desc.clusterLod = true;
+    const auto mesh = scene.addMesh(desc);
+    REQUIRE(mesh, "%s", mesh.error().c_str());
+    scene.addInstance({.mesh = *mesh, .material = scene.addMaterial({.emissive = {5, 0, 0}})});
+    const auto view = lookAt({0, 0, 5}, {0, 0, 0});
+    const auto full = renderOnce(device, *renderer, scene, view, *target);
+    settings.clusterLodErrorPixels = 1;
+    for (const bool native : {false, true}) {
+        if (native && !device.caps().indexedCommandLists) continue;
+        settings.gpuDrivenClusters = native;
+        renderer->setSettings(settings);
+        const auto pixels = renderOnce(device, *renderer, scene, view, *target);
+        const auto& st = renderer->stats();
+        CHECK(st.clusterLodGpuDraws == 1 && st.clusterLodGpuInput == triangles, "%s: %u draws selected on the GPU",
+              native ? "lists" : "portable", st.clusterLodGpuDraws);
+        CHECK(!std::memcmp(full.data(), pixels.data(), kSize * kSize * sizeof(Rgba8)), "coverage");
+        if (!native) continue;
+        const auto listed = renderer->downloadListTriangles();
+        CHECK(listed && *listed < triangles / 8, "%llu of %u triangles in the list",
+              static_cast<unsigned long long>(listed ? *listed : 0), triangles);
+    }
+}
+
+// Two blockers can share the pixels of the last frame and still leave a gap after one small step: the near edge
+// moves further across the image than the far one. What shows in the gap has to be there in the same frame.
+QUENCH_TEST(renderer_cluster_history_gap) {
+    QUENCH_GPU_DEVICE(device);
+    if (!device.caps().indexedCommandLists) QUENCH_SKIP("no indexed command lists on this device");
+    auto settings = plainSettings();
+    settings.clusterLodErrorPixels = 1;
+    settings.gpuClusterLod = settings.gpuDrivenClusters = settings.clusterCulling = true;
+    settings.clusterLodHiZ = settings.clusterLodTemporalHiZ = true;
+    auto renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    auto target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    const auto box = addMesh(scene, boxMesh(glm::vec3(.5f)));
+    const auto place = [&](glm::vec3 center, glm::vec3 size, glm::vec3 glow) {
+        const auto material = scene.addMaterial({.baseColor = glm::vec4(0, 0, 0, 1), .emissive = glow});
+        scene.addInstance(
+            {.mesh = box, .material = material, .transform = glm::scale(glm::translate(glm::mat4(1), center), size)});
+    };
+    place({-4, 0, -1.21f}, {8, 8, .02f}, {0, 5, 0});   // everything left of x = 0, 1.2 m away
+    place({4.99f, 0, -6}, {10, 12, .1f}, {0, 0, 5});   // everything right of x = -0.01, 6 m away
+    place({-.46f, 0, -12}, glm::vec3(.6f), {5, 0, 0}); // behind both
+    const auto frame = [&](float x) {
+        return renderOnce(device, *renderer, scene, lookAt({x, 0, 0}, {x, 0, -1}), *target);
+    };
+    const auto red = [](const std::vector<Rgba8>& pixels) {
+        return std::ranges::count_if(pixels, [](Rgba8 c) { return c.r > 100 && c.g < 50 && c.b < 50; });
+    };
+    frame(0);
+    CHECK(!red(frame(0)) && renderer->stats().clusterDepthReused, "the walls hide the box");
+    const auto stepped = frame(.09f);
+    CHECK(renderer->stats().clusterDepthReused, "a small step keeps the last depth");
+    settings.clusterLodHiZ = false;
+    renderer->setSettings(settings);
+    const auto reference = frame(.09f);
+    CHECK(red(reference) > 5, "the step opens a gap, %d pixels", int(red(reference)));
+    CHECK(!std::memcmp(stepped.data(), reference.data(), kSize * kSize * sizeof(Rgba8)),
+          "the box is there in the frame that uncovers it, %d of %d pixels", int(red(stepped)), int(red(reference)));
+}
+
+// The same for a crowd: whatever moved, the eye or a blocker, a frame that starts from old depth shows what a frame
+// without any depth test shows.
+QUENCH_TEST(renderer_cluster_history_motion) {
+    QUENCH_GPU_DEVICE(device);
+    if (!device.caps().indexedCommandLists) QUENCH_SKIP("no indexed command lists on this device");
+    auto settings = plainSettings();
+    settings.clusterLodErrorPixels = 1;
+    settings.gpuClusterLod = settings.gpuDrivenClusters = settings.clusterCulling = true;
+    settings.clusterLodHiZ = false;
+    auto open = Renderer::create(device, settings);
+    settings.clusterLodHiZ = settings.clusterLodTemporalHiZ = true;
+    auto temporal = Renderer::create(device, settings);
+    REQUIRE(open && temporal, "renderers");
+    auto target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    // A ball with a tree of clusters, a box without one.
+    const auto ball = sphereMesh(1.f, 96, 64);
+    auto desc = ball.desc();
+    desc.clusterLod = true;
+    const auto tree = scene.addMesh(desc);
+    REQUIRE(tree, "%s", tree.error().c_str());
+    const auto box = addMesh(scene, boxMesh(glm::vec3(1)));
+    std::uint32_t state = 7;
+    const auto random = [&](float a, float b) {
+        state = state * 1664525u + 1013904223u;
+        return a + (b - a) * float(state >> 8) / float(1u << 24);
+    };
+    std::vector<InstanceId> crowd;
+    std::vector<glm::mat4> at;
+    for (int i = 0; i < 120; ++i) {
+        MaterialDesc m{.baseColor = glm::vec4(0, 0, 0, 1)};
+        m.emissive = {random(.1f, 3), random(.1f, 3), random(.1f, 3)};
+        const bool wall = i < 24;
+        if (i % 7 == 3) m.alphaCutoff = .5f; // drawn after the depth is kept
+        auto pose =
+            glm::translate(glm::mat4(1), {random(-9, 9), random(-5, 5), wall ? random(-9, -3) : random(-40, -8)});
+        pose = glm::rotate(pose, random(-.6f, .6f), glm::normalize(glm::vec3(random(-1, 1), 1, random(-1, 1))));
+        pose = glm::scale(pose, wall ? glm::vec3(random(1, 3), random(1, 3), .1f) : glm::vec3(random(.1f, .8f)));
+        at.push_back(pose);
+        crowd.push_back(scene.addInstance(
+            {.mesh = !wall && i % 3 ? *tree : box, .material = scene.addMaterial(m), .transform = pose}));
+    }
+    glm::vec3 eye(0);
+    std::uint64_t less = 0, more = 0;
+    int again = 0, reused = 0;
+    for (int f = 0; f < 60; ++f) {
+        // Still, creeping, at a run, at the speed of a plane.
+        const float step = std::array{0.f, .03f, .3f, 2.f}[std::size_t(f / 15)];
+        eye += step * glm::vec3(std::cos(float(f) * .7f), .4f * std::sin(float(f) * 1.3f), 0);
+        if (f % 2)
+            for (int i = f % 5; i < 24; i += 5)
+                scene.setTransform(crowd[std::size_t(i)],
+                                   glm::translate(glm::mat4(1), {random(-1, 1), random(-1, 1), 0}) *
+                                       at[std::size_t(i)]);
+        const auto view = lookAt(eye, eye + glm::vec3(.05f * std::sin(float(f)), 0, -1));
+        const auto reference = renderOnce(device, *open, scene, view, *target);
+        const auto all = open->downloadListTriangles();
+        const auto pixels = renderOnce(device, *temporal, scene, view, *target);
+        const auto listed = temporal->downloadListTriangles();
+        REQUIRE(all && listed, "readback");
+        reused += temporal->stats().clusterDepthReused;
+        again += temporal->stats().clusterLodDispatches > 8;
+        more += *all;
+        less += *listed;
+        int wrong = 0;
+        for (std::size_t i = 0; i < pixels.size(); ++i)
+            wrong += std::memcmp(&pixels[i], &reference[i], sizeof(Rgba8)) != 0;
+        CHECK(!wrong, "frame %d: %d pixels differ", f, wrong);
+    }
+    CHECK(reused >= 30 && again >= 15, "%d frames reuse depth, %d look twice", reused, again);
+    CHECK(less < more * 3 / 4, "%llu of %llu triangles", static_cast<unsigned long long>(less),
+          static_cast<unsigned long long>(more));
+}
+
+// A fifth of the triangles behind a wall pays for the old depth while the eye rests, not for the second look on the
+// way.
+QUENCH_TEST(renderer_cluster_adaptive_motion) {
+    QUENCH_GPU_DEVICE(device);
+    if (!device.caps().indexedCommandLists) QUENCH_SKIP("no indexed command lists on this device");
+    auto settings = plainSettings();
+    settings.clusterLodErrorPixels = 1;
+    settings.gpuClusterLod = settings.gpuDrivenClusters = settings.clusterCulling = true;
+    settings.clusterLodHiZ = settings.clusterLodTemporalHiZ = settings.clusterLodAdaptiveHiZ = true;
+    auto renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    auto target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    const auto ball = sphereMesh(.5f, 96, 64);
+    auto desc = ball.desc();
+    desc.clusterLod = true;
+    const auto tree = scene.addMesh(desc);
+    REQUIRE(tree, "%s", tree.error().c_str());
+    const auto stone = scene.addMaterial({});
+    const auto put = [&](MeshId mesh, glm::vec3 center, glm::vec3 size) {
+        scene.addInstance(
+            {.mesh = mesh, .material = stone, .transform = glm::scale(glm::translate(glm::mat4(1), center), size)});
+    };
+    for (const float x : {-5.4f, -4.2f, -1.f, -.1f, .8f, 1.7f, 2.6f, 3.5f, 4.4f, 5.3f})
+        put(*tree, {x, 0, -12}, glm::vec3(1));
+    put(addMesh(scene, boxMesh(glm::vec3(.5f))), {-2.65f, 0, -6}, {2.7f, 3, .1f}); // in front of the first two
+    const auto frame = [&](float x) {
+        renderOnce(device, *renderer, scene, lookAt({x, 0, 0}, {x, 0, -1}), *target);
+        return renderer->stats();
+    };
+    for (int i = 0; i < 8; ++i) frame(0);
+    const auto still = frame(0);
+    CHECK(still.clusterDepthSavings > .06f && still.clusterDepthSavings < .5f, "%.2f hidden",
+          still.clusterDepthSavings);
+    CHECK(!still.clusterDepthBypassed && still.clusterDepthReused, "a still eye uses the old depth");
+    for (int i = 1; i < 6; ++i) {
+        const auto moving = frame(.01f * float(i));
+        CHECK(moving.clusterDepthBypassed && moving.clusterLodDispatches <= 4, "step %d: %u dispatches", i,
+              moving.clusterLodDispatches);
+    }
+    const float stop = .01f * 5.f; // exactly the last step: any other position is a motion
+    CHECK(!frame(stop).clusterDepthBypassed, "the depth test is back at the stop");
+    CHECK(frame(stop).clusterDepthReused, "and has the old depth one frame later");
 }
 
 QUENCH_TEST(renderer_cluster_index_ranges) {
@@ -1865,19 +2270,25 @@ QUENCH_TEST(renderer_view_rays_far_from_the_origin) {
         for (int i = 0; i < 8; ++i) out.push_back(renderOnce(device, *renderer, scene, view, *target));
         return out;
     };
-    // The largest channel difference and the mean one, frame by frame.
+    // The largest channel difference, the mean one and the share of those above 16 levels, frame by frame.
+    struct Change {
+        int largest;
+        double mean, strong;
+    };
     const auto compare = [](const std::vector<std::vector<Rgba8>>& a, const std::vector<std::vector<Rgba8>>& b) {
         int largest = 0;
         double total = 0.0;
-        std::size_t count = 0;
+        std::size_t count = 0, strong = 0;
         for (std::size_t f = 0; f < std::min(a.size(), b.size()); ++f)
             for (std::size_t i = 0; i < std::min(a[f].size(), b[f].size()); ++i)
                 for (const int d : {a[f][i].r - b[f][i].r, a[f][i].g - b[f][i].g, a[f][i].b - b[f][i].b}) {
                     largest = std::max(largest, std::abs(d));
                     total += std::abs(d);
+                    strong += std::abs(d) > 16;
                     ++count;
                 }
-        return std::pair(largest, count > 0 ? total / double(count) : 255.0);
+        return Change{largest, count > 0 ? total / double(count) : 255.0,
+                      count > 0 ? double(strong) / double(count) : 1.0};
     };
 
     const glm::vec3 towardSun = skyDirection(4.0f, 0.0f);
@@ -1891,7 +2302,7 @@ QUENCH_TEST(renderer_view_rays_far_from_the_origin) {
     };
     const auto origin = sunFrom(glm::vec3(0.0f));
     for (const glm::vec3 eye : {glm::vec3(0.0f, 3000.0f, 0.0f), glm::vec3(4000.0f, 20000.0f, -3000.0f)}) {
-        const auto [largest, mean] = compare(origin, sunFrom(eye));
+        const auto [largest, mean, strong] = compare(origin, sunFrom(eye));
         std::printf("  the sun from %.0f %.0f %.0f: largest difference %d, mean %.3f\n", double(eye.x), double(eye.y),
                     double(eye.z), largest, mean);
         CHECK(largest <= 4 && mean <= 0.05,
@@ -1914,11 +2325,15 @@ QUENCH_TEST(renderer_view_rays_far_from_the_origin) {
     };
     for (const Clouds mode : {Clouds::Layer, Clouds::Volumetric}) {
         settings.clouds = mode;
-        const auto [largest, mean] = compare(cloudsFrom(3000.0f), cloudsFrom(3000.001f));
-        std::printf("  clouds %d from 3 km, the camera a millimetre higher: largest difference %d, mean %.3f\n",
-                    int(mode), largest, mean);
-        CHECK(largest <= 4 && mean <= 0.05, "clouds %d: a millimetre moves them: largest difference %d, mean %.3f",
-              int(mode), largest, mean);
+        const auto [largest, mean, strong] = compare(cloudsFrom(3000.0f), cloudsFrom(3000.001f));
+        std::printf("  clouds %d from 3 km, the camera a millimetre higher: largest difference %d, mean %.3f, %.2f%% "
+                    "above 16 levels\n",
+                    int(mode), largest, mean, strong * 100);
+        // A marched ray strides through clear air and decides at every step what comes next, so a millimetre can make a
+        // few of them meet a wisp or miss it. The picture as a whole stays.
+        CHECK(mode == Clouds::Layer ? largest <= 4 && mean <= 0.05 : mean <= 0.3 && strong <= 0.005,
+              "clouds %d: a millimetre moves them: largest difference %d, mean %.3f, %.2f%% above 16 levels", int(mode),
+              largest, mean, strong * 100);
     }
 }
 
@@ -1974,6 +2389,59 @@ QUENCH_TEST(renderer_clouds_shadow_the_ground) {
     scene.clearWeather();
     renderOnce(device, *renderer, scene, view, *target);
     CHECK(renderer->stats().clouds == Clouds::Off, "clouds without a weather: %d", int(renderer->stats().clouds));
+}
+
+// Without clouds a mirror shows the sky from a cube of it, as bright as the sky itself in that direction, and the cube
+// is drawn again only when the sky changes.
+QUENCH_TEST(renderer_clear_sky_in_mirrors) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings());
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    Environment e = sunOnly();
+    e.skyZenith = {0.05f, 0.12f, 0.30f};
+    e.skyHorizon = {0.20f, 0.26f, 0.32f};
+    e.sunGlow = {0.10f, 0.07f, 0.04f};
+    e.atmosphere = 0.6f;
+    e.fogDensity = 0.0f;
+    Scene mirror(device), open(device);
+    mirror.addInstance(
+        {.mesh = addMesh(mirror, planeMesh(glm::vec2(50.0f))),
+         .material = mirror.addMaterial({.baseColor = glm::vec4(1.0f), .roughness = 0.02f, .metallic = 1.0f})});
+    for (Scene* scene : {&mirror, &open}) {
+        scene->setEnvironment(e);
+        addSun(*scene, glm::normalize(glm::vec3(0.3f, -0.5f, 0.4f)));
+    }
+    const auto middle = [&](Scene& scene, const glm::vec3& eye, const glm::vec3& dir) {
+        const std::vector<Rgba8> p = renderOnce(device, *renderer, scene, lookAt(eye, eye + dir), *target);
+        return sceneValue(at(p, {kSize / 2, kSize / 2}));
+    };
+    float least = 1e9f, most = 0.0f;
+    for (const float up : {0.04f, 0.15f, 0.5f, 1.4f})
+        for (const float bearing : {20.0f, 110.0f, 250.0f}) {
+            const float a = glm::radians(bearing);
+            const glm::vec3 d(std::sin(a), up, -std::cos(a));
+            const glm::vec3 sky = middle(open, glm::vec3(0), d);
+            const glm::vec3 seen = middle(mirror, glm::vec3(0, 0.5f, 0), glm::vec3(d.x, -d.y, d.z));
+            std::printf("  up %.2f, bearing %3.0f: sky %.3f %.3f %.3f, mirrored %.3f %.3f %.3f\n", double(up),
+                        double(bearing), double(sky.r), double(sky.g), double(sky.b), double(seen.r), double(seen.g),
+                        double(seen.b));
+            for (int i = 0; i < 3; ++i) {
+                least = std::min(least, seen[i] / sky[i]);
+                most = std::max(most, seen[i] / sky[i]);
+            }
+        }
+    CHECK(least > 0.85f && most < 1.1f, "the mirrored sky is %.3f to %.3f of the sky", double(least), double(most));
+
+    const View view = lookAt(glm::vec3(0, 0.5f, 0), glm::vec3(0, 0, -1));
+    renderOnce(device, *renderer, mirror, view, *target);
+    renderOnce(device, *renderer, mirror, view, *target);
+    CHECK(renderer->stats().skyCubeFaces == 0, "the sky is the same: %u faces drawn", renderer->stats().skyCubeFaces);
+    e.skyZenith.b = 0.2f;
+    mirror.setEnvironment(e);
+    renderOnce(device, *renderer, mirror, view, *target);
+    CHECK(renderer->stats().skyCubeFaces == 6, "another sky: %u faces drawn", renderer->stats().skyCubeFaces);
 }
 
 // RenderSettings::cloudShadowHeight: the shadow map lies on a plane at that height and holds the clouds above it only,
@@ -2875,9 +3343,11 @@ QUENCH_TEST(renderer_snow_shafts_from_afar) {
         settings.rainShafts = true;
         renderer->setSettings(settings);
         const std::vector<Rgba8> with = renderOnce(device, *renderer, scene, view, *target);
+        // Under the clouds only: they shimmer a little from frame to frame.
+        constexpr std::size_t first = 24 * kSize;
         double change = 0.0;
-        for (std::size_t i = 0; i < with.size(); ++i) change += std::abs(sum(with[i]) - sum(without[i]));
-        return change / double(with.size());
+        for (std::size_t i = first; i < with.size(); ++i) change += std::abs(sum(with[i]) - sum(without[i]));
+        return change / double(with.size() - first);
     };
     const double rain = veil(Rain::Medium, Snow::Off, 15.0f);
     const double snow = veil(Rain::Off, Snow::Medium, -5.0f);
@@ -2961,6 +3431,9 @@ QUENCH_TEST(renderer_taa_motion_vectors_and_render_scale) {
     scene.setTransform(moving, glm::translate(glm::mat4(1.0f), glm::vec3(0.3f, 0, 0)), true);
     pixels = renderOnce(device, *renderer, scene, view, *target);
     CHECK(renderer->stats().movedInstances == 0, "a teleport has no motion");
+    scene.setTransform(moving, glm::translate(glm::mat4(1.0f), glm::vec3(0.30001f, 0, 0)));
+    pixels = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(renderer->stats().movedInstances == 0, "a hundredth of a millimetre is no motion on the screen");
     const Rgba8 c = at(pixels, pixelOf(view, glm::vec3(0.3f, 0.4f, 0.0f)));
     CHECK(sum(c) > 150, "the box is drawn: %d %d %d", c.r, c.g, c.b);
 }
@@ -4213,13 +4686,6 @@ bool lightingActive(gpu::Device& device, const Renderer& renderer, const char* f
     return false;
 }
 
-std::vector<Rgba8> settle(gpu::Device& device, Renderer& renderer, Scene& scene, const View& view,
-                          const gpu::Texture& target, int frames) {
-    std::vector<Rgba8> pixels;
-    for (int frame = 0; frame < frames; ++frame) pixels = renderOnce(device, renderer, scene, view, target);
-    return pixels;
-}
-
 } // namespace
 
 // The path tracer's furnace: a white diffuse sphere under a uniform sky of radiance 1 sends back what reaches it (a
@@ -4336,6 +4802,61 @@ QUENCH_TEST(renderer_ray_traced_reflections) {
     CHECK(s.b > s.r, "without traced reflections the sky's: %d %d %d", s.r, s.g, s.b);
     CHECK(o.b > o.r && std::abs(sum(o) - sum(at(sky, open))) < 24, "the open floor reflects the sky in both: %d vs %d",
           sum(o), sum(at(sky, open)));
+    // Within its range the same image, beyond it the sky's, and nothing traced with no surface in reach.
+    const auto ranged = [&](float range, const View& from) {
+        settings.reflections = Reflections::RayTraced;
+        settings.reflectionRange = range;
+        renderer->setSettings(settings);
+        return settle(device, *renderer, scene, from, *target, 8);
+    };
+    const Rgba8 within = at(ranged(60.0f, view), image);
+    CHECK(!renderer->stats().raysIdle, "the floor lies in reach");
+    const Rgba8 beyond = at(ranged(2.0f, view), image);
+    ranged(20.0f, lookAt(glm::vec3(0, 60.0f, 0), glm::vec3(0), glm::vec3(0, 0, -1)));
+    std::printf("  range 60 m %d %d %d, 2 m %d %d %d\n", within.r, within.g, within.b, beyond.r, beyond.g, beyond.b);
+    CHECK(std::abs(within.r - t.r) < 12 && std::abs(within.b - t.b) < 12, "a range beyond the floor changes nothing");
+    CHECK(std::abs(beyond.r - s.r) < 12 && std::abs(beyond.b - s.b) < 12, "beyond the range the sky's reflection");
+    CHECK(renderer->stats().raysIdle, "nothing in reach from 60 m above");
+}
+
+// With a history half of the 2 x 2 blocks of a lacquered surface wait a frame for their mirror ray: the image has no
+// holes, and it is the one of the first frame, where every pixel was traced.
+QUENCH_TEST(renderer_mirror_rays_in_turns) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    settings.reflections = Reflections::RayTraced;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    if (!lightingActive(device, *renderer, "ray-traced reflections: ")) QUENCH_SKIP("no ray tracing: sky reflections");
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    scene.addInstance({.mesh = addMesh(scene, planeMesh(glm::vec2(20.0f))),
+                       .material = scene.addMaterial({.baseColor = {0, 0, 0, 1},
+                                                      .roughness = 1.0f,
+                                                      .clearCoat = 1.0f,
+                                                      .clearCoatRoughness = 0.03f,
+                                                      .clearCoatReflectance = 0.5f})});
+    scene.addInstance({.mesh = addMesh(scene, boxMesh({3.0f, 2.0f, 0.5f})),
+                       .material = scene.addMaterial({.baseColor = {0, 0, 0, 1}, .emissive = {2, 0, 0}}),
+                       .transform = glm::translate(glm::mat4(1.0f), {0, 2.0f, -4.0f})});
+    const View view = lookAt({0, 1.5f, 3.0f}, {0, 0, -1.0f});
+    const std::vector<Rgba8> first = renderOnce(device, *renderer, scene, view, *target);
+    const glm::ivec2 image = pixelOf(view, {0, -2.0f, -4.0f});
+    int worst = 0, darkest = 255;
+    for (int frame = 0; frame < 12; ++frame) {
+        const std::vector<Rgba8> now = renderOnce(device, *renderer, scene, view, *target);
+        for (int y = -3; y <= 3; ++y)
+            for (int x = -6; x <= 6; ++x) {
+                const Rgba8 a = at(now, image + glm::ivec2(x, y)), b = at(first, image + glm::ivec2(x, y));
+                worst = std::max(worst, std::abs(int(a.r) - int(b.r)));
+                darkest = std::min(darkest, int(a.r));
+            }
+    }
+    std::printf("  image %d, at least %d over 12 frames, at most %d levels off\n", at(first, image).r, darkest, worst);
+    CHECK(at(first, image).r > 100, "the box in the lacquer: %d", at(first, image).r);
+    CHECK(worst < 10, "a block without a ray of its own is %d levels off", worst);
 }
 
 // A luminous surface with no matching Light in a black room. A white floor can turn red only
@@ -5509,6 +6030,49 @@ QUENCH_TEST(renderer_ray_tracing_refit_and_compaction) {
           sum(at(after, shadow)), sum(at(settled, shadow)));
 }
 
+// What the rays cannot or need not meet stays out of the top level: instances squashed into a plane, a line or a point
+// (a refit with one can lose its neighbours) and, without the path tracer, see-through surfaces that cast no shadow.
+QUENCH_TEST(renderer_ray_tracing_leaves_out) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = shadowSettings();
+    settings.sunShadows = SunShadows::RayTraced;
+    settings.reflections = Reflections::RayTraced; // rays that look for every surface, not for casters alone
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    if (!rayTracingActive(device, *renderer)) QUENCH_SKIP("no ray tracing: shadow maps");
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    const MeshId box = addMesh(scene, boxMesh(glm::vec3(0.5f)));
+    const MaterialId grey = scene.addMaterial({.baseColor = glm::vec4(0.6f, 0.6f, 0.6f, 1.0f), .roughness = 0.9f});
+    const MaterialId veil = scene.addMaterial(
+        {.baseColor = glm::vec4(0.6f, 0.6f, 0.6f, 0.2f), .blend = BlendMode::AlphaBlend, .shadows = ShadowMode::None});
+    scene.addInstance({.mesh = addMesh(scene, planeMesh(glm::vec2(10.0f))), .material = grey});
+    const auto at = [](const glm::vec3& p) { return glm::translate(glm::mat4(1.0f), p); };
+    scene.addInstance({.mesh = box, .material = grey, .transform = at({-1.5f, 1.0f, 0})});
+    addSun(scene, kSunDown);
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    renderOnce(device, *renderer, scene, kTopView, *target);
+    const std::uint32_t plain = renderer->stats().rayInstances;
+    CHECK(plain == 2, "the ground and the box: %u", plain);
+
+    const glm::mat4 turned = glm::rotate(at({1.5f, 1.0f, 0}), 0.7f, glm::vec3(0.6f, 0.0f, 0.8f));
+    // Drawn as a flat quad whose third axis lies in the plane of the others, but for the rounding of its numbers.
+    glm::mat4 quad = turned;
+    quad[1] = 0.7f * quad[0] + 0.3f * quad[2] + 1e-7f * turned[1];
+    const InstanceId plane = scene.addInstance({.mesh = box, .material = grey, .transform = quad});
+    scene.addInstance({.mesh = box, .material = grey, .transform = glm::scale(turned, {1.0f, 0.0f, 1.0f})});
+    scene.addInstance({.mesh = box, .material = grey, .transform = glm::scale(turned, glm::vec3(0.0f))});
+    scene.addInstance({.mesh = box, .material = veil, .transform = at({3.0f, 1.0f, 0})});
+    renderOnce(device, *renderer, scene, kTopView, *target);
+    CHECK(renderer->stats().rayInstances == plain, "squashed or see-through ones in the top level: %u",
+          renderer->stats().rayInstances);
+    // A thin plate has a volume.
+    scene.setTransform(plane, glm::scale(turned, {1.0f, 0.002f, 1.0f}));
+    renderOnce(device, *renderer, scene, kTopView, *target);
+    CHECK(renderer->stats().rayInstances == plain + 1, "a thin plate counts: %u", renderer->stats().rayInstances);
+}
+
 // The indirect light's furnace: under a uniform sky of radiance 1 whose ambient values are 1 too, the probe grid and
 // the per-pixel rays light an open floor and a sphere on it as the sky's ambient light does (the grid's light has
 // the scale of Environment::skyAmbient); the sphere a little less, as it also sees the darker floor.
@@ -5555,7 +6119,9 @@ QUENCH_TEST(renderer_indirect_light_furnace) {
     const auto hybrid = measure(IndirectLight::Hybrid);
     std::printf("  floor / sphere: screen %.3f %.3f, hybrid %.3f %.3f\n", double(gathered.x), double(gathered.y),
                 double(hybrid.x), double(hybrid.y));
-    for (const glm::vec2 v : {probes, traced, gathered, hybrid}) {
+    const auto screenProbes = measure(IndirectLight::Gather);
+    std::printf("  floor / sphere: screen probes %.3f %.3f\n", double(screenProbes.x), double(screenProbes.y));
+    for (const glm::vec2 v : {probes, traced, gathered, hybrid, screenProbes}) {
         CHECK(std::abs(v.x / sky.x - 1.0f) < 0.06f, "the open floor as with the sky's light: %.3f vs %.3f", double(v.x),
               double(sky.x));
         CHECK(v.y / sky.y > 0.85f && v.y / sky.y < 1.03f, "the sphere about as with the sky's light: %.3f vs %.3f",
@@ -6497,4 +7063,439 @@ QUENCH_TEST(renderer_decals_mark_fade_and_recycle) {
         CHECK(decals.count() == 4, "%u decals", decals.count());
     }
     CHECK(scene.instanceCount() == instancesBefore, "%u instances left", scene.instanceCount());
+}
+
+// ---------------------------------------------------------------- screen probes, coats, the eye, glare, walls
+
+namespace {
+
+// Entries and hits of the tests' leaf (shaders/leaf.hlsl).
+Result<SurfaceId> addLeaf(Renderer& renderer) {
+    return renderer.addSurface({.vertexShader = shaders::render_leaf.find("surface_vs"),
+                                .fragmentShader = shaders::render_leaf.find("surface_fs"),
+                                .gbufferShader = shaders::render_leaf.find("surface_gbuffer_fs"),
+                                .name = "leaf"});
+}
+
+float meanGreen(const std::vector<Rgba8>& pixels) {
+    float sum = 0.0f;
+    for (const Rgba8& c : pixels) sum += float(c.g);
+    return sum / float(std::max(pixels.size(), std::size_t(1)));
+}
+
+} // namespace
+
+// The probes' rays find a red panel that the camera cannot see. Beyond RenderSettings::indirectRange the floor keeps
+// the environment's light, here none.
+QUENCH_TEST(renderer_screen_probes_find_hidden_light) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    settings.indirectLight = IndirectLight::Gather;
+    settings.probeSpacing = 0.5f;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    if (renderer->effects().indirectLight != IndirectLight::Gather) {
+        CHECK(!device.caps().rayTracing, "ray tracing on the device, no screen probes");
+        QUENCH_SKIP("requires ray tracing");
+    }
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    scene.addInstance({.mesh = addMesh(scene, planeMesh(glm::vec2(4.0f))),
+                       .material = scene.addMaterial({.baseColor = glm::vec4(.8f), .roughness = 1})});
+    scene.addInstance({.mesh = addMesh(scene, boxMesh({.32f, .56f, .76f})),
+                       .material = scene.addMaterial({.baseColor = glm::vec4(0, 0, 0, 1), .emissive = {3, 0, 0}}),
+                       .transform = glm::translate(glm::mat4(1), {1.25f, .56f, 0})});
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    View view = lookAt({0, 1.35f, 0}, {0, 0, 0}, {0, 0, -1});
+    view.probeCenter = glm::vec3(0, .5f, 0);
+    REQUIRE(pixelOf(view, {1.25f - .32f, 0, 0}).x > int(kSize), "the panel is visible");
+    const glm::ivec2 near = pixelOf(view, {.36f, 0, 0}), far = pixelOf(view, {-.52f, 0, 0});
+    const std::vector<Rgba8> lit = settle(device, *renderer, scene, view, *target, 24);
+    const Rgba8 a = at(lit, near), b = at(lit, far);
+    std::printf("  hidden panel: near %d %d %d, far %d, %u rays\n", a.r, a.g, a.b, b.r, renderer->stats().gatherRays);
+    CHECK(renderer->stats().gatherRays > 0, "no rays");
+    CHECK(a.r > 40 && a.r > a.g + 30 && a.r > b.r + 10, "the panel lights the floor: %d %d %d, %d", a.r, a.g, a.b, b.r);
+    settings.indirectRange = 1.0f; // the eye is 1.35 m up
+    renderer->setSettings(settings);
+    const Rgba8 outside = at(settle(device, *renderer, scene, view, *target, 4), near);
+    CHECK(sum(outside) < 6, "beyond the range the environment's light: %d", sum(outside));
+}
+
+// A glowing panel behind a leaf, darkness in front of it: the probes keep the direction of their light, so it comes
+// through the leaf, and an opaque sheet beside it stays dark.
+QUENCH_TEST(renderer_screen_probes_light_a_leaf_from_behind) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    settings.indirectLight = IndirectLight::Gather;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    if (renderer->effects().indirectLight != IndirectLight::Gather) QUENCH_SKIP("requires ray tracing");
+    const Result<SurfaceId> leaf = addLeaf(*renderer);
+    REQUIRE(leaf, "%s", leaf.error().c_str());
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    const MeshId sheet = addMesh(scene, planeMesh(glm::vec2(0.45f)));
+    const glm::vec4 green(0.3f, 0.7f, 0.2f, 1.0f);
+    const MaterialId thin =
+        scene.addMaterial({.surface = *leaf, .baseColor = green, .roughness = 1, .doubleSided = true});
+    const MaterialId solid = scene.addMaterial({.baseColor = green, .roughness = 1, .doubleSided = true});
+    const auto standing = [](float x) {
+        return glm::rotate(glm::translate(glm::mat4(1), {x, 0, 0}), glm::half_pi<float>(), {1, 0, 0});
+    };
+    scene.addInstance({.mesh = sheet, .material = thin, .transform = standing(-0.5f)});
+    scene.addInstance({.mesh = sheet, .material = solid, .transform = standing(0.5f)});
+    scene.addInstance({.mesh = addMesh(scene, boxMesh({2.5f, 2.5f, 0.05f})),
+                       .material = scene.addMaterial({.baseColor = glm::vec4(0, 0, 0, 1), .emissive = glm::vec3(1.5f)}),
+                       .transform = glm::translate(glm::mat4(1), {0, 0, -1.0f})});
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    View view = lookAt({0, 0, 2.4f}, {0, 0, 0});
+    view.probeCenter = glm::vec3(0);
+    const std::vector<Rgba8> pixels = settle(device, *renderer, scene, view, *target, 24);
+    const Rgba8 through = at(pixels, pixelOf(view, {-0.5f, 0, 0})), dark = at(pixels, pixelOf(view, {0.5f, 0, 0}));
+    std::printf("  leaf %d %d %d, opaque sheet %d %d %d\n", through.r, through.g, through.b, dark.r, dark.g, dark.b);
+    CHECK(through.g > 70 && through.g > through.b + 20, "light comes through the leaf: %d %d %d", through.r, through.g,
+          through.b);
+    CHECK(through.g > dark.g + 50, "and not through the sheet: %d against %d", through.g, dark.g);
+}
+
+// The main pass that starts from the prepass's depth draws what it draws without: a cut-out in front of a box over a
+// ground, once with the depth of the traced effects' prepass, once with a surface in view that has no G-buffer entry.
+QUENCH_TEST(renderer_depth_reuse_keeps_the_picture) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    settings.reflections = Reflections::RayTraced;
+    std::array<std::vector<Rgba8>, 2> pictures;
+    std::array<bool, 2> reused{};
+    for (const int other : {0, 1}) {
+        Result<Renderer> renderer = Renderer::create(device, settings);
+        REQUIRE(renderer, "%s", renderer.error().c_str());
+        if (renderer->effects().reflections != Reflections::RayTraced) QUENCH_SKIP("requires ray tracing");
+        const Result<SurfaceId> leaf = addLeaf(*renderer);
+        const Result<SurfaceId> plain =
+            renderer->addSurface({.vertexShader = shaders::render_test.find("surface_vs"),
+                                  .fragmentShader = shaders::render_test.find("surface_fs")});
+        REQUIRE(leaf && plain, "surfaces");
+        Scene scene(device);
+        Environment e = sunOnly();
+        e.skyAmbient = e.groundAmbient = glm::vec3(0.5f);
+        scene.setEnvironment(e);
+        addSun(scene, glm::normalize(glm::vec3(0.4f, -1.0f, -0.5f)));
+        const std::vector<std::byte> holes = halfCutPixels();
+        Result<TextureId> cut = scene.addTexture({.width = 16, .height = 16, .pixels = holes, .mipmaps = false});
+        REQUIRE(cut, "%s", cut.error().c_str());
+        const MeshId sheet = addMesh(scene, planeMesh(glm::vec2(0.8f)));
+        const MeshId box = addMesh(scene, boxMesh(glm::vec3(0.5f)));
+        const auto standing = [](glm::vec3 p) {
+            return glm::rotate(glm::translate(glm::mat4(1), p), glm::half_pi<float>(), {1, 0, 0});
+        };
+        scene.addInstance({.mesh = addMesh(scene, planeMesh(glm::vec2(6.0f))),
+                           .material = scene.addMaterial({.baseColor = {.5f, .4f, .3f, 1}, .roughness = .7f})});
+        scene.addInstance({.mesh = box,
+                           .material = scene.addMaterial({.baseColor = {.8f, .1f, .1f, 1}, .roughness = .8f}),
+                           .transform = glm::translate(glm::mat4(1), {0, .5f, -1})});
+        for (const float x : {-0.5f, 0.5f})
+            scene.addInstance({.mesh = sheet,
+                               .material = scene.addMaterial({.surface = x < 0 ? *leaf : SurfaceId{},
+                                                              .baseColor = {.2f, .7f, .2f, 1},
+                                                              .roughness = 1,
+                                                              .alphaCutoff = .5f,
+                                                              .doubleSided = true,
+                                                              .textures = {*cut}}),
+                               .transform = standing({x, .8f, 0})});
+        // Far off in the upper corner.
+        const MaterialId corner = scene.addMaterial({.surface = other ? *plain : SurfaceId{}});
+        scene.addInstance({.mesh = box, .material = corner, .transform = glm::translate(glm::mat4(1), {-14, 9, -30})});
+        Result<gpu::Texture> target = makeTarget(device);
+        REQUIRE(target, "%s", target.error().c_str());
+        const View view = lookAt({0, 1.2f, 3.2f}, {0, .6f, 0});
+        pictures[std::size_t(other)] = settle(device, *renderer, scene, view, *target, 3);
+        reused[std::size_t(other)] = renderer->stats().depthReused;
+    }
+    CHECK(reused[0] && !reused[1], "depth reused %d, with a surface without a G-buffer entry %d", int(reused[0]),
+          int(reused[1]));
+    int differing = 0, worst = 0;
+    for (std::size_t i = kSize * kSize / 4; i < kSize * kSize; ++i) {
+        const Rgba8 a = pictures[0][i], b = pictures[1][i];
+        const int d = std::max({std::abs(a.r - b.r), std::abs(a.g - b.g), std::abs(a.b - b.b)});
+        differing += d > 2;
+        worst = std::max(worst, d);
+    }
+    std::printf("  %d pixels differ by more than 2 levels, at most %d\n", differing, worst);
+    CHECK(differing == 0, "%d pixels differ, by up to %d levels", differing, worst);
+}
+
+// A clear layer over a matt material: the sky's image in it, dimmed paint under it, and with a coat of 0 nothing.
+QUENCH_TEST(renderer_clear_coat) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings());
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const auto render = [&](MaterialDesc material, glm::vec3 sky, bool sun) {
+        Scene scene(device);
+        Environment e = sunOnly();
+        e.skyZenith = e.skyHorizon = sky;
+        e.skyAmbient = e.groundAmbient = glm::vec3(1.0f);
+        scene.setEnvironment(e);
+        if (sun) addSun(scene, glm::normalize(glm::vec3(0, -1.0f, 1.0f)));
+        material.baseColor = {0.8f, 0.05f, 0.05f, 1};
+        material.roughness = 1.0f;
+        scene.addInstance(
+            {.mesh = addMesh(scene, planeMesh(glm::vec2(30.0f))), .material = scene.addMaterial(material)});
+        return renderOnce(device, *renderer, scene, lookAt({0, 1.0f, 3.0f}, {0, 0, 0}), *target);
+    };
+    const glm::vec3 blue(0.05f, 0.1f, 0.9f);
+    const std::vector<Rgba8> matt = render({}, blue, false),
+                             off = render({.clearCoat = 0, .clearCoatRoughness = .5f, .clearCoatReflectance = .3f},
+                                          blue, false),
+                             coat = render({.clearCoat = 1, .clearCoatRoughness = .03f}, blue, false),
+                             night = render({.clearCoat = 1, .clearCoatRoughness = .03f}, glm::vec3(0), false),
+                             flat = render({}, glm::vec3(0), false);
+    CHECK(!std::memcmp(matt.data(), off.data(), kSize * kSize * sizeof(Rgba8)), "a coat of 0 changed the picture");
+    // Grazing toward the horizon the layer mirrors most of the sky, near the feet little of it.
+    const glm::ivec2 far{32, 20}, near{32, 60};
+    const Rgba8 a = at(coat, far), b = at(coat, near), m = at(matt, far), n = at(matt, near);
+    std::printf("  coat far %d %d %d near %d %d %d, matt far %d %d %d near %d %d %d\n", a.r, a.g, a.b, b.r, b.g, b.b,
+                m.r, m.g, m.b, n.r, n.g, n.b);
+    CHECK(a.b > m.b + 40 && a.b - m.b > 2 * (b.b - n.b), "the sky in the layer at a grazing angle: %d against %d", a.b,
+          m.b);
+    CHECK(at(night, far).r + 8 < at(flat, far).r, "the paint under it is dimmed: %d against %d", at(night, far).r,
+          at(flat, far).r);
+    // The sun's image: a sharp highlight where the matt surface has none.
+    const std::vector<Rgba8> shiny = render({.clearCoat = 1, .clearCoatRoughness = .1f}, glm::vec3(0), true),
+                             dull = render({}, glm::vec3(0), true);
+    int peak = 0, flatPeak = 0;
+    for (std::size_t i = 0; i < shiny.size(); ++i) {
+        peak = std::max(peak, int(shiny[i].b));
+        flatPeak = std::max(flatPeak, int(dull[i].b));
+    }
+    CHECK(peak > flatPeak + 60, "the sun's highlight in the layer: %d against %d", peak, flatPeak);
+}
+
+// A clear pane with a coat mirrors what the camera cannot see, with traced reflections. Without the coat it does not.
+QUENCH_TEST(renderer_pane_mirrors_the_scene) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    settings.reflections = Reflections::RayTraced;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    if (!lightingActive(device, *renderer, "ray-traced reflections: ")) QUENCH_SKIP("no ray tracing");
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const View view = lookAt({0, 0, 3.0f}, {0, 0, 0});
+    const auto render = [&](float coat, bool wall) {
+        Scene scene(device);
+        scene.setEnvironment(sunOnly());
+        const MeshId box = addMesh(scene, boxMesh(glm::vec3(1.0f)));
+        scene.addInstance({.mesh = addMesh(scene, boxMesh({1.5f, 1.5f, 0.01f})),
+                           .material = scene.addMaterial({.baseColor = {0, 0, 0, .02f},
+                                                          .roughness = 1,
+                                                          .blend = BlendMode::AlphaBlend,
+                                                          .clearCoat = coat,
+                                                          .clearCoatRoughness = .02f,
+                                                          .clearCoatReflectance = .5f})});
+        scene.addInstance({.mesh = box, // behind the eye
+                           .material = scene.addMaterial({.baseColor = {0, 0, 0, 1}, .emissive = {4, 0, 0}}),
+                           .transform = glm::translate(glm::mat4(1), {0, 0, 5.0f})});
+        if (wall)
+            scene.addInstance({.mesh = box,
+                               .material = scene.addMaterial({.baseColor = {0, 0, 0, 1}, .emissive = {0, .3f, 0}}),
+                               .transform = glm::scale(glm::translate(glm::mat4(1), {0, 0, 1}), glm::vec3(.3f))});
+        return settle(device, *renderer, scene, view, *target, 3);
+    };
+    const Rgba8 with = at(render(1, false), {32, 32}), without = at(render(0, false), {32, 32}),
+                hidden = at(render(1, true), {32, 32});
+    std::printf("  pane %d %d %d, without a coat %d %d %d, behind a box %d %d %d\n", with.r, with.g, with.b, without.r,
+                without.g, without.b, hidden.r, hidden.g, hidden.b);
+    CHECK(with.r > 120, "the box behind the eye in the pane: %d", with.r);
+    CHECK(without.r < with.r / 2 && without.b > without.r, "only the sky behind the pane without the coat: %d %d %d",
+          without.r, without.g, without.b);
+    CHECK(hidden.r < 20 && hidden.g > 40, "a box in front of the pane hides it: %d %d", hidden.r, hidden.g);
+}
+
+// The eye opens in the dark: a picture that is dark as a whole is lifted, a bright one stays, and 0 is off.
+QUENCH_TEST(renderer_eye_adaptation) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings());
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const auto render = [&](float glow, float strength, int frames) {
+        RenderSettings settings = plainSettings();
+        settings.eyeAdaptation = strength;
+        renderer->setSettings(settings);
+        Scene scene(device);
+        scene.setEnvironment(sunOnly());
+        scene.addInstance({.mesh = addMesh(scene, planeMesh(glm::vec2(50.0f))),
+                           .material = scene.addMaterial({.baseColor = {0, 0, 0, 1}, .emissive = glm::vec3(glow)})});
+        View view = lookAt({0, 2, 0}, {0, 0, 0}, {0, 0, -1});
+        std::vector<Rgba8> pixels;
+        for (int i = 0; i < frames; ++i) {
+            view.time = 10.0 + i / 10.0;
+            pixels = renderOnce(device, *renderer, scene, view, *target);
+        }
+        return meanGreen(pixels);
+    };
+    const float dark = render(0.05f, 0, 1), lifted = render(0.05f, 1, 60), bright = render(0.5f, 0, 1),
+                kept = render(0.5f, 1, 60), half = render(0.05f, .5f, 60);
+    std::printf("  dark %.1f, lifted %.1f, half %.1f; bright %.1f, kept %.1f\n", double(dark), double(lifted),
+                double(half), double(bright), double(kept));
+    CHECK(lifted > dark + 15 && half > dark + 5 && half < lifted, "a dark picture is lifted: %.1f to %.1f and %.1f",
+          double(dark), double(half), double(lifted));
+    CHECK(std::abs(kept - bright) < 1.0f, "a bright one is not: %.1f against %.1f", double(kept), double(bright));
+}
+
+// The sun in the picture dazzles, and what covers it takes the glare away.
+QUENCH_TEST(renderer_sun_glare) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    settings.bloom = true;
+    settings.sunGlare = 1.0f;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    Scene scene(device);
+    Environment e = sunOnly();
+    e.skyZenith = e.skyHorizon = glm::vec3(0.1f);
+    e.sunDisc = glm::vec3(400.0f);
+    scene.setEnvironment(e);
+    addSun(scene, {0, 0, 1}); // the sun straight ahead of an eye that looks along -z
+    const InstanceId shade =
+        scene.addInstance({.mesh = addMesh(scene, boxMesh({.2f, .2f, .05f})),
+                           .material = scene.addMaterial({.baseColor = {0, 0, 0, 1}, .roughness = 1}),
+                           .transform = glm::translate(glm::mat4(1), {0, 9, -2})});
+    View view = lookAt({0, 0, 0}, {0, 0, -1});
+    const auto frames = [&] {
+        std::vector<Rgba8> pixels;
+        for (int i = 0; i < 12; ++i) {
+            view.time += 0.1;
+            pixels = renderOnce(device, *renderer, scene, view, *target);
+        }
+        return meanGreen(pixels);
+    };
+    const float dazzled = frames();
+    CHECK(renderer->stats().sunGlare, "no glare with the sun in the picture");
+    scene.setTransform(shade, glm::translate(glm::mat4(1), {0, 0, -2}), true);
+    const float covered = frames();
+    settings.sunGlare = 0.0f;
+    renderer->setSettings(settings);
+    const float coveredOff = frames();
+    CHECK(!renderer->stats().sunGlare, "glare while off");
+    scene.setTransform(shade, glm::translate(glm::mat4(1), {0, 9, -2}), true);
+    const float off = frames();
+    std::printf("  mean green: glare %.1f, off %.1f; covered %.1f, off %.1f\n", double(dazzled), double(off),
+                double(covered), double(coveredOff));
+    CHECK(dazzled > off + 2.0f, "the glare lights the picture: %.1f against %.1f", double(dazzled), double(off));
+    CHECK(std::abs(covered - coveredOff) < 1.0f, "a covered sun has none: %.1f against %.1f", double(covered),
+          double(coveredOff));
+}
+
+// Every surface's haze reads the sky from a ring of bearings worked out on the CPU: it has to be the sky that the GPU
+// draws. And the light around a sun that has set: warm over it, the gradient's blue on the far side.
+QUENCH_TEST(renderer_air_around_the_horizon) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings());
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    // The middle of a picture just above the horizon at a bearing from the sun: the sky, or a wall in a dense fog.
+    const auto look = [&](Environment e, float sunDegrees, float bearing, bool wall) {
+        Scene scene(device);
+        if (!wall) e.fogDensity = 0.0f; // a fog lies over the sky as well
+        scene.setEnvironment(e);
+        const float height = glm::radians(sunDegrees), a = glm::radians(bearing);
+        addSun(scene, {0, -std::sin(height), std::cos(height)});
+        const glm::vec3 d(std::sin(a), 0.06f, -std::cos(a));
+        if (wall)
+            scene.addInstance({.mesh = addMesh(scene, boxMesh(glm::vec3(1.0f))),
+                               .material = scene.addMaterial({}),
+                               .transform = glm::translate(glm::mat4(1), d * 6.0f)});
+        const std::vector<Rgba8> p = renderOnce(device, *renderer, scene, lookAt(glm::vec3(0), d), *target);
+        return (sceneValue(at(p, {31, 31})) + sceneValue(at(p, {32, 31})) + sceneValue(at(p, {31, 32})) +
+                sceneValue(at(p, {32, 32}))) *
+               0.25f;
+    };
+    // A black fog under the scattering sky takes 0.6 * 0.5 of the sky behind it.
+    Environment day = sunOnly();
+    day.skyZenith = {0.05f, 0.10f, 0.20f};
+    day.skyHorizon = {0.10f, 0.12f, 0.14f};
+    day.atmosphere = 1.0f;
+    day.fogColor = glm::vec3(0.0f);
+    day.fogDensity = 10.0f;
+    day.fogMaxAmount = 1.0f;
+    float worst = 0.0f;
+    for (const float sun : {6.0f, 35.0f})
+        for (const float bearing : {14.0f, 32.0f, 50.0f, 110.0f, 180.0f}) {
+            const glm::vec3 sky = look(day, sun, bearing, false) * 0.3f, air = look(day, sun, bearing, true);
+            std::printf("  sun %2.0f, bearing %3.0f: sky %.3f %.3f %.3f, air %.3f %.3f %.3f\n", double(sun),
+                        double(bearing), double(sky.r), double(sky.g), double(sky.b), double(air.r), double(air.g),
+                        double(air.b));
+            for (int i = 0; i < 3; ++i) worst = std::max(worst, std::abs(air[i] / sky[i] - 1.0f));
+        }
+    CHECK(worst < 0.05f, "the ring is not the sky: %.3f off", double(worst));
+
+    Environment dusk = sunOnly();
+    dusk.skyZenith = {0.02f, 0.05f, 0.14f};
+    dusk.skyHorizon = {0.10f, 0.14f, 0.24f};
+    dusk.fogColor = glm::vec3(0.0f);
+    dusk.fogDensity = 10.0f;
+    dusk.fogMaxAmount = 1.0f;
+    const glm::vec3 without = look(dusk, -2, 0, false);
+    CHECK(without.b > without.r, "the bare gradient is blue");
+    CHECK(glm::length(look(dusk, -2, 0, true)) < 0.01f, "a black fog without a twilight");
+    dusk.twilight = {1.0f, 0.8f, 0.7f};
+    const glm::vec3 over = look(dusk, -2, 0, false), side = look(dusk, -2, 90, false), far = look(dusk, -2, 180, false),
+                    air = look(dusk, -2, 0, true), farAir = look(dusk, -2, 180, true);
+    std::printf("  twilight over the sun %.3f %.3f %.3f, aside %.3f %.3f %.3f, far %.3f %.3f %.3f\n", double(over.r),
+                double(over.g), double(over.b), double(side.r), double(side.g), double(side.b), double(far.r),
+                double(far.g), double(far.b));
+    CHECK(over.r > 2.5f * over.b && over.r > 4.0f * without.r, "warm over the sun: %.3f %.3f %.3f", double(over.r),
+          double(over.g), double(over.b));
+    CHECK(side.r < over.r * 0.5f && far.b > far.r, "blue on the far side: %.3f %.3f %.3f", double(far.r), double(far.g),
+          double(far.b));
+    CHECK(air.r > 0.2f && air.r > 2.0f * air.b && farAir.r < 0.01f, "the fog glows on the sun's side alone: %.3f, %.3f",
+          double(air.r), double(farAir.r));
+}
+
+// Two walls side by side hide what neither hides alone, a gap between them shows it, and what a vertex shader moves is
+// left out only when RenderSettings::occlusionPadding says how far.
+QUENCH_TEST(renderer_walls_hide_together) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    settings.occlusionCulling = true;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    Scene scene(device);
+    const MeshId box = addMesh(scene, boxMesh(glm::vec3(0.3f)));
+    const MaterialId material = scene.addMaterial({});
+    scene.addInstance({.mesh = box, .material = material, .transform = glm::translate(glm::mat4(1), {0, 0, -2})});
+    const View view = lookAt({0, 0, 5}, {0, 0, 0});
+    const auto walls = [&](float gap) {
+        const float half = 1.5f;
+        const Occluder panels[] = {{{-half - gap / 2, 0, 0}, {half, 0, 0}, {0, 1.5f, 0}},
+                                   {{half + gap / 2, 0, 0}, {half, 0, 0}, {0, 1.5f, 0}}};
+        scene.setOccluders(panels);
+        renderOnce(device, *renderer, scene, view, *target);
+        return renderer->stats().occluded;
+    };
+    CHECK(walls(0.0f) == 1, "both walls hide the box together: %u", renderer->stats().occluded);
+    CHECK(walls(0.2f) == 0, "it shows through the gap: %u", renderer->stats().occluded);
+    const Result<SurfaceId> sway =
+        renderer->addSurface({.vertexShader = shaders::render_sway.find("surface_vs"),
+                              .fragmentShader = shaders::render_sway.find("surface_fs"),
+                              .shadowVertexShader = shaders::render_sway.find("surface_shadow_vs")});
+    REQUIRE(sway, "%s", sway.error().c_str());
+    scene.setMaterial(material, {.surface = *sway});
+    CHECK(walls(0.0f) == 0, "a moving surface without a padding is drawn: %u", renderer->stats().occluded);
+    settings.occlusionPadding = 0.2f;
+    renderer->setSettings(settings);
+    CHECK(walls(0.0f) == 1, "with a padding it is hidden: %u", renderer->stats().occluded);
+    settings.occlusionPadding = 3.0f;
+    renderer->setSettings(settings);
+    CHECK(walls(0.0f) == 0, "a padding that reaches past the walls: %u", renderer->stats().occluded);
 }

@@ -183,6 +183,7 @@ public:
         settings.rainbow = true;
         settings.snow = Snow::Medium;
         settings.lightning = false;
+        settings.cloudAdaptation = 0.6f; // snow under a closed cover stays white
         setView(View::Sky);
         applyQuality();
     }

@@ -161,6 +161,12 @@ bool WaterRenderer::init(gpu::Device& device, TextureFormat hdrFormat, TextureFo
                                           .depthFormat = depthFormat,
                                           .name = "render water bounded"}))
         log::warning("render", "a water with an end is not drawn (logged)");
+    const gpu::ColorTargetDesc lightTarget{kFieldFormat, gpu::BlendState::additive()};
+    if (made && !make(m_lightPipeline, {.vertexShader = set.find("water_light_vs"),
+                                        .fragmentShader = set.find("water_light_fs"),
+                                        .colorTargets = {&lightTarget, 1},
+                                        .name = "render water light"}))
+        log::warning("render", "the waves throw no light at what stands over them (logged)");
     Result<gpu::Sampler> waves = device.createSampler({.maxAnisotropy = 8.0f, .name = "render water waves"});
     Result<gpu::Sampler> vertex = device.createSampler({.name = "render water vertices"});
     Result<gpu::Sampler> floor = device.createSampler({.addressU = gpu::AddressMode::ClampToEdge,
@@ -246,6 +252,10 @@ void WaterRenderer::release() {
     m_extra[1] = {};
     m_slopeMap = {};
     m_slopesFailed = false;
+    m_light = {};
+    m_lightIndices = {};
+    m_lightCount = 0;
+    m_lightFailed = false;
     m_behind = {};
     m_behindDepth = {};
     m_bed = {};
@@ -477,6 +487,70 @@ bool WaterRenderer::evaluateOnCpu(gpu::CommandBuffer& commands, double time) {
     return true;
 }
 
+WaterRenderer::SlopeMap WaterRenderer::castLight(gpu::CommandBuffer& commands, float level, glm::vec3 towardSun) {
+    constexpr int kCells = 128;
+    constexpr float kBeyond = 0.25f; // light from facets beyond the patch's edge lands inside it too
+    if (m_lightFailed || !m_lightPipeline || m_waves.cascades() < kCascades || !m_derivatives || towardSun.y <= 0.0f)
+        return {};
+    if (!m_light) {
+        const auto side = std::uint32_t(QUENCH_WATER_LIGHT_TILE + 2.0f * QUENCH_WATER_LIGHT_BORDER);
+        Result<gpu::Texture> map = m_device->createTexture({.format = kFieldFormat,
+                                                            .usage = TextureUsage::ColorTarget | TextureUsage::Sampled,
+                                                            .width = 2 * side,
+                                                            .height = side,
+                                                            .name = "render water light"});
+        std::vector<std::uint32_t> indices;
+        indices.reserve(std::size_t(kCells * kCells) * 6);
+        for (std::uint32_t j = 0; j < kCells; ++j)
+            for (std::uint32_t i = 0; i < kCells; ++i) {
+                const std::uint32_t v = j * (kCells + 1) + i, w = v + kCells + 1;
+                indices.insert(indices.end(), {v, w, v + 1, v + 1, w, w + 1});
+            }
+        const std::span<const std::byte> bytes = std::as_bytes(std::span(indices));
+        Result<gpu::Buffer> grid = m_device->createBuffer(
+            {.usage = BufferUsage::Index, .size = std::uint32_t(bytes.size()), .name = "render water light grid"});
+        if (grid)
+            if (Result<void> r = m_device->upload(*grid, 0, bytes); !r) grid = Error{r.error()};
+        if (!map || !grid) {
+            log::warning("render", "the light the waves throw back: {}", !map ? map.error() : grid.error());
+            m_lightFailed = true;
+            return {};
+        }
+        m_light = std::move(*map);
+        m_lightIndices = std::move(*grid);
+        m_lightCount = std::uint32_t(indices.size());
+    }
+    // quenchWaterLightWay
+    const glm::vec3 L = glm::normalize(towardSun);
+    const float y = std::max(L.y, QUENCH_WATER_LIGHT_LOW);
+    const glm::vec2 flat = glm::vec2(L.x, L.z) * std::sqrt((1.0f - y * y) / std::max(L.x * L.x + L.z * L.z, 1e-6f));
+    const gpu::ColorTarget target{.texture = m_light, .clear = {0.0f, 0.0f, 0.0f, 0.0f}, .cycle = true};
+    gpu::RenderPass pass = commands.beginRenderPass(target);
+    if (!pass) return {};
+    pass.bindPipeline(m_lightPipeline);
+    pass.bindSampler(kVertex, 0, {m_derivatives, m_vertexSampler});
+    pass.bindIndexBuffer({m_lightIndices, 0}, gpu::IndexFormat::Uint32);
+    for (int tile = 0; tile < 2; ++tile) {
+        const int cascade = kCascades - 2 + tile;
+        const float side = m_waves.patchLength(cascade);
+        // Waves of less than two of the grid's cells would only make noise.
+        const float mip = std::log2(std::max(float(m_modes) * (1.0f + 2.0f * kBeyond) / float(kCells), 1.0f));
+        for (int channel = 0; channel < 4; ++channel) {
+            shader::WaterLightUniforms wl{};
+            wl.way = glm::vec4(flat.x, y, flat.y, QUENCH_WATER_LIGHT_RUN * std::exp(float(channel)));
+            wl.patch = glm::vec4(side, float(cascade), 1.0f / float(m_modes), mip);
+            wl.grid = glm::vec4(float(kCells), kBeyond, float(tile), 0.0f);
+            wl.channel[channel] = 1.0f;
+            pass.pushUniforms(kVertex, 1, wl);
+            pass.pushUniforms(kFragment, 1, wl);
+            pass.drawIndexed(m_lightCount);
+        }
+    }
+    pass.end();
+    return {{m_light, m_floorSampler},
+            {1.0f / m_waves.patchLength(kCascades - 2), 1.0f / m_waves.patchLength(kCascades - 1), 1.0f, level}};
+}
+
 WaterRenderer::SlopeMap WaterRenderer::copySlopes(gpu::CommandBuffer& commands, float level) {
     // Use the shortest non-terminal band for a stable, band-limited slope field. The last
     // cascade extends to the Nyquist limit and would flicker on even a slow camera move.
@@ -634,6 +708,9 @@ bool WaterRenderer::simulateWakes(gpu::CommandBuffer& commands, const WakeFrame&
     shader::WaterWakeUniforms ww{};
     static_assert(kMaxJets == QUENCH_WATER_JETS);
     m_jetCount = 0;
+    const float way = m_sheet.w;
+    m_sheet = glm::vec4(0.0f);
+    float nearest = 60.f; // m: beyond, the froth on the sheet is finer than a pixel
     std::size_t count = 0;
     for (const WakeStamp& s : stamps) {
         if (count == std::size_t(QUENCH_WATER_WAKES)) break;
@@ -656,6 +733,17 @@ bool WaterRenderer::simulateWakes(gpu::CommandBuffer& commands, const WakeFrame&
             }
         }
         ww.jets[count] = glm::vec4(s.propellers.direction, s.propellers.thrust);
+        ww.transoms[count] = glm::vec4(s.transom.edge, std::max(s.transom.halfWidth, texel), s.transom.depth);
+        ww.boils[count] = glm::vec4(s.propellers.lift, 0.0f, 0.0f, 0.0f);
+        const float depth = s.transom.depth, off = glm::distance(s.transom.edge, eye);
+        const float dry = depth > 0.0f ? shader::quenchTransomHollow(0.0f, 0.0f, depth, s.speed) / depth : 0.0f;
+        if (dry > 0.0f && off < nearest && s.transom.halfWidth > 0.0f) {
+            nearest = off;
+            const float passed = std::clamp(float(frame.time - m_wakeTime), 0.0f, 0.25f);
+            m_sheetEdge = glm::vec4(s.transom.edge, s.forward / std::max(length, 1e-4f));
+            m_sheet = glm::vec4(1.0f / s.transom.halfWidth, 1.0f / (1.5f * std::sqrt(depth / 4.905f) * s.speed), dry,
+                                std::fmod(way + s.speed * passed, 512.0f));
+        }
         ww.from[count] = glm::vec4(s.position, length > 1e-4f ? s.forward / length : glm::vec2(0.0f, -1.0f));
         ww.shape[count] =
             glm::vec4(std::max(s.halfLength, texel), std::max(s.halfWidth, texel), s.draft * s.speed, s.foam);
@@ -854,6 +942,38 @@ int WaterRenderer::bedLayers() const {
     return count;
 }
 
+WaterRenderer::RayView WaterRenderer::describeToRays(const water::WaterDesc& desc,
+                                                     shader::RayHitUniforms& uniforms) const {
+    RayView view;
+    if (!ready()) return view;
+    const bool waves = m_wavesMade && m_derivatives && m_modes > 0;
+    uniforms.sea = glm::vec4(desc.level, waves ? float(m_waves.drawnCascades()) : 0.0f,
+                             waves ? m_waves.subgridSlopes() : 0.002f, 1.0f);
+    const glm::vec3 absorption = glm::max(desc.look.absorption, glm::vec3(0.0f));
+    const glm::vec3 scattering = glm::max(desc.look.scattering, glm::vec3(0.0f));
+    const glm::vec3 extinction = absorption + scattering;
+    uniforms.seaBody = glm::vec4(0.33f * scattering / glm::max(extinction, glm::vec3(1e-6f)), float(m_modes));
+    const bool bed = bedLayers() > 0;
+    uniforms.seaExtinction = glm::vec4(extinction, bed ? 1.0f : 0.0f);
+    if (desc.bounded()) uniforms.seaBounds = glm::vec4(desc.centre, desc.halfExtent);
+    if (waves) {
+        for (int c = 0; c < kCascades; ++c) {
+            uniforms.seaPatches[c] = 1.0f / m_waves.patchLength(c);
+            uniforms.seaSlopes[c] = m_waves.unresolvedSlopes(c, QUENCH_WATER_SLOPE_LEVELS - 1);
+            uniforms.seaShoal[c] = 1.0f / m_waves.wholeDepth(c);
+        }
+        view.waves = {m_derivatives, m_vertexSampler};
+    }
+    if (bed) {
+        for (int layer = 0; layer < kBedLayers; ++layer) {
+            const BedLayer& has = m_bedLayers[std::size_t(layer)];
+            if (has.valid) uniforms.seaBed[layer] = glm::vec4(has.square.centre, 1.0f / has.square.side, 0.0f);
+        }
+        view.bed = {m_bed, m_bedSampler};
+    }
+    return view;
+}
+
 bool WaterRenderer::draw(gpu::CommandBuffer& commands, const gpu::Texture& hdr, const gpu::Texture& depth,
                          bool storeDepth, const water::WaterDesc& desc, const Draw& draw, RenderStats& stats) {
     if (!ready() || !m_displacement || !m_behind || !m_fullIndices || !draw.linearClamp || !draw.pointClamp ||
@@ -912,6 +1032,10 @@ bool WaterRenderer::draw(gpu::CommandBuffer& commands, const gpu::Texture& hdr, 
             wd.wakeTravel.w = std::max(wd.wakeTravel.w, reach);
         }
     }
+    if (wakes) {
+        wd.sheetEdge = m_sheetEdge;
+        wd.sheet = m_sheet;
+    }
     if (desc.bounded()) wd.bounds = glm::vec4(desc.centre, desc.halfExtent);
     const auto& hull = desc.dryHull;
     const auto& pose = hull.transform;
@@ -923,7 +1047,9 @@ bool WaterRenderer::draw(gpu::CommandBuffer& commands, const gpu::Texture& hdr, 
         wd.hullAft = glm::vec4(glm::vec3(pose[2]), 2.f / hull.halfLength);
         wd.hullWidths = glm::vec4(w[1], w[2], w[3], w[4]);
     }
-    wd.basin.x = -1.0f;
+    // On the open sea only the way the wind blows, for the ripples.
+    const float windLength = glm::length(desc.sea.windDirection);
+    wd.basin = glm::vec4(-1.0f, windLength > 1e-4f ? desc.sea.windDirection / windLength : glm::vec2(1.0f, 0.0f), 0.0f);
     // A basin: what the wind's run over it leaves of each cascade, what its walls send back (water::Basin, which the
     // CPU's queries read too).
     const water::Basin& basin = m_waves.basin();

@@ -40,8 +40,8 @@ struct OptionInfo {
     Kind kind;
     double min; // the range a value is kept in (Choice: the index, Flag: 0 or 1)
     double max;
-    std::array<const char*, 5> choices{}; // Choice: the names in settings.json, by value
-    std::array<const char*, 5> labels{};  // Choice: the names in the panel
+    std::array<const char*, 6> choices{}; // Choice: the names in settings.json, by value
+    std::array<const char*, 6> labels{};  // Choice: the names in the panel
 };
 
 using O = GraphicsOption;
@@ -132,9 +132,9 @@ constexpr std::array<OptionInfo, kGraphicsOptions> kOptions{{
      "Indirect light",
      Kind::Choice,
      0,
-     4,
-     {"sky", "probes", "rt", "screen", "hybrid"},
-     {"Sky", "Probe grid", "Ray traced", "Screen gather", "Hybrid"}},
+     5,
+     {"sky", "probes", "rt", "screen", "hybrid", "gather"},
+     {"Sky", "Probe grid", "Ray traced", "Screen gather", "Hybrid", "Screen probes"}},
     {O::ProbeSpacing, "probe_spacing", "probe spacing", "Probe spacing", Kind::Number, 0.25, 16},
     // The index of RenderSettings::probeUpdatePeriod 1, 2, 4 or 8.
     {O::ProbeUpdates,
@@ -773,6 +773,8 @@ void DemoGame::graphicsContents(App& app, bool sheet) {
             note(gathers ? "Using screen gather only" : grid ? "Using probe grid only" : "Using sky only", true);
         else if (s.indirectLight == render::IndirectLight::ScreenSpace && !gathers)
             note("No screen gather support. Using sky only.", true);
+        else if (s.indirectLight == render::IndirectLight::Gather && gathers)
+            note("No ray tracing here. Using screen gather only.", true);
         else if (s.indirectLight != render::IndirectLight::Sky && e.indirectLight == render::IndirectLight::Sky)
             note(std::format("-> the sky's ambient light: {}",
                              caps.rayTracing ? reason(s.indirectLight == render::IndirectLight::Probes
@@ -782,6 +784,10 @@ void DemoGame::graphicsContents(App& app, bool sheet) {
                                              : whyNot),
                  true);
         if (gathers) note(stats.screenIndirect ? "Screen gather active" : "Gather waiting for a source frame", false);
+        if (e.indirectLight == render::IndirectLight::Gather)
+            note(std::format("{} rays this frame from a probe on every 8 x 8 pixels, the grid behind them",
+                             stats.gatherRays),
+                 false);
         if (grid)
             note(std::format("{} of {} probes traced this frame, 16 x 8 x 16 per cascade around the camera's focus",
                              stats.probes, 2048 * std::clamp(s.probeCascades, 1, render::kMaxProbeCascades)),

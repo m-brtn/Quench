@@ -15,9 +15,12 @@
 namespace quench::render::detail {
 
 struct FilterParams {
-    float maxHistory = 32.0f;     // frames
-    float clampGamma = 2.0f;      // the history is clamped to mean +- gamma sigma of the new samples (0: no clamp)
-    bool alphaScale = false;      // history and radius scale with the signal's alpha (reflections)
+    float maxHistory = 32.0f; // frames
+    float clampGamma = 2.0f;  // the history is clamped to mean +- gamma sigma of the new samples (0: no clamp)
+    bool alphaScale = false;  // history and radius scale with the signal's alpha (reflections)
+    // Some pixels have no sample in this frame and take their history: with alphaScale the ones with the negative
+    // of their alpha, else the ones with alpha 0 (the signal's alpha is 1 elsewhere).
+    bool holes = false;
     int steps = 2;                // a-trous passes: 1 to 3 (steps 1, 2 and 4)
     float planeTolerance = 0.02f; // relative to the view depth
     float depthTolerance = 0.05f; // relative: a reprojected depth further off is another surface
@@ -28,6 +31,7 @@ struct FilterInputs {
     gpu::TextureRef previousDepth; // the previous frame's
     gpu::TextureRef velocity;      // motion vectors (this frame's uv minus the previous frame's)
     bool reset = false;            // no history (a camera cut)
+    gpu::Rect area{};              // the pixels that hold the signal (0 wide: all of them); the rest is cleared
 };
 
 class TemporalFilter {
@@ -41,6 +45,8 @@ public:
     void release();
     // A frame without run(): the next run starts without history.
     void invalidate() { m_valid = false; }
+    bool hasHistory() const { return m_valid; }
+    const gpu::Texture& history() const { return m_history[std::size_t(m_index)]; } // of the last run
 
     // Filters `signal` into `output` (render size, the filter's format); temporal: through the history first.
     void run(gpu::CommandBuffer& commands, const gpu::Texture& signal, const gpu::Texture& output,

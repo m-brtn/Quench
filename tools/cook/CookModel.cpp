@@ -188,7 +188,19 @@ private:
                                                                     : assets::AlphaMode::Opaque;
         out.alphaCutoff = m.alphaCutoff;
         out.doubleSided = m.doubleSided;
-        if (m.pbrData.baseColorTexture) out.baseColorTexture = texture(*m.pbrData.baseColorTexture, true, "base color");
+        if (m.clearcoat) {
+            out.clearCoat = m.clearcoat->clearcoatFactor;
+            out.clearCoatRoughness = m.clearcoat->clearcoatRoughnessFactor;
+            if (m.clearcoat->clearcoatTexture || m.clearcoat->clearcoatRoughnessTexture ||
+                m.clearcoat->clearcoatNormalTexture)
+                note("KHR_materials_clearcoat: its textures are not cooked");
+        }
+        if (m.pbrData.baseColorTexture) {
+            out.baseColorTexture = texture(*m.pbrData.baseColorTexture, true, "base color");
+            // Its smaller mips keep the coverage at the material's cutoff.
+            if (out.alphaMode == assets::AlphaMode::Mask && !out.baseColorTexture.empty())
+                m_cutoffs.try_emplace(out.baseColorTexture, out.alphaCutoff);
+        }
         if (m.pbrData.metallicRoughnessTexture)
             out.metallicRoughnessTexture = texture(*m.pbrData.metallicRoughnessTexture, false, "metallic-roughness");
         if (m.normalTexture) out.normalTexture = texture(*m.normalTexture, false, "normal");
@@ -618,12 +630,15 @@ private:
             Result<std::vector<std::uint8_t>> bytes = imageBytes(imageIndex);
             if (!bytes) return Error{bytes.error()};
             std::vector<std::string> notes;
-            Result<std::vector<std::uint8_t>> file = cookTextureFile(*bytes,
-                                                                     {.format = m_options.textureFormat,
-                                                                      .srgb = srgb,
-                                                                      .maxSize = m_options.textureMaxSize,
-                                                                      .basis = m_options.textureBasis},
-                                                                     m_jobs, &notes);
+            const auto cutoff = m_cutoffs.find(path);
+            Result<std::vector<std::uint8_t>> file =
+                cookTextureFile(*bytes,
+                                {.format = m_options.textureFormat,
+                                 .srgb = srgb,
+                                 .maxSize = m_options.textureMaxSize,
+                                 .basis = m_options.textureBasis,
+                                 .alphaCutoff = cutoff == m_cutoffs.end() ? 0.0f : cutoff->second},
+                                m_jobs, &notes);
             if (!file) return Error{std::format("image {}: {}", imageIndex, file.error())};
             for (std::string& n : notes) note(std::format("{}: {}", path, n));
             m_out.textures.push_back({path, std::move(*file)});
@@ -640,6 +655,7 @@ private:
     CookedModel& m_out;
     std::map<BatchKey, Batch> m_batches;                          // ordered: deterministic output
     std::map<std::pair<std::size_t, bool>, std::string> m_images; // (image, sRGB) -> asset path
+    std::map<std::string, float> m_cutoffs;                       // asset path -> alpha cutoff of a masked material
     std::map<std::size_t, int> m_skins;                           // glTF skin -> model skin
     std::vector<std::string> m_jointNames;
     bool m_defaultMaterial = false;

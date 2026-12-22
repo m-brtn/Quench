@@ -286,6 +286,7 @@ Result<std::unique_ptr<DeviceImpl>> MetalDevice::create(const DeviceDesc& desc) 
         impl->m_device = device;
         impl->m_queue = [device newCommandQueue];
         impl->m_debug = desc.debug;
+        impl->m_fineTiles = QUENCH_PLATFORM_MACOS && [device supportsFamily:MTLGPUFamilyApple7];
         if (!impl->m_queue) return Error{"cannot create a Metal command queue"};
         impl->m_zeroUniforms = [device newBufferWithLength:metal::kUniformChunkSize
                                                    options:MTLResourceStorageModePrivate];
@@ -426,7 +427,9 @@ Result<id<MTLFunction>> MetalDevice::function(const ShaderBlob& blob, bool list)
         library = [m_device newLibraryWithData:data error:&error];
     } else {
         NSString* source = [[NSString alloc] initWithBytes:code.data length:code.size encoding:NSUTF8StringEncoding];
-        library = [m_device newLibraryWithSource:source options:nil error:&error];
+        MTLCompileOptions* options = [MTLCompileOptions new];
+        options.preserveInvariance = YES; // of the vertex shaders' positions, as the metallibs have it
+        library = [m_device newLibraryWithSource:source options:options error:&error];
     }
     if (!library) return Error{std::format("shader '{}': {}", blob.entry, errorText(error))};
     id<MTLFunction> function = [library

@@ -67,10 +67,12 @@
 #include "quench/Common.hlsli"
 #include "quench/Fog.hlsli"
 #include "quench/Frame.hlsli"
+#include "quench/Gather.hlsli"
 #include "quench/Probes.hlsli"
 #include "quench/Rain.hlsli"
 #include "quench/Shadows.hlsli"
 #include "quench/Sky.hlsli"
+#include "quench/WaterLight.hlsli"
 
 // The engine's vertex (quench::render::Vertex): 64 bytes.
 struct QuenchVertexIn {
@@ -117,9 +119,14 @@ struct QuenchSurface {
     // (world, made perpendicular to the normal when lit) is 1.
     float anisotropy;
     float3 anisotropyDirection;
-#ifdef QUENCH_SURFACE_BACKLIGHT
-    float3 backlightTint; // multiplier on albedo for light transmitted through the sheet
-#endif
+    // Multiplier on the albedo for the light that comes through a thin sheet. Used where the surface defines
+    // QUENCH_SURFACE_BACKLIGHT, the share that passes.
+    float3 backlightTint;
+    // The clear layer over the surface (MaterialDesc::clearCoat): its share, 0: none, its perceptual roughness and what
+    // it reflects seen straight on.
+    float coat;
+    float coatRoughness;
+    float coatReflectance;
 };
 
 #if defined(QUENCH_STAGE_FRAGMENT)
@@ -226,6 +233,18 @@ float3 quenchNormalFromMap(QuenchSurfaceInput i, float3 texel) {
     return n2 > 1e-8 ? N * rsqrt(n2) : i.normal;
 }
 
+// The share of the surroundings' light that a bake leaves a surface (a leaf inside a crown, the ground under it), for
+// its occlusion: all of the bake's shade where nothing else knows what stands around, little of it where the frame's
+// rays see that themselves (the screen's probes within their range, or a ray's own hit).
+float quenchBakedShade(float share, float3 world) {
+#if QUENCH_SURFACE_HIT
+    return 1.0;
+#else
+    const bool seen = (uint(quenchFrame.options.w) & 512u) != 0u;
+    return seen ? lerp(share, 1.0, 0.85 * quenchGatherNear(world)) : share;
+#endif
+}
+
 // The standard surface: base color times texture 0 (sRGB) and the vertex color, roughness and metallic times the
 // green and blue channels of texture 1 (glTF's metallic-roughness layout), the normal map of texture 2 (tangent
 // space), emissive times texture 3 (sRGB); the material's anisotropy along the vertex tangent turned by its rotation.
@@ -243,9 +262,7 @@ QuenchSurface quenchStandardSurface(QuenchSurfaceInput i) {
     }
     s.emissive = quenchMaterial.emissive.rgb * quenchTexture3.Sample(quenchSampler3, i.uv).rgb;
     s.occlusion = 1.0;
-#ifdef QUENCH_SURFACE_BACKLIGHT
     s.backlightTint = float3(1.0, 1.0, 1.0);
-#endif
     s.anisotropyDirection = i.tangent.xyz;
 #if QUENCH_SURFACE_FULL
     s.anisotropy = quenchMaterial.shading.x;
@@ -256,6 +273,9 @@ QuenchSurface quenchStandardSurface(QuenchSurfaceInput i) {
 #else
     s.anisotropy = 0.0;
 #endif
+    s.coat = quenchMaterial.coat.x;
+    s.coatRoughness = quenchMaterial.coat.y;
+    s.coatReflectance = quenchMaterial.coat.z;
     return s;
 }
 
@@ -265,11 +285,12 @@ float3 quenchTransmittance(QuenchSurface s) { return quenchTransmittanceOf(s.alb
 #if !QUENCH_SURFACE_HIT
 
 // The rain on a surface (docs/weather.md, "Wetness and puddles"), where the rain has reached it lately (the rain
-// occlusion map's memory: quenchRainExposureLately) and by its material's MaterialUniforms::weather: wet surfaces darker (less where metallic) and glossier, standing
-// water in the hollows of up-facing materials with puddles (quenchPuddleHeight), and on it and on water the rings of
-// the drops falling now. The surface entries call it after the surface function (also for the G-buffer, so traced and
-// screen-space reflections see the wet surface); a surface file that defines QUENCH_SURFACE_NO_RAIN before including
-// quench/SurfaceEntries.hlsli keeps its surface as it is, and one that calls it itself may change what it gets.
+// occlusion map's memory: quenchRainExposureLately) and by its material's MaterialUniforms::weather: wet surfaces
+// darker (less where metallic) and glossier, standing water in the hollows of up-facing materials with puddles
+// (quenchPuddleHeight), and on it and on water the rings of the drops falling now. The surface entries call it after
+// the surface function (also for the G-buffer, so traced and screen-space reflections see the wet surface); a surface
+// file that defines QUENCH_SURFACE_NO_RAIN before including quench/SurfaceEntries.hlsli keeps its surface as it is,
+// and one that calls it itself may change what it gets.
 void quenchApplyRain(inout QuenchSurface s, QuenchSurfaceInput i) {
     [branch] if (quenchFrame.rain.x <= 0.0 || quenchFrame.rain.w <= 0.0 || quenchMaterial.shading.w > 0.5) return;
     const float3 m = quenchMaterial.weather.xyz;
@@ -335,16 +356,17 @@ void quenchApplySnow(inout QuenchSurface s, QuenchSurfaceInput i) {
     s.anisotropy *= 1.0 - amount;
 }
 
-// Diffuse irradiance from the sky hemisphere, blended with the ground bounce by the normal.
-float3 quenchAmbient(float3 N) {
-    return lerp(quenchFrame.groundAmbient.rgb, quenchFrame.skyAmbient.rgb, N.y * 0.5 + 0.5);
-}
-
 #ifdef QUENCH_SURFACE_BACKLIGHT
 float3 quenchBacklight(QuenchSurface s) {
     return saturate(s.albedo * s.backlightTint * saturate(QUENCH_SURFACE_BACKLIGHT));
 }
 #endif
+
+// What a surface reflects seen straight on. A pigment or a tinted glass under a clear layer has about the layer's own
+// refractive index: nothing is reflected where they meet, and the layer's highlight is the only one.
+float3 quenchReflectance(QuenchSurface s) {
+    return lerp((float3)(0.04 * (1.0 - s.coat)), s.albedo, s.metallic);
+}
 
 // Light from one direction L with irradiance E on a surface facing it (GGX specular, anisotropic where the surface
 // is, Lambert diffuse).
@@ -365,7 +387,7 @@ float3 quenchDirectLight(QuenchSurface s, float3 V, float3 L, float3 E) {
     const float3 H = normalize(L + V);
     const float NdotV = max(dot(N, V), 1e-3);
     const float NdotH = saturate(dot(N, H));
-    const float3 F0 = lerp(((float3)(0.04)), s.albedo, s.metallic);
+    const float3 F0 = quenchReflectance(s);
     const float3 F = fresnelSchlick(F0, saturate(dot(V, H)));
     const float3 kd = (1.0 - F) * (1.0 - s.metallic);
 #if QUENCH_SURFACE_FULL
@@ -386,7 +408,7 @@ float3 quenchDirectSpecular(QuenchSurface s, float3 V, float3 L, float3 E) {
     if (NdotL <= 0.0) return float3(0.0, 0.0, 0.0);
     const float3 H = normalize(L + V);
     const float NdotV = max(dot(N, V), 1e-3);
-    const float3 F0 = lerp(((float3)(0.04)), s.albedo, s.metallic);
+    const float3 F0 = quenchReflectance(s);
     const float3 F = fresnelSchlick(F0, saturate(dot(V, H)));
 #if QUENCH_SURFACE_FULL
     [branch] if (s.anisotropy > 0.0) {
@@ -396,6 +418,16 @@ float3 quenchDirectSpecular(QuenchSurface s, float3 V, float3 L, float3 E) {
     }
 #endif
     return F * ggxSpec(saturate(dot(N, H)), NdotV, NdotL, s.roughness) * E * NdotL;
+}
+
+// The highlight of a light in the clear layer over a surface (quenchDirectLight's arguments).
+float3 quenchCoatLight(QuenchSurface s, float3 V, float3 L, float3 E) {
+    const float NdotL = saturate(dot(s.normal, L));
+    if (NdotL <= 0.0) return float3(0.0, 0.0, 0.0);
+    const float3 H = normalize(L + V);
+    const float F = s.coatReflectance + (1.0 - s.coatReflectance) * pow(1.0 - saturate(dot(V, H)), 5.0);
+    const float NdotV = max(dot(s.normal, V), 1e-3);
+    return E * (s.coat * F * NdotL * ggxSpec(saturate(dot(s.normal, H)), NdotV, NdotL, s.coatRoughness));
 }
 
 // Surfaces rougher than this show no lamp's image (LightDesc::highlightRange), smoother ones more of it, all of it
@@ -420,7 +452,7 @@ float3 quenchLampHighlight(QuenchSurface s, float3 V, float3 toLamp, float radiu
     const float d2 = max(dot(toLamp, toLamp), 1e-4);
     const float alpha = max(s.roughness * s.roughness, 0.002);
     const float keep = alpha / min(alpha + 0.5 * radius * rsqrt(d2), 1.0);
-    const float3 F0 = lerp(((float3)(0.04)), s.albedo, s.metallic);
+    const float3 F0 = quenchReflectance(s);
     const float3 F = fresnelSchlick(F0, saturate(dot(V, H)));
     return F * ggxSpec(saturate(dot(N, H)), NdotV, NdotL, s.roughness) * (I * (keep * keep * NdotL / d2));
 }
@@ -440,7 +472,12 @@ float4 QUENCH_SURFACE_ENVIRONMENT(QuenchSurfaceInput i, QuenchSurface s, float3 
 // The engine's lighting of a surface: the sun with its shadows, the local and area lights, the sky as ambient and as
 // a reflection blurred toward the ambient with roughness (TrailForge's shadeSplitEnv without its game terms). The
 // shape of an area light (MaterialUniforms::shading.w) shows its radiance only, on its emitting faces.
-float3 quenchShade(QuenchSurface s, QuenchSurfaceInput i) {
+//
+// In two layers: the result is the surface's light as it comes through the clear layer over it (all of it without
+// one), `glaze` what that layer reflects itself and `through` the share of the light that passes it.
+float3 quenchShadeLayers(QuenchSurface s, QuenchSurfaceInput i, out float3 glaze, out float through) {
+    glaze = float3(0.0, 0.0, 0.0);
+    through = 1.0;
 #if QUENCH_SURFACE_FULL
     [branch] if (quenchMaterial.shading.w > 0.5) return i.front || quenchMaterial.shading.w > 1.5 ? s.emissive : 0.0;
 #endif
@@ -459,6 +496,24 @@ float3 quenchShade(QuenchSurface s, QuenchSurfaceInput i) {
         lobeRoughness = sqrt(sqrt(alpha.x * alpha.y));
     }
 #endif
+    const bool coated = s.coat > 0.0;
+    const float3 du = ddx(N), dv = ddy(N);
+#if !QUENCH_SURFACE_HIT
+    const float3 across = abs(ddx(i.world)) + abs(ddy(i.world));
+    const float footprint = max(across.x, max(across.y, across.z)); // of the pixel on the surface (m)
+#endif
+    // What a smooth lobe on top shows: the surface itself, or the clear layer.
+    QuenchSurface top = s;
+    [branch] if (coated) {
+        // Where the normal turns within the pixel, the sharp lobe is as wide as the turn (Tokuyoshi and Kaplanyan 2019):
+        // else the sun's image on rails and edges flickers from frame to frame.
+        const float a = s.coatRoughness * s.coatRoughness;
+        const float turned = min(0.5 * (dot(du, du) + dot(dv, dv)), 0.18);
+        s.coatRoughness = sqrt(sqrt(saturate(a * a + turned)));
+        top.roughness = s.coatRoughness;
+        top.metallic = 0.0;
+        top.coat = 0.0;
+    }
     float shadow = 1.0;
     float3 color = float3(0.0, 0.0, 0.0);
     const uint rayTraced = uint(quenchFrame.options.w);
@@ -473,6 +528,7 @@ float3 quenchShade(QuenchSurface s, QuenchSurfaceInput i) {
     }
     [branch] if (quenchFrame.sunDir.w > 0.0 && (rayTraced & 1u) != 0u) {
         color += quenchDirectLight(s, V, quenchFrame.sunDir.xyz, sun * rayMask.rgb);
+        [branch] if (coated) glaze += quenchCoatLight(s, V, quenchFrame.sunDir.xyz, sun * rayMask.rgb);
         shadow = luminance(rayMask.rgb);
     } else if (quenchFrame.sunDir.w > 0.0) {
         float3 receiver = i.normal;
@@ -495,6 +551,7 @@ float3 quenchShade(QuenchSurface s, QuenchSurfaceInput i) {
         } else {
             color += quenchDirectLight(s, V, quenchFrame.sunDir.xyz, sun * shadow);
         }
+        [branch] if (coated) glaze += quenchCoatLight(s, V, quenchFrame.sunDir.xyz, sun * shadow);
     }
     const int lights = int(quenchLights.count.x);
     // The local lights' shadows, traced or (surface_local_shadows_fs) from shadow maps: a channel each
@@ -539,7 +596,10 @@ float3 quenchShade(QuenchSurface s, QuenchSurfaceInput i) {
                 attenuation *= dot(localShadows, float4(c == 0, c == 1, c == 2, c == 3));
             }
         }
-        if (attenuation > 0.0) color += quenchDirectLight(s, V, L, light.color.rgb * attenuation);
+        if (attenuation > 0.0) {
+            color += quenchDirectLight(s, V, L, light.color.rgb * attenuation);
+            [branch] if (coated) glaze += quenchCoatLight(s, V, L, light.color.rgb * attenuation);
+        }
     }
     // The lamps that show as their own image (LightUniforms::images), in a loop of their own that a frame without
     // such a lamp skips, and a rough surface: it would spread each into a sheen, of every lamp around and without
@@ -547,7 +607,7 @@ float3 quenchShade(QuenchSurface s, QuenchSurfaceInput i) {
     // reflection of a sphere that glows as the lamp does, not as brightly as its light is strong. What hides the
     // lamp hides its image in a frame that traces rays (a channel of the local lights' shadows); beyond the light's
     // range the image also has the surface's ambient occlusion, dark at the foot of what stands on it.
-    const float smooth = saturate((QUENCH_LAMP_IMAGE_ROUGHNESS - s.roughness) * 12.5);
+    const float smooth = saturate((QUENCH_LAMP_IMAGE_ROUGHNESS - top.roughness) * 12.5);
     [branch] if (smooth > 0.0 && quenchLights.images.x + quenchLights.images.y + quenchLights.images.z > 0.0) {
         const uint3 imageSet =
             uint3(uint(quenchLights.images.x), uint(quenchLights.images.y), uint(quenchLights.images.z));
@@ -556,7 +616,7 @@ float3 quenchShade(QuenchSurface s, QuenchSurfaceInput i) {
         // A lamp farther from the mirror direction than this (the cosine) leaves no image worth drawing: a half
         // vector 8 alpha from the normal, where GGX is a 4000th of its peak, turns the light's direction twice as
         // far at most.
-        const float alpha = max(s.roughness * s.roughness, 0.002);
+        const float alpha = max(top.roughness * top.roughness, 0.002);
         const float imageCos = cos(min(2.0 * atan(8.0 * alpha) + 0.1, 3.0));
         const float imageFade = 1.0 / max(0.25 * (1.0 - imageCos), 1e-4);
         for (int k = 0; k < lights; ++k) {
@@ -585,11 +645,17 @@ float3 quenchShade(QuenchSurface s, QuenchSurfaceInput i) {
             if (show <= 0.0) continue;
             const float r = d2 / max(light.positionRange.w * light.positionRange.w, 1e-6);
             const float window = saturate(1.0 - r * r);
-            color += quenchLampHighlight(s, V, d, light.cone.z,
-                                         light.image.rgb * (far * far * show * lerp(lampOcclusion, 1.0, window)));
+            const float3 image = quenchLampHighlight(
+                top, V, d, light.cone.z, light.image.rgb * (far * far * show * lerp(lampOcclusion, 1.0, window)));
+            const float3 own = light.color.rgb * (window * window / d2 * show);
             // Within the light's range its own highlight, which the tile's loop added, goes as the image comes.
-            if (window > 0.0)
-                color -= quenchDirectSpecular(s, V, L, light.color.rgb * (window * window / d2 * show));
+            [branch] if (coated) {
+                glaze += image * (s.coat * s.coatReflectance / 0.04);
+                if (window > 0.0) glaze -= quenchCoatLight(s, V, L, own);
+            } else {
+                color += image;
+                if (window > 0.0) color -= quenchDirectSpecular(s, V, L, own);
+            }
         }
     }
     // The area lights in a loop of their own, so that the LTC state does not add to the registers of the punctual loop.
@@ -609,12 +675,18 @@ float3 quenchShade(QuenchSurface s, QuenchSurfaceInput i) {
         }
     }
 #endif
-    const float3 F0 = lerp(((float3)(0.04)), s.albedo, s.metallic);
+    const float3 F0 = quenchReflectance(s);
     const float2 screenUv = i.pixel * quenchFrame.screen.zw;
     // The indirect light: traced per pixel (it has its own occlusion), the probe grid, or the sky's ambient.
     const bool tracedIndirect = (rayTraced & 16u) != 0u;
     float3 ambient = quenchAmbient(N);
-    [branch] if (!tracedIndirect && (rayTraced & 32u) != 0u) {
+    // What the screen's probes found for the pixel.
+    QuenchGathered around = (QuenchGathered)0;
+    [branch] if ((rayTraced & 512u) != 0u) {
+        around = quenchGathered(quenchRayIndirect, i.pixel);
+        around.found *= quenchGatherNear(i.world);
+    }
+    [branch] if (!tracedIndirect && (rayTraced & 32u) != 0u && around.found < 1.0) {
         const float range = saturate(5.0 - 5.0 * quenchFrame.rayLighting.z * length(i.world - quenchFrame.cameraPos.xyz));
         [branch] if (range > 0.0) {
             const float3 field = quenchProbeIrradiance(quenchProbeIrradianceAtlas, quenchProbeDistanceAtlas,
@@ -624,7 +696,7 @@ float3 quenchShade(QuenchSurface s, QuenchSurfaceInput i) {
     }
     const float3 R = reflect(-V, lobeNormal);
 #ifdef QUENCH_SURFACE_ENVIRONMENT
-    const float4 localLight = QUENCH_SURFACE_ENVIRONMENT(i, s, R, lobeRoughness, sun, ambient);
+    const float4 localLight = QUENCH_SURFACE_ENVIRONMENT(i, s, R, coated ? s.coatRoughness : lobeRoughness, sun, ambient);
 #endif
     const float visible = (rayTraced & 2u) != 0u && !tracedIndirect ? rayMask.a : 1.0;
     const float occlusion = s.occlusion * visible;
@@ -637,33 +709,109 @@ float3 quenchShade(QuenchSurface s, QuenchSurfaceInput i) {
         const float local = (rayTraced & 32u) != 0u ? 0.58 : 1.0;
         indirect = tracedIndirect ? bounce.rgb : indirect + (bounce.rgb - ambient * hidden) * local;
     }
+    // The probes stand too far apart for what a crease or a foot on the ground hides: that is the occlusion's.
+    const float contact = lerp(1.0, visible, QUENCH_GATHER_CONTACT);
+    [branch] if (around.found > 0.0) indirect = lerp(indirect, around.front * contact, around.found);
     color += indirect * s.albedo * (1.0 - s.metallic) * s.occlusion;
 #ifdef QUENCH_SURFACE_BACKLIGHT
-    // The far side of a downward-facing leaf also receives diffuse skylight under cloud.
-    // Use the same shelter as the visible side, and leave traced indirect light alone.
-    if ((rayTraced & 48u) == 0u) {
-        color += quenchFrame.skyAmbient.rgb * quenchBacklight(s) * (0.46 * saturate(-N.y) * occlusion);
-    }
+    // A thin leaf also passes on the diffuse light that falls on its far side: without it a crown under a closed
+    // cover, or seen from its shaded side, is nearly black against the sky. The far side has the shelter of the
+    // visible one, and where the indirect light is traced its share of the open sky.
+    float3 behind = quenchAmbient(-N) * visible;
+    if ((rayTraced & 48u) != 0u) behind *= saturate(luminance(indirect) / max(luminance(quenchAmbient(N)), 1e-4));
+    [branch] if (around.found > 0.0)
+        behind = lerp(behind, (QUENCH_SURFACE_BACKLIGHT > 0.0 ? around.other : around.front) * contact, around.found);
+    color += behind * quenchBacklight(s) * s.occlusion;
 #endif
     // Sun-shadowed areas see less of the bright sky in their reflection.
     const float3 sky = quenchSkyReflection(quenchSkyCube, quenchSkyCubeSampler, R, lobeRoughness);
     float3 env = lerp(sky, ambient, saturate(lobeRoughness * 1.2)) * lerp(0.35, 1.0, shadow);
+    float envOcclusion = occlusion;
+    float skyShare = lerp(0.35, 1.0, shadow);
+    // What the probes see that way hides the sky from a rough surface.
+    [branch] if (around.found > 0.0) {
+#ifdef QUENCH_SURFACE_BACKLIGHT
+        const float3 seen = QUENCH_SURFACE_BACKLIGHT > 0.0 ? around.front : around.other;
+#else
+        const float3 seen = around.other;
+#endif
+        const float open = saturate(luminance(seen) / max(luminance(quenchAmbient(R)), 1e-4));
+        env = lerp(env, lerp(sky * open, seen, saturate(lobeRoughness * 1.2)), around.found);
+        envOcclusion = lerp(occlusion, s.occlusion * contact, around.found);
+        skyShare = lerp(skyShare, open, around.found);
+    }
 #ifdef QUENCH_SURFACE_ENVIRONMENT
     env = lerp(env, localLight.rgb, saturate(localLight.w));
 #endif
-    float envOcclusion = occlusion;
+    float3 mirror = float3(0.0, 0.0, 0.0);
+    [branch] if (coated) {
+        mirror = quenchSkyReflection(quenchSkyCube, quenchSkyCubeSampler, R, s.coatRoughness) * skyShare;
+#ifdef QUENCH_SURFACE_ENVIRONMENT
+        mirror = lerp(mirror, localLight.rgb, saturate(localLight.w));
+#endif
+    }
     // Traced reflections up to the roughness cutoff, faded into the sky's over its last quarter; screen-space ones
     // (bit 6) also by their confidence in alpha.
     [branch] if ((rayTraced & 72u) != 0u) {
         const float4 traced = quenchRayReflections.SampleLevel(quenchRayReflectionsSampler, screenUv, 0.0);
         const float cutoff = quenchFrame.rayLighting.x;
-        const float fade = saturate((cutoff - s.roughness) / max(cutoff * 0.25, 1e-3));
+        const float near = saturate(5.0 - 5.0 * quenchFrame.rayLighting.w * length(i.world - quenchFrame.cameraPos.xyz));
+        const float fade = saturate((cutoff - top.roughness) / max(cutoff * 0.25, 1e-3)) * near;
         const float w = (rayTraced & 64u) != 0u ? fade * saturate(traced.a) : traced.a > 0.0 ? fade : 0.0;
         env = lerp(env, traced.rgb, w);
+        mirror = lerp(mirror, traced.rgb, w);
+        envOcclusion = lerp(occlusion, 1.0, w);
+    } else if ((rayTraced & 256u) != 0u) {
+        // The nearest pane of each pixel has a ray of its own; alpha: how far away that pane is.
+        const float4 traced = quenchRayReflections.SampleLevel(quenchRayReflectionsSampler, screenUv, 0.0);
+        const float away = quenchViewDepth(i.world);
+        const float near = saturate(5.0 - 5.0 * quenchFrame.rayLighting.w * length(i.world - quenchFrame.cameraPos.xyz));
+        const float w = coated && abs(traced.a - away) < 0.01 * away + 0.02 ? near : 0.0;
+        mirror = lerp(mirror, traced.rgb, w);
         envOcclusion = lerp(occlusion, 1.0, w);
     }
     color += env * envBRDFApprox(F0, lobeRoughness, NdotV) * envOcclusion;
-    return color + s.emissive;
+    [branch] if (coated) {
+        const float F = envBRDFApprox((float3)s.coatReflectance, s.coatRoughness, NdotV).x * s.coat;
+        glaze += mirror * (F * envOcclusion);
+        through = 1.0 - F;
+    }
+#if !QUENCH_SURFACE_HIT
+    // The sun's image in the waves of the open sea, thrown at what stands over them (MaterialDesc::waterLight).
+    [branch] if (quenchMaterial.coat.w > 0.5 && quenchFrame.sunDir.w > 0.0 && N.y < 0.8) {
+        const float over = i.world.y - quenchMaterial.params[3].w;
+        [branch] if (over > -0.1 && over < 6.5) {
+            const float3 L = quenchFrame.sunDir.xyz;
+            float2 from;
+            float net = quenchWaterLightNet(quenchTexture3, quenchSampler3, quenchMaterial.params[3], i.world, L, from);
+            // Threads finer than the pixels are their mean.
+            net = lerp(net, 1.0, smoothstep(0.03, 0.14, footprint));
+            float3 lit = quenchFrame.sunColor.rgb * (quenchFrame.sunDir.w / QUENCH_PI);
+            const float3 source = float3(from.x, quenchMaterial.params[3].w + 0.05, from.y);
+            [branch] if (quenchFrame.cloudShadow.w > 0.0) {
+                lit *= quenchCloudShadow(quenchCloudShadowMap, quenchCloudShadowSampler, source);
+            }
+            // The water it came from has to lie in the sun, with nothing on the way from there: none inside a hull or on
+            // the side that shades its water. The screen's probes know. Beyond their range the shadow maps say what
+            // lies in the sun; traced shadows without the probes leave nothing to ask, and the light out.
+            float open = (rayTraced & 512u) != 0u ? 1.0 : 0.0;
+            [branch] if (around.found < 1.0 && (rayTraced & 1u) == 0u) {
+                open = shadowFactor(quenchShadowMap, quenchShadowSampler, source, float3(0.0, 1.0, 0.0));
+            }
+            lit *= lerp(open, around.water, around.found);
+            color += lit * s.albedo * ((1.0 - s.metallic) * s.occlusion * quenchWaterLightShare(N, L) * net *
+                                       smoothstep(-0.1, 0.05, over) * (1.0 - smoothstep(3.0, 6.5, over)));
+        }
+    }
+#endif
+    return (color + s.emissive) * through;
+}
+
+float3 quenchShade(QuenchSurface s, QuenchSurfaceInput i) {
+    float3 glaze;
+    float through;
+    const float3 body = quenchShadeLayers(s, i, glaze, through);
+    return body + glaze;
 }
 #endif
 #endif

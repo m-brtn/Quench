@@ -64,27 +64,44 @@ TemporalOut temporal(FullscreenOut vin) {
 #endif
     const float d = depthTex.Load(int3(p, 0));
     if (d <= 0.0 || rd.temporal.w > 0.5) return o;
-
-    // Where the surface was: the motion vectors are this frame's uv minus the previous frame's.
-    const float2 uv = vin.position.xy * quenchFrame.screen.zw;
-    const float2 previousUv = uv - motionTex.Load(int3(p, 0)).xy;
-    if (any(previousUv < 0.0) || any(previousUv > 1.0)) return o;
-    const float3 P = rtWorldAt(vin.position.xy, d);
-    const float4 clip = mul(quenchFrame.prevViewProj, float4(P, 1.0));
-    const float expected = clip.w; // the view distance the previous frame saw it at
-    const float previousDepth = previousDepthTex.SampleLevel(depthSampler, previousUv, 0.0);
-    if (previousDepth <= 0.0 || abs(rtViewDepth(previousDepth) - expected) > rd.temporal.y * expected) return o;
+    // Alpha weighs the signal and its history (reflections). Nothing is traced where it is 0 (too rough to mirror):
+    // there is no history to keep.
+    const bool weighed = rd.temporal.z > 0.5 && rd.temporal.z < 2.5;
+    if (weighed && current.a == 0.0) return o;
 
     // The spread of the new samples around the pixel: the history is clamped to their mean +- gamma sigma.
     const int2 last = int2(quenchFrame.screen.xy) - 1;
     float4 m1 = float4(0.0, 0.0, 0.0, 0.0), m2 = float4(0.0, 0.0, 0.0, 0.0);
+#if defined(QUENCH_RT_DEVIATION)
+    const float samples = 9.0;
+#else
+    // With holes in the signal (rt_mirror_mask_fs, rt_sun_mask_fs) only the pixels that have a sample count.
+    const bool holes = rd.temporal.z > 1.5;
+    float samples = 0.0;
+#endif
     for (int y = -1; y <= 1; ++y)
         for (int x = -1; x <= 1; ++x) {
             const float4 s = signalTex.Load(int3(clamp(p + int2(x, y), int2(0, 0), last), 0));
+#if !defined(QUENCH_RT_DEVIATION)
+            if (holes && s.a <= 0.0) continue;
+            samples += 1.0;
+#endif
             m1 += s;
             m2 += s * s;
         }
-    m1 /= 9.0;
+    m1 /= max(samples, 1.0);
+    m2 /= max(samples, 1.0);
+#if !defined(QUENCH_RT_DEVIATION)
+    // A pixel without a sample takes the mean of its neighbours where it has no history.
+    const bool hole = holes && (weighed ? current.a < 0.0 : current.a <= 0.0);
+    const float filled = weighed ? -current.a : 1.0;
+    if (hole) o.signal = samples > 0.0 ? float4(m1.rgb, filled) : float4(0.0, 0.0, 0.0, 0.0);
+#endif
+
+    float2 previousUv;
+    if (!rtPreviousUv(motionTex, previousDepthTex, depthSampler, vin.position.xy, d, rd.temporal.y, previousUv))
+        return o;
+
     float4 history = historyTex.SampleLevel(linearSampler, previousUv, 0.0);
     const float historyLength = lengthTex.SampleLevel(lengthSampler, previousUv, 0.0).r;
 #if defined(QUENCH_RT_DEVIATION)
@@ -94,7 +111,7 @@ TemporalOut temporal(FullscreenOut vin) {
     // mean, so the noise never averages out and the mean is biased. A moving edge widens the pixel's own spread too,
     // so the floor lets it trail more: it is for signals whose noise is larger than their changes.
     const float4 deviation = deviationTex.SampleLevel(deviationSampler, previousUv, 0.0);
-    const float4 spread = sqrt(max(m2 / 9.0 - m1 * m1, 0.0));
+    const float4 spread = sqrt(max(m2 - m1 * m1, 0.0));
     const float4 sigma = historyLength >= 4.0 ? max(spread, deviation) : spread;
     const float4 slack = 0.01 + 0.02 * abs(m1);
     // Anti-lag: where the neighbourhood's mean is farther from the history than three times its error (sigma / 3 for
@@ -105,16 +122,25 @@ TemporalOut temporal(FullscreenOut vin) {
     if (rd.filter.w > 0.0)
         history = clamp(history, m1 - rd.filter.w * sigma - slack, m1 + rd.filter.w * sigma + slack);
 #else
-    const float4 sigma = sqrt(max(m2 / 9.0 - m1 * m1, 0.0));
+    const float4 sigma = sqrt(max(m2 - m1 * m1, 0.0));
     // Anti-lag: where the neighbourhood's mean is farther from the history than its noise explains (the error of a
     // mean of 9 samples is sigma / 3), the signal changed (a caster moved, a light turned): the history is cut short.
     // The clamp alone misses it at thin features, whose neighbourhood spans both values.
     const float4 change = abs(m1 - history) - (2.0 / 3.0) * sigma - 0.05;
-    const float lag = saturate(max(max(change.r, change.g), max(change.b, change.a)) * 4.0);
-    if (rd.filter.w > 0.0) history = clamp(history, m1 - rd.filter.w * sigma, m1 + rd.filter.w * sigma);
+    const float lag =
+        samples > 0.0 ? saturate(max(max(change.r, change.g), max(change.b, change.a)) * 4.0) : 0.0;
+    if (rd.filter.w > 0.0 && samples > 0.0)
+        history = clamp(history, m1 - rd.filter.w * sigma, m1 + rd.filter.w * sigma);
+    if (hole) {
+        // Its own sample of the frame before, or of the last few.
+        if (history.a <= 0.0) return o;
+        o.signal = float4(lerp(history.rgb, m1.rgb, lag), filled);
+        o.length.r = max(historyLength * (1.0 - lag), 1.0);
+        return o;
+    }
 #endif
 
-    const float maxLength = rd.temporal.z > 0.5 ? max(rd.temporal.x * current.a, 1.0) : rd.temporal.x;
+    const float maxLength = weighed ? max(rd.temporal.x * current.a, 1.0) : rd.temporal.x;
     const float length = min(historyLength * (1.0 - lag) + 1.0, maxLength);
     o.signal = lerp(history, current, 1.0 / length);
     o.length = float4(length, 0.0, 0.0, 1.0);
@@ -202,7 +228,8 @@ DenoiseInputs rt_denoise_inputs_fs(FullscreenOut vin) {
         o.roughness = float4(1.0, 0.0, 0.0, 0.0);
         return o;
     }
-    const float4 g = normalTex.Load(int3(p, 0));
+    float4 g = normalTex.Load(int3(p, 0));
+    if (g.w > 1.5) g.w -= 2.0; // a surface that light passes through (surface_gbuffer_fs)
     const float4 a = albedoTex.Load(int3(p, 0));
     const float3 P = rtWorldAt(vin.position.xy, d);
     const float3 V = normalize(quenchFrame.cameraPos.xyz - P);

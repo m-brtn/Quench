@@ -127,6 +127,7 @@ void effectsPanel(Context& c, const render::RenderSettings& settings, const rend
                            : e.indirectLight == render::IndirectLight::Probes      ? "probes"
                            : e.indirectLight == render::IndirectLight::ScreenSpace ? "screen gather"
                            : e.indirectLight == render::IndirectLight::Hybrid      ? "hybrid"
+                           : e.indirectLight == render::IndirectLight::Gather      ? "screen probes"
                                                                                    : "sky",
                            s.probes, e.rayDenoiser == render::RayDenoiser::Temporal ? "temporal" : "spatial");
     if (e.pathTracer) ImGui::TextWrapped("Path tracer: %u samples", s.pathSamples);

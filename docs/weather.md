@@ -146,9 +146,10 @@ sample costs about 0.2 µs with 16 cells (M4 Pro, Release).
 | `cloudTemporal` | Volumetric: each frame's march blended into the previous ones', reprojected (on by default) |
 | `cloudSteps` | Volumetric: steps along a view ray through the layer, 8 to 256 (64) |
 | `cloudShadows` | the clouds shade the sun's light on surfaces (on) |
+| `cloudAdaptation` | how far the exposure follows a closed cover, 0 to 1 (0.35; [Light under the clouds](#light-under-the-clouds)) |
 | `cloudsOverScene` | Composite clouds between the camera and surfaces (on). Turn off for tactical views while keeping clouds in the sky and reflections, and their lighting. |
 | `cloudShadowHeight` | the height of the plane the cloud shadow map lies on (0 m): only the clouds above it shade, so a game over a sea of clouds sets it to its ground's height |
-| `skyCubeSize`, `skyCubeFacesPerFrame` | the sky cube with the clouds that surfaces reflect: texels per side (64; 0: none) and faces drawn again per frame (6) |
+| `skyCubeSize`, `skyCubeFacesPerFrame` | the sky cube with the clouds that surfaces reflect: texels per side (64; 0: none, surfaces reflect the sky without its clouds) and faces drawn again per frame (6) |
 
 `Renderer::effects().clouds` and `.skyCube` say what runs after the fallbacks; `RenderStats::clouds`, `cloudWidth`,
 `cloudHeight`, `cloudCover`, `skyCubeFaces` and `cloudsOverScene` (the clouds were also drawn over the scene's
@@ -157,18 +158,19 @@ surfaces, [below](#clouds-in-front-of-the-scene)) what a frame drew.
 **Fallbacks by `gpu::Caps` and formats**, never by platform: `Volumetric` needs sampled Rgba8Unorm 3D textures
 (drawn as the layers of a 2D array and copied in: MoltenVK's portability subset has no 2D views of a 3D image),
 renderable Rgba8Unorm 2D arrays and Rgba16Float targets, else `Layer` with a line in `Renderer::fallbacks()`; the
-sky cube needs a renderable Rgba16Float cube, else surfaces reflect the sky without clouds. Every backend has them
+sky cube needs a renderable Rgba16Float cube, else surfaces reflect the sky's gradient. Every backend has them
 today (SDL GPU's Metal and Vulkan through MoltenVK, the native Metal backend, the iOS Simulator).
 
 **The passes**, every frame with a weather, before the HDR pass (timed ranges `weather`, `clouds`, `sky_cube`;
 `cloud_noise` once):
 
-1. **Noise** (drawn once, in the first frame with volumetric clouds): a 128³ Perlin-Worley shape
-   texture (its red channel spread evenly over 0..1 by a logistic curve fitted to its distribution, so the share of
-   air above `1 - coverage` is about `coverage`; the other channels unused), a 64³ Worley detail texture (32³
-   until 2026-11-10), and a 256² tiling 2D noise for the layer. No octave has cells under 8 texels in the shape
-   and 4 in the detail (since 2026-11-10; finer ones are noise in textures of these sizes). Procedural, in the
-   shaders (`cloudnoise.hlsl`).
+1. **Noise** (drawn once, in the first frame with volumetric clouds), procedural, in the shaders
+   (`cloudnoise.hlsl`): a 128³ texture of the large shapes (Perlin-Worley, the closed cells of a deck, broad swells),
+   each about normal and stored in deviations from its mean, so that a cover c holds cloud above the normal's
+   quantile of 1 - c and a flank rises at the same rate whatever the cover; a 128³ texture of how deep the air cuts
+   into a cloud (round billows on billows, torn wisps); a 256² tiling 2D noise for the layer; and a 1024² one with
+   mips for the upper air (where ice forms, patches, the cells of altocumulus). No octave has cells under 8 texels in
+   the shapes: finer ones are noise in a texture of this size.
 2. **The weather map:** the field drawn by the GPU into a 512² Rgba8Unorm texture, 250 m texels over 128 km around
    the camera (on its texel grid, so it does not swim), with mips. **The cloud shadow map:** a 512² map over 24 km
    (47 m texels): the clouds' transmittance along the sun's direction above the plane y = `cloudShadowHeight` (16
@@ -177,34 +179,37 @@ today (SDL GPU's Metal and Vulkan through MoltenVK, the native Metal backend, th
    above them is shaded by the share over it only. The two maps change slowly: each is drawn every other frame, in turns, and at once when
    it moved with the camera, after a cut or a change of mode.
 3. **The march** (Volumetric) at `cloudResolution` into an Rgba16Float target (premultiplied radiance and
-   transmittance) and a second one that says where along the ray its clouds are (since 0.14.0: their mean distance
-   and its deviation, weighed by what each step takes and stored premultiplied by that weight; before, a depth
-   target with the mean distance): the layer is a shell on a sphere of the planet's radius (6360 km), so the clouds
-   meet the horizon; the march ends at the highest top on the map (a stratus deck is marched through its few hundred
-   metres, a storm through 7.5 km), at most 60 km of path, in steps that grow with the distance (each a constant
-   share of it) and stop when the ray is opaque (the last hundredth takes the light of the last step: left open, it
-   let that share of the sun's disc through a closed deck), jittered per pixel by interleaved gradient noise read at
-   a place of its own in every frame (an R2 sequence of whole pixels: a pattern that only stepped on would repeat
-   along a turning view's reprojection and show as moving stripes); the jitter moves the whole row of steps along
-   the ray (since 2026-11-10; before, each sample within a cell that stayed in place). The light's steps take a
-   noise of their own (a fixed white noise per pixel that steps on through the frames; since 2026-11-10): tied to
-   the march's jitter, where they lay depended on how far behind the cloud's surface the first sample fell,
-   differently for every place of the surface in the row of steps, and the frames' mean kept the steps' shells:
-   level lines over the steep sides of the clouds and ripples over bases seen at a low angle. Over the outer eighth of the
-   weather map's half width what is drawn thins out (the density a view ray meets, since 2026-11-10; before, the
-   coverage, which broke a deck's rim into sunlit bits); nothing is read past the map. **The accumulation** (`cloudTemporal`): each frame's march,
-   smoothed by a 3x3 tent (the jitter's noise is finer than the clouds' shapes), blended at 0.1 with the previous
-   result reprojected by its clouds' mean distance (the distances are blended the same way, read bilinearly), read
-   Catmull-Rom (a bilinear read blurs it a little every frame the view moves,
-   and the blur builds up: smeared clouds while the camera turns) and kept within the range of this frame's 3x3
-   neighbourhood; a cut or a change of mode starts it again.
-4. **The sky cube** (with `skyCubeSize`): the sky with its clouds (24 steps, three light steps, no detail)
+   transmittance) and a second one that says where along the ray its clouds are (their mean distance and its
+   deviation, weighed by what each step takes and stored premultiplied by that weight). The layer is a shell on a
+   sphere of the planet's radius (6360 km), so the clouds meet the horizon. The march ends at the highest top on the
+   map, at most 60 km of path.
+   - *Steps.* In a cloud they are about as long as light gets before it scatters, and a small constant share of the
+     distance farther out (0.45 % at 64 steps: 45 m at 10 km); thin cloud takes longer ones. Clear air is crossed in
+     strides, as long as the shapes around say that nothing is near. A stride that lands in a cloud goes back and on
+     in fine steps. The march stops when the ray is opaque. The light is followed again only for every 3 % of the
+     picture that a step adds.
+   - *The weather over the ray* is read every 180 m and evenly in between. Read in jumps, each one was a step in the
+     cloud's surface: ribs all around the large clouds.
+   - *Jitter.* The whole row of steps moves along the ray, by a place of its own for every pixel and frame: white
+     noise over the pixels, even spacing over the rays through one place of a pixel. An ordered pattern would repeat
+     along a turning view's reprojection and show as moving stripes. The light's steps take a noise of their own.
+     Tied to the march's they left the steps' shells as level lines over the clouds.
+   - *Edges.* Over the outer eighth of the weather map's half width what is drawn thins out. Nothing is read past
+     the map.
+
+   **The accumulation** (`cloudTemporal`) runs at two to four times the march's size: each frame's rays pass through
+   another of 24 places in their pixels, and every pixel of the result takes the rays that come near its centre, up
+   to 7 of them alike. The history is read where the clouds were in the last frame (by the nearest cloud around, and
+   back by the air's drift), Catmull-Rom filtered so that it stays sharp, and kept within the range of this frame's
+   rays around; what lay far outside it counts less. A cut or a change of mode starts it again. The first 10 frames
+   are marched at the full `cloudResolution`, after that 0.56 of it a side is enough to keep the picture.
+4. **The sky cube** (with `skyCubeSize`): the sky with its clouds (16 steps, three light steps, no detail)
    into an Rgba16Float
    cube, `skyCubeFacesPerFrame` faces per frame in turns (all six on the first frame, a cut or a change of mode),
    with mips for rough reflections.
 5. **In the HDR pass** the sky with the clouds over it replaces the plain sky: the march's result upsampled (or the
-   layer drawn per pixel), the cirrus behind it (drawn per pixel in this pass since 0.14.0, no longer a part of the
-   march's result), haze toward the horizon.
+   layer drawn per pixel), haze toward the horizon. The high clouds behind the low ones are a part of the march and
+   its accumulation. With the 2D layer they are drawn per pixel in this pass.
 6. **Over the scene's surfaces** when the camera or the scene reaches the clouds: the next section.
 
 ### Marine clouds
@@ -230,6 +235,7 @@ The renderer estimates the dip of the horizon at the middle of the layer and use
 the sky colour and directional glow in both the visible sky and the reflection cube.
 Cover attenuates this light. The Water demo uses the night gradient when the moon
 takes the directional light slot. Try `set sky trades` and `set time_of_day 18.07`.
+An environment with a [twilight](render.md#twilight) lights them by that instead.
 
 ### Storms seen from below
 
@@ -296,47 +302,71 @@ above them sees the ground through their gaps only. Before, they were a part of 
   to the power of that share). A summit over a closed deck is sunlit with `cloudShadowHeight` left at 0.
 - **Rain and snow end at the cloud base:** see [Rain](#rain).
 
-**Shapes** (after Schneider's cloudscapes for Horizon Zero Dawn, "The real-time volumetric cloudscapes of Horizon
-Zero Dawn", SIGGRAPH 2015, and Nubis, 2017): the weather map's coverage and type at a point; a height profile per
-type (flat bases, round tops for cumulus, a tower for towering cumulus, an anvil for cumulonimbus, a slab for
-stratus); the shape noise at 6 km per tile, sheared along the wind with height, above `1 - coverage`, with edges
-over a fifth of its range; the detail noise at 800 m moves the surface in and out by up to a fifth of the shape's
-range (since 2026-11-10: the round bumps of a cumulus top, wisps at the base; before, it only wore the edge down
-by a third of that, and the clouds were smooth lumps), less where the map has next to no cloud, and fades out
-beyond 20 to 45 km, where it would alias. The noise moves through the field's evolution time, so the clouds change
-shape instead of only scrolling.
+### What the clouds are made of
+
+**Shapes** (after Schneider, "The real-time volumetric cloudscapes of Horizon Zero Dawn", SIGGRAPH 2015, and Nubis,
+2017). The weather map gives the cover and the type at a place. The large shapes come from one noise at 6 km per
+tile, sheared downwind with the height and slower to change along the height than along the ground: one column of
+rising air holds a cloud together from its base to its top.
+
+- A flat base, and flanks that lean in with the height by the type's own profile: a small cloud ends low, only the
+  largest reach their type's top. Tall clouds are wide ones, with the same shapes at more than twice the size.
+- A tower (towering cumulus, cumulonimbus) stands out from a wide foot, and its flanks have turrets the size of
+  hills with the billows on them. A cumulonimbus spreads into an anvil at the layer's top.
+- A deck of stratocumulus is a field of closed cells and rolls, a kilometre or two across with smaller ones among
+  them, thick in their middles and thin along the seams. From a cover of 0.8 on its gaps close.
+- **The air cuts into the flanks**, 300 m deep: round billows with creases between them on a growing cloud, torn
+  wisps under its base and all over a dissolving one. Within 7 km a second reading adds bumps on the bumps. From 24
+  to 50 km, where they would alias, larger readings take over, the hills that the billows stand on. The outline before
+  the cuts lies as far out as they take back on the mean, so the cover stays what the map asks for.
+- **Under a full cover heaps stay apart high up.** Their tops end where each one's own shape does. A cloud that
+  reaches its type's top is cut off there, and a town of them shared one smooth slanted roof.
+
+The noises move through the field's evolution time: the clouds boil, grow and dissolve instead of only scrolling.
 
 **Light** (Hillaire, "Physically based sky, atmosphere and cloud rendering in Frostbite", 2016; Wrenninge, "Oz: the
-great and volumetric", 2013): Beer-Lambert extinction (a mean free path of 25 m at density 1), the scattering
-integrated per step; a light march of 3 to 6 steps toward the sun, growing to about 3 km whatever their number,
-each read at a jittered place of its own. The short steps (up to about 300 m) add up an optical depth; a long
-step reads one place for hundreds of metres, a cloud or none, so it reads the clouds with wider edges, as blurred
-over its length, and lets through one minus the share of it that is in a cloud (the mean of all and nothing: read
-as all or nothing, the far clouds' shadows on near ones were grain that the accumulation did not take out); where
-the last step is in a cloud, the cloud is taken to go on to its top the same way, so a low sun does not reach
-the base of a deck. A powder term (dark creases, bright edges toward the sun); four octaves of multiple scattering
-over the short steps' depth; two Henyey-Greenstein lobes (the silver lining toward the sun). These first orders
-shape the lit sides. Deep in a cloud the light is diffuse (since 2026-11-10): the sky's light and the sun's on a
-level top from above, what the ground sends back from below (grass and earth 0.15 of its light, snow 0.8), each
-left at an optical depth tau as 1 / (1 + 0.27 tau), the two-stream law of a layer that scatters without loss; the
-depth over and under a sample is estimated from its height in its cloud, the cloud's thickness (at most 2 km:
-light also comes in through the sides of a tall one) and how closed the cloud is around it: by the optical depth
-of the first 700 m toward the sun (the side toward the sun is the open one, the far side the cloud's grey shadow
-side) and by the weather map's coverage there (under a deck or a storm cell the light comes through all of the
-cloud above). (In the first commit of 2026-11-10 that depth came from the density at the sample: the light
-followed the noise value by value, bright along every edge.)
-Raining bases are darker. The lights are in the scene's units (what a white surface sends back), so the base of a
-closed deck is as bright as the light it lets through to the ground ([below](#light-under-the-clouds)); until
-2026-11-10 the clouds' ambient light was divided by pi, and a deck was a third as bright as the snow it lit. The
-sun's color and the sky's light come from the scene's own sky (`FrameUniforms`), so sunsets tint the clouds (orange
-edges); the light from above is mostly the dome's blue-grey rather than the palette's ambient color, which at a low
-sun is the warm glow at the horizon and turned the shadow sides brown. Distant clouds fade into the sky's haze,
-under overcast toward the deck's grey; within about 3 degrees of the horizon, where the map's clouds end, the sky
-behind them is the deck's grey as far as the cover is closed, and the haze toward a low sun does not glow under
-a closed cover (`hazeColor` in `quench/Sky.hlsli`). **The cirrus**: fibrous streaks of the layer noise along the
-wind at `cirrusHeight`, lit by the sun's forward scattering. **The 2D layer**: the same coverage with a fraying
-noise at the cloud base, lit by the sun and the sky; flat, but its clouds and their shadows are where the volumetric
-ones would be.
+great and volumetric", 2013). Beer-Lambert extinction with a mean free path of 18 m at full density. A sample takes
+three kinds of light, in the scene's units (what a white surface sends back):
+
+- *The first orders of the sun's light* shape the lit billows: a light march of 3 to 6 steps toward the sun over
+  about 1.4 km, the first as fine as the billows, four octaves of multiple scattering over the short steps' depth,
+  two Henyey-Greenstein lobes (the silver lining) and a powder term for the thin rims away from the sun. A long step
+  reads one place for hundreds of metres, so it reads the clouds with wide edges and lets through one minus the share
+  of it that is in a cloud. Where the last step is in a cloud, the cloud is taken to go on to its top.
+- *The sun's light that has scattered on through the cloud* fills the shaded sides, by all the cloud on the way. It
+  falls off slowly: at an optical depth tau 1 / (1 + 0.27 tau) is left, the two-stream law of a layer that scatters
+  without loss. A small cloud's body is half as bright as its lit side, a great one's a sixth. Under a closed cover
+  it comes down through the deck, and the base is as bright as the light it lets through to the ground. A heaped
+  cloud holds more than twice the water of a deck, and one that rains more again.
+- *The sky's light* by the cloud above and *what the ground sends up* (grass and earth 0.15 of its light, snow 0.8).
+  Every billow hides a part of the sky from the crease beside it.
+
+The sun's color and the sky's light come from the scene's own sky (`FrameUniforms`), so sunsets tint the clouds. The
+light from above is mostly the dome's blue rather than the palette's ambient color, which at a low sun is the warm
+glow at the horizon and turned the shadow sides brown. Distant clouds fade into the sky's haze, under overcast
+toward the deck's grey. Within about 3 degrees of the horizon, where the map's clouds end, the sky behind them is
+the deck's grey as far as the cover is closed (`hazeColor` in `quench/Sky.hlsli`).
+
+**After sunset** (`Environment::twilight`, [Twilight](render.md#twilight)) every cloud takes the sun by its own height: a
+cloud at 900 m sees it until it is 1 degree below the horizon, cirrus at 8 km until 2.9 degrees, and the light goes over
+orange into red before it leaves. The high clouds glow when the low ones are dark. A cloud in the shadow of the earth is
+one soft dark body: the sky is then as bright near the horizon as overhead and lights it from the sides too. Without a
+twilight all of them take the scene's sun.
+
+**The upper air** by the weather map's cirrus amount, volumetric as the low clouds are, behind them in the same
+march:
+
+- *Cirrus.* Ice forms in small cells at `cirrusHeight` and falls up to 1500 m into slower air, so every cell draws a
+  tail behind it: steep under the cell, then more and more level, up to about 10 km long. A ray adds up the tails of
+  all the cells whose ice has drifted across it, in 20 steps. Seen from the side that gives hooks with long hair, from
+  below fans, toward the horizon streaks. The wind's shear and the tails' bend change slowly from place to place, so
+  no two flocks look alike. Ice scatters far forward, with a faint ring 22 degrees from the sun under a full veil.
+- *Altocumulus*, from an amount of 0.3 on, 42 % of the way up from the cloud base: fields of small rounded heaps in
+  bending rows, a few hundred metres thick, marched in 10 steps with their own light. Toward the edges of a field
+  the heaps shrink and stand farther apart.
+
+**The 2D layer**: the same coverage with a fraying noise at the cloud base, lit by the sun and the sky; flat, but its
+clouds and their shadows are where the volumetric ones would be. Its altocumulus is a sheet from the 2D noise.
 
 ## Light under the clouds
 
@@ -355,6 +385,11 @@ ones would be.
   ground's ambient light falls to 0.45 of it, and the fog turns grey; a closed deck shades the sun through the
   shadow map. Where snow lies and is drawn, the ground's ambient light is 0.8 of the light on the ground (snow
   lights the undersides of things, the falling flakes and the clouds' bases from below).
+- **Exposure:** an eye gets used to a grey day in part. `RenderSettings::cloudAdaptation` (0.35 by default) raises
+  the exposure by the inverse of the light's share under the cover to that power: 0 leaves the ground as much darker
+  as the light is (0.31 of a clear day under stratus), 1 keeps it as bright. At 0.35 the picture under a closed
+  stratus deck is about 1.4 times, at 0.6 about 1.7 times as bright as at 0. Snow under a closed cover wants about
+  0.6 to stay white, a thunderstorm 0.1 or less to stay dark. A night scene halves it.
 - **Reflections:** the sky cube (surface sampler 15, `quenchSkyReflection`) holds the sky with its clouds; surfaces
   reflect it in place of the sky's radiance (the lake in the demo, SSR's misses too), blurred by its mips with the
   roughness.
@@ -362,7 +397,8 @@ ones would be.
   blended toward the deck's radiance by the cover (`quenchCloudySky`), not the clouds themselves, and their hits get
   the sun's light dimmed by the mean cover (`quenchOvercastSun`), not the shadow map. A simplification: the probes
   follow a change of the cover, not single clouds (the cube in their misses is open work).
-- `FrameUniforms` has three members for it: `cloudShadow`, `skyCube` and `overcast` (all 0 without clouds); a game
+- `FrameUniforms` has three members for it: `cloudShadow`, `skyCube` and `overcast` (0 without clouds, but for
+  `skyCube`, which then says that surfaces read the clear sky's cube); a game
   shader built on `quench/Surface.hlsli` gets all of this without a change.
 
 ## Rain
@@ -754,6 +790,26 @@ range; 2026-11-07). "Added" is the weather, clouds and sky cube ranges and the H
 | Storm, full size | 0.22, 2.80, 0.21 | 3.23 | 0.22, 3.11, 0.21 | 3.55 |
 | Phone defaults: half size, 48 steps, 1 face | 0.22, 1.11, 0.15 | 1.48 | 0.22, 1.07, 0.15 | 1.44 |
 
+**Since 2026-12-22** the clouds have more shape, the upper air is volumetric, and at the same settings they cost about
+twice as much, in a storm three times. The same scenario on the M4 Pro at 1920 x 1080, 0.34.0 and the new clouds in
+turns, two runs each: weather, clouds, sky cube and the HDR pass, ms.
+
+| Setting | 0.34.0 | new |
+|---|---|---|
+| Clouds off | -, -, -, 0.44 | -, -, -, 0.57 |
+| 2D layer | 0.21, -, 0.07, 0.54 | 0.21, -, 0.17, 1.00 |
+| Volumetric, half size, 64 steps, 2 faces | 0.21, 1.55, 0.32, 0.50 | 0.22, 3.15, 0.71, 0.55 |
+| Volumetric, full size, 64 steps, 2 faces | 0.21, 4.23, 0.34, 0.49 | 0.22, 7.28, 0.72, 0.55 |
+| Storm, half size | 0.20, 1.06, 0.19, 0.45 | 0.34, 3.35, 0.35, 0.55 |
+| Storm, full size | 0.20, 2.90, 0.20, 0.45 | 0.34, 7.38, 0.36, 0.54 |
+| Phone defaults: half size, 48 steps, 1 face | 0.19, 1.14, 0.17, 0.47 | 0.22, 2.51, 0.36, 0.53 |
+
+A phone gets the march back to 1.88 ms on the same Mac with `cloudSteps = 32` (one run), and by less with every step
+down in `cloudResolution`. In Cruiser the clouds range went from 2.9 to 3.8 ms among trade cumulus, from 1.6 to 1.2
+under a closed deck and from 26.6 to 5.9 in its storm seen from the water (`stormSky`).
+
+The rest of this chapter describes the clouds before that.
+
 The march's cost follows its steps more than its pixels (half size has a quarter of the pixels and costs 0.4 of
 full size); a storm costs less than fair weather because its rays turn opaque sooner. The noise is drawn once,
 outside these numbers. Drawing the weather and shadow maps in turns took the weather range from
@@ -978,18 +1034,13 @@ without missed intervals with the thermal reaction on.
   view is an even veil of heavy rain with its streaks, about a kilometre of visibility, without curtains or gaps at
   that range, a middle grey since 2026-11-10 (the veil and the bases above it take the same light, a tenth of the
   light above the storm).
-- The clouds' light since 2026-11-10 was looked at in offscreen captures on the Mac's native backend only (fair
-  weather, towering cumulus at 12 and 3 degrees of sun, a storm, an overcast deck, snowfall at 30, 12 and 5
-  degrees, a downpour, a sun shower), never in motion, on the screen, on Vulkan or on a phone. The level lines
-  and ripples seen in them at first were the light steps' jitter tied to the march's (fixed the same day, above;
-  not the shape noise's texels, as first written here). Known in them now: at full contrast a fine grain is left
-  in thin veils in front of shaded cloud; the shadow sides of fair-weather cumulus are an even grey with little
-  inside them (display values about 180 to 200 against 240 on the lit sides); the detail's bumps are 100 to 400
-  m, nothing finer; a view from inside a cloud is an even pale veil. How the detail's surface and the light's
-  noise look while the clouds and the camera move, nobody has seen. The golden captures of the weather section
-  were not renewed with it. The
-  shafts of the 2D layer's clouds look like smoky blobs more than rain.
-- Clouds beyond 64 km fade out (the weather map's reach). A camera above the cloud base (since 2026-11-08): its
+- The clouds as they are since 2026-12-22 (shapes, light, march, cirrus and altocumulus as volumes) were looked at in
+  offscreen stills of ten skies by day, at dusk and at night, beside photographs of real skies, and in short clips, on
+  the Mac's native Metal backend. The maintainer looked at the same stills and clips. Nobody has seen them in a window
+  or on a phone. A view from inside a cloud is an even pale veil. The shafts of the 2D layer's clouds look like smoky
+  blobs more than rain.
+- Clouds end at 60 km of path and thin out over the outer eighth of the weather map's half width, so a tower beyond
+  that is missing. A camera above the cloud base (since 2026-11-08): its
   light counts only the clouds above it (`Weather::coverAbove`) and the volumetric clouds below the horizon are
   drawn (a sea of clouds under the camera); the 2D layer is still drawn only above the horizon. The clouds' shadow
   map lies on the plane y = 0 unless the game sets `cloudShadowHeight` (since 2026-11-08); since 0.14.0 a surface

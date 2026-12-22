@@ -440,6 +440,7 @@ private:
     id<MTLDevice> m_device;
     id<MTLCommandQueue> m_queue;
     bool m_debug = false;
+    bool m_fineTiles = false; // beginRenderPass: smaller tiles for smaller targets
     id<MTLBuffer> m_zeroUniforms;
     std::vector<id<MTLBuffer>> m_uniformPool;
     // Build scratch, private; grows when a build needs more (command buffers keep the old one alive). Encoders use

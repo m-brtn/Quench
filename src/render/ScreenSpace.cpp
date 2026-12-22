@@ -157,8 +157,8 @@ glm::mat4 ScreenSpace::occlusionHistoryViewProj(const glm::vec3& cameraPos) cons
 }
 
 void ScreenSpace::occlusion(gpu::CommandBuffer& commands, const gpu::Texture& depth, const gpu::Texture& mask,
-                            bool keepRgb, const shader::ScreenSpaceUniforms& uniforms, const glm::mat4& viewProj,
-                            const glm::vec3& cameraPos) {
+                            gpu::TextureRef motion, bool keepRgb, const shader::ScreenSpaceUniforms& uniforms,
+                            const glm::mat4& viewProj, const glm::vec3& cameraPos) {
     {
         const gpu::ColorTarget color{.texture = m_term, .load = gpu::LoadOp::DontCare, .cycle = true};
         if (gpu::RenderPass pass = commands.beginRenderPass(color)) {
@@ -175,7 +175,9 @@ void ScreenSpace::occlusion(gpu::CommandBuffer& commands, const gpu::Texture& de
         const gpu::ColorTarget color{.texture = accumulated, .load = gpu::LoadOp::DontCare};
         if (gpu::RenderPass pass = commands.beginRenderPass(color)) {
             const gpu::TextureSamplerBinding samplers[] = {
-                {m_term, *m_point}, {m_occlusionHistory[std::size_t(1 - m_occlusionIndex)], *m_point}};
+                {m_term, *m_point},
+                {m_occlusionHistory[std::size_t(1 - m_occlusionIndex)], *m_point},
+                {motion, *m_point}};
             pass.bindPipeline(m_temporalPipeline);
             pass.bindSamplers(kFragment, 0, samplers);
             pass.pushUniforms(kFragment, 1, uniforms);

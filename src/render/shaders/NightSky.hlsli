@@ -9,8 +9,8 @@ SamplerState starsSampler : QUENCH_SAMPLER(0);
 Texture2D<float4> starsTex : QUENCH_TEXTURE(2);
 SamplerState starsSampler : QUENCH_SAMPLER(2);
 #elif defined(QUENCH_ENTRY_sky_clouds_fs)
-Texture2D<float4> starsTex : QUENCH_TEXTURE(5);
-SamplerState starsSampler : QUENCH_SAMPLER(5);
+Texture2D<float4> starsTex : QUENCH_TEXTURE(3);
+SamplerState starsSampler : QUENCH_SAMPLER(3);
 #elif defined(QUENCH_ENTRY_pt_fs)
 Texture2D<float4> starsTex : QUENCH_TEXTURE(8);
 SamplerState starsSampler : QUENCH_SAMPLER(8);
@@ -56,7 +56,8 @@ float3 quenchNightSky(float3 col, float3 dir) {
     const float3 light = quenchFrame.sunDisc.rgb * quenchFrame.sunDir.w * quenchFrame.sunGlow.w;
     const float lit = saturate(luminance(light));
     if (quenchFrame.skyZenith.w > 0.0)
-        col += quenchStars(dir, pixel * saturate(dot(dir, quenchFrame.cameraFwd.xyz))) * (quenchFrame.skyZenith.w * (1.0 - lit * exp2(-48.0 * d2)));
+        col += quenchStars(dir, pixel * saturate(dot(dir, quenchFrame.cameraFwd.xyz))) *
+               (quenchFrame.skyZenith.w * (1.0 - lit * exp2(-48.0 * d2)));
     [branch] if (lit > 0.0 && d2 < 0.12) {
         const float radius = sqrt(max(1e-8, 2.0 - 2.0 * quenchFrame.sunDisc.w));
         const float r = sqrt(d2) / radius;

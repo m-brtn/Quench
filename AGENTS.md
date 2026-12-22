@@ -6,6 +6,16 @@ people who want to make games: what the engine does and where it runs; verificat
 
 ## Project overview
 
+**Since 0.34.0 (2026-12-22, not released).** `IndirectLight::Gather` lights the frame from a probe on
+every 8 x 8 pixels, traced into the ray tracing structures with the probe grid behind them. The
+clouds have marched cirrus and altocumulus, twilight and a bright air over the sea. New for games:
+`RenderSettings::sunGlare` and `eyeAdaptation`, `MaterialDesc::clearCoat` and `waterLight`,
+`Scene::setWakeTransom` and `wakeHollow` (the hollow behind a planing hull), `WakePropellers::lift`,
+`PassContext::renderDepth` (the scene's depth at its own size below 100% render scale) and
+`QUENCH_SURFACE_CUT(i)`. Native Metal on the Mac shades passes of up to 4 million pixels in tiles of
+16 x 16. See `docs/render.md`, `docs/weather.md`, `docs/water.md`, `docs/performance.md` and
+`devlog/2026-12-22.md`. Run on the Mac only, checked in stills and offscreen clips.
+
 **Current release (2026-12-21) · [0.34.0](docs/releases/v0.34.0.md).** Set
 `RenderSettings::waterReflectionFilter` to filter the scene image on the open sea.
 Screen and ray hits share the same direction. Short waves still modulate Fresnel.
@@ -1325,12 +1335,20 @@ src/                   sources and internal headers per module (src/core/Platfor
                        trails' strips and their draws (particles.hlsl, ParticleUniforms.h); SceneParticles: the
                        scene's systems and trails; Water: the sea's waves on the GPU (the spectrum and the FFT by
                        compute) or from the CPU, their textures, the surface's rings and its draw, the bed map,
-                       the wake map and the view from under the water (water.hlsl, WaterUniforms.h))
+                       the wake map and the view from under the water (water.hlsl, WaterUniforms.h); SkyAir: the sky
+                       around the horizon worked out once a frame on the CPU for every surface's haze (the formulas
+                       of quench/Sky.hlsli a second time); SkyCube: the clear sky in a cube for reflections
+                       where the clouds draw none; SunGlare, EyeAdaptation: the sun in the lens, the lift of
+                       dark views; WallDepth: what authored walls hide, on the CPU; gather.hlsl, GatherRays.hlsli:
+                       the screen's probes (IndirectLight::Gather); rthin.hlsl: leaves shrunk to what their texture
+                       covers, for the rays; RaySea.hlsli: the sea that rays meet)
 shaders/quench/        the engine shader library (#include "quench/..."): BRDF (also anisotropic), shadows, sky, fog,
                        tone curves, surface shaders, the probe grid, area lights (AreaLights.hlsli: LTC), the
                        clouds' shadow and the sky cube (Clouds.hlsli, Cube.hlsli), the rain and snow on surfaces
                        (Rain.hlsli: wetness, puddles, ripples, the snow cover), plants in the wind (Wind.hlsli:
-                       the field in a shader, sway); SceneUniforms.h, the uniform structs shared by C++ and HLSL;
+                       the field in a shader, sway), the light waves throw on what stands over them
+                       (WaterLight.hlsli), the screen probes' light on a surface (Gather.hlsli); SceneUniforms.h, the
+                       uniform structs shared by C++ and HLSL;
                        WeatherField.h, the weather and wind field shared by quench_weather and the shaders;
                        ParticleField.h, the particles' motion and look shared by quench_particles and the shaders;
                        WaterField.h, the waves' modes and their motion shared by quench_water and the shaders

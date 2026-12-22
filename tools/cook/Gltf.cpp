@@ -53,7 +53,7 @@ Result<fastgltf::Asset> loadGltf(const std::filesystem::path& source, fastgltf::
 
     fastgltf::Parser parser(fastgltf::Extensions::KHR_mesh_quantization | fastgltf::Extensions::KHR_texture_transform |
                             fastgltf::Extensions::KHR_materials_emissive_strength |
-                            fastgltf::Extensions::KHR_materials_unlit);
+                            fastgltf::Extensions::KHR_materials_clearcoat | fastgltf::Extensions::KHR_materials_unlit);
     if (extras) {
         *extras = {};
         parser.setExtrasParseCallback(readExtras);

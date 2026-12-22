@@ -22,6 +22,8 @@
 
 #include "quench/Shared.h"
 
+#define QUENCH_HAZE_RING 17 // FrameUniforms::hazeRing
+
 // The weather maps of surface sampler 14 (quench/Clouds.hlsli, quench/Rain.hlsli): one texture of
 // QUENCH_WEATHER_MAPS_WIDTH x QUENCH_WEATHER_MAPS_HEIGHT texels in three regions. Rows 0 to QUENCH_RAIN_MAP_ROW - 1:
 // the clouds' shadow (r); rows QUENCH_RAIN_MAP_ROW to QUENCH_WETNESS_ROW - 1: the rain occlusion map (r: the depth of
@@ -34,6 +36,18 @@
 #define QUENCH_RAIN_MAP_ROW 512
 #define QUENCH_WETNESS_ROW 1024
 #define QUENCH_WETNESS_GRID 16
+
+// The screen's probes (quench/Gather.hlsli): the side of a probe's tile in pixels, and how many rays a probe has along
+// each side of its square of directions. At most 8: the place in the tile is packed in six bits.
+#define QUENCH_GATHER_TILE 8
+#define QUENCH_GATHER_RAYS 3
+
+// The map of the light the waves throw back (quench/WaterLight.hlsli): a tile's texels per side without its border,
+// the border that repeats the other side's, the way of the first channel (m), and the sine of the lowest sun.
+#define QUENCH_WATER_LIGHT_TILE 256.0f
+#define QUENCH_WATER_LIGHT_BORDER 2.0f
+#define QUENCH_WATER_LIGHT_RUN 0.3f
+#define QUENCH_WATER_LIGHT_LOW 0.38f
 
 #define QUENCH_MAX_CASCADES 4
 #define QUENCH_MAX_LIGHTS 64
@@ -70,18 +84,21 @@ struct QUENCH_ALIGN16 FrameUniforms {
     float4x4 shadowViewProj[QUENCH_MAX_CASCADES]; // world -> shadow clip per cascade (standard depth)
     float4 cascadeSplits;                         // view distance of the far end of each cascade (m)
     float4 cascadeTexel;                          // world size of one shadow texel per cascade (m)
-    float4 shadowParams;  // x: cascades (0: no sun shadows), y: 1 / map size, z: filter (0, 1, 2), w: normal offset
-    float4 cameraPos;     // xyz, w: time (s)
-    float4 cameraFwd;     // xyz: unit view direction, w: near plane (m)
-    float4 sunDir;        // xyz: unit direction towards the sun, w: 1 when the scene has a sun
-    float4 sunColor;      // rgb: irradiance of the sun on a surface facing it (linear HDR)
-    float4 sunDisc;       // rgb: radiance of the sun disc in the sky, w: cos of the disc's angular radius
-    float4 skyZenith;     // rgb: sky radiance overhead, w: star intensity
-    float4 skyHorizon;    // rgb: sky radiance at the horizon
+    float4 shadowParams; // x: cascades (0: no sun shadows), y: 1 / map size, z: filter (0, 1, 2), w: normal offset
+    float4 cameraPos;    // xyz, w: time (s)
+    float4 cameraFwd;    // xyz: unit view direction, w: near plane (m)
+    float4 sunDir;       // xyz: unit direction towards the sun, w: 1 when the scene has a sun
+    float4 sunColor;     // rgb: irradiance of the sun on a surface facing it (linear HDR)
+    float4 sunDisc;      // rgb: radiance of the sun disc in the sky, w: cos of the disc's angular radius
+    float4 skyZenith;    // rgb: sky radiance overhead, w: star intensity
+    // rgb: sky radiance at the horizon. w, with skyAmbient.w and groundAmbient.w: red, green and blue of the light in
+    // the air around a sun near the horizon, on the horizon under it (render::Environment::twilight; quenchTwilight in
+    // quench/Sky.hlsli)
+    float4 skyHorizon;
     float4 skyGround;     // rgb: radiance below the horizon, w: atmosphere (0: gradient only, 1: scattering model)
     float4 sunGlow;       // rgb: glow and haze tint around the sun, w: draw a lunar disc
-    float4 skyAmbient;    // rgb: diffuse irradiance from the sky on a surface facing up
-    float4 groundAmbient; // rgb: diffuse irradiance from below on a surface facing down
+    float4 skyAmbient;    // rgb: diffuse irradiance from the sky on a surface facing up, w: see skyHorizon
+    float4 groundAmbient; // rgb: diffuse irradiance from below on a surface facing down, w: see skyHorizon
     float4 fogParams;     // x: density at the base height (1/m), y: height falloff (1/m), z: base height (m),
                           // w: sun scattering (0..1)
     float4 fogColor;      // rgb: fog radiance away from the sun, w: maximum fog amount (0..1)
@@ -92,10 +109,13 @@ struct QUENCH_ALIGN16 FrameUniforms {
     // sampler 7 the reflections (rgb radiance, a: weight), bit 4: sampler 8 the indirect light (rgb, irradiance /
     // pi), bit 5: the probe grid (samplers 10 and 11, probeGrid) lights what bit 4 does not, bit 6: sampler 7 the
     // screen-space reflections (rgb radiance, a: confidence, which scales their weight), bit 7: sampler 8 holds
-    // screen-space diffuse light (rgb cosine-weighted radiance, alpha the share of the hemisphere covered).
+    // screen-space diffuse light (rgb cosine-weighted radiance, alpha the share of the hemisphere covered), bit 8: in
+    // the transparent surfaces' uniforms: sampler 7 holds the mirror image of each pixel's nearest pane, bit 9: sampler
+    // 8 holds the screen's probes (quench/Gather.hlsli).
     float4 options;
     // Translucent casters (render::ShadowMode::Translucent) in the transmittance maps: x: the cascades that have them
-    // (bit n: cascade n; 0: none, the maps are not read), y: 1 / transmittance map size, zw: unused.
+    // (bit n: cascade n; 0: none, the maps are not read), y: 1 / transmittance map size. z: 1 / the distance from the
+    // eye beyond which the prepass's G-buffer takes only the mesh's normal (0: nowhere), w: the height below which too.
     float4 shadowTransmittance;
     float4 transmittanceBias; // per cascade: how far (shadow depth) a receiver lies behind a caster before it is tinted
     // The probe grid (quench/Probes.hlsli), per cascade (probeAtlas.z of them): xyz: the cell of its first probe (a
@@ -107,7 +127,8 @@ struct QUENCH_ALIGN16 FrameUniforms {
     // without surfaces near them left out (with either, the irradiance atlas has a row of data per probe row).
     float4 probeAtlas;
     // x: the roughness above which surfaces reflect the sky instead of the traced (or screen-space) reflections,
-    // y: probe grid follows a moving frame, z: inverse range of the near diffuse solution (0: no limit).
+    // y: probe grid follows a moving frame, z: inverse range of the near diffuse solution (0: no limit),
+    // w: inverse range of the traced reflections (0: no limit).
     float4 rayLighting;
     // xyz: local-to-world basis columns. w: components of the probe frame origin.
     float4 probeX;
@@ -125,8 +146,8 @@ struct QUENCH_ALIGN16 FrameUniforms {
     // the map's corner (world x and z, m) followed along the sun's direction from that plane down to y = 0, where
     // quenchCloudShadow meets a point's line toward the sun, z: 1 / its size (m), w: 1 when it is read.
     float4 cloudShadow;
-    // The sky cube (sampler 15: the sky with its clouds, for the sky's reflection): x: 1 when it is read, y: its last
-    // mip level.
+    // The sky cube (sampler 15: the sky with its clouds, or the clear one, for the sky's reflection): x: 1 when it is
+    // read, y: its last mip level.
     float4 skyCube;
     // How overcast it is around the camera: rgb: the radiance of a closed cloud deck's base (in the lights' units:
     // as bright as the light it gives the ground, skyAmbient under a closed cover), w: the cover (0..1). The
@@ -154,6 +175,18 @@ struct QUENCH_ALIGN16 FrameUniforms {
     // no channel).
     float4 lightning;
     float4 lightningColor;
+    // The moist air over a sea (render::Environment::hazeDensity; quenchHazeLight in quench/Sky.hlsli): x: its
+    // extinction at the fog's base height for green light (1/m; 0: none), y: 1 / the height in which it thins by e
+    // (1/m), z: how much brighter it is toward the sun (0..1), w: how high the sun is for
+    // its colours (0: at the horizon).
+    float4 seaHaze;
+    // rgb: the radiance of a deep layer of it, away from the sun, w: what brings the scattering sky (quenchAtmosphere)
+    // to the brightness of skyZenith overhead
+    float4 seaHazeColor;
+    // The air around the horizon as every surface's haze reads it (quenchHazeRing in quench/Sky.hlsli), from the
+    // sun's bearing (0) to the far side in even steps of the sine of half the angle: rgb: the sky's radiance just above
+    // the horizon, the clouds' grey under a closing cover, w: how much of the twilight's arch lies there.
+    float4 hazeRing[QUENCH_HAZE_RING];
 };
 
 // One registered instance in the frame's instance buffer.
@@ -182,6 +215,9 @@ struct QUENCH_ALIGN16 MaterialUniforms {
     // water it collects (MaterialDesc::puddles), z: 1 for water (MaterialDesc::water), w: how much snow lies on it
     // (MaterialDesc::snow; 0 for water)
     float4 weather;
+    // The clear layer over it: x: its share (MaterialDesc::clearCoat), y: its roughness, z: what it reflects seen
+    // straight on. w: 1 when texture 3 is the map of the light the waves throw back (quench/WaterLight.hlsli)
+    float4 coat;
 };
 
 // A light other than the sun: `color.w` selects the type (0 directional, 1 point, 2 spot, 3 rect, 4 disk, 5 tube).

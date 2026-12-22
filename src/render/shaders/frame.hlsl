@@ -7,6 +7,7 @@
 
 #include "quench/Bindings.hlsli"
 #include "quench/Common.hlsli"
+#include "quench/Fog.hlsli"
 #include "quench/Frame.hlsli"
 #include "quench/Fullscreen.hlsli"
 #include "quench/SceneUniforms.h"
@@ -66,8 +67,8 @@ float4 sky_fs(FullscreenOut vin) : SV_Target0 {
     float3 col = quenchVisibleSky(skyRadiance(dir), dir);
     // Horizon haze matches the fog color.
     if (quenchFrame.fogParams.x > 0.0) {
-        const float haze = pow(1.0 - saturate(abs(dir.y)), 6.0) * 0.6 * quenchFrame.fogColor.w;
-        col = lerp(col, hazeColor(dir), haze);
+        const float4 fog = quenchSkyFog(dir);
+        col = lerp(col, fog.rgb, fog.a * quenchFrame.fogColor.w);
     }
     return float4(col, 1.0);
 }
@@ -75,11 +76,21 @@ float4 sky_fs(FullscreenOut vin) : SV_Target0 {
 
 // ---------------------------------------------------------------- fullscreen passes
 
-#if defined(QUENCH_ENTRY_velocity_fs) || defined(QUENCH_ENTRY_taa_fs) || defined(QUENCH_ENTRY_bloom_down_fs) || \
-    defined(QUENCH_ENTRY_bloom_up_fs) || defined(QUENCH_ENTRY_tonemap_fs) || defined(QUENCH_ENTRY_fxaa_fs)
+#if defined(QUENCH_ENTRY_sky_face_fs) || defined(QUENCH_ENTRY_velocity_fs) || defined(QUENCH_ENTRY_taa_fs) || defined(QUENCH_ENTRY_bloom_down_fs) || \
+    defined(QUENCH_ENTRY_bloom_up_fs) || defined(QUENCH_ENTRY_tonemap_fs) || defined(QUENCH_ENTRY_fxaa_fs) || defined(QUENCH_ENTRY_eye_fs)
 cbuffer PostBlock : QUENCH_UNIFORM(1) {
     PostUniforms post;
 };
+#endif
+
+#if defined(QUENCH_ENTRY_sky_face_fs)
+#include "quench/Clouds.hlsli"
+#include "quench/Cube.hlsli"
+
+// A face (params.x) of the clear sky's cube, which surfaces reflect (SkyCube): without the sun's disc.
+float4 sky_face_fs(FullscreenOut vin) : SV_Target0 {
+    return float4(quenchCloudySky(quenchCubeDirection(int(post.params.x), vin.uv)), 1.0);
+}
 #endif
 
 #if defined(QUENCH_ENTRY_velocity_fs)
@@ -90,6 +101,26 @@ SamplerState depthSampler : QUENCH_SAMPLER(0);
 // infinity (the sky) stay homogeneous, so only the camera's rotation moves them.
 float4 velocity_fs(FullscreenOut vin) : SV_Target0 {
     const float d = depthTex.Load(int3(vin.position.xy, 0));
+    const float2 ndc = float2(vin.uv.x * 2.0 - 1.0, 1.0 - vin.uv.y * 2.0);
+    const float4 w = mul(quenchFrame.invViewProj, float4(ndc, d, 1.0));
+    const float2 v = clipToUv(mul(quenchFrame.viewProjStable, w)) - clipToUv(mul(quenchFrame.prevViewProj, w));
+    return float4(v, 0.0, 1.0);
+}
+#endif
+
+#if defined(QUENCH_ENTRY_velocity_front_fs)
+Texture2D<float> depthTex : QUENCH_TEXTURE(0);
+SamplerState depthSampler : QUENCH_SAMPLER(0);
+Texture2D<float> solidTex : QUENCH_TEXTURE(1);
+SamplerState solidSampler : QUENCH_SAMPLER(1);
+
+// The camera's motion of what has come in front since the motion of the solid surfaces was drawn for the rays (their
+// depth in solidTex): a water's surface. With the motion of its bed, or of the sky behind it, its ripples and its foam
+// would smear as soon as the camera travels.
+float4 velocity_front_fs(FullscreenOut vin) : SV_Target0 {
+    const int3 p = int3(vin.position.xy, 0);
+    const float d = depthTex.Load(p);
+    if (d <= solidTex.Load(p) * 1.00001) discard; // reversed depth
     const float2 ndc = float2(vin.uv.x * 2.0 - 1.0, 1.0 - vin.uv.y * 2.0);
     const float4 w = mul(quenchFrame.invViewProj, float4(ndc, d, 1.0));
     const float2 v = clipToUv(mul(quenchFrame.viewProjStable, w)) - clipToUv(mul(quenchFrame.prevViewProj, w));
@@ -246,7 +277,7 @@ float4 taa_fs(FullscreenOut vin) : SV_Target0 {
 #endif
 
 #if defined(QUENCH_ENTRY_bloom_down_fs) || defined(QUENCH_ENTRY_bloom_up_fs) || defined(QUENCH_ENTRY_tonemap_fs) || \
-    defined(QUENCH_ENTRY_fxaa_fs)
+    defined(QUENCH_ENTRY_fxaa_fs) || defined(QUENCH_ENTRY_eye_fs)
 Texture2D<float4> src : QUENCH_TEXTURE(0);
 SamplerState srcSampler : QUENCH_SAMPLER(0);
 #endif
@@ -312,16 +343,48 @@ float3 quenchToTarget(float3 display, float mode) {
     return mode > 0.5 ? pow(saturate(display), ((float3)(2.2))) : display;
 }
 
+#if defined(QUENCH_ENTRY_eye_fs)
+Texture2D<float4> heldTex : QUENCH_TEXTURE(1);
+SamplerState heldSampler : QUENCH_SAMPLER(1);
+
+// The factor for the exposure that the eye adds where the picture is dark as a whole (RenderSettings::eyeAdaptation), one
+// texel. post.params x: this frame's share of a rise, y: of a fall (1: no frames before), z: the exposure, w: the
+// strength; post.params2 x: the frame's number. The middle of the picture counts for more than its corners.
+static const float kEyeDark = 0.14; // the mean (of logarithms) of an exposed picture below which it counts as dark
+static const float kEyeWidest = 2.6;
+float4 eye_fs(FullscreenOut vin) : SV_Target0 {
+    const float2 shift = frac(float2(0.7548777, 0.5698403) * post.params2.x);
+    float sum = 0.0, weights = 0.0;
+    [loop] for (int y = 0; y < 14; ++y) {
+        [loop] for (int x = 0; x < 24; ++x) {
+            const float2 uv = (float2(float(x), float(y)) + shift) / float2(24.0, 14.0);
+            const float2 q = uv - 0.5;
+            const float w = 1.0 - 1.2 * dot(q, q);
+            const float light = luminance(src.SampleLevel(srcSampler, uv, 0.0).rgb) * post.params.z;
+            sum += w * log2(min(max(light, 0.004), 4.0));
+            weights += w;
+        }
+    }
+    const float gain = clamp(exp2((log2(kEyeDark) - sum / weights) * post.params.w), 1.0, kEyeWidest);
+    if (post.params.y >= 1.0) return float4(gain, gain, gain, 1.0);
+    const float held = heldTex.Load(int3(0, 0, 0)).x;
+    const float now = lerp(held, gain, gain > held ? post.params.x : post.params.y);
+    return float4(now, now, now, 1.0);
+}
+#endif
+
 #if defined(QUENCH_ENTRY_tonemap_fs)
 Texture2D<float4> bloomTex : QUENCH_TEXTURE(1);
 SamplerState bloomSampler : QUENCH_SAMPLER(1);
+Texture2D<float4> eyeTex : QUENCH_TEXTURE(2); // eye_fs, white without it
+SamplerState eyeSampler : QUENCH_SAMPLER(2);
 
 // post.params x: sharpening, y: bloom strength, z: exposure, w: curve (0 ACES, 1 AgX); post.params2 x: vignette,
 // y: 1 = write luma to alpha (FXAA follows), z: target mode (quenchToTarget), w: dither; post.params3 (HDR output,
 // x > 0): x headroom, y paper white, z and w the knee of the HDR shoulder (scene value, slope).
 #if defined(QUENCH_ENTRY_tonemap_far_fs)
-Texture2D<float> focusDepth : QUENCH_TEXTURE(2);
-SamplerState focusSampler : QUENCH_SAMPLER(2);
+Texture2D<float> focusDepth : QUENCH_TEXTURE(3);
+SamplerState focusSampler : QUENCH_SAMPLER(3);
 
 float farWeight(float d) {
     return smoothstep(0.0, 1.0, post.focus.x / max(d, 1e-10) - post.focus.y);
@@ -379,7 +442,7 @@ float4 tonemap_fs(FullscreenOut vin) : SV_Target0 {
     // edges and a clipped sun near the top would show darker than the less darkened sky below it.
     const float2 q = uv - 0.5;
     const float3 balance = float3(post.texel.z, 1.0, post.texel.w);
-    c *= balance * post.params.z * saturate(1.0 - post.params2.x * dot(q, q) * 1.6);
+    c *= balance * post.params.z * eyeTex.Load(int3(0, 0, 0)).x * saturate(1.0 - post.params2.x * dot(q, q) * 1.6);
     // Grade in the same scene-linear space for SDR and HDR. Leave the
     // neutral path untouched, including its rounding before dithering.
     if (any(post.grade != 1.0)) {

@@ -215,6 +215,11 @@ staging, requests and all three downloads. Track `clusterPagesGpu`, `clusterPage
 `clusterPagesRead`, `clusterPageFeedbackBytes` and, on read frames, `clusterPageRequests` and
 `clusterPagesHidden`. The latter counts rejected placements, before sharing.
 
+With `residentBytes` every page of a full pool can still be wanted. When a page waits whose pixel error is at
+least twice that of others, enough of the least needed automatic pages yield: `clusterWanted` turns false for their
+placements. Follow it as usual. They go back to the fallback and the next update releases them. Pages of a similar
+need do not take turns, and none yields when that would not make enough room.
+
 Portable paths, disabled GPU selection or insufficient workspace use CPU selection.
 Zero tolerance requests full visible detail subject to the pool cap. To submit placement
 requests manually, omit the ID from `bindCluster` and call `stream.requestCluster(id, instance)`
@@ -225,6 +230,22 @@ For a uniform scale transform the camera into object space, use half the render 
 tan(vertical FOV / 2) for pixels, and a positive tolerance in pixels. Preload and keep are in local
 units on that path.
 
+## Draw order
+
+Cut-outs cannot be sorted out before their shader ran: every one of the overlapping leaves of a crown is shaded,
+unless something in front is in the depth already. So the renderer draws the solids first, then what a vertex shader
+moves, then the cut-outs (`alphaCutoff > 0`). Leaves behind hills and houses then fail the depth test. The price is
+the ground under leaves, which is now shaded before they cover it. Looking down on trees over an expensive ground
+shader can cost a few percent more than the reverse. Set `alphaCutoff` only on materials that need it.
+
+From a million triangles of plants and cut-outs in view they also get a pass of their own
+(`RenderStats::plantPass`). A tile-based GPU starts to shade a pass when all of its triangles are binned. With two
+passes it bins the plants while it shades the solids. The image and the depth are stored and loaded once more.
+
+The nearest surface shows whatever the order. Of two at exactly the same depth the later one shows. On an M4 Pro the
+screen derivatives at the edges of triangles, and with them the texture level, also depend a little on what else is
+drawn, so a few pixels there can come out some levels different.
+
 ## Reducing raster work
 
 Only sun caster culling is on by default among these `RenderSettings` options. In the Water demo, open
@@ -233,17 +254,43 @@ intended view. Extra draws, buffer traffic and CPU tests can cost more than the 
 
 - **Walls.** Pass world-space `Occluder` panels to `Scene::setOccluders` and enable `occlusionCulling`.
   Each panel spans its centre plus or minus its two half axes. Keep it inside an opaque surface, split
-  around openings and replace the list when walls move or disappear. The camera considers up to 16 panels
-  ranked by apparent area. Only bounds completely behind and inside one panel's projected outline qualify.
+  around openings and replace the list when walls move or disappear. The camera tests bounds against the
+  16 panels that look largest, one by one, and against all panels together: they are drawn on the CPU into
+  a small depth map (512 x 288), so a row of houses hides what no single wall does. A gap narrower than
+  about 4 pixels of a 1080p image can be missed there.
   Casters and ray geometry remain in the scene. `RenderStats::occluded` counts whole instances skipped.
+  A surface with a vertex function is drawn away from its mesh, so its instances are always drawn. Set
+  `occlusionPadding` to the farthest it moves a vertex (metres) to cull them too: the palms behind a town.
+- **Depth from the prepass.** Traced and screen-space effects need a depth prepass. When it draws what the main
+  pass draws, to the pixel, the main pass starts from its depth and shades only what is seen
+  (`RenderStats::depthReused`). This pays under trees, where most leaves are hidden by others. Every opaque
+  surface in the prepass has to be the standard one or bring its `surface_gbuffer_fs`
+  (`SurfaceDesc::gbufferShader`). A prepass that ends at `indirectRange` or `reflectionRange` works too: what lies
+  farther is drawn as before. Native lists with temporal Hi-Z and the cluster visibility buffer keep their own depth.
+  A prepass is not added for this alone: over the whole view, measured from the air, from the shore and in a wood, it
+  cost about as much as it saved.
+- **A range for the rays.** Set both `indirectRange` and `reflectionRange` and the prepass draws only what lies
+  within the longer one, the tracing passes cover only that part of the screen, and a frame without a surface in
+  reach traces nothing (`RenderStats::raysIdle`): a map seen from high above pays for no ray. Beyond the reach of its
+  readers, and deeper than 0.6 m under an open sea, the prepass writes the mesh's normal and does not run the surface
+  function. A function that discards by itself names a call that does just that before including
+  `SurfaceEntries.hlsli`:
+
+  ```hlsl
+  #define QUENCH_SURFACE_CUT(i) leafCut(i) // i: QuenchSurfaceInput; discards where the surface function does
+  ```
+
+- **Motion nobody sees.** A rigid instance whose own motion since the last frame is under 1/64 pixel is not drawn
+  into the motion vectors: a yacht at anchor a kilometre away.
 - **Resident cluster LOD (experimental).** Set `MeshDesc::clusterLod` for procedural meshes, or list exact
   asset paths in `SceneAssetsSettings::clusterLodModels` for cooked models. To prepare all eligible
   parts on the decoder, set `SceneAssetsSettings::clusterAllRigidModels` before loading. Start with
   `RenderSettings::clusterLodErrorPixels = 1.5f`. Zero restores the full resident mesh. Keep the model LOD fixed
   for comparisons. For this path leave `clusterTriangles` at zero.
   - During upload preparation (on the decode worker for models), Quench sorts triangles spatially into a
-    binary tree with 128, 256 or 512 triangles per leaf depending on source size. Native trees with
-    over 64 leaves use a shared workgroup frontier. Rejected branches stop before their children. Each interior approximation uses the original vertices,
+    binary tree. A leaf holds 128 triangles. Above 65,536 triangles the leaves double with the source, so that no
+    tree has more than 512 of them. Native trees with over 64 leaves use a shared workgroup frontier. Rejected
+    branches stop before their children. Each interior approximation uses the original vertices,
     accounts for normals and locks open edges. The full-detail prefix contains the same triangles in leaf
     order. Avoid geometry that relies on coplanar draw order. Additional indices are capped at the original
     index count. The tree and all approximations stay resident.
@@ -256,8 +303,10 @@ intended view. Extra draws, buffer traffic and CPU tests can cost more than the 
   - Inspect `clusterLodInput`, `clusterLodCulled` and `clusterLodDrawn` once per camera frame.
     Subtract the last two from the first to measure simplification alone. `clusterLodProxies` counts
     accepted interior nodes and `clusterLodDraws` counts CPU ranges plus GPU submissions. Watch frame time and calls,
-    since each instance can select different ranges. The error metric is an estimate, especially for
-    textures and highlights.
+    since each instance can select different ranges. The error is an estimate: an area-weighted mean distance with
+    a share for the normals, not a bound. On rocks and reefs the largest deviation measured was 1 to 2 times the
+    stored error. Separate small parts (a screw, an edge strip) can vanish whole and count little. Texture
+    coordinates, colours and tangents are not in it.
   - Adjacent instances with the same pipeline, mesh, material and identical visible index ranges stay
     instanced. The CPU compares the cuts for repeated instances. `clusterLodShared` counts the extra
     copies sharing those ranges. The CPU path submits one draw per contiguous range in each run.
@@ -281,12 +330,14 @@ intended view. Extra draws, buffer traffic and CPU tests can cost more than the 
     custom vertex deformation. The latter three opaque categories render once after the capture.
     Existing ray and screen-space prepasses and custom opaque passes keep current-frame visibility.
     `clusterDepthTemporal` reports the history path. `clusterDepthReused` reports actual reuse.
-    The first frame, camera cuts, changes of scene, projection or size, interrupted history and
-    translations over 0.1 m start with frustum and authored-wall tests alone.
-    The shader projects current bounds into the last jittered camera. A one-pixel margin covers
-    jitter. History excludes depth closer than one metre along the camera axis and pads the bounds
-    further for parallax on small translations. A 32 by 16 mask invalidates the old projected
-    bounds of moved or removed rigid casters. New views and dense motion can reduce culling.
+    The first frame, camera cuts, interrupted history and changes of scene, projection or size start with
+    frustum and authored-wall tests alone. The shader projects current bounds into the last jittered camera with a
+    margin of one pixel for the jitter. For a still eye a 32 by 16 mask invalidates the old projected
+    bounds of moved or removed rigid casters. When the eye moved, or movers cover the whole mask, the old depth
+    only predicts what is visible: after the opaque pass the ranges it rejected are tested once more against the
+    depth of this frame, and those that show are drawn in a pass of their own after the plants and cut-outs.
+    Nothing visible is missing in any frame, at any speed of the eye. That pass costs time: see
+    `clusterLodAdaptiveHiZ`.
   - Native lists keep a GPU arena for mesh trees and source indices, keyed by scene and
     generational mesh handles. Vertex buffers stay with the original meshes. The immutable
     prefix grows as meshes enter view. Pin the visible set, recycle cold ranges on pressure and
@@ -299,16 +350,21 @@ intended view. Extra draws, buffer traffic and CPU tests can cost more than the 
     (`clusterCutReused`). Even after movement the GPU skips writes where the job layout,
     leaf spans and destination still match. Depth refinement uses separate arguments and
     appends scratch, keeping the baseline available. With a cached baseline there are zero
-    selection dispatches without depth and four with depth. A cold baseline costs four more.
+    selection dispatches without depth and four with depth. A cold baseline costs four more, and so does the
+    second look after a frame that began with old depth.
   - `clusterLodAdaptiveHiZ` optionally samples temporal visibility. One asynchronous readback
-    of the final counts and saved baseline metadata uses 28 bytes per command. Polling its
+    of the final counts and saved baseline metadata uses 28 bytes per command, 48 with a second look. Polling its
     completion fence avoids a CPU wait. `clusterDepthSavings` is the fraction of list triangles
     removed after accounting for overflow and instancing, or -1 before the first result.
     Below 4% the renderer pauses depth capture and refinement for 180 frames
     (`clusterDepthBypassed`). A new sample must reach 6% to keep it enabled after a pause.
-    Active views resample after 60 frames. Cuts, scene and projection changes, moving over
-    three metres or turning past a forward-vector dot product of 0.96 reset the trial.
+    While the eye moves the limits are 50% and 60%, because of the second look: with 50 houses in view on an
+    M4 Pro, hiding 40% of the triangles still made the frame 5% longer than LOD alone, hiding 78% made it 12% shorter.
+    Active views resample after 60 frames. Cuts, scene and projection changes reset the trial at once. Moving over
+    three metres or turning past a forward-vector dot product of 0.96 resets it 60 frames after its start
+    or its answer at the earliest, so that a fast flight is not on trial in every frame.
     These are heuristics for geometry savings. Measure actual frame time for the target hardware.
+    Enable this option with `clusterLodTemporalHiZ` unless most of the scene is hidden most of the time.
   - Set `clusterWorkspaceBytes` to cap the aggregate LOD workspace (zero selects 96 MiB).
     Stats report `clusterWorkspaceBytes`, `clusterWorkspaceLimit`, `clusterMemoryLimited` and
     `clusterPageEvictions`. The limit includes live index arenas, staging, jobs, ranges, draw
@@ -331,8 +387,9 @@ intended view. Extra draws, buffer traffic and CPU tests can cost more than the 
     executions. `clusterDepthLevels` and `clusterDepthDraws` count pyramid levels and dedicated draws.
     `clusterLodDispatches` counts four selection and packing dispatches per cut, excluding reduction and
     ICB encoding. CPU audit counters exclude scene depth. For a diagnostic outside a timed region, call
-    `Renderer::downloadListTriangles()` after submission. This waits for the GPU and counts triangles
-    in the last list, including ordinary rigid geometry and multiplying each draw by its instance count.
+    `Renderer::downloadListTriangles()` after submission. This waits for the GPU and counts the triangles
+    drawn from the native lists of the frame, including ordinary rigid geometry and multiplying each draw by its
+    instance count.
   - The portable `gpuClusterLod` path uses one camera compute dispatch across eligible meshes. Each workgroup traverses
     one independent hierarchy or compacts a set of matched ranges. A prefix scan keeps spatial order.
     One indexed indirect draw per run is reused for camera depth and colour. The renderer copies each
@@ -342,8 +399,8 @@ intended view. Extra draws, buffer traffic and CPU tests can cost more than the 
     clamped to 4–128 MiB. A positive override can go lower. Matched runs reserve only the selected
     indices once. Independent jobs reserve the source index count as an upper bound. Inspect
     `clusterLodReservedBytes` and `clusterLodBudgetBytes` in the frame stats. The input arena (up to
-    128 MiB), job and indirect buffers and backend cycling are additional. Trees above 512 leaves,
-    work beyond the limits and devices without compute or indirect draws use CPU ranges.
+    128 MiB), job and indirect buffers and backend cycling are additional. Work beyond the limits and
+    devices without compute or indirect draws use CPU ranges.
   - `clusterLodGpuInput` counts triangles in all instances submitted for GPU compaction. Its subset
     `clusterLodSharedInput` uses CPU-matched spans. `clusterLodGpuDraws` is part of `clusterLodDraws`.
     Enable `clusterLodAudit` to include GPU jobs in the CPU estimates of input, culls, output and proxies.
@@ -376,6 +433,9 @@ intended view. Extra draws, buffer traffic and CPU tests can cost more than the 
   `shadowCasterPadding` for the whole scene. Zero explicitly promises no extra displacement.
   Set `shadowCasterCulling = false` for unbounded lookups or to measure a baseline. Compare `shadowTriangles`
   and captures with the same camera cut, time and frame count. Local light maps and rays are unchanged.
+  Triangle groups are tested the same way one by one. Seen from above an open sea a shadow ends 12 m under its level.
+- **Small casters.** `shadowCasterMinSize` (default 0: off) keeps casters whose radius is a smaller share of their
+  distance from the eye out of the cascades beyond the first. 0.004 leaves out what is under ten pixels wide at 1080p.
 - **Shadow detail.** Use `Scene::setShadowMesh(mesh, proxy, texelSize)` with a smaller, aligned mesh
   inside the original bounds. `shadowLod` permits this substitute in opaque sun depth passes when one
   shadow texel spans at least `texelSize` mesh units. The first cascade and cascades starting before
@@ -403,7 +463,8 @@ intended view. Extra draws, buffer traffic and CPU tests can cost more than the 
    surfaces (depth; with reflections, indirect light or the denoising upscaler also a G-buffer of normal, roughness,
    albedo and metallic), the motion vectors when the temporal denoiser needs them, then full-screen passes that
    trace the sun's and the local lights' shadows and the ambient occlusion, update the probe grid, trace the
-   reflections and the indirect light, each followed by its filter. With ray-traced sun shadows the cascades of step
+   reflections (also of the panes, "Clear coat" below) and the indirect light or the screen's probes, each followed
+   by its filter. With ray-traced sun shadows the cascades of step
    1 are not drawn. The path tracer replaces steps 0 to 3 (below). Then screen-space ambient occlusion (GTAO,
    below) and screen-space reflections (SSR, below) where they run, after a prepass of their own when nothing is
    traced (with SSR also the G-buffer); after the HDR pass SSR copies the image for the next frame. Then, with a
@@ -415,15 +476,18 @@ intended view. Extra draws, buffer traffic and CPU tests can cost more than the 
    Solid casters write depth with their position only; cut-out ones run their surface and discard where it is cut
    out. Game `Shadow` passes run in each cascade after the scene's casters. A cascade with translucent casters then
    gets a second pass into its transmittance map (below).
-2. **HDR pass** (`Rgba16Float`, reversed depth: near 1, far 0, infinite far plane): opaque surfaces sorted by
-   pipeline and material, then game `Opaque` passes, then the sky (atmosphere or gradient, sun disc, fog toward the
+2. **HDR pass** (`Rgba16Float`, reversed depth: near 1, far 0, infinite far plane): opaque surfaces, solids first,
+   then those with a `shadowVertexShader` (plants in the wind), cut-outs last, each group sorted by pipeline and
+   material ("Draw order" below), then game `Opaque` passes, then the sky (atmosphere or gradient, sun disc, fog toward the
    horizon; with clouds, the sky with the clouds over it), then, with water on the scene, the water's surface
    ([Water](water.md#in-the-frame): the pass is cut for copies of the image and the depth, which the surface shows
    bent and dimmed behind it; its waves were evaluated into their textures before the pass), then alpha-blended and
    additive surfaces back to front, then game `Transparent` passes.
    With rain or snow and clouds, the shafts of rain and snow and the rainbow over the HDR image.
 3. **Motion vectors and TAA**: camera motion from the depth, moved instances drawn again into an `Rg16Float` target
-   (cut-out ones only where the depth is their own, so their holes keep what is behind them);
+   (cut-out ones only where the depth is their own, so their holes keep what is behind them). Where the rays drew
+   them early, from the solids alone, what has come in front since (the water) gets its own camera motion here:
+   without that a sea took the motion of its bed and smeared under a moving camera.
    TAA with a Halton (2, 3) jitter over 8 frames, the history clipped to the variance box of the 3 x 3 neighbourhood
    (YCoCg), then sharpening. Stationary silhouettes use a wider box and a longer history to keep fine lines
    steady as their pixel coverage changes. The resolve uses depth samples already read for motion and reads a
@@ -436,9 +500,9 @@ intended view. Extra draws, buffer traffic and CPU tests can cost more than the 
 4. With rain, its streaks and splashes, with snow its flakes, on the anti-aliased (and upscaled) HDR image; then the
    scene's particle systems and trails ([Particles](particles.md#in-the-frame): stepped by compute or on the CPU,
    drawn back to front against the scene's depth); then game `PostHdr` passes.
-5. **Bloom**: a threshold with a soft knee, a chain of downsamples and upsamples.
-6. **Tone mapping** into the target (ACES or AgX, exposure, vignette, dither; sRGB and UNORM targets get the same
-   display values; HDR output below), FXAA when selected, then game `Overlay` passes. The app draws ImGui after the
+5. **Bloom**: a threshold with a soft knee, a chain of downsamples and upsamples, and the sun's glare in it (below).
+6. **Tone mapping** into the target (ACES or AgX, exposure times the eye's adaptation, vignette, dither; sRGB and
+   UNORM targets get the same display values; HDR output below), FXAA when selected, then game `Overlay` passes. The app draws ImGui after the
    game.
 
 Shading (`quench/Surface.hlsli`): GGX specular and Lambert diffuse for the sun and the local lights, the sky as
@@ -459,8 +523,54 @@ In SDR, below about 15 degrees the glow within 5 to 8 degrees of the sun is also
 at the palette's exposure, so disc and glow are both white and the disc is not visible as a disc; from about 20
 degrees it is (25 degrees: disc 255, sky next to it 251 to 253). In HDR output the disc stays above the glow
 (`render.renderer_sun_disc_outshines_its_glow`: sun at 9 degrees, headroom 8, disc 7.95 against at most 5.72 in the
-glow; in SDR the disc is never darker than the glow). There is no auto exposure yet (TrailForge has one), which would
-lower the exposure in front of a bright sky.
+glow; in SDR the disc is never darker than the glow). Nothing lowers the exposure in front of a bright sky
+([eye adaptation](#eye-adaptation) only opens in the dark).
+
+### The sun's glare
+
+`RenderSettings::sunGlare` (0 by default, 1 as much as a clean lens or an eye) draws what a lens makes of a sun in the
+picture: a veil of light around it that whitens leaves and clouds near the sun, a star of eight soft rays, and
+`sunGhosts` times the reflections between the lenses, on the line through the middle of the picture. The veil is the
+CIE's glare spread function (Vos and van den Berg 1999, its first terms). The star and the ghosts are drawn to look
+like a camera's.
+
+A pass of one texel compares the picture at 28 places of the sun's disc with the disc's own brightness. Whatever
+stands before the sun dims the glare by as much as it hides, a palm's leaves as well as thin cloud, and the result is
+held over a few frames. Sources: `src/render/SunGlare.cpp`, `src/render/shaders/glare.hlsl`. The glare goes into the
+bloom's target, so it needs `bloom`, and the path tracer's frame has none. `RenderStats::sunGlare` tells whether it
+was drawn. Use it by day and at sunset; at night the directional light is a moon.
+
+### Haze over the sea
+
+`Environment::hazeDensity` (extinction of green light at `fogBaseHeight`, 1/m, 0 by default, a fair day about 4e-5)
+puts a layer of moist air over the scene that thins by e every `hazeHeight` metres. The long way through it toward
+the horizon scatters the light many times and glows nearly white (`hazeColor`, the radiance of a deep layer of it
+across the sun's direction). A short way is a pale turquoise veil. The result is a band of light on both sides of the
+horizon in place of a hard line between sea and sky. `hazeForward` (0..1) says how much of its light goes on toward
+a camera that faces the sun.
+
+The sky, the clouds, the water's reflection and every surface have the same haze (`quench/Sky.hlsli`,
+`quench/Fog.hlsli`), and it adds to the height fog. `daylightFor` fills in a `hazeColor` that fits its palette; the
+density is the game's to set. The glow has to be brighter than the sky above it and the sea below: a layer that is
+merely tinted reads as a painted stripe.
+
+Every surface's haze needs the sky behind it. The renderer works that out once a frame for 17 bearings around the
+horizon (`src/render/SkyAir.cpp`, `FrameUniforms::hazeRing`), closer together toward the sun, and a pixel reads
+between two of them. `SkyAir.cpp` holds the sky of `quench/Sky.hlsli` a second time for that: change both together
+(`renderer_air_around_the_horizon` compares them).
+
+### Twilight
+
+`Environment::twilight` is the light that stays in the air around a sun at the horizon or below it, as radiance on the
+horizon under the sun (0 by default, about 1 at sunset). It draws an arch along the horizon: orange, gold above it, a
+pale straw higher up, sinking after the sun. On the far side a rose band climbs over the shadow of the earth. Low
+clouds and the haze take its light as well, and clouds catch the last of the sun by their own height
+([Clouds](weather.md#clouds)).
+
+`skyHorizon` and `skyZenith` then hold the blue of the sky alone, `atmosphere` goes to 0 and `sunGlow` fades. Keep the
+band to about 9 degrees below the horizon, dimmer and redder, and hand over to the night's colours there: on
+photographs it is the last colour to go. A sky that turns pink or violet as a whole looks painted. The directional light
+has to stay the sun until then: the arch stands over it. `daylightFor` does not set a twilight.
 
 ### Night sky
 
@@ -484,14 +594,17 @@ scene a weather (a copy, set again after each `Weather::update`; `clearWeather()
 `RenderSettings::clouds` draws its clouds: `Off` (the default), `Layer` (a 2D layer at the cloud base, the fallback
 and the cheap setting) or `Volumetric` (raymarched cumulus, towering cumulus, cumulonimbus, stratus and cirrus after
 Nubis, at `cloudResolution` of the render size, accumulated over frames with `cloudTemporal`, `cloudSteps` along a
-ray). `cloudShadows` shades the sun's light on surfaces through a 24 km cloud shadow map around the camera, on the
+ray). A closed cover lets a third of a clear day's light through under stratus and a tenth under a storm;
+`cloudAdaptation` (0.35 by default) says how far the exposure follows
+([Weather](weather.md#light-under-the-clouds)). `cloudShadows` shades the sun's light on surfaces through a 24 km cloud shadow map around the camera, on the
 plane y = `cloudShadowHeight` (the clouds below it cast no shadow), with shadow maps and with ray-traced sun shadows; `skyCubeSize` and `skyCubeFacesPerFrame` keep a cube of the sky with its
-clouds that surfaces reflect (and SSR's misses). As the cover around the camera closes, the sky's ambient light
+clouds that surfaces reflect (and SSR's misses). Without clouds, or with `skyCubeSize` 0, they reflect a cube of the
+clear sky, drawn again when the sky changes. As the cover around the camera closes, the sky's ambient light
 moves toward a deck's grey, the ground's ambient light and the fog follow. The traced effects' misses see the sky
 blended toward that grey by the cover, not single clouds. Timed ranges `cloud_noise` (once), `weather` (the weather
 and shadow maps, drawn in turns), `clouds` (the march and its accumulation) and `sky_cube`. `FrameUniforms`
 `cloudShadow`, `skyCube` and `overcast`, surface samplers 14 (the shadow map) and 15 (the cube); both are bound in
-the HDR pass (placeholders without clouds), and `quench/Clouds.hlsli` reads them. Since 0.14.0 the clouds are also
+the HDR pass (without clouds a placeholder and the clear sky's cube), and `quench/Clouds.hlsli` reads them. Since 0.14.0 the clouds are also
 drawn in front of surfaces when the camera or the scene's top reaches the cloud base
 (`RenderStats::cloudsOverScene`): the HDR pass is then cut in two, the opaque surfaces and the sky, a fullscreen
 pass that blends the clouds over the surfaces by where the march found them along each ray, then the transparent
@@ -647,6 +760,16 @@ the scene and bloom before the SDR or HDR curve. The UI keeps its own colours.
 Exposure and vignette scale the scene before the tone curve, as a lens does: applied after it, the vignette lowers the
 white point toward the edges, and a clipped sun near the top of the frame came out darker than the less darkened sky
 below it. ACES is Narkowicz's fit with a pre-exposure of 0.6; AgX is Sobotka's with the "punchy" look.
+
+#### Eye adaptation
+
+`RenderSettings::eyeAdaptation` (0 by default, 1 full) lifts a picture that is dark as a whole: inside a wood, in a
+cabin, under a bridge. The factor for the exposure is `(0.14 / mean)^eyeAdaptation`, between 1 and 2.6, where `mean` is
+the mean of logarithms of the exposed picture over 24 x 14 samples, its middle counting for more. A picture of
+ordinary brightness is left alone and none is darkened, so the exposure stays the game's. The factor opens over about
+0.9 s, closes over about 0.35 s and starts over at a `View::cut`. It is one texel on the GPU
+(`src/render/EyeAdaptation.cpp`), nothing is read back. A game at night or in a storm that wants its darkness turns it
+off or down.
 
 `render(..., output)` takes a `gpu::DisplayOutput` (the app passes `Frame::output`): with
 `SwapchainComposition::HdrExtendedLinear` and an `Rgba16Float` target the renderer writes linear BT.709 values with
@@ -937,6 +1060,40 @@ and the area lights' LTC use a bent normal and the mean roughness instead (appro
 0.8) is 6 x 6 pixels isotropic, 58 x 6 along the tangent and 6 x 57 turned by 90 degrees; the path tracer 58 x 6 and
 6 x 58.
 
+### Clear coat
+
+`MaterialDesc::clearCoat` (0..1), `clearCoatRoughness` and `clearCoatReflectance` lay a clear layer over a material,
+the model of `KHR_materials_clearcoat`: the lacquer of a painted hull or a car, the polished faces of a pane of
+glass. The layer has a lobe of its own for the sun, the local lights, the lamps' images, the sky with its clouds, a
+custom environment and the traced and screen-space reflections, by its own roughness. The material below shows through
+it dimmed by what the layer reflects, and a dielectric body gives up its own specular as far as it is coated. The
+coat follows the shading normal of the material. A cooked model brings its glTF's coat along
+([Assets](assets.md#cooked-formats)).
+
+```cpp
+material.roughness = 0.45f;          // the paint
+material.clearCoat = 1.0f;           // the lacquer over it
+material.clearCoatRoughness = 0.05f; // a sharp image
+```
+
+- Reflections follow the layer: up to `reflectionRoughness` a coated surface traces (or marches) its image. A very
+  smooth coat is traced as a mirror.
+- **Panes.** On an alpha-blended material the opacity thins the material and not the layer's image, so a clear pane
+  still shows the sky. `clearCoatReflectance` 0.08 stands for its two faces. With traced reflections the nearest
+  coated blended surface of each pixel (coat over 0.05, `clearCoatRoughness` under `reflectionRoughness`) gets a
+  mirror ray of its own (timed range `panes`): depth, normal and albedo of the panes are drawn into targets of their
+  own first, on top of the opaque scene's depth. A second pane behind it reflects the sky only. `reflectionRange`
+  bounds the panes too. Beyond 40 m their rays meet the solid leaves of the diffuse light ("Screen probes" below), as
+  a tree in a far window is a few pixels. Without rays every pane reflects the sky cube.
+- **One ray for four pixels of a pane, and more where it shows.** The panes' picture is first traced at half the size,
+  through another pixel of each 2 x 2 in every frame. `rt_pane_fill_fs` takes each pixel's light from the samples
+  around it that lie on its own pane. Where they differ by more than 0.015 of the exposed white once the pane's
+  reflectance (Schlick's) has weighted them, or where none lies on it, the pixel gets a ray of its own: the edge of a
+  bright cloud, a rail, a thin glint. Filling those in as well tore a glint along a windscreen into dashes.
+- Not covered: the area lights' highlights in the layer, the hits of rays and the path tracer.
+- A custom surface that fills a `QuenchSurface` itself sets `coat` (0 for none); starting from
+  `quenchStandardSurface` or `(QuenchSurface)0` does it.
+
 ### Ray-traced shadows and ambient occlusion
 
 [Water receives traced sun shadows](water.md#ray-traced-sun-shadows) in a separate pass on the displaced
@@ -953,7 +1110,11 @@ has looked at them on the iPhone
 ([Roadmap](roadmap.md#stage-9-native-metal-backend-and-ray-tracing)).
 
 - **Acceleration structures** (`src/render/RayTracing.cpp`, timed range `accel`): every instance that casts shadows is
-  in the top level (instance mask 1: opaque and cut-out, 2: translucent). The top level is created refittable and
+  in the top level (instance mask 1: opaque and cut-out, 2: translucent). Not in it: an instance squashed into a
+  plane, a line or a point (a scale of zero hides things so in many games), and, in frames without the path tracer,
+  a see-through one that casts no shadow. On an M4 Pro with macOS 27.2 a refit with a squashed instance lost the
+  whole branch around it for single frames, and with it the shadows and the occlusion of everything there
+  (`devlog/2026-12-22.md`). The top level is created refittable and
   refitted while the same bottom levels come in the same order (only transforms changed); it is built again when an
   instance comes or goes, a bottom level was replaced, and after 30 refits. One bottom level per mesh, built when a
   caster first uses it and kept with the mesh; the frame after the build (when its size is known) it is compacted
@@ -974,6 +1135,12 @@ has looked at them on the iPhone
   translucent one multiplies the light by its transmittance as the transmittance map does
   (`quenchTransmittanceOf`, each instance once per ray); translucent instances are not in the occlusion rays. The
   result is an `Rgba8Unorm` mask: rgb the sun's transmittance, alpha the occlusion.
+- **Rays only where the light can have changed.** With a soft sun, the temporal denoiser and no occlusion rays or
+  traced local shadows beside it, `rt_sun_mask_fs` goes first. The sky and what faces away from the sun get their
+  value without a ray. A pixel whose filtered history is the same all around it, within 7 pixels, traces in one block
+  of 2 x 2 out of four and leaves a hole (alpha 0) in the others, which the temporal filter fills from the history.
+  The mask is a depth target, and the ray pipeline tests against it: a shader that can trace is slow to start even
+  where it returns at once. A cut, a new history and hard shadows trace every pixel.
 - **Shadow textures**. Sun, local shadow and occlusion queries bind the first eight distinct caster
   masks at their original resolution. Additional masks use the base-color hit array (256 × 256,
   up to 64 layers shared with other color textures). Cut-out and translucent textures get priority
@@ -1036,6 +1203,11 @@ by default until measured on the iPhone, and each runs from the prepass at the r
 - **Reflections** (`Reflections::RayTraced`, default `Sky`): one ray per pixel along a GGX visible-normal sample of
   the pixel's roughness up to `reflectionRoughness` (0.5), faded into the sky's reflection above it; the hit is
   shaded as above, a miss sees the sky. The surface takes it in place of the sky's reflection (sampler 7, bit 8).
+  `reflectionRange` in metres (default 0, unlimited) bounds it by the distance from the eye, with a fade to the sky's
+  reflection over the outer fifth. A depth mask (`rt_mirror_mask_fs`) lets the tracing shader start only on pixels
+  that mirror something: on an M4 Pro a shader that can trace took about 0.4 ms at 1080p to return at once
+  everywhere. With the temporal denoiser every other block of 2 x 2 pixels that are not metal waits for the next
+  frame and takes its image from the history, clamped to its neighbours. Timed range `mirror_rays` in `reflections`.
   Without ray tracing the sky's reflection, or since 2026-11-07 screen-space reflections with
   `screenSpaceFallbacks` ([below](#screen-space-reflections)). Test `renderer_ray_traced_reflections`: a mirror floor shows an emissive box's red texture where the sky's
   reflection was (247 7 14 against 66 105 198), with one material texture in the hit arrays.
@@ -1173,6 +1345,52 @@ by default until measured on the iPhone, and each runs from the prepass at the r
   motion, range, cuts and a grid scroll across a uniformly lit surface.
 - **Per-pixel indirect light** (`IndirectLight::RayTraced`): one cosine-weighted ray per pixel, its hit lit as above
   with the probe grid (which runs too); contact detail the grid is too coarse for (sampler 8, bit 16).
+- **Screen probes** (`IndirectLight::Gather`): the final gather for scenes with plants, rooms and boats, after the
+  screen probes of Lumen ([Wright et al., "Radiance Caching for Real-Time Global Illumination", SIGGRAPH
+  2021](https://advances.realtimerendering.com/s2021/index.html)), much reduced.
+
+  ```cpp
+  settings.indirectLight = quench::render::IndirectLight::Gather;
+  settings.indirectRange = 50.f; // metres from the eye, 0: everywhere
+  settings.probeSpacing = 2.f;   // the grid that lights what the probes' rays hit
+  settings.reflections = quench::render::Reflections::RayTraced;
+  ```
+
+  Every 8 x 8 pixels of the opaque surfaces have a probe on one of their pixels, another one in every frame. It
+  sends 9 rays: over the surface, or all around from a leaf (a surface with `QUENCH_SURFACE_BACKLIGHT` and a
+  `surface_gbuffer_fs`). That is one ray per 7 pixels, about 290,000 at 1080p (`RenderStats::gatherRays`). Where a ray hits
+  something that the screen showed in the last frame, it takes the light from that image, with every bounce and
+  shadow in it. Other hits are lit on their own: the sun by a shadow ray, the local lights, and the probe grid for
+  their share of indirect light. The grid runs beside the probes and also lights the transparent surfaces.
+
+  A probe keeps the light per colour channel as a mean and a direction, not as one value. So it shades normal maps,
+  comes through a leaf from behind (`QUENCH_SURFACE_BACKLIGHT`), and gives rough reflections their share of the
+  sky. Its light is averaged with that of like probes around it and over up to 14 frames. Then every pixel takes what its own
+  surface gets from the four probes around it, by plane and normal. Where none fits (a thin stem) it asks two more at
+  random. Timed ranges `gather` with `gather_rays` and `gather_resolve` in it. Sources: `RayTracing::gatherLight`,
+  `src/render/shaders/gather.hlsl`, `rt_gather_fs` in `raylight.hlsl`, `quench/Gather.hlsli`.
+
+  - *Water in the sun.* A ray that ends on the sea remembers whether the sun shines there. The probes keep that share
+    of their rays beside the light, and what the waves throw back
+    ([Water](water.md#the-light-the-waves-throw-back)) comes only from water that the surface sees and the sun
+    reaches: none inside a hull.
+  - *Range.* `indirectRange` bounds the probes and their prepass. The outer fifth fades to the ambient light. The
+    probe grid's rays keep the whole scene. The rays reach 120 m.
+  - *Occlusion.* The probes see what stands farther than some decimetres themselves. The frame's ambient occlusion
+    then reaches at most 0.5 m and enters at 0.6 of its strength.
+  - *Baked shade.* A crown whose leaves carry a baked share of the sky would be darkened twice. Put that share
+    through `quenchBakedShade(share, i.world)` in the surface function, and into `QuenchSurface::occlusion`: it is
+    the bake where nothing else knows the surroundings and mostly gives way where the probes do.
+  - *Solid leaves.* A ray through a crown would ask the texture of every leaf it meets, which took most of the
+    rays' time. For the rays of the diffuse light a compute pass (`rthin.hlsl`) shrinks each cut-out triangle
+    around the middle of what its texture covers and builds an opaque bottom level of its own from them, once per
+    mesh. A crown stops as much light as before, in the same places. Reflections and shadows keep the textures.
+  - *Light through leaves.* A hit on a leaf from the shaded side takes the light that comes through it, here, in
+    the grid's rays and in the path tracer. Before, rays saw the lower side of a sunlit crown as black.
+  - *Small things.* In frames whose rays bring only light and reflections, an object whose radius is under 1.2 % of
+    its distance stays out of the top level (a tussock 200 m away).
+  - *Fallback.* Without ray tracing or motion vectors `ScreenSpace`, else `Sky`. Moving a camera fast reveals
+    surfaces whose probes have few frames: they start from a wider average, softer but not noisy.
 - **Tests.** `renderer_indirect_light_bounces`: the ground next to a red wall turns red with the grid and the
   per-pixel rays (red over green 1.287 and 1.324, sky light 1.000; far from the wall 1.072, 1.023).
   `renderer_indirect_light_furnace`: under a uniform sky of radiance 1 with ambient 1, an open floor of albedo 0.8
@@ -1293,10 +1511,11 @@ Where the device traces, `RayTraced` stays traced; `ScreenSpace` set by the game
   over a radius of up to 20 % of the screen leave one frame's term blotchy, and neither the blur nor TAA took that
   out (the blotches crawled on evenly lit surfaces). The term is blended into a history of up to 16 frames (two
   `Rgba16Float` targets in turn: the term, its depth, the history's length). A texel finds its surface in the
-  history where the camera's motion puts it (the two frames' view-projections without the TAA jitter, so a still
-  camera reads each texel's own history; no motion vectors: the scene is taken as still), from the four texels
-  around that point, weighted bilinearly and by their depth (tolerance 2 % of the view depth, or a quarter of the
-  effect's radius where that is less). What the history takes in is the mean of the 3 x 3 new terms on the texel's
+  history where the motion vectors put it, in a frame that has them (those of the traced effects, without the TAA
+  jitter), also where it moves with the camera. In other frames the scene is taken as still, and the camera's motion
+  alone counts (the two frames' view-projections without the jitter, so a still camera reads each texel's own
+  history). It takes the four texels around that point, weighted bilinearly and by their depth (tolerance 2 % of the
+  view depth, or a quarter of the effect's radius where that is less). What the history takes in is the mean of the 3 x 3 new terms on the texel's
   surface, and it is kept within their range, so occlusion that is gone does not linger. A texel without a
   history (a first frame, `View::cut`, a surface that has just come into view) keeps its own term; the noise
   counts the frames since the history began, so a frame that starts over is the same image whatever came before.
@@ -1325,8 +1544,8 @@ Where the device traces, `RayTraced` stays traced; `ScreenSpace` set by the game
 - **Limits.** Only what is on the screen occludes: nothing behind the camera, off the screen or hidden behind a
   nearer surface, and a thin object seen edge on occludes as if it were thick behind. Half resolution and the
   8 x 8 pixel footprint soften the contact (0.940 against the rays' 0.822 in the test's small image). No bent
-  normals, no occlusion of translucent surfaces. The history follows the camera only: the occlusion around a
-  moving object settles over the frames after it has passed (kept short by the range of the new terms; looked at
+  normals, no occlusion of translucent surfaces. Without motion vectors the history follows the camera only: the
+  occlusion around a moving object settles over the frames after it has passed (kept short by the range of the new terms; looked at
   in still captures of the Outpost game's walker and of a turning camera, not in motion on a screen). The first
   frames after a cut show one frame's noise, as before.
 
@@ -1398,6 +1617,11 @@ light) are noisy at one or two rays per pixel. `RenderSettings::rayDenoiser`:
   after SVGF, Schied et al. 2017, without its variance estimate). Anti-lag: where the neighbourhood's mean is further
   from the history than its noise explains, the history is cut short, so a moved shadow is there in the next frame
   even where it is a few pixels thin and the clamp alone lets the old value through. A camera cut drops the history.
+- A history is good for what moves with the camera too (since 2026-12-22): the motion vectors say where a pixel was,
+  not how far away, so the previous depth may agree either with the point standing still or with one that keeps its
+  distance to the camera (`rtPreviousUv` in `RayCommon.hlsli`). Until then only the first counted. From a seat inside
+  a moving boat or car nothing ever had a history: the traced shadows, reflections and the probes' light of the
+  whole cabin were one frame's noise, and flickered.
 - The per-pixel indirect light (since 2026-11-07) also keeps each pixel's standard deviation over its history (an
   exponentially weighted variance with the history's weights, `rt_temporal_deviation_fs`) and clamps and cuts with
   no less than it, and takes a third a-trous pass (step 4). At one ray per pixel the 9 new samples around a pixel
@@ -1457,7 +1681,8 @@ the same pose set again.
   to `Temporal` with the engine's denoiser, or to bilinear. A frame without its inputs (the path tracer just turned
   off) is scaled by a blit and the scaler's history reset.
 - Without the capability: bilinear, with the anti-aliasing the settings ask for. After MetalFX the game's `PostHdr`
-  passes get the target-size image and no depth (`PassContext::depth` is empty).
+  passes get the target-size image and no depth (`PassContext::depth` is empty). The scene's depth in its own, smaller
+  size is in `PassContext::renderDepth`: read it by uv.
 - Test (`render_metal_native.renderer_upscaling`, against native TAA at full size): spatial from 0.5 mean 1.63 (2.03 % of the
   pixels over 16), temporal mean 1.15 (3.81 %). `renderer_denoised_upscaling` (soft shadows and occlusion at one
   ray and half size against eight rays at full size): the denoising scaler mean 1.08 (1.27 % over 16), frame to
@@ -1485,6 +1710,9 @@ maps"), so a game can show them (the demo's "Frame and fallbacks" panel); it is 
 | Ray-traced reflections | the same and the hit shaders | SSR with `screenSpaceFallbacks`, else the sky's reflection |
 | Screen-space reflections (SSR) | a sampleable depth, `Rgba16Float` targets | the sky's reflection |
 | Probe grid, per-pixel indirect light | the same and the hit shaders | `skyAmbient` and `groundAmbient` |
+| Screen probes (`Gather`) | the same, a sampleable depth and an `Rg16Float` target (the motion vectors) | the screen-space gather, else `skyAmbient` and `groundAmbient` |
+| Mirror rays of panes | ray-traced reflections | the sky cube in the panes |
+| Solid leaves for the rays of diffuse light | `gpu::Caps::computeShaders` | the leaves' textures, at more cost |
 | Path tracer | the same and the hit shaders | the real-time frame |
 | Temporal ray denoiser | a sampleable depth and an `Rg16Float` target (the motion vectors) | spatial |
 | Spatial upscaling (MetalFX) | `gpu::Caps::spatialUpscaling`, render scale below 1 | bilinear in tone mapping |
@@ -1554,7 +1782,13 @@ scene.addMaterial({.surface = checker, .params = {...}});
   mirroring transform). `quenchNormalFromMap(i, texel)` turns a normal map texel into a world normal. `QuenchSurface`:
   albedo, opacity, roughness, metallic, shading normal, emissive, occlusion, anisotropy and its direction (stage 12;
   a surface that fills `QuenchSurface` itself instead of starting from `quenchStandardSurface` sets `anisotropy` to
-  0).
+  0), the clear layer (`coat`, `coatRoughness`, `coatReflectance`, ["Clear coat"](#clear-coat)) and `backlightTint`.
+  Start from `(QuenchSurface)0` or `quenchStandardSurface` and members added later do no harm.
+- `surface_gbuffer_fs:fragment`, passed as `SurfaceDesc::gbufferShader`, writes the surface's own normal, roughness
+  and albedo into the prepass of the traced effects, cut out as the surface cuts itself. Build it for every opaque
+  surface. Without it these effects see the material's values, leaves without their holes, and the main pass cannot
+  start from the prepass's depth ("Reducing raster work", also for `QUENCH_SURFACE_CUT`, which a function that
+  discards by itself needs).
 - The material is `quenchMaterial` (`MaterialUniforms`: base color, emissive, roughness, metallic, cutoff, the texture
   mask, `params[4]`); its textures are `quenchTexture0..3` with `quenchSampler0..3`; `quenchHasTexture(n)` tells
   which are set (unset ones sample white).
@@ -1568,15 +1802,19 @@ scene.addMaterial({.surface = checker, .params = {...}});
   `QUENCH_SURFACE_NO_SNOW` keeps it bare the same way.
 - Define `QUENCH_SURFACE_BACKLIGHT` before including `quench/Surface.hlsli` to let a thin surface
   transmit some of the direct light incident on its back. It is a scalar expression clamped to 0..1.
-  With this define, `QuenchSurface::backlightTint` multiplies the albedo of the transmitted light.
+  `QuenchSurface::backlightTint` multiplies the albedo of the transmitted light.
   `quenchStandardSurface` sets the multiplier to white. Set it explicitly if building the surface
   from scratch. The resulting transmission is clamped per channel to 0..1. It peaks looking into
   the light and takes the same shadowed irradiance as the front. For the sun the cascade lookup
   offsets the receiver towards the lit face, tapering to zero at grazing incidence. This keeps
   a thin sheet from blocking its own backlight. The direct term applies to the sun, point and
   spot lights in `quenchDirectLight`. With ambient lighting, downward-facing sheets also transmit
-  a share of the skylight from above, scaled by occlusion. Probe and per-pixel indirect lighting,
-  area lights and path-traced hits keep their usual shading.
+  a share of the skylight from above, scaled by occlusion. The screen's probes bring the light that falls on the
+  back from everywhere. Ray hits (also the path tracer's) let the sun through as well. The probe grid alone, the
+  per-pixel indirect light and area lights keep their usual shading.
+- `quenchBakedShade(share, world)` turns a baked share of the surroundings' light (a leaf deep in a crown, the
+  ground under it) into the surface's `occlusion`: the share itself where nothing else knows what stands around,
+  little of it where the screen's probes or a ray's hit see that themselves.
 - Define `QUENCH_SURFACE_ENVIRONMENT` before that include to name a function
   `float4 f(QuenchSurfaceInput i, QuenchSurface s, float3 R, float roughness, float3 sunlight, inout float3 ambient)`.
   In a forward pass it receives the reflection direction and perceptual roughness of the specular lobe, the
@@ -1647,7 +1885,8 @@ const render::SurfaceId checker = *renderer.addSurface({
 
 - `quench_add_ray_hits()` (`cmake/QuenchShaders.cmake`) writes a source that includes `src/render/shaders/raylight.hlsl`
   with `QUENCH_RT_SURFACES` 1 and a generated `QuenchRaySurfaces.hlsli` with every listed file in a namespace of its
-  own and `quenchRaySurface(n, input)`, and compiles the 10 tracing entries (with and without normal maps) through
+  own and `quenchRaySurface(n, input, through)` (`through`: the light a surface with `QUENCH_SURFACE_BACKLIGHT`
+  lets to its other side), and compiles the 12 tracing entries (with and without normal maps) through
   `quench_add_shaders()` as ray query entries (DXC; no entries without it, then the hits take the standard surface).
   Every listed file is compiled into the same source: functions and globals may share names across files, macros may
   not (each file's `QUENCH_SURFACE` and `QUENCH_SURFACE_VERTEX` are undefined after it).
@@ -1655,8 +1894,9 @@ const render::SurfaceId checker = *renderer.addSurface({
   (`quenchShade`, `quenchDirectLight`, `quenchAmbient`), `SurfaceEntries.hlsli` no entries, and the trace shader
   provides `quenchMaterial` (the material's base color, emissive, roughness, metallic, cutoff, texture mask, params
   and anisotropy, filled per hit) and `quenchTexture0..3` with `quenchSampler0..3`: the textures' 256 x 256 copies in
-  the hit arrays, every `Sample`, `SampleLevel`, `SampleBias` and `SampleGrad` reading their level 0 (white where a
-  texture is not in the arrays; `quenchHasTexture` is false then). `ddx`, `ddy` and `fwidth` are 0 (a hit has no
+  the hit arrays, every `Sample`, `SampleLevel`, `SampleBias` and `SampleGrad` reading the level the engine chose:
+  the one of the ray's footprint in mirrors and in a pool's floor, level 0 for the spread rays of diffuse light
+  (white where a texture is not in the arrays; `quenchHasTexture` is false then). `ddx`, `ddy` and `fwidth` are 0 (a hit has no
   pixel footprint: the checker's filter becomes the plain checker). `QuenchSurfaceInput` is built as the raster
   builds it: the hit's position, the interpolated normal of the side the ray hit, the tangent, `view` toward the ray's
   origin, uv, the vertex color times the instance's color, the instance's `custom` vector, `pixel` 0 and `front`. A
@@ -1666,7 +1906,7 @@ const render::SurfaceId checker = *renderer.addSurface({
   read the standard surface's opacity (cut-out and translucent casters), and `QUENCH_SURFACE_VERTEX` deformations are
   not in the acceleration structures.
 - A renderer takes one set (`addSurface` refuses a second one and a `rayHit` without `rayHitShaders`). The set's
-  pipelines (6 for the tracing passes, 2 for the path tracer) are made in the first frame that traces an instance of
+  pipelines (for the tracing passes, two more for the path tracer) are made in the first frame that traces an instance of
   such a surface; where they fail (logged once) the engine's are used. The other frames use the engine's own
   pipelines; `RenderStats::rayHitSurfaces` counts the instances whose hits run their function.
 - The demo's checker grounds have their hits (`examples/demo/CMakeLists.txt`, `demo_hits`): the ray tracing
@@ -1684,6 +1924,8 @@ const render::SurfaceId checker = *renderer.addSurface({
 `Clouds.hlsli` (the cloud shadow, the cloudy sky and the sky cube's reflection), `Rain.hlsli` (where the rain
 reaches, the wetness grid, the puddles' relief and the rain's rings), `Cube.hlsli` (a cube face's texel
 directions), `WeatherField.h` (the weather field, also compiled as C++ by `quench_weather`),
+`WaterLight.hlsli` (the light the waves throw at what stands over them), `Gather.hlsli` (what a pixel takes from the
+screen's probes),
 `Bindings.hlsli` (the `QUENCH_UNIFORM` / `QUENCH_TEXTURE` / `QUENCH_SAMPLER` / `QUENCH_STORAGE` register macros for
 SDL GPU's spaces), `Surface.hlsli` and `SurfaceEntries.hlsli`. `SceneUniforms.h` defines the uniform structs once for
 C++ (`quench::shader::FrameUniforms`, ...) and HLSL through `Shared.h`: only 16-byte members (`vec4`, `mat4`), so
@@ -1697,13 +1939,14 @@ sun shadows (shadow maps or ray traced), cascades (0..4), shadow map size, shado
 12 taps), translucent shadows (transmittance map or dithered), shadow rays and softness, ambient occlusion (none, ray
 traced or screen space) with its rays, radius and strength, the screen-space fallbacks of the traced effects
 (`screenSpaceFallbacks`), local light shadows (0..4) and the size of their shadow maps where
-they are not traced (`localShadowMapSize`, 0: none), reflections (sky, ray traced or screen space) and
-their roughness limit, indirect light (sky, probe grid or ray traced), the probe spacing, the probe updates
-(every probe per frame, 1/2, 1/4 or 1/8), the probe cascades (1..4), probe relocation and classification, the ray
+they are not traced (`localShadowMapSize`, 0: none), reflections (sky, ray traced or screen space) with
+their roughness limit and range, indirect light (sky, probe grid, ray traced, screen space, hybrid or the screen's probes) and
+its range, the probe spacing, the probe updates (every probe per frame, 1/2, 1/4 or 1/8), the probe cascades (1..4), probe relocation and classification, the ray
 denoiser
 (spatial or temporal), the path tracer with its bounces and samples, anti-aliasing (none, FXAA, TAA) and sharpening,
-bloom (strength, threshold), sky on or off and the clear color, the clouds (off, 2D layer, volumetric) with their
-resolution, accumulation, steps and shadows and the sky cube's size and faces per frame, the rain (off, low, medium,
+bloom (strength, threshold), the sun's glare and its ghosts, the eye's adaptation to the dark, sky on or off and the
+clear color, the clouds (off, 2D layer, volumetric) with their resolution, accumulation, steps, shadows and how far
+the exposure follows them, and the sky cube's size and faces per frame, the rain (off, low, medium,
 high) with its shafts and rainbow, the snow (off, low, medium, high), the lightning (off, on), the particles (off, GPU,
 CPU) and their density, the water (off, low, medium, high) and its waves on the GPU or the CPU, tone curve (ACES,
 AgX), vignette, dither.
@@ -1738,7 +1981,10 @@ their modes per side, the surface's rings and triangles, the significant wave he
 that light it (`water`, `waterCompute`, `waterModes`, `waterRings`, `waterTriangles`, `waterHeight`,
 `waterLights`), its bed map, the steps of the scene's reflection, caustics, the wake map and the view from under it
 (`waterBedInstances`, `waterBedLayers`, `waterBedDraws`, `waterWash`, `waterReflectionSteps`, `waterCaustics`,
-`waterWakes`, `waterWakeSteps`, `waterWakeMap`, `waterUnder`).
+`waterWakes`, `waterWakeSteps`, `waterWakeMap`, `waterUnder`), and the rays of the screen's probes at most, whether
+the main pass started from the prepass's depth, whether traced light was asked for with nothing in its range, whether
+plants had a pass of their own and whether the sun's glare was drawn (`gatherRays`, `depthReused`, `raysIdle`,
+`plantPass`, `sunGlare`).
 The demo shows them and its scenarios check them (`draws`, `shadow_draws`, `transmittance_draws`, `lights`,
 `area_lights`, `local_shadow_changes`, `local_map_lights`, `local_maps`, `local_map_draws`, `moved`,
 `render_w`, `skinned_instances`, `skinned_vertices`, `ray_instances`, `ray_builds`, `ray_refits`,
@@ -1748,10 +1994,12 @@ The demo shows them and its scenarios check them (`draws`, `shadow_draws`, `tran
 GPU time per pass (stage 9, where `gpu::Caps::gpuPassTiming`: the native Metal backend): `Renderer::render` wraps its
 passes in timed ranges of the command buffer it records into, `upload` (the instance and light buffers), `accel`
 (with `blas`, the bottom levels' builds, refits and compactions, and `tlas`, the top level, inside it),
-`prepass` (with the G-buffer, the motion vectors for the temporal denoiser and the denoising upscaler's inputs) and
-`raytrace` (ray tracing; `rays`, `denoise`, `probes`, `reflections` and `indirect` inside it), `path` (the path
-tracer), `gtao` (screen-space ambient occlusion, after its own `prepass` where nothing is traced), `ssr` (screen-space
-reflections: the march and the resolve), `cloud_noise` (once), `weather`, `clouds` and `sky_cube` (the clouds),
+`prepass` (with the G-buffer, the motion vectors for the temporal denoiser as `motion` inside it, and the denoising
+upscaler's inputs) and
+`raytrace` (ray tracing; `rays`, `denoise`, `probes` with `probe_rays`, `reflections` with `mirror_rays`, and
+`indirect` inside it), `path` (the path tracer), inside `raytrace` also `gather` (the screen's probes, with `gather_rays` and `gather_resolve`) and `panes`
+(the panes' targets and their mirror rays), `gtao` (screen-space ambient occlusion, after its own `prepass` where
+nothing is traced), `ssr` (screen-space reflections: the march and the resolve), `cloud_noise` (once), `weather`, `clouds` and `sky_cube` (the clouds),
 `rain_map` (the rain occlusion map and the weather maps' rain regions), `rain_shafts` (after `hdr`), `rain` (the
 streaks and splashes, after `taa` or `upscale`) and `snow` (the flakes, after `rain`), `particles_sim` (the
 particles' compute step) and `particles` (the particles', the trails' and the heads' draws, after `snow`),
@@ -1762,7 +2010,7 @@ the depth, the view from under the water and the surface's draw, inside `hdr`),
 cascades and their
 transmittance maps), `local_shadows` (the local lights' shadow maps), `local_filter` (their screen pass where an area
 light has maps, after its own `prepass`), `hdr` (opaque, sky, transparent and the game's passes in them), `taa` (motion vectors and the
-resolve), `upscale` (MetalFX), `bloom` and `tonemap` (with FXAA and the overlay passes), `ssr history` (after
+resolve), `upscale` (MetalFX), `bloom`, `glare` (the sun's) and `tonemap` (with FXAA and the overlay passes), `ssr history` (after
 `hdr`). A range whose effect is off
 records nothing; the game's `PostHdr` passes are in no range of the renderer. The app reads them per frame
 (`app::FrameStats::gpuPasses`, inside its `game` range); the skinning pass has its own command buffer and stays in
@@ -1840,7 +2088,7 @@ through MoltenVK and the native Metal backend, and `scene_assets_blend_shapes`.
   by 0.2 % of the view distance. Rays read the standard surface's opacity (base color, texture 0 and vertex alpha)
   and hits the standard surface's shading from the material's values and textures (256 x 256 copies, at most 64;
   normal maps without a strength, as in the raster), or a surface's own function where its hits are in a
-  `quench_add_ray_hits()` set (textures at level 0, no derivatives), never `surface_shadow_fs`; `QUENCH_SURFACE_VERTEX`
+  `quench_add_ray_hits()` set (no derivatives), never `surface_shadow_fs`; `QUENCH_SURFACE_VERTEX`
   deformations are not in the acceleration structures. Skinned casters further than `shadowDistance` are not in
   them. Hits are lit by local lights without shadow rays. Reflections are one bounce (a mirror in a mirror shows the
   second one lit, not reflecting); rough surfaces above `reflectionRoughness` keep the sky's reflection (SSR has the same cut-off). The probe grid's cascades are around one point (the finest one does not follow
@@ -1867,6 +2115,14 @@ through MoltenVK and the native Metal backend, and `scene_assets_blend_shapes`.
   normal and the mean roughness; rays do not see the shapes' emission in the real-time frame; at most 8 area lights
   per frame. The path tracer's light samples use the Karis G term and its BRDF samples the exact Smith G1 (-2.4 %
   on the disk test).
+- Clear coat: ray hits and the path tracer do not know it (a lacquered hull in a mirror is its paint), and an area
+  light has no highlight of its own in it. Only the nearest pane of a pixel has a traced mirror image. The panes
+  behind it take the sky cube.
+- Mirror images in lacquer are traced for half of the blocks of a frame. Where the history is lost (a cut, the edge
+  of something moving) a block has its neighbours' image for a frame.
+- Screen probes: 9 rays a tile are few, and the picture lives off the average over 14 frames. After a cut or behind a
+  moving edge the light is soft for some frames. What is much thinner than 8 pixels borrows the light of the surfaces
+  around it. The transparent surfaces keep the probe grid's light.
 - MetalFX's denoising scaler was measured and compared with references in tests and in demo captures on the Mac;
   in motion it has not been looked at by a person yet.
 - MetalFX's temporal scaler cost about 2.1 ms of GPU time at a 1080p output in the demo (vsync, GPU clocks not

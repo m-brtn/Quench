@@ -42,6 +42,12 @@ struct RayCaster {
     bool prominent = false; // large in the current view, prefer its maps to background maps on overflow
 };
 
+// The rays of a frame by what they meet.
+struct RayKinds {
+    bool exact = true;  // shadows, occlusion, reflections, per-pixel indirect light, paths: the surfaces as they are
+    bool light = false; // the probe grid and the screen's probes: QUENCH_RT_MASK_LIGHT
+};
+
 struct RayTracingStats {
     std::uint32_t instances = 0;
     std::uint32_t builds = 0; // bottom levels
@@ -52,6 +58,7 @@ struct RayTracingStats {
     std::uint64_t memoryBytes = 0;
     std::uint32_t hitTextures = 0;
     std::uint32_t surfaceHits = 0; // instances whose hits run their surface's function
+    std::uint32_t solidLeaves = 0; // cut-out instances that the rays of the diffuse light meet as solid triangles
 };
 
 // The targets of a frame besides the depth and the sun's mask.
@@ -59,7 +66,9 @@ struct RayTargets {
     bool gbuffer = false; // normal and roughness, albedo and metallic (reflections, indirect light, MetalFX)
     bool local = false;   // local light shadows
     bool reflections = false;
+    bool panes = false; // the nearest pane of glass of each pixel and its mirror image (tracePanes)
     bool indirect = false;
+    bool gather = false;        // the screen's probes (gatherLight)
     bool water = false;         // the floor of a water with an end, seen through it (traceWater)
     bool waterMirror = false;   // displaced wave directions and reflected radiance
     int probeCascades = 0;      // the probe grid's atlases for this many cascades (0: no grid)
@@ -77,6 +86,13 @@ struct RaySamplers {
     const gpu::Texture* white = nullptr;
     const gpu::Texture* array = nullptr;     // a texture array, bound in place of the hit textures before there are any
     const gpu::Texture* areaTable = nullptr; // the area lights' table (quench/AreaLights.hlsli)
+    const gpu::Texture* cube = nullptr;      // a cube texture, bound in place of the sky's
+};
+
+// What the rays meet besides the triangles of the scene (RaySea.hlsli): the sky's cube, the water's waves and its bed.
+// Those without a texture take a placeholder; RayHitUniforms and FrameUniforms say what there is.
+struct RaySurroundings {
+    gpu::TextureSamplerBinding sky, waves, bed;
 };
 
 // How the traced signals are filtered before the surfaces read them.
@@ -84,6 +100,13 @@ enum class RayFiltering : std::uint8_t {
     Raw,      // as traced (the denoising upscaler filters them with the frame)
     Spatial,  // RayDenoiser::Spatial
     Temporal, // RayDenoiser::Temporal
+};
+
+// What the screen's probes take from the last frame.
+struct GatherInputs {
+    gpu::TextureRef image;    // its HDR image, after everything was drawn; empty: every hit is lit on its own
+    gpu::TextureRef velocity; // where each pixel's surface was in it (screen offset, uv units)
+    bool reset = false;       // a camera cut: no history
 };
 
 // The probe grid's layout this frame (FrameUniforms probeGrid, probeCounts, probeAtlas).
@@ -129,6 +152,8 @@ public:
         m_frameReset = m_recreated;
         m_recreated = false;
     }
+    // A frame that traces nothing for now: what the last one left is no history for the next that does.
+    void rest() { m_recreated = true; }
     const gpu::Texture& depth() const { return m_depth[std::size_t(m_depthIndex)]; }
     const gpu::Texture& previousDepth() const { return m_depth[std::size_t(m_depthIndex ^ 1)]; }
     const gpu::Texture& gbufferNormal() const { return m_gbufferNormal; }
@@ -140,6 +165,9 @@ public:
     const gpu::Texture& localShadows() const { return m_local; }
     const gpu::Texture& reflections() const { return m_reflections; }
     const gpu::Texture& indirect() const { return m_indirect; }
+    // What each pixel's surface takes from the screen's probes (quenchGathered in quench/Gather.hlsli). Valid after
+    // gatherLight().
+    const gpu::Texture& gathered() const { return m_gathered; }
     // Reflection direction and eye distance on the displaced grid (zero distance skips the pixel).
     const gpu::Texture& waterDirections() const { return m_waterDirections; }
     gpu::TextureRef traceWaterMirror(gpu::CommandBuffer& commands, shader::RayHitUniforms uniforms,
@@ -147,6 +175,12 @@ public:
     // rgb: what lies under the water as the eye sees it through the water's level, a: the way through the water (m;
     // 0: no water under the pixel). Valid after traceWater().
     const gpu::Texture& waterFloor() const { return m_waterFloor; }
+    // The panes of glass in front of the scene: what their prepass draws into, and their mirror image (rgb; a: the
+    // pane's view depth, 0: none).
+    const gpu::Texture& paneDepth() const { return m_paneDepth; }
+    const gpu::Texture& paneNormal() const { return m_paneNormal; }
+    const gpu::Texture& paneAlbedo() const { return m_paneAlbedo; }
+    const gpu::Texture& paneMirror() const { return m_paneMirror; }
     // The probe atlases of this frame (valid after updateProbes()).
     const gpu::Texture& probeIrradiance() const { return m_probeIrradiance[std::size_t(m_probeIndex)]; }
     const gpu::Texture& probeDistance() const { return m_probeDistance[std::size_t(m_probeIndex)]; }
@@ -160,9 +194,10 @@ public:
     // The bottom levels, the top level and the tables; false when there is nothing to trace against. hitData: the
     // triangles and textures of every instance for the hit passes (else of cut-out and translucent casters only).
     // shadowQueries: the sun, occlusion or local lights use the direct shadow samplers.
+    // rays: which rays the frame has; an instance that they meet in different shapes is in the top level twice.
     // skinned: this frame's skinned vertex buffer (read by hit shading).
     bool build(gpu::CommandBuffer& commands, const SceneImpl& scene, std::span<const RayCaster> casters, bool hitData,
-               bool shadowQueries, const gpu::BufferRef& skinned, RayTracingStats& stats);
+               bool shadowQueries, RayKinds rays, const gpu::BufferRef& skinned, RayTracingStats& stats);
 
     // The passes below run after the prepass, with the frame uniforms pushed; lights: the frame's, with the channels
     // of the local lights with ray-traced shadows (LocalLight::cone.y).
@@ -178,10 +213,18 @@ public:
     // the probes in that many turns, one per frame (RenderSettings::probeUpdatePeriod). Returns the probes traced.
     std::uint32_t updateProbes(gpu::CommandBuffer& commands, shader::RayHitUniforms uniforms,
                                const shader::LightUniforms& lights, bool reset, int turns);
-    void traceReflections(gpu::CommandBuffer& commands, const shader::RayHitUniforms& uniforms,
+    void traceReflections(gpu::CommandBuffer& commands, shader::RayHitUniforms uniforms,
                           const shader::LightUniforms& lights, const FilterInputs& inputs, RayFiltering filtering);
+    // After the panes' prepass: a mirror ray for each pixel of the nearest pane.
+    // area: the pixels they can cover (0 wide: all of them).
+    void tracePanes(gpu::CommandBuffer& commands, shader::RayHitUniforms uniforms, const shader::LightUniforms& lights,
+                    const gpu::Rect& area = {});
     void traceIndirect(gpu::CommandBuffer& commands, const shader::RayHitUniforms& uniforms,
                        const shader::LightUniforms& lights, const FilterInputs& inputs, RayFiltering filtering);
+    // The screen's probes: a place for each on the surfaces of the prepass, their rays, and their light smoothed over
+    // the surfaces and the frames. Returns the rays traced at most (0: nothing ran).
+    std::uint32_t gatherLight(gpu::CommandBuffer& commands, shader::RayHitUniforms uniforms,
+                              const shader::LightUniforms& lights, const GatherInputs& inputs);
     // The floor of a water with an end (uniforms.water, waterBounds): a ray per pixel bent at the water's level, not
     // filtered (it has no noise but that of translucent instances). After the opaque surfaces of the frame.
     void traceWater(gpu::CommandBuffer& commands, const shader::RayHitUniforms& uniforms,
@@ -189,13 +232,17 @@ public:
     // The denoising upscaler's albedos and roughness from the G-buffer of this frame's prepass; prepass false (no
     // prepass ran): the sky's values everywhere, the G-buffer normal cleared. False without the targets.
     bool writeDenoiseInputs(gpu::CommandBuffer& commands, bool prepass);
-    // Binds what RayHit.hlsli reads (samplers 0..5, the tables and the top level); probes: the grid's atlases
-    // (else placeholders).
-    void bindHits(gpu::RenderPass& pass, bool probes, gpu::TextureRef directions = {});
+    // Binds what RayHit.hlsli reads (samplers 0..6, the tables and the top level); probes: the grid's atlases
+    // (else placeholders); surroundings: also samplers 7..9 (RaySea.hlsli), for the entries that read them.
+    // `sceneDepth`: in place of depth().
+    void bindHits(gpu::RenderPass& pass, bool probes, gpu::TextureRef directions = {}, bool surroundings = false,
+                  gpu::TextureRef sceneDepth = {});
+    // The sky and the water of this frame's rays, before its passes.
+    void setSurroundings(const RaySurroundings& surroundings) { m_surroundings = surroundings; }
     // A pipeline of a hit pass of raylight.hlsl (surfaces: of the game's set) into one target of `format`; counted
-    // with the others.
+    // with the others. masked: it runs only where a mask in the pass's depth lets it (traceMirrors).
     Result<gpu::GraphicsPipeline> hitPipeline(const char* entry, gpu::TextureFormat format, const char* name,
-                                              bool surfaces = false);
+                                              bool surfaces = false, bool masked = false);
 
     // The probe grid's cascades around a point for this frame (FrameUniforms probeGrid, probeCounts, probeAtlas);
     // flags as ProbeGridState::flags. Another spacing, count of cascades or flags restarts the grid.
@@ -227,6 +274,8 @@ private:
 
     bool ensureBuffer(gpu::Buffer& buffer, std::uint32_t& capacity, std::uint32_t bytes, const char* name);
     bool updateTables(gpu::CommandBuffer& commands, std::uint64_t scene, std::span<const RayCaster> casters, bool all);
+    // The solid leaves of this frame's cut-out meshes that have none yet, as many as a frame has time for.
+    void makeSolid(gpu::CommandBuffer& commands, const SceneImpl& scene, std::span<const RayCaster> casters);
     // The layers of this frame's textures (-1: none) after copying new ones in; `layers` per texture of `wanted`.
     void updateHitArray(gpu::CommandBuffer& commands, HitArray& array, std::uint64_t scene,
                         std::span<const std::pair<TextureId, const gpu::Texture*>> wanted, std::vector<int>& layers);
@@ -241,22 +290,45 @@ private:
                 const gpu::Texture& output, const FilterInputs& inputs, const FilterParams& params,
                 RayFiltering filtering);
 
+    // What mirrors: the scene's surfaces or the panes in front of them (rt_mirror_mask_fs reads the first three).
+    struct MirrorInputs {
+        const gpu::Texture& depth;
+        const gpu::Texture& normal;
+        const gpu::Texture& other;
+        gpu::Rect area;                       // of the target; 0 wide: all of it
+        const gpu::Texture* sparse = nullptr; // the panes' picture of half the size (rt_pane_fill_fs reads it)
+    };
+    // A mask of the pixels that need a ray (in `mask`, of the target's size), then the rays, into `target`.
+    bool traceMirrors(gpu::CommandBuffer& commands, const shader::RayHitUniforms& uniforms,
+                      const shader::LightUniforms& lights, const gpu::Texture& target, const gpu::Texture& mask,
+                      const MirrorInputs& in);
+
     // A tracing pass's pipelines by [the game's set][normal maps] (raylight.hlsl's _maps entries read them).
     using HitVariants = std::array<std::array<gpu::GraphicsPipeline, 2>, 2>;
     const gpu::GraphicsPipeline& variant(const HitVariants& v) const {
         return v[m_surfaceHits ? 1 : 0][m_normalMaps ? 1 : 0];
     }
+    std::array<HitVariants*, 5> hitPasses() {
+        return {&m_reflectPipelines, &m_indirectPipelines, &m_probeTracePipelines, &m_waterPipelines,
+                &m_gatherPipelines};
+    }
 
     gpu::Device* m_device = nullptr;
     std::uint32_t* m_pipelineCount = nullptr;
     RaySamplers m_samplers;
+    RaySurroundings m_surroundings;
     bool m_available = false;
     bool m_lighting = false;
     bool m_waterShadowTried = false;
     gpu::GraphicsPipeline m_waterShadowPipeline;
-    gpu::GraphicsPipeline m_tracePipeline, m_traceLocalPipeline, m_denoisePipeline, m_denoiseInputsPipeline;
+    gpu::GraphicsPipeline m_sunMaskPipeline, m_tracePipeline, m_traceLocalPipeline, m_denoisePipeline,
+        m_denoiseInputsPipeline;
     gpu::GraphicsPipeline m_probeDataPipeline, m_probeIrradiancePipeline, m_probeDistancePipeline;
-    HitVariants m_reflectPipelines, m_indirectPipelines, m_probeTracePipelines, m_waterPipelines;
+    gpu::GraphicsPipeline m_mirrorMaskPipeline, m_paneFillPipeline;
+    HitVariants m_reflectPipelines, m_indirectPipelines, m_probeTracePipelines, m_waterPipelines, m_gatherPipelines;
+    gpu::GraphicsPipeline m_gatherPlacePipeline, m_gatherProjectPipeline, m_gatherTemporalPipeline,
+        m_gatherResolvePipeline;
+    gpu::ComputePipeline m_solidPipeline;
     bool m_normalMaps = false; // an instance in this frame's tables has a normal map
     const ShaderTable* m_surfaceTable = nullptr;
     bool m_surfacePipelines = false; // made from m_surfaceTable
@@ -271,13 +343,28 @@ private:
     bool m_frameReset = false; // this frame has no history
     gpu::Texture m_gbufferNormal, m_gbufferAlbedo, m_diffuseAlbedo, m_specularAlbedo, m_roughness;
     gpu::Texture m_raw, m_mask, m_localRaw, m_local, m_reflectionsRaw, m_reflections, m_indirectRaw, m_indirect;
+    gpu::Texture m_marks; // the pixels that a pass's rays start from
     gpu::Texture m_waterFloor, m_waterDirections, m_waterMirror;
+    // The screen's probes: where they stand, their rays, this frame's light and its mean of the last two frames.
+    gpu::Texture m_gatherPlace, m_gatherRays, m_gatherLight, m_gathered;
+    std::array<gpu::Texture, 2> m_gather;
+    int m_gatherIndex = 0;
+    bool m_gatherValid = false;
+    // The nearest panes, what they mirror and the same from one ray in four, at half the size (rt_pane_fill_fs).
+    gpu::Texture m_paneDepth, m_paneNormal, m_paneAlbedo, m_paneMirror, m_paneSparse, m_paneSparseMarks;
 
     gpu::AccelerationStructure m_top;
     std::vector<gpu::RayInstance> m_instances;
     std::vector<const gpu::AccelerationStructure*> m_topBottoms; // per instance, of the top level's last build
     std::uint32_t m_topRefits = 0;                               // since that build
     std::uint64_t m_structureBytes = 0;                          // the acceleration structures in use
+    // This frame's new solid leaves: the triangles and where each mesh has its own, for the build that follows.
+    struct SolidPlace {
+        MeshEntry* mesh = nullptr;
+        std::uint32_t offset = 0; // bytes
+    };
+    std::vector<SolidPlace> m_solidPlaces;
+    gpu::Buffer m_solidTriangles;
     // The meshes' vertices and indices, and per instance id what a hit reads.
     std::vector<TableMesh> m_tableMeshes;
     std::uint64_t m_tableScene = 0; // SceneImpl::serial of the scene the tables were copied from

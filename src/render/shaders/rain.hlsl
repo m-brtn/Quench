@@ -1,8 +1,8 @@
 // The rain and snow (src/render/Rain.cpp, docs/weather.md, "Rain" and "Snow"): the rain occlusion map and its memory
-// (how deep the rain has reached lately) copied into the weather maps, the streaks and splashes of the drops and the snow's flakes near the camera (drawn after TAA and
-// upscaling into the output-size image, tested against the scene's depth here), and the shafts of rain and snow with
-// the rainbow (marched at half or a quarter of the render size after the HDR pass, smoothed there, then blended into
-// the render-size HDR image).
+// (how deep the rain has reached lately) copied into the weather maps, the streaks and splashes of the drops and the
+// snow's flakes near the camera (drawn after TAA and upscaling into the output-size image, tested against the scene's
+// depth here), and the shafts of rain and snow with the rainbow (marched at half or a quarter of the render size
+// after the HDR pass, smoothed there, then blended into the render-size HDR image).
 //
 // The streaks are procedural: a fixed set of drops in a box around the camera, each falling with the rain's velocity
 // from a place of its own and wrapped around the box, so nothing is simulated or stored; the wind's gusts and eddies
@@ -370,7 +370,8 @@ RainDropOut rain_flake_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     const QuenchWind wind = quenchWindAt(carried);
     const float3 P = carried + wind.offset;
     const float dist = length(P - quenchFrame.cameraPos.xyz);
-    const float fade = saturate(1.0 - dist * dist / (extent * extent)) * saturate((dist - 0.2) * 3.0);
+    // A flake right before the lens is a faint blur, not a bar across the picture.
+    const float fade = saturate(1.0 - dist * dist / (extent * extent)) * saturate((dist - 0.35) * 1.1);
     if (fade <= 0.0) return rainCulled();
     const float4 weather = quenchWetnessAt(mapsTex, mapsSampler, P.xz);
     if (rainRandom(id + 4u) >= weather.b * (1.0 - weather.a) * quenchFallReach(P.y)) return rainCulled();

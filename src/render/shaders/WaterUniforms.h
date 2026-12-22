@@ -86,7 +86,7 @@ struct QUENCH_ALIGN16 WaterDrawUniforms {
     // A water with an end: xy: its rectangle's centre (world xz), zw: its half extents (m; 0: a sea without end)
     float4 bounds;
     // Its basin (water::Basin): x: its lee (m; negative: no basin), yz: the wind's direction over it (unit, world
-    // xz), w: 1 / the longest fetch over it (1/m)
+    // xz; also over a sea without end), w: 1 / the longest fetch over it (1/m)
     float4 basin;
     // Per step of the fetch (quenchWaterFetchStep), per cascade: what the wind's run leaves of its waves
     float4 fetchShares[QUENCH_WATER_FETCH_STEPS];
@@ -108,6 +108,21 @@ struct QUENCH_ALIGN16 WaterDrawUniforms {
     float4 hullWidths;
     // Per cascade: how much of a cat's paw its waves follow (water::Basin::paws)
     float4 pawShares;
+    // The sheet of water behind the dry transom nearest to the camera (Scene::setWakeTransom): xy: the middle of the
+    // transom's lower edge (world xz, m), zw: the hull's heading
+    float4 sheetEdge;
+    // x: 1 / half its width (1/m), y: 1 / the length of the hollow behind it (1/m), z: how dry the transom stands (0:
+    // the sheet is not drawn), w: the way the hull has made (m, wraps)
+    float4 sheet;
+};
+
+// Uniform slot 1 of both stages of the passes that throw the waves' light (water_light_vs, water_light_fs): a tile
+// and a channel of the map of quench/WaterLight.hlsli each.
+struct QUENCH_ALIGN16 WaterLightUniforms {
+    float4 way;     // xyz: the way to the light (quenchWaterLightWay), w: how far along its reflection (m)
+    float4 patch;   // x: the patch's side (m), y: its cascade, z: 1 / the modes per side, w: the texture's mip level
+    float4 grid;    // x: cells per side, y: the part of the patch the grid goes beyond each edge, z: the tile (0, 1)
+    float4 channel; // the channel written
 };
 
 // Uniform slot 1 of the fragment shader that steps the wake map (water_wake_fs).
@@ -131,7 +146,11 @@ struct QUENCH_ALIGN16 WaterWakeUniforms {
     float4 chines[QUENCH_WATER_WAKES];
     float4 outlets[QUENCH_WATER_WAKES]; // xy, zw: port and starboard surface outlets, world xz
     float4 jets[QUENCH_WATER_WAKES];    // xy: jet direction, zw: port and starboard thrust
-    float4 pulse; // x: time at this step (s, wraps at 128), y: seconds before the current hull pose
+    // The transom: xy: the middle of its lower edge (world xz, m), z: half its width (m), w: the edge's depth (m; 0:
+    // no hollow behind it)
+    float4 transoms[QUENCH_WATER_WAKES];
+    float4 boils[QUENCH_WATER_WAKES]; // x: how much of the drives' boil stands over the sea (0..1), yzw: unused
+    float4 pulse;                     // x: time at this step (s, wraps at 128), y: seconds before the current hull pose
     // x: what is left after the step of the air a body has beaten into the water, y: the share of its foam and
     // z: of that air a texel takes from its four neighbours in a step, w: same for vertical velocity
     float4 churned;

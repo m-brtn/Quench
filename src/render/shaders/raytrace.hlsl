@@ -1,5 +1,5 @@
 // Ray-traced shadows and ambient occlusion of quench::render::Renderer (docs/render.md, "Ray-traced shadows").
-// DXC compiles the ray queries. glslang compiles rt_denoise_fs.
+// DXC compiles the ray queries. glslang compiles rt_sun_mask_fs and rt_denoise_fs.
 // rt_water_shadow_fs runs on water_vs with the copied opaque depth at t0 and WaterDrawUniforms in slot 2.
 //
 // rt_shadow_fs traces from the depth of a prepass: per pixel, rays toward the sun's disc and, with ambient
@@ -8,13 +8,16 @@
 // where their alpha is below the cutoff, translucent ones tint it as their transmittance map does
 // (quenchTransmittanceOf), once per instance, and a single-sided instance of a surface that moves its vertices lets
 // it through its back (RayInstanceData::maps.w). Output: rgb the sun's transmittance, a the ambient occlusion.
+// rt_sun_mask_fs goes before it in the same pass and marks in a depth target the pixels that need rays at all: a ray
+// query shader costs its start even where it returns at once.
 // rt_shadow_local_fs also traces one ray per pixel toward each local light with ray-traced shadows (LocalLight::cone:
 // y the channel + 1, z the light's radius; area lights: toward a point of their shape) into a second target.
 //
 // Bindings (fragment): uniform 0 FrameUniforms, uniform 1 RayTracingUniforms, uniform 2 LightUniforms
 // (rt_shadow_local_fs). rt_shadow_fs: sampler 0 the prepass depth, samplers 1..8 the alpha textures (texture 0 of
 // the materials), sampler 9 the hit color array, storage buffers t10..t12 (instances, vertices, indices),
-// acceleration structure t13. rt_denoise_fs: sampler 0 the traced mask, sampler 1 the depth.
+// acceleration structure t13. rt_sun_mask_fs: sampler 0 the depth, 1 the motion vectors, 2 the previous frame's
+// depth, 3 the filtered mask of the frame before. rt_denoise_fs: sampler 0 the traced mask, sampler 1 the depth.
 
 #include "quench/Bindings.hlsli"
 #include "quench/Common.hlsli"
@@ -216,11 +219,74 @@ float4 traceSunAndOcclusion(float2 position, float3 P, float3 N, float3 origin) 
 }
 #endif
 
-#if defined(QUENCH_ENTRY_rt_shadow_fs)
-float4 rt_shadow_fs(FullscreenOut vin) : SV_Target0 {
+#if defined(QUENCH_ENTRY_rt_sun_mask_fs)
+Texture2D<float> depthTex : QUENCH_TEXTURE(0);
+SamplerState depthSampler : QUENCH_SAMPLER(0);
+Texture2D<float4> motionTex : QUENCH_TEXTURE(1);
+SamplerState motionSampler : QUENCH_SAMPLER(1);
+Texture2D<float> previousDepthTex : QUENCH_TEXTURE(2);
+SamplerState previousDepthSampler : QUENCH_SAMPLER(2);
+Texture2D<float4> historyTex : QUENCH_TEXTURE(3); // the sun's visibility accumulated up to the previous frame
+SamplerState historySampler : QUENCH_SAMPLER(3);
+
+struct SunMask {
+    float4 light : SV_Target0;
+    float depth : SV_Depth;
+};
+
+// Which pixels rt_shadow_fs traces (a 1 in the depth), before it in the same pass; the others get their value here.
+// The sky and what faces away from the sun need no ray. With rt.local.z the light is soft and has a history: where
+// that was the same all around a pixel, in full sun or deep in a shadow, one block of 2 x 2 in four is enough to
+// notice a change, and the rest have no sample in this frame (alpha 0: rt_temporal_fs takes their history).
+SunMask rt_sun_mask_fs(FullscreenOut vin) {
+    SunMask o;
+    o.light = float4(1.0, 1.0, 1.0, 1.0);
+    o.depth = 0.0;
     const int2 p = int2(vin.position.xy);
     const float d = depthTex.Load(int3(p, 0));
-    if (d <= 0.0) return float4(1.0, 1.0, 1.0, 1.0); // the sky
+    if (d <= 0.0) return o;
+    [branch] if (rt.occlusion.x > 0.5) { // rays over every pixel's hemisphere
+        o.depth = 1.0;
+        return o;
+    }
+    if (quenchFrame.sunDir.w <= 0.0) return o;
+    const float3 P = rtWorldAt(vin.position.xy, d);
+    if (dot(rtDepthNormal(depthTex, p, P), quenchFrame.sunDir.xyz) <= -0.05) {
+        o.light = float4(0.0, 0.0, 0.0, 1.0);
+        return o;
+    }
+    o.depth = 1.0;
+    const uint2 block = uint2(p) >> 1u;
+    if (rt.local.z <= 0.0 || ((uint(quenchFrame.options.y) + block.x + 2u * block.y) & 3u) == 0u) return o;
+    float2 at;
+    if (!rtPreviousUv(motionTex, previousDepthTex, previousDepthSampler, vin.position.xy, d, rt.local.z, at)) return o;
+    // Near taps find what is narrow, far ones an edge on its way here.
+    const float2 texel = quenchFrame.screen.zw;
+    const float4 middle = historyTex.SampleLevel(historySampler, at, 0.0);
+    if (middle.a <= 0.0) return o;
+    float3 low = middle.rgb, high = middle.rgb;
+    [unroll] for (int k = 0; k < 4; ++k) {
+        const float2 corner = float2(k & 1 ? 1.0 : -1.0, k & 2 ? 1.0 : -1.0);
+        const float2 side = k < 2 ? float2(corner.x, 0.0) : float2(0.0, corner.x);
+        const float3 a = historyTex.SampleLevel(historySampler, at + corner * 2.0 * texel, 0.0).rgb;
+        const float3 b = historyTex.SampleLevel(historySampler, at + corner * 5.0 * texel, 0.0).rgb;
+        const float3 c = historyTex.SampleLevel(historySampler, at + side * 7.0 * texel, 0.0).rgb;
+        low = min(low, min(a, min(b, c)));
+        high = max(high, max(a, max(b, c)));
+    }
+    const float3 range = high - low;
+    if (max(range.r, max(range.g, range.b)) < 0.02) {
+        o.light = float4(0.0, 0.0, 0.0, 0.0);
+        o.depth = 0.0;
+    }
+    return o;
+}
+#endif
+
+#if defined(QUENCH_ENTRY_rt_shadow_fs)
+float4 rt_shadow_fs(FullscreenOut vin) : SV_Target0 { // where rt_sun_mask_fs says so
+    const int2 p = int2(vin.position.xy);
+    const float d = depthTex.Load(int3(p, 0));
     const float3 P = rtWorldAt(vin.position.xy, d);
     const float3 N = rtDepthNormal(depthTex, p, P);
     const float3 origin = P + N * (rt.shadow.w * max(quenchViewDepth(P), 1.0));

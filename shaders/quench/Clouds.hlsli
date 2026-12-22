@@ -58,13 +58,16 @@ float3 quenchCloudySky(float3 dir) {
 // average (the hits do not read the cloud shadow map, which covers the ground near the camera only).
 float quenchOvercastSun() { return 1.0 - quenchFrame.overcast.w; }
 
-// The sky a surface reflects along R: the sky cube (surface sampler 15: the sky with its clouds, without the sun's
-// disc) where it is drawn, blurred by its mips with the roughness; else quenchCloudySky.
+// The sky a surface reflects along R, without the sun's disc (surface sampler 15): the cube of the sky with its
+// clouds, blurred by its mips with the roughness, or the clear sky's. A device that can draw neither has the sky's
+// gradient under the cover: the formulas of the whole sky here would cost every pixel time, also where the cube is read.
 float3 quenchSkyReflection(TextureCube<float4> cube, SamplerState s, float3 R, float roughness) {
     [branch] if (quenchFrame.skyCube.x > 0.0) {
         return cube.SampleLevel(s, R, saturate(roughness) * quenchFrame.skyCube.y).rgb;
     }
-    return quenchCloudySky(R);
+    const float3 above = lerp(quenchFrame.skyHorizon.rgb, quenchFrame.skyZenith.rgb, sqrt(saturate(R.y)));
+    return lerp(lerp(above, quenchFrame.skyGround.rgb, saturate(-12.0 * R.y)), quenchFrame.overcast.rgb,
+                quenchFrame.overcast.w);
 }
 
 #endif

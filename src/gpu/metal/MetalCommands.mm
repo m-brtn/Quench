@@ -20,6 +20,13 @@ namespace quench::gpu::detail {
 
 namespace {
 
+// The GPU's cores shade a pass tile by tile, and the pass lasts until its last tile is done. A pass that traces rays or
+// marches clouds has few tiles of very different cost, so that cores wait at its end: in tiles of half the side they
+// finish closer together. Larger targets have tiles enough. Measured on an Apple M4 Pro (docs/performance.md, "Finer
+// tiles"), so only a Mac's GPU takes it; a phone keeps the size the driver chooses.
+constexpr NSUInteger kFineTile = 16;
+constexpr std::uint32_t kFineTilePixels = 4'000'000;
+
 MetalCommandBuffer& commandsOf(void* native) { return *static_cast<MetalCommandBuffer*>(native); }
 MetalTexture& textureOf(const TextureRef& ref) { return *static_cast<MetalTexture*>(ref.native); }
 MetalTransferBuffer& transferOf(void* native) { return *static_cast<MetalTransferBuffer*>(native); }
@@ -476,6 +483,10 @@ void* MetalDevice::beginRenderPass(void* commands, std::span<const ColorTarget> 
             }
             width = std::min(width, depth->texture.desc.width >> depth->mipLevel);
             height = std::min(height, depth->texture.desc.height >> depth->mipLevel);
+        }
+        if (m_fineTiles && width * height <= kFineTilePixels) {
+            d.tileWidth = kFineTile;
+            d.tileHeight = kFineTile;
         }
         if (const std::int64_t first = timingSamples(c, 4); first >= 0) {
             MTLRenderPassSampleBufferAttachmentDescriptor* s = d.sampleBufferAttachments[0];

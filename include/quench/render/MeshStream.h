@@ -84,6 +84,7 @@ public:
     // The renderer evaluates bounds and error independently of the resident mesh. No payload is copied.
     // Pass a stream ID for automatic requests, shared priority reduction and clusterWanted().
     void bindCluster(InstanceId instance, const Page& page, bool detailed = false, Id automatic = 0);
+    // False also for a page that is still needed when one needed far more waits for its place in a full pool.
     bool clusterWanted(InstanceId instance) const;
     // Swap rigid geometry without changing the feedback slot while GPU work is in flight.
     bool setClusterMesh(InstanceId instance, MeshId mesh, bool detailed);
@@ -106,6 +107,7 @@ private:
     struct Entry;
     bool release(Entry& entry);
     void upload(Entry& entry, std::size_t bytes);
+    void makeRoom(const Entry& waiting);
     Scene& m_scene;
     JobSystem& m_jobs;
     Settings m_settings;

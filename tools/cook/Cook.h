@@ -41,6 +41,9 @@ struct TextureOptions {
     bool mips = true;          // the full chain down to 1 x 1
     std::uint32_t maxSize = 0; // halves the image until both sides fit; 0: no limit
     BasisMode basis = BasisMode::Auto;
+    // Above 0: every smaller mip lets as large a part of its texels pass this cutoff as level 0 does (its alpha is
+    // scaled). Averaged alpha falls below the cutoff on thin shapes, so cut-out leaves would thin out with distance.
+    float alphaCutoff = 0.0f;
 };
 
 // The codec TextureFormat::Basis encodes with.

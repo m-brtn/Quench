@@ -3,12 +3,17 @@
 #include "Clouds.h"
 #include "ClusterDepth.h"
 #include "Effects.h"
+#include "EyeAdaptation.h"
 #include "Particles.h"
 #include "PathTracer.h"
 #include "Rain.h"
 #include "RayTracing.h"
 #include "SceneImpl.h"
 #include "ScreenSpace.h"
+#include "SkyAir.h"
+#include "SkyCube.h"
+#include "SunGlare.h"
+#include "WallDepth.h"
 #include "Water.h"
 #include "shaders/PostUniforms.h"
 
@@ -40,8 +45,10 @@
 #include <cmath>
 #include <cstring>
 #include <format>
+#include <limits>
 #include <map>
 #include <span>
+#include <tuple>
 #include <vector>
 
 namespace quench::render {
@@ -276,6 +283,15 @@ struct PassEntry {
     PassFn fn;
 };
 
+// What a pass over the opaque batches draws of them. With a second look (revealDriven) every native list holds what
+// is left of its batches, cut-outs whole.
+enum class OpaquePart { Solids, Plants, Revealed };
+
+// Plants and cut-outs of this many triangles get a pass of their own after the solids. A tile-based GPU shades a
+// pass once all of its geometry is binned, so the plants' vertex work overlaps the solids' shading. Below it the
+// extra load and store of the image costs as much as the overlap gains.
+constexpr std::uint64_t kPlantPassTriangles = 1'000'000;
+
 // A run of instances drawn with one call: same pipeline, material and mesh. A skinned instance is a batch of its own
 // that draws its range of the skinned vertex buffer.
 struct Batch {
@@ -293,7 +309,7 @@ struct Batch {
     std::uint32_t indirect = 0; // 1 + byte offset into clusterDraws
     std::size_t lodFirst = 0, lodCount = 0;
     bool adaptive = false, lodGpu = false;
-    bool afterHistory = false;
+    bool plant = false; // drawn after the solids in a pass of its own (see kPlantPassTriangles)
     MeshId meshId{};
     float lodScale = 0;
 };
@@ -337,6 +353,12 @@ struct Item {
     MeshId proxy{};
 };
 
+// Objects whose radius is a smaller share of their distance are not worth a place in the top level of rays that only
+// look for reflections and bounced light (a grass tussock 200 m away, a tree at 700 m).
+constexpr float kSmallestMirrored = 0.012f;
+// How far the ambient occlusion reaches at most beside the screen's probes (m).
+constexpr float kGatherOcclusion = 0.5f;
+
 struct Plane {
     glm::vec3 n;
     float d;
@@ -363,9 +385,14 @@ bool sphereVisible(const std::array<Plane, 5>& planes, const glm::vec3& c, float
 
 // A point in a sun shadow lies down-sun from its caster. Clip that ray against the camera slice,
 // expanding each plane by the caster's radius. An offscreen caster can still shadow a visible receiver.
+// Nothing under the height `floor` shows a shadow, so the ray ends there.
 bool reachesSlice(const std::array<Plane, 5>& planes, glm::vec3 eye, glm::vec3 forward, glm::vec3 towardSun,
-                  glm::vec3 center, float radius, float start, float end) {
+                  glm::vec3 center, float radius, float start, float end, float floor) {
     float first = 0.f, last = 1e30f;
+    if (towardSun.y > 0.f) {
+        last = (center.y + radius - floor) / towardSun.y;
+        if (last < 0.f) return false;
+    }
     const auto clip = [&](float distance, float slope) {
         const float gap = distance + radius;
         if (slope > 0.f)
@@ -449,6 +476,43 @@ float boxRadius(const glm::mat4& model, glm::vec3 half) {
                        glm::abs(glm::vec3(model[2])) * half.z);
 }
 
+// The part of the image that what was added to it can cover, in normalized device coordinates.
+struct ScreenArea {
+    glm::vec2 low{1.0f}, high{-1.0f};
+
+    bool whole() const { return low.x <= -1.0f && low.y <= -1.0f && high.x >= 1.0f && high.y >= 1.0f; }
+    void fill() {
+        low = glm::vec2(-1.0f);
+        high = glm::vec2(1.0f);
+    }
+    // A mesh's box in the world. What reaches behind the camera can be anywhere.
+    void add(const glm::mat4& viewProj, const glm::mat4& model, const glm::vec3& center, const glm::vec3& half) {
+        if (whole()) return;
+        const glm::vec4 c = viewProj * glm::vec4(center, 1.0f);
+        const glm::vec4 x = viewProj * glm::vec4(glm::vec3(model[0]) * half.x, 0.0f);
+        const glm::vec4 y = viewProj * glm::vec4(glm::vec3(model[1]) * half.y, 0.0f);
+        const glm::vec4 z = viewProj * glm::vec4(glm::vec3(model[2]) * half.z, 0.0f);
+        for (int i = 0; i < 8; ++i) {
+            const glm::vec4 p = c + ((i & 1) ? x : -x) + ((i & 2) ? y : -y) + ((i & 4) ? z : -z);
+            if (p.w < 0.05f) return fill();
+            const glm::vec2 at = glm::vec2(p) / p.w;
+            low = glm::min(low, at);
+            high = glm::max(high, at);
+        }
+    }
+    // In pixels, with a border for the filters' taps and the jitter of the frame.
+    gpu::Rect pixels(std::uint32_t width, std::uint32_t height) const {
+        constexpr float kBorder = 4.0f;
+        const glm::vec2 size{float(width), float(height)};
+        const glm::vec2 a =
+            glm::clamp(glm::floor((glm::vec2(low.x, -high.y) * 0.5f + 0.5f) * size) - kBorder, glm::vec2(0.0f), size);
+        const glm::vec2 b =
+            glm::clamp(glm::ceil((glm::vec2(high.x, -low.y) * 0.5f + 0.5f) * size) + kBorder, glm::vec2(0.0f), size);
+        return {std::int32_t(a.x), std::int32_t(a.y), std::max(std::int32_t(b.x - a.x), 1),
+                std::max(std::int32_t(b.y - a.y), 1)};
+    }
+};
+
 struct StaticCaster {
     MeshId mesh;
     glm::mat4 transform;
@@ -525,9 +589,9 @@ struct RendererImpl {
     std::vector<PassId> passOrder;
     std::uint32_t pipelineCount = 0;
 
-    FramePipeline shadowPipeline, rainOccluderPipeline, skyPipeline, velocityPipeline, velocityObjPipeline,
-        velocitySkinPipeline, velocityCutoutPipeline, velocitySkinCutoutPipeline, taaPipeline, bloomDownPipeline,
-        bloomUpPipeline;
+    FramePipeline shadowPipeline, rainOccluderPipeline, skyPipeline, velocityPipeline, velocityFrontPipeline,
+        velocityObjPipeline, velocitySkinPipeline, velocityCutoutPipeline, velocitySkinCutoutPipeline, taaPipeline,
+        bloomDownPipeline, bloomUpPipeline;
     std::array<FramePipeline, 2> depthPipelines; // the ray tracing prepass of plain surfaces: [doubleSided]
     std::array<bool, 2> depthFailed{};
     gpu::ComputePipeline skinPipeline;      // empty: skinned instances are drawn in their bind pose (logged at init)
@@ -564,10 +628,12 @@ struct RendererImpl {
     gpu::Buffer lodIndices, lodArguments, lodGeometry, lodJobs;
     gpu::TransferBuffer lodTransfer;
     ClusterDepth lodDepth;
+    WallDepth wallDepth; // of the scene's occluders, in this frame's view
     std::vector<Batch> lodBatches;
     struct LodJob {
         glm::mat4 model;
         glm::uvec4 source, output;
+        bool late() const { return source.x >> 31; } // drawn after the depth is kept, from the last list only
     };
     static_assert(sizeof(LodJob) == 96);
     std::vector<LodJob> lodWork;
@@ -604,15 +670,16 @@ struct RendererImpl {
     std::uint64_t residentScene = 0;
     std::vector<LodJob> packedJobs;
     std::uint32_t packedBudget = 0;
-    gpu::Buffer refinedArgs, refinedRanges;
-    bool refined = false;
-    const gpu::Buffer& listArgs() const { return refined ? refinedArgs : lodArguments; }
+    gpu::Buffer refinedArgs, refinedRanges, revealedArgs;
+    bool refined = false, revealed = false;
+    const gpu::Buffer& listArgs() const { return revealed ? revealedArgs : refined ? refinedArgs : lodArguments; }
     void resetArena() {
         residents.clear();
         packedJobs.clear();
         drivenBase = 0;
         refinedArgs = {};
         refinedRanges = {};
+        revealedArgs = {};
     }
     struct PageFeedback {
         gpu::Buffer roots, requests;
@@ -664,21 +731,27 @@ struct RendererImpl {
     std::uint64_t workspace() const {
         return std::uint64_t(capacity(lodIndices)) + capacity(lodJobs) + capacity(lodArguments) +
                capacity(lodGeometry) + capacity(lodTransfer) + capacity(drivenZ) + capacity(drivenRanges) +
-               capacity(refinedArgs) + capacity(refinedRanges) + capacity(probe.data) + ownerBytes() + pages.bytes();
+               capacity(refinedArgs) + capacity(refinedRanges) + capacity(revealedArgs) + capacity(probe.data) +
+               ownerBytes() + pages.bytes();
     }
     struct DepthProbe {
         gpu::TransferBuffer data;
         gpu::Fence fence;
         std::uint32_t count = 0;
-        std::uint64_t scene = 0, next = 0;
+        std::uint64_t scene = 0, next = 0, hold = 0; // frames: the next sample, the end of a decision on the way
         glm::vec3 eye{}, forward{};
         glm::mat4 projection{};
-        bool bypass = false;
+        bool bypass = false, again = false;
+        std::vector<std::uint32_t> late; // listed twice, drawn once
         float savings = -1.f;
     } probe;
     bool skipDepth(bool, bool, std::uint64_t, glm::vec3, glm::vec3, const glm::mat4&);
     void sampleDepth(gpu::CommandBuffer&, std::uint32_t);
-    bool encodeDriven(gpu::CommandBuffer&, bool, bool prepareList = true);
+    // Baseline: the cut in the view volume. Refined: what of it a depth pyramid leaves. Revealed: what the refined
+    // cut left out by an older depth and this frame's shows.
+    enum class DrivenCut : std::uint32_t { Baseline, Refined, Revealed };
+    bool encodeDriven(gpu::CommandBuffer&, DrivenCut, bool prepareList = true);
+    bool revealDriven(gpu::CommandBuffer&, const glm::mat4& vp);
     bool buildDrivenDepth(gpu::CommandBuffer&, const gpu::Texture&);
     // Snapshot in scene-slot order. Removed objects have no current transform, so keep
     // their previous world bounds as well as the identity of the geometry they drew.
@@ -695,7 +768,7 @@ struct RendererImpl {
     glm::mat4 historyVP{}, historyProjection{};
     std::uint64_t historyScene = 0;
     bool historyReady = false;
-    float historyMotion = 0;
+    bool lookAgain = false; // old depth only predicts this frame's list: complete it from the depth it draws
     glm::uvec4 dirtyRows[4]{};
     void invalidateDepth(const glm::vec4& sphere);
     bool lodFailed = false;
@@ -751,6 +824,7 @@ struct RendererImpl {
     // Ray tracing (the RayTraced effects, the probe grid and the path tracer)
     RayTracing rayTracing;
     bool rayTracingTried = false;
+    bool panesSeen = false; // blended glass with a clear layer was in view: its reflections keep their targets
     const ShaderTable* rayHitShaders = nullptr; // the surfaces' quench_add_ray_hits() set (SurfaceDesc)
     std::vector<RayCaster> rayCasters;
     PathTracer pathTracer;
@@ -765,6 +839,13 @@ struct RendererImpl {
     // made when either first needs them.
     RainRenderer rain;
     bool rainTried = false;
+    // The sky that surfaces reflect in frames without the clouds' cube of it.
+    SkyCube skyCube;
+    bool skyCubeTried = false;
+    SunGlare sunGlare;
+    bool sunGlareTried = false;
+    EyeAdaptation eye;
+    bool eyeTried = false;
     // The scene's particles and trails (RenderSettings::particles), made when a scene first has some.
     ParticleRenderer particles;
     bool particlesTried = false;
@@ -791,6 +872,7 @@ struct RendererImpl {
     glm::mat4 prevViewProj{1.0f};
     glm::vec3 prevCameraPos{0.0f}, prevCameraFwd{0.0f, 0.0f, -1.0f};
     bool prevValid = false;
+    bool imageDrawn = false; // hdr holds the last frame's image (the screen's probes read it)
     int historyIndex = 0;
     int historyFrames = 0;
 
@@ -804,6 +886,13 @@ struct RendererImpl {
     const FramePipeline* surfaceDepthPipeline(SurfaceEntry& surface, bool doubleSided, bool cutOut);
     const FramePipeline* surfaceGbufferPipeline(SurfaceEntry& surface, bool doubleSided);
     bool rayVelocity() const; // the temporal ray denoiser needs motion vectors
+    // Whether a surface of the material can be smooth enough for traced reflections. One of the game's own can choose
+    // another roughness than its material's.
+    bool canMirror(const MaterialDesc& m, bool custom, bool raining) const;
+    // Whether an opaque surface lies within `light` metres of the eye, or one that can mirror (or a pane of glass)
+    // within `mirror`.
+    bool surfaceInReach(const SceneImpl& scene, const glm::vec3& eye, float light, float mirror);
+    bool screenProbes() const; // so do the screen's probes (IndirectLight::Gather)
     const FramePipeline* outputPipeline(std::map<TextureFormat, FramePipeline>& cache, const char* entry,
                                         TextureFormat format);
     bool ensureTargets(std::uint32_t rw, std::uint32_t rh, std::uint32_t ow, std::uint32_t oh, TextureFormat ldrTarget);
@@ -818,7 +907,7 @@ struct RendererImpl {
     void buildBatches(const SceneImpl& scene, std::vector<Item>& items, std::vector<Batch>& batches);
     // localMap: a local light's shadow map, where translucent casters are always dithered.
     void bindMaterial(gpu::RenderPass& pass, const SceneImpl& scene, const MaterialEntry& material, bool shadowPass,
-                      bool localMap, const WaterRenderer::SlopeMap& slopes);
+                      bool localMap, const WaterRenderer::SlopeMap& slopes, const WaterRenderer::SlopeMap& waterLight);
     void render(SceneImpl& scene, const View& view, gpu::CommandBuffer& commands, const gpu::TextureRef& target,
                 const gpu::DisplayOutput& output);
 };
@@ -1057,6 +1146,12 @@ Result<void> RendererImpl::init() {
                                                      .name = "render velocity"});
             !r)
             return r;
+        if (Result<void> r = make(velocityFrontPipeline, {.vertexShader = fullscreen,
+                                                          .fragmentShader = frame.find("velocity_front_fs"),
+                                                          .colorTargets = {&velocityTarget, 1},
+                                                          .name = "render velocity front"});
+            !r)
+            return r;
         if (Result<void> r = make(velocityObjPipeline, {.vertexShader = frame.find("velocity_obj_vs"),
                                                         .fragmentShader = frame.find("velocity_obj_fs"),
                                                         .vertexBuffers = {&kVertexLayout, 1},
@@ -1193,7 +1288,11 @@ void RendererImpl::applySettings() {
                             : next.indirectLight == IndirectLight::Probes    ? "probe grid"
                                                                              : "sky";
         fallbacks.push_back(std::format("hybrid light needs ray lighting and a screen gather, using {}", active));
-    } else if (settings.indirectLight == IndirectLight::ScreenSpace && next.indirectLight == IndirectLight::Sky)
+    } else if (settings.indirectLight == IndirectLight::Gather && next.indirectLight != IndirectLight::Gather)
+        fallbacks.push_back(
+            std::format("screen probes need ray lighting and motion vectors, using {}",
+                        next.indirectLight == IndirectLight::ScreenSpace ? "the screen gather" : "the sky"));
+    else if (settings.indirectLight == IndirectLight::ScreenSpace && next.indirectLight == IndirectLight::Sky)
         fallbacks.emplace_back("screen gather needs sampleable depth and half-float targets, using sky");
     else if (settings.indirectLight != IndirectLight::Sky && next.indirectLight == IndirectLight::Sky)
         fallbacks.push_back(std::format("{}: {}; the sky's ambient light",
@@ -1243,7 +1342,7 @@ void RendererImpl::applySettings() {
     if (settings.sky && settings.clouds != Clouds::Off && next.clouds == Clouds::Off)
         fallbacks.emplace_back("clouds: their pipelines failed; none");
     if (next.clouds != Clouds::Off && settings.skyCubeSize > 0 && !next.skyCube)
-        fallbacks.emplace_back("sky cube: no Rgba16Float cube to render to; surfaces reflect the sky without clouds");
+        fallbacks.emplace_back("sky cube: no Rgba16Float cube to render to; surfaces reflect the sky's gradient");
     if (settings.rain != Rain::Off && next.rain == Rain::Off)
         fallbacks.emplace_back(next.pathTracer ? "rain: not in the path tracer's frame; none"
                                                : "rain: no Rgba16Float target and 2D depth texture to sample, or its "
@@ -1464,6 +1563,50 @@ const FramePipeline* RendererImpl::surfaceGbufferPipeline(SurfaceEntry& surface,
     return &surface.gbufferPipelines[i];
 }
 
+bool RendererImpl::canMirror(const MaterialDesc& m, bool custom, bool raining) const {
+    if (m.clearCoat > 0.05f || (raining && m.wetness > 0.0f)) return true;
+    if (custom) return m.roughness < settings.reflectionRoughness + 0.2f;
+    return m.roughness < settings.reflectionRoughness || m.textures[1] != TextureId{};
+}
+
+bool RendererImpl::surfaceInReach(const SceneImpl& scene, const glm::vec3& eye, float light, float mirror) {
+    const bool raining = scene.weather && (effects.rain != Rain::Off || effects.snow != Snow::Off);
+    const float floor = scene.water && !scene.water->bounded() && eye.y > scene.water->level
+                            ? scene.water->level - 0.6f
+                            : -std::numeric_limits<float>::max();
+    const float farthest = std::max(light, mirror);
+    for (std::uint32_t i = 0; i < scene.instances.capacity(); ++i) {
+        const InstanceEntry* inst = scene.instances.slot(i);
+        if (!inst || !inst->desc.visible) continue;
+        const glm::mat4& model = inst->desc.transform;
+        const glm::vec3 d = eye - glm::vec3(model * glm::vec4(inst->center, 1.0f));
+        const float radius = inst->radius * maxScale(model);
+        if (glm::dot(d, d) > (farthest + radius) * (farthest + radius) || eye.y - d.y + radius < floor) continue;
+        const MeshEntry* mesh = scene.meshes.get(inst->desc.mesh);
+        const MaterialEntry* material = scene.materials.get(inst->desc.material);
+        if (!mesh || !material || material->desc.blend == BlendMode::Additive) continue;
+        // A wide ground's sphere reaches as high as it is wide: its box does not.
+        float away = std::max(glm::length(d) - radius, 0.0f);
+        if (!deformed(*mesh)) {
+            float square = 0.0f;
+            for (int k = 0; k < 3; ++k) {
+                const glm::vec3 axis(model[k]);
+                const float scale = glm::length(axis);
+                if (scale <= 0.0f) continue;
+                const float out = std::abs(glm::dot(d, axis)) / scale - mesh->halfExtent[k] * scale;
+                if (out > 0.0f) square += out * out;
+            }
+            away = std::max(away, std::sqrt(square));
+        }
+        const MaterialDesc& m = material->desc;
+        if (m.blend == BlendMode::Opaque && away <= light) return true;
+        if (away <= mirror && (m.blend == BlendMode::Opaque || m.clearCoat > 0.05f) &&
+            canMirror(m, surfaces.get(m.surface) != nullptr, raining))
+            return true;
+    }
+    return false;
+}
+
 bool RendererImpl::rayVelocity() const {
     const bool traced = effects.sunShadows == SunShadows::RayTraced ||
                         effects.ambientOcclusion == AmbientOcclusion::RayTraced || effects.localLightShadows > 0 ||
@@ -1471,6 +1614,10 @@ bool RendererImpl::rayVelocity() const {
                         effects.indirectLight == IndirectLight::RayTraced;
     return traced && !effects.pathTracer && effects.rayDenoiser == RayDenoiser::Temporal &&
            effects.upscaling != Upscaling::TemporalDenoised && support.velocityTarget;
+}
+
+bool RendererImpl::screenProbes() const {
+    return effects.indirectLight == IndirectLight::Gather && !effects.pathTracer && support.velocityTarget;
 }
 
 const FramePipeline* RendererImpl::outputPipeline(std::map<TextureFormat, FramePipeline>& cache, const char* entry,
@@ -1492,7 +1639,7 @@ const FramePipeline* RendererImpl::outputPipeline(std::map<TextureFormat, FrameP
 bool RendererImpl::ensureTargets(std::uint32_t rw, std::uint32_t rh, std::uint32_t ow, std::uint32_t oh,
                                  TextureFormat ldrTarget) {
     const bool sizeSame = rw == renderWidth && rh == renderHeight && ow == outputWidth && oh == outputHeight;
-    const bool needVelocity = effects.antiAliasing == AntiAliasing::Taa || rayVelocity();
+    const bool needVelocity = effects.antiAliasing == AntiAliasing::Taa || rayVelocity() || screenProbes();
     const bool effectsSame =
         targetEffects.antiAliasing == effects.antiAliasing && targetEffects.shadowCascades == effects.shadowCascades &&
         targetEffects.bloom == effects.bloom && targetEffects.upscaling == effects.upscaling &&
@@ -1500,6 +1647,7 @@ bool RendererImpl::ensureTargets(std::uint32_t rw, std::uint32_t rh, std::uint32
     if (sizeSame && effectsSame && hdr) return true;
     if (sizeSame && effectsSame && targetsFailed) return false;
     hdr = {};
+    imageDrawn = false;
     depth = {};
     velocity = {};
     ldr = {};
@@ -1948,19 +2096,24 @@ void RendererImpl::runPasses(PassStage stage, PassContext& context, const shader
 // counts. One outstanding sample at most, never wait on the frame fence.
 void RendererImpl::sampleDepth(gpu::CommandBuffer& commands, std::uint32_t count) {
     if (probe.count || frameIndex < probe.next) return;
-    const auto bytes = count * 28;
-    if (!probe.data || probe.data.desc().size < bytes) {
+    const auto bytes = count * 28, again = revealed ? count * 20 : 0u;
+    if (!probe.data || probe.data.desc().size < bytes + again) {
         auto buffer = device->createTransferBuffer(
-            {.direction = gpu::TransferDirection::Download, .size = bytes, .name = "Hi-Z benefit"});
+            {.direction = gpu::TransferDirection::Download, .size = bytes + again, .name = "Hi-Z benefit"});
         if (!buffer) return;
         probe.data = std::move(*buffer);
     }
     auto copy = commands.beginCopyPass();
     if (!copy) return;
     copy.download(refinedArgs, 0, bytes, probe.data, 0);
+    if (again) copy.download(revealedArgs, 0, again, probe.data, bytes);
     copy.end();
     probe.fence = commands.completionFence();
     if (probe.fence) probe.count = count;
+    probe.again = again > 0;
+    probe.late.clear();
+    for (std::uint32_t i = 0; again && i < count; ++i)
+        if (lodWork[i].late()) probe.late.push_back(i);
 }
 
 bool RendererImpl::skipDepth(bool enabled, bool cut, std::uint64_t scene, glm::vec3 eye, glm::vec3 forward,
@@ -1971,14 +2124,18 @@ bool RendererImpl::skipDepth(bool enabled, bool cut, std::uint64_t scene, glm::v
     }
     // A changed view should not inherit another view's decision. A cooldown
     // also expires in a static view so that streamed occluders get a trial.
-    if (cut || probe.scene != scene || probe.projection != projection || glm::length(eye - probe.eye) > 3.f ||
-        glm::dot(forward, probe.forward) < .96f) {
+    // On the way a trial has 60 frames for its answer and the answer holds for 60 more: every trial costs a few
+    // frames with depth, and at the speed of a plane the view changes before the first answer arrives.
+    const bool elsewhere = glm::length(eye - probe.eye) > 3.f || glm::dot(forward, probe.forward) < .96f;
+    if (cut || probe.scene != scene || probe.projection != projection || (elsewhere && frameIndex >= probe.hold)) {
         probe = {};
         probe.scene = scene;
         probe.projection = projection;
         probe.eye = eye;
         probe.forward = forward;
+        probe.hold = frameIndex + 60;
     }
+    bool sampled = false;
     if (probe.count && device->isSignaled(probe.fence)) {
         auto bytes = probe.data.map(false);
         if (!bytes.empty()) {
@@ -1991,31 +2148,44 @@ bool RendererImpl::skipDepth(bool enabled, bool cut, std::uint64_t scene, glm::v
             for (std::uint32_t i = 0; i < probe.count; ++i) {
                 before += word(probe.count * 5 + i * 2 + 1);
                 after += std::uint64_t(word(i * 5)) * word(i * 5 + 1);
+                if (!probe.again) continue;
+                const auto second = probe.count * 7 + i * 5;
+                after += std::uint64_t(word(second)) * word(second + 1);
             }
+            for (const auto i : probe.late) after -= std::uint64_t(word(i * 5)) * word(i * 5 + 1);
             probe.data.unmap();
             probe.savings = before && after < before ? float(before - after) / float(before) : 0.f;
-            // Hysteresis: require a larger win to leave the low-coverage state.
-            probe.bypass = probe.savings < (probe.bypass ? .06f : .04f);
-            probe.next = frameIndex + (probe.bypass ? 180 : 60);
+            probe.hold = frameIndex + 60;
+            sampled = true;
         }
         probe.count = 0;
         probe.fence = {};
     }
     stats.clusterDepthSavings = probe.savings;
+    if (probe.savings < 0.f) return false; // on trial
+    // For a still eye the old depth is exact and a few percent of the triangles pay for its pyramid. A moving eye takes
+    // a second look and one more pass over the tiles, which cost an M4 Pro about as much as half of the triangles.
+    // Hysteresis: require a larger win to leave the low-coverage state.
+    const bool moving = eye != prevCameraPos;
+    const float keep = moving ? .5f : .04f, resume = moving ? .6f : .06f;
+    probe.bypass = probe.savings < (probe.bypass ? resume : keep);
+    if (sampled) probe.next = frameIndex + (probe.bypass ? 180 : 60);
     return probe.bypass && frameIndex < probe.next;
 }
 
 // GPU list production keeps the initial cut alive through the opaque pass. A
 // refined list may refer to those same indices if visibility was unchanged.
-bool RendererImpl::encodeDriven(gpu::CommandBuffer& commands, bool refine, bool prepareList) {
+bool RendererImpl::encodeDriven(gpu::CommandBuffer& commands, DrivenCut cut, bool prepareList) {
     const auto count = std::uint32_t(lodWork.size());
+    const bool refine = cut != DrivenCut::Baseline;
     // Refinement only appends scratch, leaving the baseline intact for reuse.
     // Copy the per-instance fallback offsets and scratch cursor, not the indices.
-    auto& output = refine ? refinedArgs : lodArguments;
+    auto& output = cut == DrivenCut::Revealed ? revealedArgs : refine ? refinedArgs : lodArguments;
     if (refine) {
         auto copy = commands.beginCopyPass();
         if (!copy) return false;
-        copy.copy(lodArguments, count * 20, output, count * 20, count * 8 + 4, true);
+        copy.copy(cut == DrivenCut::Revealed ? refinedArgs : lodArguments, count * 20, output, count * 20,
+                  count * 8 + 4, true);
         copy.end();
     }
     auto& ranges = refine ? refinedRanges : drivenRanges;
@@ -2030,7 +2200,7 @@ bool RendererImpl::encodeDriven(gpu::CommandBuffer& commands, bool refine, bool 
     select.end();
     ++stats.clusterLodDispatches;
 
-    const glm::uvec4 layout(count, drivenBase, stats.clusterLodReservedBytes / 4, refine ? 1u : 0u);
+    const glm::uvec4 layout(count, drivenBase, stats.clusterLodReservedBytes / 4, std::uint32_t(cut));
     const gpu::BufferRef inputs[] = {lodJobs, ranges};
     const gpu::StorageBufferWrite args{.buffer = output};
     for (bool scan : {false, true}) {
@@ -2056,6 +2226,17 @@ bool RendererImpl::encodeDriven(gpu::CommandBuffer& commands, bool refine, bool 
     refined = refine;
     if (prepareList) drivenReady = commands.prepareIndexedList(output, lodIndices, count);
     return true;
+}
+
+// The first look culled with the depth of the last frame. An eye that moved can see past those blockers: test
+// what was left out once more, now against the depth the first look has drawn, and list what shows.
+bool RendererImpl::revealDriven(gpu::CommandBuffer& commands, const glm::mat4& vp) {
+    drivenCamera.vp = vp;
+    const auto rows = glm::transpose(vp);
+    drivenCamera.rowLength = {glm::length(glm::vec3(rows[0])), glm::length(glm::vec3(rows[1])), 0, 0};
+    drivenCamera.cache.w = 1;
+    revealed = encodeDriven(commands, DrivenCut::Revealed);
+    return revealed;
 }
 
 // A changed caster makes the old depth unreliable only where it used to be.
@@ -2157,11 +2338,7 @@ bool RendererImpl::buildDrivenDepth(gpu::CommandBuffer& commands, const gpu::Tex
         if (!pass) return false;
         pass.bindPipeline(to ? drivenReduce : drivenDepth);
         if (!to) pass.bindSampler(0, {z, pointClamp});
-        // The temporal guard assumes every accepted blocker is at least
-        // one metre from the previous eye. A clear sample poisons its tile.
-        const float maxZ = stats.clusterDepthTemporal ? drivenCamera.eyeNear.w : 1.f;
-        const glm::uvec4 level[] = {{w, h, from, to}, {std::bit_cast<std::uint32_t>(maxZ), 0, 0, 0}};
-        pass.pushUniforms(0, level);
+        pass.pushUniforms(0, glm::uvec4(w, h, from, to));
         w = (w + 1) / 2;
         h = (h + 1) / 2;
         from = to;
@@ -2357,7 +2534,7 @@ bool RendererImpl::dispatchPages(SceneImpl& scene, gpu::CommandBuffer& commands,
 void RendererImpl::selectClusterLod(gpu::CommandBuffer& commands, SceneImpl& scene, const std::array<Plane, 5>& planes,
                                     const Occlusion& occlusion, glm::vec3 eye, glm::vec3 forward, float nearPlane,
                                     float pixels, const glm::mat4& vp) {
-    refined = false;
+    refined = revealed = false;
     lodRanges.clear();
     lodWork.clear();
     lodSpans.clear();
@@ -2600,11 +2777,13 @@ void RendererImpl::selectClusterLod(gpu::CommandBuffer& commands, SceneImpl& sce
             out.adaptive = out.lodGpu = true;
             out.lodFirst = lodWork.size();
             if (tree) total += std::uint64_t(b.count) * mesh->indexCount;
+            // Cutouts are drawn after the depth is kept (Batch::plant). The scale's sign tells the second look.
+            const auto late = b.material->desc.alphaCutoff > 0 ? 0x80000000u : 0u;
             for (std::uint32_t i = 0; i < b.count; ++i) {
                 const auto& model = instanceData[b.first + i].model;
                 lodWork.push_back(
                     {model,
-                     {std::bit_cast<std::uint32_t>(scaleOf(model)), src.tree, src.indices, mesh->indexCount},
+                     {std::bit_cast<std::uint32_t>(scaleOf(model)) | late, src.tree, src.indices, mesh->indexCount},
                      {spans, leaves, i, b.count}});
                 spans += leaves;
             }
@@ -2628,13 +2807,17 @@ void RendererImpl::selectClusterLod(gpu::CommandBuffer& commands, SceneImpl& sce
             refinedRanges = {};
             drivenZ = {};
         }
+        // Reserve the second list with the first, so that a camera that starts to move allocates nothing.
+        const bool twice = cells && settings.clusterLodTemporalHiZ;
+        if (!twice) revealedArgs = {};
         const auto drawBytes = (jobs * 7 + 1) * 4;
         const auto aux =
             pages.bytes() + std::uint64_t(std::max(capacity(lodJobs), bytes)) +
             std::max(capacity(lodTransfer), std::bit_ceil(upload)) + std::max(capacity(lodArguments), drawBytes) +
             std::max(capacity(drivenRanges), spans * 8) +
             std::max(capacity(drivenZ), std::max(1u, std::uint32_t(cells)) * 4) +
-            std::max(capacity(probe.data), settings.clusterLodAdaptiveHiZ ? jobs * 28 : 0u) +
+            std::max(capacity(probe.data), settings.clusterLodAdaptiveHiZ ? jobs * 48 : 0u) +
+            (twice ? std::max(capacity(revealedArgs), drawBytes) : 0u) +
             (ids ? std::uint64_t(renderWidth) * renderHeight * 4 + std::max(capacity(refinedArgs), drawBytes) : 0) +
             (cells ? std::max(capacity(refinedArgs), drawBytes) + std::max(capacity(refinedRanges), spans * 8) : 0u);
         if (aux + words * 4 > capBytes) {
@@ -2679,6 +2862,7 @@ void RendererImpl::selectClusterLod(gpu::CommandBuffer& commands, SceneImpl& sce
              !ensure(refinedArgs, U::Indirect | U::ComputeStorageWrite, (jobs * 7 + 1) * 4, "refined draws")) ||
             (cells &&
              !ensure(refinedRanges, U::ComputeStorageRead | U::ComputeStorageWrite, spans * 8, "refined cuts")) ||
+            (twice && !ensure(revealedArgs, U::Indirect | U::ComputeStorageWrite, drawBytes, "revealed draws")) ||
             !ensure(drivenRanges, U::ComputeStorageRead | U::ComputeStorageWrite, spans * 8, "scene cuts") ||
             !ensure(drivenZ, U::ComputeStorageRead | U::ComputeStorageWrite, std::max(1u, std::uint32_t(cells)) * 4,
                     "scene Hi-Z"))
@@ -2742,7 +2926,7 @@ void RendererImpl::selectClusterLod(gpu::CommandBuffer& commands, SceneImpl& sce
             copy.end();
 
             drivenBase = words;
-            if (!encodeDriven(commands, false, !stats.clusterDepthReused)) return false;
+            if (!encodeDriven(commands, DrivenCut::Baseline, !stats.clusterDepthReused)) return false;
             packedCamera = drivenCamera;
             packedBudget = reserved;
             packedJobs = lodWork;
@@ -2752,13 +2936,14 @@ void RendererImpl::selectClusterLod(gpu::CommandBuffer& commands, SceneImpl& sce
         if (stats.clusterDepthReused) {
             drivenCamera.visibility.z = renderWidth;
             drivenCamera.visibility.w = renderHeight;
-            drivenCamera.rowLength.w = historyMotion + 1.f;
-            for (int i = 0; i < 4; ++i) {
+            drivenCamera.rowLength.w = 1.f;
+            // From a still eye the old depth is exact away from the casters that changed. From a moving one it is a
+            // prediction that the second look completes, so nothing has to be kept here for safety.
+            for (int i = 0; i < 4 && !lookAgain; ++i) {
                 drivenCamera.dirty[i] = dirtyRows[i];
                 if (dirtyRows[i] != glm::uvec4(0)) drivenCamera.rowLength.z = 1.f;
             }
-            if (!encodeDriven(commands, true)) return false;
-            if (settings.clusterLodAdaptiveHiZ) sampleDepth(commands, jobs);
+            if (!encodeDriven(commands, DrivenCut::Refined)) return false;
         }
         stats.clusterLodCommands = jobs;
         std::size_t next = 0;
@@ -3179,7 +3364,7 @@ void RendererImpl::buildBatches(const SceneImpl& scene, std::vector<Item>& items
                    : skinnedVerticesOf(item.slot);
         Batch* last = batches.empty() ? nullptr : &batches.back();
         if (!last || last->pipeline != item.pipeline || last->mesh != mesh || last->material != material ||
-            skinnedVb.buffer || last->vertices.buffer || last->fixedShadow != fixed)
+            skinnedVb.buffer || last->vertices.buffer || last->fixedShadow != fixed || last->depth != item.depth)
             last = &batches.emplace_back(Batch{item.pipeline,
                                                mesh,
                                                material,
@@ -3191,11 +3376,6 @@ void RendererImpl::buildBatches(const SceneImpl& scene, std::vector<Item>& items
                                                item.depthMaterial,
                                                shared,
                                                fixed});
-        // Distance-limited gathers can omit a whole batch's depth only if all its instances are far.
-        if (item.depth && !last->depth) {
-            last->depth = item.depth;
-            last->depthMaterial = item.depthMaterial;
-        }
         last->meshId = item.proxy ? item.proxy : inst.desc.mesh;
         last->count++;
         instanceData.push_back({inst.desc.transform, normalMatrices[item.slot], inst.desc.color, inst.desc.custom});
@@ -3203,7 +3383,8 @@ void RendererImpl::buildBatches(const SceneImpl& scene, std::vector<Item>& items
 }
 
 void RendererImpl::bindMaterial(gpu::RenderPass& pass, const SceneImpl& scene, const MaterialEntry& material,
-                                bool shadowPass, bool localMap, const WaterRenderer::SlopeMap& slopes) {
+                                bool shadowPass, bool localMap, const WaterRenderer::SlopeMap& slopes,
+                                const WaterRenderer::SlopeMap& waterLight) {
     const MaterialDesc& m = material.desc;
     shader::MaterialUniforms u{};
     u.baseColor = m.baseColor;
@@ -3220,7 +3401,15 @@ void RendererImpl::bindMaterial(gpu::RenderPass& pass, const SceneImpl& scene, c
     }
     u.surface = glm::vec4(m.roughness, m.metallic, m.alphaCutoff, float(mask));
     for (std::size_t i = 0; i < 4; ++i) u.params[i] = m.params[i];
-    if (m.waterSlopes) {
+    const bool lit = m.waterLight && waterLight.mapping.x > 0.0f;
+    if (m.waterLight) {
+        u.params[3] = waterLight.mapping;
+        if (lit)
+            bindings[3] = waterLight.binding;
+        else
+            bindings[3] = {gpu::TextureRef(white), materialSampler};
+        u.surface.w = float(mask & ~8u);
+    } else if (m.waterSlopes) {
         u.params[3] = slopes.mapping;
         if (slopes.mapping.x > 0.f) {
             bindings[3] = slopes.binding;
@@ -3234,6 +3423,8 @@ void RendererImpl::bindMaterial(gpu::RenderPass& pass, const SceneImpl& scene, c
                                            : 1.0f);
     u.weather = glm::vec4(std::clamp(m.wetness, 0.0f, 1.0f), std::clamp(m.puddles, 0.0f, 1.0f), m.water ? 1.0f : 0.0f,
                           m.water ? 0.0f : std::clamp(m.snow, 0.0f, 1.0f));
+    u.coat = glm::vec4(std::clamp(m.clearCoat, 0.0f, 1.0f), std::clamp(m.clearCoatRoughness, 0.03f, 1.0f),
+                       std::clamp(m.clearCoatReflectance, 0.0f, 1.0f), lit ? 1.0f : 0.0f);
     pass.pushUniforms(kFragment, 2, u);
     pass.bindSamplers(kFragment, 1, bindings);
 }
@@ -3274,8 +3465,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         taa && effects.upscaling != Upscaling::Temporal && effects.upscaling != Upscaling::TemporalDenoised;
     const bool fxaa = effects.antiAliasing == AntiAliasing::Fxaa;
     // Motion vectors: for TAA or the temporal upscaler, or for the temporal ray denoiser (drawn after the prepass).
-    const bool rayTemporal = rayVelocity() && velocity;
-    const bool motion = (taa || rayTemporal) && velocity;
+    bool rayTemporal = rayVelocity() && velocity;
+    const bool motion = (taa || rayTemporal || screenProbes()) && velocity;
     // The image after anti-aliasing and upscaling.
     const std::uint32_t iw = upscaling ? ow : rw, ih = upscaling ? oh : rh;
     commands.pushDebugGroup("quench render");
@@ -3319,20 +3510,27 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     }
     const auto& starMap = stars ? stars : white;
     fu.skyZenith = glm::vec4(env.skyZenith, stars ? std::max(0.f, env.starIntensity) : 0.f);
-    fu.skyHorizon = glm::vec4(env.skyHorizon, 0.0f);
+    const glm::vec3 twilight = glm::max(env.twilight, glm::vec3(0.0f));
+    fu.skyHorizon = glm::vec4(env.skyHorizon, twilight.r);
     fu.skyGround = glm::vec4(env.skyGround, std::clamp(env.atmosphere, 0.0f, 1.0f));
     fu.sunGlow = glm::vec4(env.sunGlow, env.moonDisc ? 1.f : 0.f);
-    fu.skyAmbient = glm::vec4(env.skyAmbient, 0.0f);
-    fu.groundAmbient = glm::vec4(env.groundAmbient, 0.0f);
+    fu.skyAmbient = glm::vec4(env.skyAmbient, twilight.g);
+    fu.groundAmbient = glm::vec4(env.groundAmbient, twilight.b);
     fu.fogParams = glm::vec4(std::max(env.fogDensity, 0.0f), std::max(env.fogFalloff, 0.0f), env.fogBaseHeight,
                              std::clamp(env.fogSunScatter, 0.0f, 1.0f));
     fu.fogColor = glm::vec4(env.fogColor, std::clamp(env.fogMaxAmount, 0.0f, 1.0f));
+    fu.seaHaze = glm::vec4(std::max(env.hazeDensity, 0.0f), 1.0f / std::max(env.hazeHeight, 1.0f),
+                           std::clamp(env.hazeForward, 0.0f, 1.0f), 1.0f);
+    fu.seaHazeColor = glm::vec4(glm::max(env.hazeColor, glm::vec3(0.0f)), 0.0f);
     fu.options = glm::vec4(env.exposure, float(sequenceIndex % 1024), taa ? 1.0f : 0.0f, 0.0f);
 
     const std::array<Plane, 5> planes = frustumPlanes(fu.viewProj);
     Occlusion occlusion;
     if (settings.occlusionCulling)
         for (const auto& wall : scene.occluders) occlusion.add(wall, cameraPos, planes);
+    wallDepth.build(fu.viewProj, view.nearPlane,
+                    settings.occlusionCulling ? std::span<const Occluder>(scene.occluders)
+                                              : std::span<const Occluder>());
     const LightEntry* sun = nullptr;
     struct Candidate {
         float score;
@@ -3489,6 +3687,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         fu.sunDir = glm::vec4(towardSun, 1.0f);
         fu.sunColor = glm::vec4(l.color * l.intensity, 0.0f);
         fu.sunDisc = glm::vec4(env.sunDisc, std::cos(std::clamp(env.sunAngularRadius, 1e-4f, 0.5f)));
+        fu.seaHaze.w = glm::smoothstep(0.05f, 0.42f, towardSun.y);
     }
     const glm::vec3 sunColor = sun ? sun->desc.color * sun->desc.intensity : glm::vec3(0.0f);
     const bool sunLights = std::max({sunColor.r, sunColor.g, sunColor.b}) > 0.0f;
@@ -3505,6 +3704,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     const int probeCascades = std::clamp(settings.probeCascades, 1, kMaxProbeCascades);
     const std::uint32_t probeFlags = (settings.probeRelocation ? 1u : 0u) | (settings.probeClassification ? 2u : 0u);
     bool rayIndirect = !pathTracing && effects.indirectLight == IndirectLight::RayTraced;
+    bool rayGather = !pathTracing && screenProbes() && velocity;
     // The floor of a water with an end, seen along rays bent at its level.
     bool rayWater = !pathTracing && effects.waterRefraction == WaterRefraction::RayTraced && scene.water &&
                     scene.water->bounded() && cameraPos.y > scene.water->level;
@@ -3518,21 +3718,22 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     const auto anyTraced = [&] { return tracedLight() || rayWater || rayMirror; };
     if (anyTraced() && !rayTracing.available()) {
         if (!rayTracingTried)
-            rayTracing.init(*device, pipelineCount,
-                            {&pointClamp, &linearClamp, &materialSampler, &white, &dummyTransmittance, &areaTable});
+            rayTracing.init(
+                *device, pipelineCount,
+                {&pointClamp, &linearClamp, &materialSampler, &white, &dummyTransmittance, &areaTable, &noSkyCube});
         rayTracingTried = true;
         if (!rayTracing.available()) {
             support.rayTracing = support.rayLighting = false;
             applySettings();
-            rayShadows = rayOcclusion = rayReflections = probes = rayIndirect = pathTracing = rayWater = rayMirror =
-                false;
+            rayShadows = rayOcclusion = rayReflections = probes = rayIndirect = rayGather = pathTracing = rayWater =
+                rayMirror = false;
             localShadows = 0;
         }
     }
     if ((rayReflections || probes || pathTracing || rayWater || rayMirror) && !rayTracing.lighting()) {
         support.rayLighting = false; // the pipelines failed (logged)
         applySettings();
-        rayReflections = probes = rayIndirect = pathTracing = rayWater = rayMirror = false;
+        rayReflections = probes = rayIndirect = rayGather = pathTracing = rayWater = rayMirror = false;
     }
     if (pathTracing && !pathTracer.ready()) {
         if (!pathTracerTried && !pathTracer.init(*device, rayTracing)) {
@@ -3543,10 +3744,28 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         if (!pathTracer.ready()) pathTracing = false;
     }
     if (!pathTracing) pathTracer.release();
+    // Light that ends at a distance from the eye has nothing to do in a frame without a surface that near. The targets
+    // and the acceleration structures stay for the next frame that has one.
+    {
+        const bool near =
+            effects.indirectLight == IndirectLight::Hybrid || effects.indirectLight == IndirectLight::Gather;
+        const bool bounded = (!probes || (near && settings.indirectRange > 0.0f)) &&
+                             (!rayReflections || settings.reflectionRange > 0.0f);
+        const bool others = rayShadows || rayOcclusion || localShadows > 0 || rayIndirect || pathTracing || rayWater ||
+                            rayMirror || effects.upscaling == Upscaling::TemporalDenoised;
+        if ((probes || rayReflections) && bounded && !others &&
+            !surfaceInReach(scene, cameraPos, probes ? settings.indirectRange : 0.0f,
+                            rayReflections ? settings.reflectionRange : 0.0f)) {
+            stats.raysIdle = true;
+            rayReflections = probes = rayGather = rayTemporal = false;
+            rayTracing.rest();
+        }
+    }
     bool screenOcclusion = !pathTracing && effects.ambientOcclusion == AmbientOcclusion::ScreenSpace;
     bool screenReflections = !pathTracing && effects.reflections == Reflections::ScreenSpace;
-    bool screenDiffuse = !pathTracing && (effects.indirectLight == IndirectLight::ScreenSpace ||
-                                          effects.indirectLight == IndirectLight::Hybrid);
+    bool screenDiffuse =
+        !pathTracing && !stats.raysIdle &&
+        (effects.indirectLight == IndirectLight::ScreenSpace || effects.indirectLight == IndirectLight::Hybrid);
     if ((screenOcclusion || screenReflections || screenDiffuse) && !screenSpace.ready()) {
         if (!screenSpaceTried && !screenSpace.init(*device, pipelineCount, pointClamp, linearClamp)) {
             support.screenSpace = false; // logged
@@ -3765,8 +3984,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     // Hits are shaded (not only tested for shadows): every visible instance is in the top level, with its material.
     const bool hitData = rayReflections || probes || pathTracing || rayWater || rayMirror;
     const bool denoisedUpscale = effects.upscaling == Upscaling::TemporalDenoised;
-    const bool gbuffer = rayReflections || rayIndirect || denoisedUpscale || screenReflections;
-    if (!rayTraced) rayTracing.releaseTargets();
+    const bool gbuffer = rayReflections || rayIndirect || rayGather || denoisedUpscale || screenReflections;
+    if (!rayTraced && !stats.raysIdle) rayTracing.releaseTargets();
     // The screen-space effects read the ray tracing prepass's depth and G-buffer, or those of a prepass of their own.
     const bool sceneHiZ = !settings.clusterVisibilityBuffer && settings.gpuDrivenClusters && settings.gpuClusterLod &&
                           settings.clusterLodErrorPixels > 0 && settings.clusterLodHiZ && settings.clusterCulling &&
@@ -3774,20 +3993,40 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     const bool screenPrepass = (screenOcclusion || screenReflections || screenDiffuse || screenLocal) && !rayTraced;
     // The local solution has a finite support. Its outer shell supplies hits for the last receivers.
     // Never cut the depth or TLAS of another effect, Hi-Z build or denoiser down to that range.
-    const bool nearLight = screenDiffuse && settings.indirectRange > 0.0f;
+    const bool nearLight = (screenDiffuse || rayGather) && settings.indirectRange > 0.0f;
     const float nearReach =
         std::max(settings.indirectRange, 0.1f) + std::clamp(settings.screenBounceRadius, 0.1f, 10.0f);
-    const bool nearGrid =
-        nearLight && !shadowQueries && !rayReflections && !rayWater && !rayMirror && !rayIndirect && !pathTracing;
+    const bool nearGrid = nearLight && !shadowQueries && !rayReflections && !rayWater && !rayMirror && !rayIndirect &&
+                          !rayGather && !pathTracing;
+    // Rays that only bring light to what is seen (no shadows, no occlusion): what is too small to make out in a mirror
+    // stays out of their top level, and what lies under an open water, where they end.
+    const bool lightRays = rayTraced && !shadowQueries && !pathTracing;
+    const float seaFloor = scene.water && !scene.water->bounded() && waterMode != Water::Off && !pathTracing &&
+                                   cameraPos.y > scene.water->level
+                               ? scene.water->level - 0.6f
+                               : -std::numeric_limits<float>::max();
+    const float rayFloor = lightRays && !rayWater ? seaFloor : -std::numeric_limits<float>::max();
+    // Mirror rays start on smooth surfaces: the rough ones beyond the reach of the effects around the camera need no
+    // place in the prepass.
+    const bool mirrorDepth = rayReflections && lightRays && !rayWater && !rayMirror && !rayIndirect;
+    // The rays that start on what the prepass holds, no farther out than it reaches.
+    const bool nearRays = mirrorDepth || (rayGather && lightRays && !rayWater && !rayMirror && !rayIndirect);
+    const auto mirrors = [&](const MaterialDesc& m, bool custom) { return canMirror(m, custom, raining); };
+    const float mirrorReach =
+        settings.reflectionRange > 0.0f ? settings.reflectionRange : std::numeric_limits<float>::max();
     const bool screenDetail = screenOcclusion || screenReflections;
     const float detailRange = screenDetail ? std::max(0.f, settings.screenSpaceRange) : 0.f;
     const float invDetail2 = detailRange > 0 ? 1.f / std::max(1e-6f, detailRange * detailRange) : 0.f;
     // A full-view consumer (including unbounded GI) keeps the entire G-buffer. The tracing
     // acceleration structure and screen effects have independent supports.
-    const bool nearDepth = (screenDiffuse || screenDetail) && (!screenDiffuse || nearLight) &&
-                           (!screenDetail || detailRange > 0) && (!rayTraced || nearGrid) && !screenLocal &&
-                           !sceneHiZ && !denoisedUpscale && !rayTemporal;
-    const float aoShell = screenOcclusion ? std::max(settings.occlusionRadius, .01f) * kGtaoRadiusMultiplier : 0.f;
+    const bool nearDepth = (screenDiffuse || screenDetail || mirrorDepth || rayGather) &&
+                           ((!screenDiffuse && !rayGather) || nearLight) && (!screenDetail || detailRange > 0) &&
+                           (!rayTraced || nearGrid || nearRays) && !screenLocal && !sceneHiZ && !denoisedUpscale &&
+                           (!rayTemporal || nearRays);
+    // The screen's probes see what stands around by themselves: the occlusion adds what lies between them.
+    const float occlusionReach =
+        std::min(std::max(settings.occlusionRadius, .01f), rayGather ? kGatherOcclusion : 1000.f);
+    const float aoShell = screenOcclusion ? occlusionReach * kGtaoRadiusMultiplier : 0.f;
     const float depthReach = std::max(nearLight ? nearReach : 0.f, detailRange + aoShell);
     // When effects already need current Z, keep using it. User opaque passes
     // can write arbitrary depth without scene bounds, so never cache them.
@@ -3798,16 +4037,14 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     }
     stats.clusterDepthBypassed =
         skipDepth(temporal && settings.clusterLodAdaptiveHiZ, cut, scene.serial, cameraPos, cameraFwd, proj);
-    // Bound parallax for small eye motion. At larger translations the
-    // conservative screen-space guard becomes too wide to be useful.
-    historyMotion = glm::length(cameraPos - prevCameraPos);
-    bool reuse = temporal && !stats.clusterDepthBypassed && hadHistory && !cut && historyScene == scene.serial &&
-                 historyProjection == proj && historyMotion <= .1f;
+    const bool reuse = temporal && !stats.clusterDepthBypassed && hadHistory && !cut && historyScene == scene.serial &&
+                       historyProjection == proj;
     std::size_t oldCaster = 0;
     nextCasters.clear();
     if (reuse)
         for (auto& rows : dirtyRows) rows = glm::uvec4(0);
-    if (!screenOcclusion && !screenReflections && !screenDiffuse && !screenLocal) screenSpace.releaseTargets();
+    if (!screenOcclusion && !screenReflections && !screenDiffuse && !screenLocal && !stats.raysIdle)
+        screenSpace.releaseTargets();
     Cascades shadow;
     if (cascades > 0)
         shadow = computeCascades(view.view, view.fovY, aspect, view.nearPlane, towardSun,
@@ -3825,7 +4062,10 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     fu.shadowParams = glm::vec4(float(shadow.count), 1.0f / float(std::max(settings.shadowMapSize, 1u)),
                                 float(std::clamp(settings.shadowFilter, 0, 2)), kShadowNormalOffset);
 
-    bool wantsSlopes = false;
+    bool panes = false;              // blended glass with a clear layer is in view and its reflections are traced
+    ScreenArea paneArea, mirrorArea; // where the panes and the surfaces that can mirror are
+    bool prepassExact = true;        // the prepass draws what the main pass draws, to the pixel
+    bool wantsSlopes = false, wantsWaterLight = false;
     // ---- Draw lists
     opaque.clear();
     transparent.clear();
@@ -3860,6 +4100,24 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             }
         }
     }
+    // How far beside a caster's shadow its map is read: normal offset, the widest PCF kernel, the bilinear footprint
+    // (also at half resolution), and what the scene allows for.
+    const auto sliceGuard = [&](std::size_t k) {
+        return (kShadowNormalOffset + 5.f) * shadow.texel[k] +
+               std::max(0.f, settings.shadowCasterPadding.value_or(0.f));
+    };
+    // From above an open sea a shadow this far (m) under its level is lost in the water.
+    const float shadowFloor = seaFloor > -std::numeric_limits<float>::max() ? scene.water->level - 12.0f : seaFloor;
+    // Whether an instance's own motion shows: under 1/64 of a pixel a frame the camera's motion vectors serve it.
+    const auto stirs = [&, pixels = std::abs(proj[1][1]) * 0.5f * float(rh)](const InstanceEntry& inst,
+                                                                             const MeshEntry& mesh, const Item& item) {
+        if (deformed(mesh)) return true;
+        const glm::mat4 step = inst.desc.transform - inst.previous;
+        const float most =
+            glm::length(glm::vec3(step * glm::vec4(inst.center, 1.0f))) + boxRadius(step, mesh.halfExtent);
+        const float reach = inst.radius * maxScale(inst.desc.transform);
+        return most * pixels * 64.0f > std::max(item.distance - reach, view.nearPlane);
+    };
     float sceneTop = -1e30f; // the highest point of the opaque surfaces in view, by their bounding spheres (m)
     for (std::uint32_t i = 0; i < slots; ++i) {
         InstanceEntry* inst = scene.instances.slot(i);
@@ -3875,14 +4133,26 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         const glm::vec3 center(model * glm::vec4(inst->center, 1.0f));
         const float radius = inst->radius * maxScale(model);
         const bool inFrustum = sphereVisible(planes, center, radius);
-        // Vertex programs can move geometry outside the original bounds.
-        const bool hidden = inFrustum && occlusion.count && !surface->shadowVertex && !deformed(*mesh) &&
-                            occlusion.hidden(center, boxRadius(model, mesh->halfExtent));
+        // Vertex programs can move geometry outside the original bounds: they need the scene's allowance for it.
+        bool hidden = false;
+        if (inFrustum && (occlusion.count || wallDepth.valid()) && !deformed(*mesh) &&
+            (!surface->shadowVertex || settings.occlusionPadding)) {
+            const float allowance = surface->shadowVertex ? std::max(*settings.occlusionPadding, 0.0f) : 0.0f;
+            hidden = occlusion.hidden(center, boxRadius(model, mesh->halfExtent) + allowance) ||
+                     wallDepth.hides(model, mesh->halfExtent, center, allowance);
+        }
         const bool inView = inFrustum && !hidden;
+        // Its box, or all of the image where a pose or a vertex program can take it out of that.
+        const auto cover = [&](ScreenArea& area) {
+            if (deformed(*mesh) || (surface->shadowVertex && !settings.occlusionPadding)) return area.fill();
+            area.add(fu.viewProj, model, center,
+                     mesh->halfExtent + (surface->shadowVertex ? std::max(*settings.occlusionPadding, 0.0f) : 0.0f));
+        };
         const bool needNormal = inView || ((cascades > 0 || !localMaps.empty() || raining) && inst->desc.castsShadows);
         if (needNormal) normalMatrices[i] = glm::transpose(glm::inverse(model));
         if (inView) {
-            wantsSlopes |= m.waterSlopes;
+            wantsSlopes |= m.waterSlopes && !m.waterLight;
+            wantsWaterLight |= m.waterLight;
             if (m.blend == BlendMode::Opaque) {
                 // A rigid mesh by its box (a wide ground's sphere reaches as high as it is wide), others by their
                 // sphere.
@@ -3909,15 +4179,31 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 const bool skinnedHere = skinnedOffset(*inst, i, *mesh) != kNotSkinned;
                 Item item{0, glm::length(center - cameraPos), i, pipeline};
                 if ((rayTraced || screenPrepass || (sceneHiZ && !temporal)) && !pathTracing &&
-                    m.blend == BlendMode::Opaque && (!nearDepth || item.distance - radius <= depthReach)) {
+                    m.blend == BlendMode::Opaque &&
+                    (!nearDepth || item.distance - radius <= depthReach ||
+                     (mirrorDepth && item.distance - radius <= mirrorReach && mirrors(m, surface != &standard)))) {
                     const bool cutOut = m.alphaCutoff > 0.0f;
                     const bool withGbuffer = gbuffer && (rayTraced || screenReflections);
                     item.depth = withGbuffer ? surfaceGbufferPipeline(*surface, m.doubleSided)
                                              : surfaceDepthPipeline(*surface, m.doubleSided, cutOut);
                     item.depthMaterial = withGbuffer || cutOut;
+                    // A surface of the game decides on its roughness by itself.
+                    if (rayReflections && item.depth && item.distance - radius <= mirrorReach &&
+                        (surface != &standard || mirrors(m, false)))
+                        cover(mirrorArea);
+                    // The main pass can start from this depth only where it cuts out the same pixels of the same
+                    // vertices: a surface may discard in its own way, which the standard entries know nothing of.
+                    if (item.depth && !(withGbuffer ? surface == &standard || surface->gbufferFragment
+                                                    : surface == &standard && cutOut))
+                        prepassExact = false;
                 }
                 if (m.blend == BlendMode::Opaque) {
-                    item.key = (std::uint64_t(surfaceIndex & 0x7ff) << 53) | (std::uint64_t(variant) << 48) |
+                    // Solids first, then plants, cut-outs last. A leaf behind ground that is already drawn fails the
+                    // depth test. Drawn before it, every one of its overlapping fragments is shaded, since no GPU
+                    // can tell what a cut-out hides before its shader ran.
+                    const std::uint64_t rank = m.alphaCutoff > 0.0f ? 2 : surface->shadowVertex ? 1 : 0;
+                    item.key = (rank << 62) | (std::uint64_t(surfaceIndex & 0x1ff) << 53) |
+                               (std::uint64_t(variant) << 48) |
                                (std::uint64_t(inst->desc.material.index & 0xffffff) << 24) |
                                std::uint64_t(inst->desc.mesh.index & 0xffffff);
                     if (reuse) {
@@ -3942,9 +4228,22 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                                                m.doubleSided});
                     opaque.push_back(item);
                 } else {
+                    // The nearest pane of each pixel gets a mirror ray (RayTracing::tracePanes).
+                    if (rayReflections && m.blend == BlendMode::AlphaBlend && m.clearCoat > 0.05f &&
+                        m.clearCoatRoughness < settings.reflectionRoughness && item.distance - radius <= mirrorReach) {
+                        item.depth = surfaceGbufferPipeline(*surface, m.doubleSided);
+                        item.depthMaterial = true;
+                        panes |= item.depth != nullptr;
+                        if (item.depth) cover(paneArea);
+                    }
                     transparent.push_back(item);
                 }
-                if (motion && (inst->moved || (skinnedHere && inst->posed))) moved.push_back(item);
+                // What shows in and through a pane keeps its own motion: with the windscreen's, the view from the helm
+                // of a pitching boat would smear. A pane has a clear coat or lets most of the light through.
+                const bool covers = m.blend == BlendMode::Opaque ||
+                                    (m.blend == BlendMode::AlphaBlend && m.baseColor.a >= 0.5f && m.clearCoat <= 0.0f);
+                if (motion && covers && ((skinnedHere && inst->posed) || (inst->moved && stirs(*inst, *mesh, item))))
+                    moved.push_back(item);
             }
         } else {
             if (hidden)
@@ -3954,9 +4253,15 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         }
         const ShadowMode shadowMode = shadowModeOf(m);
         const bool caster = inst->desc.castsShadows && shadowMode != ShadowMode::None;
-        // The shapes of area lights are seen by path rays only (the other rays get their light by shading).
-        const bool seen = material->light > 0 ? pathTracing : hitData && m.blend != BlendMode::Additive;
-        if (rayTraced && (caster || seen) && (!nearGrid || glm::length(center - cameraPos) - radius <= nearReach)) {
+        // Only path rays meet the shapes of area lights (the other rays get their light by shading) and see-through
+        // surfaces that cast no shadow: the top level of other frames does without them.
+        const bool seen = material->light > 0 || m.blend == BlendMode::AlphaBlend
+                              ? pathTracing
+                              : hitData && m.blend != BlendMode::Additive;
+        const bool met = !lightRays ||
+                         (center.y + radius > rayFloor && radius > kSmallestMirrored * glm::length(center - cameraPos));
+        if (rayTraced && met && (caster || seen) &&
+            (!nearGrid || glm::length(center - cameraPos) - radius <= nearReach)) {
             // Every caster is in the top level (and with hit shading every surface rays can see); skinned ones only
             // near the camera (they are posed for it).
             const bool skinnedMesh = deformed(*mesh) && skinPipeline;
@@ -4058,6 +4363,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             }
         }
         if (cascades == 0) continue;
+        const float away = glm::length(center - cameraPos);
+        const bool slight = radius < settings.shadowCasterMinSize * away;
         const bool mapped = translucent && effects.translucentShadows == TranslucentShadows::Map;
         if (mapped && !ensureTransmittance()) continue;
         Item item{0, 0.0f, i, nullptr, true};
@@ -4077,18 +4384,18 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         if (!item.pipeline) continue;
         auto& lists = mapped ? transmittanceItems : shadowItems;
         for (int c = 0; c < shadow.count; ++c) {
+            if (slight && c > 0) break;
             const glm::vec4 p = shadow.viewProj[std::size_t(c)] * glm::vec4(center, 1.0f);
             const glm::vec2 s = lightScale[std::size_t(c)];
             if (std::abs(p.x) > 1.0f + radius * s.x || std::abs(p.y) > 1.0f + radius * s.y ||
                 p.z > 1.0f + radius * lightScaleZ[std::size_t(c)])
                 continue;
             if (cullSun && (settings.shadowCasterPadding || !deformed(*mesh))) {
-                // Normal offset, the widest PCF kernel and the bilinear footprint (also at half resolution).
                 const auto layer = std::size_t(c);
-                const float guard = (kShadowNormalOffset + 5.f) * shadow.texel[layer];
-                const float padded = radius + std::max(0.f, settings.shadowCasterPadding.value_or(0.f)) + guard;
+                const float padded = radius + sliceGuard(layer);
                 const float start = c ? shadow.splits[layer - 1] : view.nearPlane;
-                if (!reachesSlice(planes, cameraPos, cameraFwd, towardSun, center, padded, start, shadow.splits[layer]))
+                if (!reachesSlice(planes, cameraPos, cameraFwd, towardSun, center, padded, start, shadow.splits[layer],
+                                  shadowFloor))
                     continue;
             }
             skinnedOffset(*inst, i, *mesh); // every caster path draws the skinned vertices
@@ -4112,14 +4419,18 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     stats.skinnedVertices = skinnedVertices;
     stats.skinnedReused = skinnedReusedCount;
     stats.skinningGpuMs = skinningGpuMs;
+    lookAgain = false;
     if (reuse) {
         while (oldCaster < depthCasters.size()) invalidateDepth(depthCasters[oldCaster++].sphere);
-        reuse =
-            std::any_of(std::begin(dirtyRows), std::end(dirtyRows), [](auto row) { return row != glm::uvec4(~0u); });
+        lookAgain = cameraPos != prevCameraPos ||
+                    std::ranges::all_of(dirtyRows, [](const auto& row) { return row == glm::uvec4(~0u); });
     }
     depthCasters.swap(nextCasters);
     stats.clusterDepthReused = reuse;
-    std::sort(opaque.begin(), opaque.end(), [](const Item& a, const Item& b) { return a.key < b.key; });
+    // Of what is drawn alike the instances with a place in the prepass come first, the near ones before the far.
+    std::sort(opaque.begin(), opaque.end(), [](const Item& a, const Item& b) {
+        return std::tuple(a.key, a.depth == nullptr, a.distance) < std::tuple(b.key, b.depth == nullptr, b.distance);
+    });
     std::sort(transparent.begin(), transparent.end(),
               [](const Item& a, const Item& b) { return a.distance > b.distance; });
     deformSurfaces(scene, commands, fu);
@@ -4169,6 +4480,16 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     if (transmittanceMask != 0)
         fu.shadowTransmittance =
             glm::vec4(float(transmittanceMask), 1.0f / float(transmittanceMap.desc().width), 0.0f, 0.0f);
+    // Where the prepass is read for more than its depth: around the eye, and above the bed of an open sea.
+    fu.shadowTransmittance.w = denoisedUpscale ? -std::numeric_limits<float>::max() : seaFloor;
+    if (gbuffer && !shadowQueries && !rayIndirect && !rayWater && !rayMirror && !denoisedUpscale && !pathTracing) {
+        constexpr float kEverywhere = std::numeric_limits<float>::max();
+        float read = 0.0f;
+        if (rayReflections) read = std::max(read, mirrorReach);
+        if (rayGather) read = std::max(read, settings.indirectRange > 0.0f ? settings.indirectRange : kEverywhere);
+        if (screenReflections) read = std::max(read, detailRange > 0.0f ? detailRange : kEverywhere);
+        if (read > 0.0f && read < kEverywhere) fu.shadowTransmittance.z = 1.0f / read;
+    }
     for (std::size_t f = 0; f < localMaps.size(); ++f) {
         std::sort(localShadowItems[f].begin(), localShadowItems[f].end(), byKey);
         buildBatches(scene, localShadowItems[f], localShadowBatches[f]);
@@ -4218,9 +4539,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     }
     stats.instances = std::uint32_t(opaque.size() + transparent.size());
     stats.movedInstances = std::uint32_t(moved.size());
-    // Timed ranges (gpu::Caps::gpuPassTiming): upload, accel, prepass, raytrace with rays and denoise (ray tracing),
-    // cloud_noise (once), weather, clouds and sky_cube (clouds), rain_map (rain), shadows, local_shadows and
-    // local_filter (local light shadow maps), hdr, rain_shafts, taa, upscale, rain, bloom, tonemap.
+    // Timed ranges (gpu::Caps::gpuPassTiming): docs/render.md, "Statistics".
     commands.beginTiming("upload");
     const bool buffers = ensureBuffers(commands);
     commands.endTiming();
@@ -4229,6 +4548,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         return;
     }
 
+    panesSeen = rayReflections && (panesSeen || panes);
     // ---- 0. Ray tracing: the acceleration structures (skinned ones after the skinning pass) and the tables
     bool rayMask = false; // the top level and the prepass targets are ready
     if (rayTraced) {
@@ -4236,7 +4556,9 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         const RayTargets targets{.gbuffer = gbuffer,
                                  .local = localShadows > 0,
                                  .reflections = rayReflections,
+                                 .panes = panesSeen,
                                  .indirect = rayIndirect,
+                                 .gather = rayGather,
                                  .water = rayWater,
                                  .waterMirror = rayMirror,
                                  .probeCascades = probes ? probeCascades : 0,
@@ -4248,7 +4570,10 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         if (rayMask) {
             rayTracing.beginFrame();
             const gpu::Buffer& posed = skinned[frameIndex & 1];
-            rayMask = rayTracing.build(commands, scene, rayCasters, hitData, shadowQueries,
+            const RayKinds kinds{.exact = shadowQueries || pathTracing || rayReflections || rayIndirect || rayWater ||
+                                          rayMirror,
+                                 .light = probes && !pathTracing};
+            rayMask = rayTracing.build(commands, scene, rayCasters, hitData, shadowQueries, kinds,
                                        skinJobs.empty() || !posed ? gpu::BufferRef{} : gpu::BufferRef(posed), rs);
         }
         commands.endTiming();
@@ -4264,6 +4589,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     const bool pathFrame = pathTracing && rayMask && pathTracer.ensureTargets(rw, rh);
     std::uint32_t rayBits = 0;
     if (nearLight) fu.rayLighting.z = 1.0f / std::max(settings.indirectRange, .1f);
+    if (settings.reflectionRange > 0.0f) fu.rayLighting.w = 1.0f / settings.reflectionRange;
     if (rayMask && !pathFrame) {
         rayBits = (rayShadows ? 1u : 0u) | (rayOcclusion ? 2u : 0u) | (localShadows > 0 ? 4u : 0u) |
                   (rayReflections ? 8u : 0u) | (rayIndirect ? 16u : 0u) | (probes ? 32u : 0u);
@@ -4322,6 +4648,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     stats.screenReflections = screenReflect;
     // ---- 0b. The clouds: the weather map, their shadow, the march and the sky cube; then their fields of the frame
     // uniforms and the light under them, for every pass after.
+    updateSkyAir(fu);
     clouds.render(commands, settings,
                   {.weather = scene.weather ? &*scene.weather : nullptr,
                    .mode = cloudMode,
@@ -4334,25 +4661,37 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                    .sequence = sequenceIndex,
                    .maps = weatherMaps ? &weatherMaps : nullptr},
                   fu, stats);
+    const bool clearSkyCube = fu.skyCube.x <= 0.0f;
+    if (clearSkyCube) {
+        if (!skyCubeTried) {
+            skyCubeTried = true;
+            skyCube.init(*device, pipelineCount); // logged when it fails
+        }
+        stats.skyCubeFaces = skyCube.draw(commands, fu);
+    }
+    const gpu::TextureSamplerBinding reflectedSky =
+        clearSkyCube && skyCube.ready() ? skyCube.binding() : clouds.cubeBinding(noSkyCube, linearClamp);
+    fu.options.x *= clouds.exposure();
     fu.options.w = float(rayBits);
     commands.pushUniforms(kVertex, 0, fu);
     commands.pushUniforms(kFragment, 0, fu);
     commands.pushUniforms(kFragment, 1, lu);
 
     cullClusters(commands, fu.viewProj, shadow);
-    WaterRenderer::SlopeMap slopes{};
+    WaterRenderer::SlopeMap slopes{}, waterLight{};
     // cascade: the shadow map layer the batches are drawn into; -1: the camera's passes. prepass: the batches'
     // depth pipelines (the ray tracing prepass). localMap: a local light's shadow map (projected as cascade 0).
     enum class SunDepth { None, All, Static, Dynamic };
     const auto drawBatches = [&](gpu::RenderPass& pass, const std::vector<Batch>& batches, int cascade,
                                  std::uint32_t& counter, bool prepass = false, bool localMap = false,
-                                 SunDepth sunDepth = SunDepth::None, bool afterHistory = false) {
+                                 SunDepth sunDepth = SunDepth::None, OpaquePart part = OpaquePart::Solids) {
         const bool shadowPass = cascade >= 0;
         const gpu::GraphicsPipeline* pipeline = nullptr;
         const MaterialEntry* material = nullptr;
         const MeshEntry* mesh = nullptr;
         for (const Batch& b : batches) {
-            if (b.afterHistory != afterHistory) continue;
+            const bool again = revealed && b.lodGpu;
+            if (part == OpaquePart::Revealed ? !again : b.plant != (part == OpaquePart::Plants) || again) continue;
             const auto* variant = prepass ? b.depth : b.pipeline;
             if (!variant) continue;
             const auto* batchPipeline = variant->forMesh(*b.mesh, *device, pipelineCount);
@@ -4365,7 +4704,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             }
             const MaterialEntry* batchMaterial = prepass && !b.depthMaterial ? nullptr : b.material;
             if (batchMaterial && batchMaterial != material) {
-                bindMaterial(pass, scene, *batchMaterial, shadowPass, localMap, slopes);
+                bindMaterial(pass, scene, *batchMaterial, shadowPass, localMap, slopes, waterLight);
                 material = batchMaterial;
             }
             if (b.lodGpu) {
@@ -4429,12 +4768,18 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                     const float r = boxRadius(model, group.halfExtent);
                     bool skip;
                     if (cameraPass)
-                        skip = !sphereVisible(planes, center, r) || occlusion.hidden(center, r);
+                        skip = !sphereVisible(planes, center, r) ||
+                               (prepass && nearDepth && glm::length(center - cameraPos) - r > depthReach) ||
+                               occlusion.hidden(center, r) || wallDepth.hides(model, group.halfExtent, center);
                     else {
                         const auto k = std::size_t(cascade);
                         const auto p = shadow.viewProj[k] * glm::vec4(center, 1);
-                        skip = std::abs(p.x) > 1 + r * lightScale[k].x || std::abs(p.y) > 1 + r * lightScale[k].y ||
-                               p.z > 1 + r * lightScaleZ[k];
+                        skip =
+                            std::abs(p.x) > 1 + r * lightScale[k].x || std::abs(p.y) > 1 + r * lightScale[k].y ||
+                            p.z > 1 + r * lightScaleZ[k] ||
+                            (cullSun && sunDepth != SunDepth::Static &&
+                             !reachesSlice(planes, cameraPos, cameraFwd, towardSun, center, r + sliceGuard(k),
+                                           k ? shadow.splits[k - 1] : view.nearPlane, shadow.splits[k], shadowFloor));
                     }
                     if (skip) {
                         stats.clusterTrianglesCulled += group.count / 3;
@@ -4566,10 +4911,16 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     // ---- 0. Ray tracing: the camera's depth (and G-buffer) of the opaque surfaces, then the traced effects
     glm::vec4 waterShadowRays{};
     bool waterFloorTraced = false; // RayTracing::waterFloor() holds this frame's
+    bool panesTraced = false;      // RayTracing::paneMirror() does
     shader::RayHitUniforms hu{};
     hu.params =
         glm::vec4(std::clamp(settings.reflectionRoughness, 0.05f, 1.0f), kRayNormalOffset, kRayLightLength, 0.0f);
     hu.rotation = frameRotation(sequenceIndex);
+    if (rayMask && !pathFrame) {
+        WaterRenderer::RayView sea;
+        if (scene.water && effects.water != Water::Off) sea = water.describeToRays(*scene.water, hu);
+        rayTracing.setSurroundings({reflectedSky, sea.waves, sea.bed});
+    }
     const gpu::Texture* sceneZ = nullptr;
     bool denoiseInputs = false; // the denoising upscaler's G-buffer inputs are written
     if (denoisedUpscale && !(rayMask && !pathFrame)) denoiseInputs = rayTracing.writeDenoiseInputs(commands, false);
@@ -4591,16 +4942,17 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 pass.end();
             }
         }
-        if (rayTemporal) drawVelocity(rayTracing.depth());
+        commands.beginTiming("motion");
+        if (rayTemporal || rayGather) drawVelocity(rayTracing.depth());
+        commands.endTiming();
         if (denoisedUpscale) denoiseInputs = rayTracing.writeDenoiseInputs(commands, true);
         commands.endTiming();
         const float cone = std::clamp(env.sunAngularRadius * std::max(settings.shadowSoftness, 0.0f), 0.0f, 0.2f);
         const shader::RayTracingUniforms ru{
             glm::vec4(rayShadows ? float(std::clamp(settings.shadowRays, 1, 8)) : 0.0f, std::tan(cone),
                       kRayShadowLength, kRayNormalOffset),
-            glm::vec4(rayOcclusion ? float(std::clamp(settings.occlusionRays, 1, 8)) : 0.0f,
-                      std::max(settings.occlusionRadius, 0.01f), std::clamp(settings.occlusionStrength, 0.0f, 1.0f),
-                      0.0f),
+            glm::vec4(rayOcclusion ? float(std::clamp(settings.occlusionRays, 1, 8)) : 0.0f, occlusionReach,
+                      std::clamp(settings.occlusionStrength, 0.0f, 1.0f), 0.0f),
             glm::vec4(cone > 0.0f && settings.shadowRays > 0 ? float(kRayDenoiseShadowRadius) : 0.0f,
                       kRayDenoiseTolerance, rayOcclusion ? float(kRayDenoiseOcclusionRadius) : 0.0f, 0.0f),
             glm::vec4(float(localShadows), hardLocalShadows ? 1.0f : 0.0f, 0.0f, 0.0f)};
@@ -4616,8 +4968,50 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         if (shadowQueries) rayTracing.traceShadows(commands, ru, lu, inputs, filtering);
         if (probes) stats.probes = rayTracing.updateProbes(commands, hu, lu, cut, settings.probeUpdatePeriod);
         hu.params.w = probes && rayTracing.probesValid() ? 1.0f : 0.0f;
-        if (rayReflections) rayTracing.traceReflections(commands, hu, lu, inputs, filtering);
+        if (rayReflections) {
+            FilterInputs mirrored = inputs;
+            if (!mirrorArea.whole()) mirrored.area = mirrorArea.pixels(rw, rh);
+            rayTracing.traceReflections(commands, hu, lu, mirrored, filtering);
+        }
+        if (panes) {
+            commands.beginTiming("panes");
+            // The nearest pane of each pixel, on top of the opaque scene's depth: a town has more windows behind its
+            // walls than in front of them. Pixels without one keep that depth and send no ray (rt_mirror_mask_fs).
+            if (auto copy = commands.beginCopyPass()) {
+                copy.copy(gpu::TextureRegion{.texture = rayTracing.depth()},
+                          gpu::TextureRegion{.texture = rayTracing.paneDepth()}, true);
+                copy.end();
+            }
+            const gpu::DepthTarget dt{
+                .texture = rayTracing.paneDepth(), .load = gpu::LoadOp::Load, .store = gpu::StoreOp::Store};
+            const gpu::ColorTarget colors[] = {{.texture = rayTracing.paneNormal(), .cycle = true},
+                                               {.texture = rayTracing.paneAlbedo(), .cycle = true}};
+            if (gpu::RenderPass pass = commands.beginRenderPass(colors, &dt)) {
+                pass.bindStorageBuffers(kVertex, 0, {&instances, 1});
+                bindPrepassFrame(pass);
+                std::uint32_t draws = 0;
+                drawBatches(pass, transparentBatches, -1, draws, true);
+                pass.end();
+                rayTracing.tracePanes(commands, hu, lu, paneArea.whole() ? gpu::Rect{} : paneArea.pixels(rw, rh));
+                panesTraced = true;
+            }
+            commands.endTiming();
+        }
         if (rayIndirect) rayTracing.traceIndirect(commands, hu, lu, inputs, filtering);
+        if (rayGather) {
+            // The HDR target still holds the last frame's image: this frame's main pass is the next to write it.
+            stats.gatherRays =
+                rayTracing.gatherLight(commands, hu, lu,
+                                       {.image = imageDrawn && !cut ? gpu::TextureRef(hdr) : gpu::TextureRef{},
+                                        .velocity = velocity,
+                                        .reset = cut});
+            if (stats.gatherRays > 0) {
+                rayBits |= 512u;
+                fu.options.w = float(rayBits);
+                commands.pushUniforms(kVertex, 0, fu);
+                commands.pushUniforms(kFragment, 0, fu);
+            }
+        }
         if (rayWater) {
             const auto& w = *scene.water;
             // A floor deeper than this, or a way through the water longer than it, is not met (the screen's image
@@ -4666,7 +5060,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         if (sceneZ && buildDrivenDepth(commands, *sceneZ) && stats.clusterLodCommands) {
             drivenCamera.visibility.z = renderWidth;
             drivenCamera.visibility.w = renderHeight;
-            encodeDriven(commands, true);
+            encodeDriven(commands, DrivenCut::Refined);
         }
         commands.endTiming();
     }
@@ -4685,13 +5079,13 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         const glm::mat4 stableRelativeViewProj = proj * glm::mat4(glm::mat3(view.view));
         if (cut) screenSpace.dropOcclusionHistory();
         const bool occlusionHistory = screenAo && screenSpace.occlusionHistoryValid();
+        const bool vectors = tracedPrepass && (rayTemporal || rayGather); // drawn after the traced prepass
         const shader::ScreenSpaceUniforms su{
             glm::vec4(float(std::clamp(settings.occlusionRays, 1, 8)), kGtaoSteps,
-                      std::max(settings.occlusionRadius, 0.01f) * kGtaoRadiusMultiplier,
-                      std::clamp(settings.occlusionStrength, 0.0f, 1.0f)),
+                      occlusionReach * kGtaoRadiusMultiplier, std::clamp(settings.occlusionStrength, 0.0f, 1.0f)),
             glm::vec4(float(screenSpace.occlusionFrame() % 64), kGtaoMaxRadius * float(rh), kGtaoBlurTolerance,
                       occlusionHistory ? kGtaoHistory : 0.0f),
-            glm::vec4(rayOrigin, 0.0f),
+            glm::vec4(rayOrigin, vectors ? 1.0f : 0.0f),
             glm::vec4((rayAt(float(rw), 0.0f) - rayOrigin) / float(rw), 0.0f),
             glm::vec4((rayAt(0.0f, float(rh)) - rayOrigin) / float(rh), 0.0f),
             glm::vec4(kSsrSteps, kSsrFirstStep, kSsrThickness, std::clamp(settings.reflectionRoughness, 0.05f, 1.0f)),
@@ -4707,6 +5101,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         if (screenAo) {
             commands.beginTiming("gtao");
             screenSpace.occlusion(commands, screenDepth, tracedPrepass ? rayTracing.mask() : screenSpace.mask(),
+                                  vectors ? gpu::TextureRef(velocity) : gpu::TextureRef(white),
                                   tracedPrepass && rayShadows, su, stableRelativeViewProj, cameraPos);
             commands.endTiming();
         }
@@ -4873,6 +5268,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                                     pointClamp, stats);
         if (waterDrawn && wantsSlopes && waterCaustics && !scene.water->bounded())
             slopes = water.copySlopes(commands, scene.water->level);
+        if (waterDrawn && wantsWaterLight && waterCaustics && !scene.water->bounded())
+            waterLight = water.castLight(commands, scene.water->level, towardSun);
         commands.endTiming();
     }
     // The wakes of the scene's bodies in the water: the nearest to the camera write into the wake map.
@@ -4899,7 +5296,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                  .bowContact = wake->bowContact,
                  .chineLoads = wake->chineLoads,
                  .propellers = wake->propellers,
-                 .jetFoam = std::max(wake->desc.foam, 0.0f)});
+                 .jetFoam = std::max(wake->desc.foam, 0.0f),
+                 .transom = wake->transom});
         }
         const glm::vec2 eye(cameraPos.x, cameraPos.z);
         if (wakeStamps.size() > std::size_t(WaterRenderer::kMaxWakes)) {
@@ -4954,6 +5352,9 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         h.add(fu.sunDir);
         h.add(fu.sunColor);
         h.add(fu.sunDisc);
+        h.add(fu.seaHaze);
+        h.add(fu.seaHazeColor);
+        h.add(env.twilight);
         h.add(lu);
         h.add(scene.serial);
         h.add(std::clamp(settings.pathBounces, 1, 16));
@@ -4984,7 +5385,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     if (!pathFrame) {
         const gpu::ColorTarget color{.texture = hdr, .clear = {clear.r, clear.g, clear.b, 1.0f}, .cycle = true};
         // The visibility prepass uses the exact same camera and index cut as shading.
-        bool loadOwners = false;
+        bool loadDepth = false;
         if (visibilityIds && stats.clusterLodCommands) {
             const gpu::ColorTarget ids{.texture = visibilityIds, .clear = {0, 0, 0, 0}};
             const gpu::DepthTarget z{.texture = depth, .store = gpu::StoreOp::Store, .clearDepth = 0.f, .cycle = true};
@@ -5007,17 +5408,40 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                     ++stats.clusterVisibilityDraws;
                 }
                 pre.end();
-                loadOwners = resolveOwners(commands);
-                if (loadOwners) stats.clusterVisibilityBytes = std::uint32_t(ownerBytes());
+                loadDepth = resolveOwners(commands);
+                if (loadDepth) stats.clusterVisibilityBytes = std::uint32_t(ownerBytes());
             }
         }
+        // The prepass holds the depth of what this pass draws, cut out alike: with it only what is seen gets shaded.
+        if (sceneZ && sceneZ != &depth && prepassExact && !loadDepth && !stats.clusterDepthTemporal) {
+            if (auto copy = commands.beginCopyPass()) {
+                copy.copy(gpu::TextureRegion{.texture = *sceneZ}, gpu::TextureRegion{.texture = depth}, true);
+                copy.end();
+                loadDepth = stats.depthReused = true;
+            }
+        }
+        // What a cut-out thins or a vertex shader moves. A kept depth leaves it out as well: tracking rigid
+        // transforms cannot validate the depth of an animation.
+        const auto isPlant = [&](const Batch& b) {
+            const auto& m = b.material->desc;
+            const auto* custom = surfaces.get(m.surface);
+            return m.alphaCutoff > 0 || (custom && custom->shadowVertex) ||
+                   (stats.clusterDepthTemporal && deformed(*b.mesh));
+        };
+        std::uint64_t plantTriangles = 0;
+        for (const auto& b : opaqueBatches)
+            if (isPlant(b)) plantTriangles += std::uint64_t(b.mesh->indexCount / 3) * b.count;
+        const bool plants = plantTriangles >= (stats.clusterDepthTemporal ? 1 : kPlantPassTriangles);
+        if (plants)
+            for (auto& b : opaqueBatches) b.plant = isPlant(b);
+        stats.plantPass = plants;
         const gpu::DepthTarget dt{.texture = depth,
-                                  .load = loadOwners ? gpu::LoadOp::Load : gpu::LoadOp::Clear,
-                                  .store = keepDepth || cloudsOver || waterDrawn || stats.clusterDepthTemporal
+                                  .load = loadDepth ? gpu::LoadOp::Load : gpu::LoadOp::Clear,
+                                  .store = keepDepth || cloudsOver || waterDrawn || stats.clusterDepthTemporal || plants
                                                ? gpu::StoreOp::Store
                                                : gpu::StoreOp::DontCare,
                                   .clearDepth = 0.0f,
-                                  .cycle = !loadOwners};
+                                  .cycle = !loadDepth};
         gpu::RenderPass pass = commands.beginRenderPass(color, &dt);
         if (pass) {
             const gpu::TextureSamplerBinding shadowBinding{
@@ -5036,57 +5460,34 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             const gpu::TextureSamplerBinding opaqueTraced[] = {
                 traced(3u, tracedPrepass ? rayTracing.mask() : screenSpace.mask()),
                 (rayBits & 64u) != 0 ? traced(64u, screenSpace.reflections()) : traced(8u, rayTracing.reflections()),
-                stats.screenIndirect ? traced(128u, screenSpace.diffuse()) : traced(16u, rayTracing.indirect()),
+                stats.screenIndirect    ? traced(128u, screenSpace.diffuse())
+                : (rayBits & 512u) != 0 ? traced(512u, rayTracing.gathered())
+                                        : traced(16u, rayTracing.indirect()),
                 traced(4u, screenShadows ? screenSpace.localShadows() : rayTracing.localShadows())};
-            const gpu::TextureSamplerBinding noTraced[] = {
-                {white, pointClamp}, {white, pointClamp}, {white, pointClamp}, {white, pointClamp}};
             const bool grid = (rayBits & 32u) != 0;
             const gpu::TextureSamplerBinding probeBindings[] = {
                 {grid ? gpu::TextureRef(rayTracing.probeIrradiance()) : gpu::TextureRef(white), linearClamp},
                 {grid ? gpu::TextureRef(rayTracing.probeDistance()) : gpu::TextureRef(white), linearClamp}};
             shader::FrameUniforms transparentFrame = fu;
-            transparentFrame.options.w = float(rayBits & (1u | 2u | 32u));
+            transparentFrame.options.w = float((rayBits & (1u | 2u | 32u)) | (panesTraced ? 256u : 0u));
+            const gpu::TextureSamplerBinding paneTraced[] = {
+                {white, pointClamp},
+                {panesTraced ? gpu::TextureRef(rayTracing.paneMirror()) : gpu::TextureRef(white), pointClamp},
+                {white, pointClamp},
+                {white, pointClamp}};
             const auto bindFrame = [&](bool opaqueSurfaces) {
                 if (!opaqueSurfaces && rayBits != 0) pass.pushUniforms(kFragment, 0, transparentFrame);
                 pass.pushUniforms(kFragment, 1, lu);
                 pass.bindSampler(kFragment, 0, shadowBinding);
                 pass.bindSampler(kFragment, 5, transmittanceBinding);
-                pass.bindSamplers(kFragment, 6, opaqueSurfaces ? opaqueTraced : noTraced);
+                pass.bindSamplers(kFragment, 6, opaqueSurfaces ? opaqueTraced : paneTraced);
                 pass.bindSamplers(kFragment, 10, probeBindings);
                 pass.bindSampler(kFragment, 12, {areaTable, pointClamp});
                 pass.bindSampler(kFragment, 13, localMapBinding);
                 pass.bindSampler(kFragment, 14, weatherMapsBinding);
-                pass.bindSampler(kFragment, 15, clouds.cubeBinding(noSkyCube, linearClamp));
+                pass.bindSampler(kFragment, 15, reflectedSky);
                 pass.bindStorageBuffers(kVertex, 0, {&instances, 1});
             };
-            // Depth from animation and cutouts cannot be validated by tracking
-            // rigid transforms. Draw these once, after saving the solid depth.
-            bool lateOpaque = false;
-            if (stats.clusterDepthTemporal) {
-                for (auto& b : opaqueBatches) {
-                    const auto& m = b.material->desc;
-                    const auto* custom = surfaces.get(m.surface);
-                    b.afterHistory = deformed(*b.mesh) || m.alphaCutoff > 0 || (custom && custom->shadowVertex);
-                    lateOpaque |= b.afterHistory;
-                }
-            }
-            bindFrame(true);
-            drawBatches(pass, opaqueBatches, -1, stats.draws);
-            PassContext ctx{commands, &pass, fu, hdr, depth, hdrFormat, depthFormat, rw, rh, -1};
-            runPasses(PassStage::Opaque, ctx, fu);
-            if (settings.sky && clouds.drawsSky()) {
-                clouds.drawSky(pass, {starMap, pointClamp});
-                bindFrame(true); // the samplers and uniforms the sky with the clouds took
-            } else if (settings.sky) {
-                pass.bindPipeline(skyPipeline);
-                pass.bindSampler(kFragment, 0, {starMap, pointClamp});
-                pass.draw(3);
-            }
-            bool transparentPasses = false;
-            for (const PassId id : passOrder)
-                if (const PassEntry* e = passes.get(id); e && e->stage == PassStage::Transparent)
-                    transparentPasses = true;
-            const bool more = !transparentBatches.empty() || transparentPasses;
             // The pass again with the image and the depth as they are (the frame's uniforms stay pushed).
             const auto reopen = [&](bool storeDepth) {
                 const gpu::ColorTarget moreColor{.texture = hdr, .load = gpu::LoadOp::Load};
@@ -5096,6 +5497,35 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 pass = commands.beginRenderPass(moreColor, &moreDepth);
                 return static_cast<bool>(pass);
             };
+            const auto drawPart = [&](OpaquePart part) {
+                drawBatches(pass, opaqueBatches, -1, stats.draws, false, false, SunDepth::None, part);
+            };
+            bindFrame(true);
+            drawPart(OpaquePart::Solids);
+            if (plants && !stats.clusterDepthTemporal) {
+                pass.end();
+                if (reopen(keepDepth || cloudsOver || waterDrawn)) {
+                    bindFrame(true);
+                    drawPart(OpaquePart::Plants);
+                }
+            }
+            PassContext ctx{commands, &pass, fu, hdr, depth, hdrFormat, depthFormat, rw, rh, -1};
+            if (pass) {
+                runPasses(PassStage::Opaque, ctx, fu);
+                if (settings.sky && clouds.drawsSky()) {
+                    clouds.drawSky(pass, {starMap, pointClamp});
+                    bindFrame(true); // the samplers and uniforms the sky with the clouds took
+                } else if (settings.sky) {
+                    pass.bindPipeline(skyPipeline);
+                    pass.bindSampler(kFragment, 0, {starMap, pointClamp});
+                    pass.draw(3);
+                }
+            }
+            bool transparentPasses = false;
+            for (const PassId id : passOrder)
+                if (const PassEntry* e = passes.get(id); e && e->stage == PassStage::Transparent)
+                    transparentPasses = true;
+            const bool more = !transparentBatches.empty() || transparentPasses;
             if (stats.clusterDepthTemporal) {
                 // Capture before the water writes depth. Share its pass boundary
                 // (or the clouds') and only reopen for remaining transparency.
@@ -5106,13 +5536,25 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                     historyVP = fu.viewProj;
                     historyProjection = proj;
                     historyScene = scene.serial;
+                    if (stats.clusterDepthReused && stats.clusterLodCommands) {
+                        if (lookAgain) revealDriven(commands, fu.viewProj);
+                        if (settings.clusterLodAdaptiveHiZ) sampleDepth(commands, stats.clusterLodCommands);
+                    }
                 }
                 commands.endTiming();
-                if (lateOpaque || (!waterDrawn && !cloudsOver && more)) {
-                    if (reopen(keepDepth || waterDrawn || cloudsOver)) {
+                // The second look has a pass of its own after the plants: their vertex work must not wait for it.
+                const bool kept = keepDepth || waterDrawn || cloudsOver;
+                if (plants || (!revealed && !waterDrawn && !cloudsOver && more)) {
+                    if (reopen(kept || revealed)) {
                         bindFrame(true);
-                        if (lateOpaque)
-                            drawBatches(pass, opaqueBatches, -1, stats.draws, false, false, SunDepth::None, true);
+                        if (plants) drawPart(OpaquePart::Plants);
+                    }
+                }
+                if (revealed) {
+                    if (pass) pass.end();
+                    if (reopen(kept)) {
+                        bindFrame(true);
+                        drawPart(OpaquePart::Revealed);
                     }
                 }
             }
@@ -5130,7 +5572,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                          .nearPlane = view.nearPlane,
                          .shadowMap = shadowBinding,
                          .weatherMaps = weatherMapsBinding,
-                         .skyCube = clouds.cubeBinding(noSkyCube, linearClamp),
+                         .skyCube = reflectedSky,
                          .lights = &lu,
                          .linearClamp = &linearClamp,
                          .pointClamp = &pointClamp,
@@ -5216,7 +5658,21 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     gpu::TextureRef image = hdr;
     if (taa) {
         commands.beginTiming("taa");
-        if (!velocityDrawn) drawVelocity(depth);
+        // The rays' own prepass may have left the rough surfaces out: their motion needs the whole depth.
+        if (!velocityDrawn || (nearRays && nearDepth)) {
+            drawVelocity(depth);
+        } else if (waterDrawn && fu.viewProjStable != fu.prevViewProj) {
+            // That was the motion of what is solid. The water has come in front of some of it.
+            const gpu::ColorTarget color{.texture = velocity, .load = gpu::LoadOp::Load};
+            gpu::RenderPass pass = commands.beginRenderPass(color);
+            if (pass) {
+                const gpu::TextureSamplerBinding depths[] = {{depth, pointClamp}, {rayTracing.depth(), pointClamp}};
+                pass.bindPipeline(velocityFrontPipeline);
+                pass.bindSamplers(kFragment, 0, depths);
+                pass.draw(3);
+                pass.end();
+            }
+        }
         if (cut) historyFrames = 0;
         const int write = historyIndex ^ 1;
         const gpu::ColorTarget color{
@@ -5351,6 +5807,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                         iw,
                         ih,
                         -1};
+        if (support.sampledDepth && !pathFrame) ctx.renderDepth = depth;
         runPasses(PassStage::PostHdr, ctx, fu);
     }
 
@@ -5399,6 +5856,41 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         }
         commands.endTiming();
     }
+    // The sun's glare in the lens, added to the bloom: after everything that can stand before the sun.
+    const bool dazzled = bloomOn && !env.moonDisc && settings.sunGlare > 0.0f && settings.bloomStrength > 0.0f &&
+                         settings.sky && sun && !pathFrame && !cameraInWater &&
+                         std::max({env.sunDisc.x, env.sunDisc.y, env.sunDisc.z}) > 0.0f;
+    if (dazzled && !sunGlare.ready() && !sunGlareTried) {
+        sunGlareTried = true;
+        sunGlare.init(*device, hdrFormat, pipelineCount); // logged when it fails
+    }
+    if (dazzled && sunGlare.ready()) {
+        commands.beginTiming("glare");
+        stats.sunGlare = sunGlare.draw(commands,
+                                       {.picture = image,
+                                        .bloom = bloom[0],
+                                        .view = view.view,
+                                        .proj = proj,
+                                        .towardSun = glm::vec3(fu.sunDir),
+                                        .angularRadius = env.sunAngularRadius,
+                                        .light = glm::vec3(fu.sunColor) * settings.sunGlare / settings.bloomStrength,
+                                        .ghosts = settings.sunGhosts,
+                                        .time = view.time,
+                                        .cut = cut},
+                                       fu, linearClamp);
+        commands.endTiming();
+    } else {
+        sunGlare.drop();
+    }
+    // The eye in the dark: a factor for the exposure, from the picture before bloom.
+    const bool adapts = settings.eyeAdaptation > 0.0f;
+    if (adapts && !eye.ready() && !eyeTried) {
+        eyeTried = true;
+        eye.init(*device, pipelineCount); // logged when it fails
+    }
+    const bool adapted =
+        adapts && eye.look(commands, image, fu.options.x, settings.eyeAdaptation, view.time, cut, linearClamp);
+    if (!adapted) eye.drop();
 
     // ---- 6. Tone mapping (and FXAA) into the target, then the overlay passes
     const TextureFormat outFormat = target.desc.format;
@@ -5415,7 +5907,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         const shader::PostUniforms tu{
             glm::vec4(1.0f / float(iw), 1.0f / float(ih), glm::max(env.whiteBalance, glm::vec2(0.0f))),
             glm::vec4(taaResolve && !upscaling ? std::clamp(settings.sharpen, 0.0f, 1.0f) : 0.0f,
-                      bloomOn ? settings.bloomStrength : 0.0f, env.exposure,
+                      bloomOn ? settings.bloomStrength : 0.0f, fu.options.x,
                       settings.toneCurve == ToneCurve::Agx ? 1.0f : 0.0f),
             glm::vec4(settings.vignette, fxaa ? 1.0f : 0.0f, targetMode, settings.dither && !hdrOut ? 1.0f : 0.0f),
             hdrOut
@@ -5427,11 +5919,13 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             glm::vec4(glm::max(env.shadowGain, glm::vec3(0.f)), std::max(env.saturation, 0.f)),
             glm::vec4(settings.sky ? glm::smoothstep(0.f, 0.5f, fu.skyZenith.w) : 0.f, 0.f, 0.f, 0.f)};
         const gpu::TextureSamplerBinding bindings[] = {
-            {image, linearClamp}, {bloomOn ? gpu::TextureRef(bloom[0]) : gpu::TextureRef(white), linearClamp}};
+            {image, linearClamp},
+            {bloomOn ? gpu::TextureRef(bloom[0]) : gpu::TextureRef(white), linearClamp},
+            {adapted ? gpu::TextureRef(eye.gain()) : gpu::TextureRef(white), linearClamp}};
         const auto drawTone = [&](gpu::RenderPass& pass) {
             pass.bindPipeline(*tonemap);
             pass.bindSamplers(kFragment, 0, bindings);
-            if (useDepth) pass.bindSampler(kFragment, 2, {depth, pointClamp});
+            if (useDepth) pass.bindSampler(kFragment, 3, {depth, pointClamp});
             pass.pushUniforms(kFragment, 1, tu);
             pass.draw(3);
         };
@@ -5508,6 +6002,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     prevCameraPos = cameraPos;
     prevCameraFwd = cameraFwd;
     prevValid = true;
+    imageDrawn = !pathFrame;
     ++frameIndex;
     ++sequenceIndex;
     for (std::uint32_t i = 0; i < slots; ++i) {
@@ -5625,14 +6120,22 @@ void Renderer::render(Scene& scene, const View& view, gpu::CommandBuffer& comman
 Result<std::uint64_t> Renderer::downloadListTriangles() const {
     const auto count = m_impl->stats.clusterLodCommands;
     if (!count) return Error{"no native draw list"};
-    const auto bytes = m_impl->device->download(m_impl->listArgs(), 0, count * 20);
-    if (!bytes) return Error{bytes.error()};
     std::uint64_t triangles = 0;
-    for (std::uint32_t i = 0; i < count; ++i) {
-        std::uint32_t draw[2];
-        std::memcpy(draw, bytes->data() + i * 20, sizeof(draw));
-        triangles += std::uint64_t(draw[0] / 3) * draw[1];
-    }
+    const auto add = [&](const gpu::Buffer& list, bool skipLate) -> Result<void> {
+        const auto bytes = m_impl->device->download(list, 0, count * 20);
+        if (!bytes) return Error{bytes.error()};
+        for (std::uint32_t i = 0; i < count; ++i) {
+            if (skipLate && m_impl->lodWork[i].late()) continue;
+            std::uint32_t draw[2];
+            std::memcpy(draw, bytes->data() + i * 20, sizeof(draw));
+            triangles += std::uint64_t(draw[0] / 3) * draw[1];
+        }
+        return {};
+    };
+    if (auto first = add(m_impl->refined ? m_impl->refinedArgs : m_impl->lodArguments, m_impl->revealed); !first)
+        return Error{first.error()};
+    if (m_impl->revealed)
+        if (auto second = add(m_impl->revealedArgs, false); !second) return Error{second.error()};
     return triangles;
 }
 

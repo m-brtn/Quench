@@ -14,6 +14,7 @@
 #include <glm/ext/matrix_transform.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -1335,6 +1336,185 @@ QUENCH_TEST(renderer_water_gathers_the_sun_on_the_bed) {
     CHECK(lit.y > 1.5 * even.y + 2.0, "caustics pattern the bed: a spread of %.1f against %.1f", lit.y, even.y);
     CHECK(std::abs(lit.x - even.x) < 0.25 * even.x, "and keep its light on the whole: %.1f against %.1f", lit.x,
           even.x);
+}
+
+// The sun's light that a sea reflects falls on the shaded side of a wall over it, with MaterialDesc::waterLight and
+// caustics on. A wall whose water lies in the shade of a roof has none.
+QUENCH_TEST(renderer_water_lights_a_wall) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings(Water::Medium);
+    settings.shadowCascades = 2;
+    settings.shadowMapSize = 512;
+    settings.shadowDistance = 60.0f;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    // Looking at the wall's side away from the sun, from over the water.
+    const View view{.view = glm::lookAt(glm::vec3(0.0f, 1.5f, 8.0f), glm::vec3(0.0f, 1.5f, 0.0f), glm::vec3(0, 1, 0)),
+                    .fovY = 0.35f,
+                    .nearPlane = 0.1f,
+                    .time = 8.0};
+    const auto wall = [&](bool waterLight, bool caustics, bool roof) -> std::vector<Rgba8> {
+        settings.waterCaustics = caustics;
+        renderer->setSettings(settings);
+        Scene scene(device);
+        scene.setEnvironment(sunOnly());
+        // From behind the wall over its edge: the visible side is in the shade, the water in front of it in the sun.
+        scene.addLight({.type = LightType::Directional,
+                        .color = glm::vec3(8.0f),
+                        .direction = glm::normalize(glm::vec3(1.0f, -0.8f, 0.12f))});
+        const Result<MeshId> panel = scene.addMesh(boxMesh(glm::vec3(1.6f, 3.0f, 0.1f)).desc());
+        const Result<MeshId> cover = scene.addMesh(boxMesh(glm::vec3(30.0f, 0.1f, 30.0f)).desc());
+        if (!panel || !cover) return {};
+        const MaterialId paint = scene.addMaterial(
+            {.baseColor = glm::vec4(0.8f, 0.8f, 0.8f, 1.0f), .roughness = 1.0f, .waterLight = waterLight});
+        scene.addInstance({.mesh = *panel, .material = paint, .transform = glm::translate(glm::mat4(1), {0, 1.5f, 0})});
+        if (roof) {
+            scene.addInstance(
+                {.mesh = *cover, .material = paint, .transform = glm::translate(glm::mat4(1), {0, 9, 0})});
+        }
+        water::WaterDesc desc;
+        desc.sea.windSpeed = 4.0f;
+        desc.look.foam = 0.0f;
+        scene.setWater(desc);
+        return renderOnce(device, *renderer, scene, view, *target);
+    };
+    const auto light = [](const std::vector<Rgba8>& pixels) { return meanAround(pixels, 48, 52, 14).g; };
+    const auto first = wall(true, true, false);
+    REQUIRE(!first.empty(), "the wall's meshes were not made");
+    const float lit = light(first), plain = light(wall(false, true, false)), off = light(wall(true, false, false)),
+                shaded = light(wall(true, true, true));
+    std::printf(
+        "  the wall's shaded side: %.1f with the water's light, %.1f without, %.1f without caustics, %.1f under a "
+        "roof\n",
+        double(lit), double(plain), double(off), double(shaded));
+    CHECK(lit > plain + 8.0f, "the water lights the wall: %.1f against %.1f", double(lit), double(plain));
+    CHECK(std::abs(off - plain) < 1.0f && std::abs(shaded - plain) < 2.0f,
+          "off %.1f and in the shade %.1f as plain %.1f", double(off), double(shaded), double(plain));
+}
+
+// The same light with traced sun shadows, which have no map to ask: the screen's probes know whether a place sees the
+// water. It falls on the outside of an open hull and not on what stands in the hull.
+QUENCH_TEST(renderer_water_light_stays_out_of_a_hull) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings(Water::Medium);
+    settings.shadowCascades = 2;
+    settings.shadowMapSize = 512;
+    settings.shadowDistance = 60.0f;
+    settings.sunShadows = SunShadows::RayTraced;
+    settings.indirectLight = IndirectLight::Gather;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    if (renderer->effects().indirectLight != IndirectLight::Gather) QUENCH_SKIP("requires ray tracing");
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    // Both look along -x at a side that faces the sun: the hull's outside and the inside of its far wall.
+    const auto eye = [](glm::vec3 from, glm::vec3 to) {
+        return View{.view = glm::lookAt(from, to, glm::vec3(0, 1, 0)), .fovY = 0.2f, .nearPlane = 0.1f, .time = 8.0};
+    };
+    const std::array<View, 2> views{eye({9.0f, 1.0f, 0.0f}, {1.5f, 0.8f, 0.0f}),
+                                    eye({6.0f, 3.2f, 0.0f}, {-1.45f, 0.8f, 0.0f})};
+    const auto look = [&](bool waterLight, const View& view) -> float {
+        Scene scene(device);
+        scene.setEnvironment(sunOnly());
+        scene.addLight({.type = LightType::Directional,
+                        .color = glm::vec3(2.0f),
+                        .direction = glm::normalize(glm::vec3(-1.0f, -0.36f, 0.0f))});
+        const MaterialId paint = scene.addMaterial(
+            {.baseColor = glm::vec4(0.6f, 0.6f, 0.6f, 1.0f), .roughness = 1.0f, .waterLight = waterLight});
+        const auto part = [&](glm::vec3 half, glm::vec3 at) {
+            const Result<MeshId> mesh = scene.addMesh(boxMesh(half).desc());
+            if (mesh)
+                scene.addInstance({.mesh = *mesh, .material = paint, .transform = glm::translate(glm::mat4(1), at)});
+        };
+        for (const float side : {-1.0f, 1.0f}) {
+            part({0.05f, 0.75f, 1.5f}, {side * 1.5f, 0.45f, 0.0f});
+            part({1.5f, 0.75f, 0.05f}, {0.0f, 0.45f, side * 1.5f});
+        }
+        part({1.5f, 0.05f, 1.5f}, {0.0f, 0.1f, 0.0f});
+        water::WaterDesc desc;
+        desc.sea.windSpeed = 4.0f;
+        desc.look.foam = 0.0f;
+        scene.setWater(desc);
+        std::vector<Rgba8> pixels;
+        for (int frame = 0; frame < 20; ++frame) pixels = renderOnce(device, *renderer, scene, view, *target);
+        return meanAround(pixels, 48, 48, 14).g;
+    };
+    std::array<float, 2> gained{};
+    for (std::size_t i = 0; i < 2; ++i) gained[i] = look(true, views[i]) - look(false, views[i]);
+    std::printf("  the water's light: %+.1f on the hull's outside, %+.1f in it\n", double(gained[0]),
+                double(gained[1]));
+    CHECK(gained[0] > 8.0f, "the water lights the hull: %.1f", double(gained[0]));
+    CHECK(std::abs(gained[1]) < 1.0f, "and nothing in it: %.1f", double(gained[1]));
+}
+
+// Behind the transom of a hull at speed the drawn water lies lower: a plate a hand's breadth under the sea stands clear
+// of it there. Slow water closes at once.
+QUENCH_TEST(renderer_water_opens_behind_a_transom) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::Medium));
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    constexpr float kHalf = 2.4f, kDepth = 0.3f;
+    // From 12 m straight above: the picture is 8.8 m of water across, +x to the right.
+    const float perMetre = float(kSize) / 8.76f;
+    const auto pixel = [&](float metres) { return int(kSize) / 2 + int(std::lround(metres * perMetre)); };
+    struct Seen {
+        glm::vec3 plate;
+        float middle, side, ahead, astern;
+        float red() const { return plate.r - plate.g; }
+    };
+    const auto pass = [&](float speed, float depth) -> Seen {
+        Scene scene(device);
+        scene.setEnvironment(sunOnly());
+        scene.addLight({.type = LightType::Directional,
+                        .color = glm::vec3(2.4f),
+                        .direction = glm::normalize(glm::vec3(0.05f, -1.0f, 0.05f))});
+        water::WaterDesc desc;
+        desc.sea.windSpeed = 0.0f;
+        desc.look.absorption = glm::vec3(30.0f); // a hand's breadth of it hides what lies under it
+        scene.setWater(desc);
+        const MaterialId paint =
+            scene.addMaterial({.baseColor = glm::vec4(0.8f, 0.05f, 0.05f, 1.0f), .roughness = 1.0f});
+        const Result<MeshId> plate = scene.addMesh(boxMesh({0.35f, 0.02f, 0.35f}).desc());
+        // The transom ends over x = 1 m; the plate is a metre and a half behind it.
+        if (plate)
+            scene.addInstance({.mesh = *plate,
+                               .material = paint,
+                               .transform = glm::translate(glm::mat4(1), glm::vec3(-0.5f, -0.12f, 0.0f))});
+        const WakeId wake = scene.addWake({.halfLength = kHalf, .halfWidth = 1.1f, .draft = 0.25f, .planing = 1.0f});
+        View view{.view = glm::lookAt(glm::vec3(0.0f, 12.0f, 0.0f), glm::vec3(0.0f), glm::vec3(0, 0, -1)),
+                  .fovY = 0.7f,
+                  .nearPlane = 0.1f,
+                  .time = 1.0};
+        constexpr int frames = 45;
+        const float tick = 1.0f / 60.0f;
+        std::vector<Rgba8> pixels;
+        for (int frame = 0; frame <= frames; ++frame) {
+            view.time += double(tick);
+            const float stern = 1.0f - speed * tick * float(frames - frame);
+            scene.setWake(wake, glm::vec3(stern + kHalf, 0.0f, 0.0f), glm::vec2(1.0f, 0.0f), speed);
+            scene.setWakeTransom(wake, {.edge = {stern, 0.0f}, .halfWidth = 1.1f, .depth = depth});
+            pixels = renderOnce(device, *renderer, scene, view, *target);
+        }
+        const int middle = int(kSize) / 2;
+        return {meanAround(pixels, pixel(-0.5f), middle, 2), scene.wakeHollow({0.5f, 0.0f}),
+                scene.wakeHollow({0.5f, 1.2f}), scene.wakeHollow({2.0f, 0.0f}), scene.wakeHollow({-7.0f, 0.0f})};
+    };
+    const Seen fast = pass(12.0f, kDepth), wet = pass(12.0f, 0.0f), slow = pass(2.0f, kDepth);
+    std::printf(
+        "  a plate 12 cm under the sea, red over green: %.0f behind a dry transom, %.0f without, %.0f at 2 m/s; "
+        "hollow %.3f m\n",
+        double(fast.red()), double(wet.red()), double(slow.red()), double(fast.middle));
+    CHECK(fast.middle > 0.85f * kDepth && fast.middle <= kDepth, "the hollow is as deep as the edge: %.3f m",
+          double(fast.middle));
+    CHECK(fast.side == 0.0f && fast.ahead == 0.0f && fast.astern == 0.0f, "and lies behind the transom only");
+    CHECK(wet.middle == 0.0f && slow.middle == 0.0f, "none for a wet transom: %.3f and %.3f", double(wet.middle),
+          double(slow.middle));
+    CHECK(fast.red() > 60.0f, "the plate stands out of the hollow");
+    CHECK(wet.red() < 20.0f && slow.red() < 20.0f, "the sea covers it elsewhere");
 }
 
 // A body that moves across still water leaves foam behind it and none ahead; at rest it leaves the water alone, and

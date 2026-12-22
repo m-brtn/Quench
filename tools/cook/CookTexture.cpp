@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstring>
 #include <format>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
@@ -237,6 +238,30 @@ Result<Image> decodeAstc(const TextureImage& texture, std::uint32_t level) {
 
 namespace {
 
+// How much of a plane passes the cutoff, 0..1.
+float alphaCoverage(const Plane& p, float cutoff) {
+    std::size_t passing = 0;
+    for (std::size_t i = 3; i < p.texels.size(); i += 4) passing += p.texels[i] >= cutoff;
+    return float(passing) / float(p.texels.size() / 4);
+}
+
+// The plane's image with its alpha scaled so that `coverage` of it passes the cutoff (TextureOptions::alphaCutoff).
+Image toCoveredImage(Plane p, bool srgb, float cutoff, float coverage) {
+    std::vector<float> alpha(p.texels.size() / 4);
+    for (std::size_t i = 0; i < alpha.size(); ++i) alpha[i] = p.texels[i * 4 + 3];
+    const std::size_t passing = std::min(std::size_t(std::lround(coverage * float(alpha.size()))), alpha.size());
+    // A mip too small to show the share at all stays as it was averaged.
+    if (passing > 0) {
+        std::nth_element(alpha.begin(), alpha.begin() + std::ptrdiff_t(passing - 1), alpha.end(), std::greater<>());
+        const float last = alpha[passing - 1];
+        if (last > 0.0f) {
+            const float scale = std::clamp(cutoff / last, 0.5f, 8.0f);
+            for (std::size_t i = 3; i < p.texels.size(); i += 4) p.texels[i] = std::min(p.texels[i] * scale, 1.0f);
+        }
+    }
+    return toImage(p, srgb);
+}
+
 // Level 0 (halved to options.maxSize) and, with options.mips, the chain below it.
 Result<std::vector<Image>> makeLevels(const Image& image, const TextureOptions& options) {
     if (image.width == 0 || image.height == 0 || image.rgba.size() != std::size_t(image.width) * image.height * 4)
@@ -252,10 +277,13 @@ Result<std::vector<Image>> makeLevels(const Image& image, const TextureOptions& 
     }
     std::vector<Image> levels;
     levels.push_back(resized ? toImage(plane, options.srgb) : image);
+    const float coverage = options.alphaCutoff > 0.0f ? alphaCoverage(plane, options.alphaCutoff) : 1.0f;
     if (options.mips)
         while (plane.width > 1 || plane.height > 1) {
             plane = half(plane);
-            levels.push_back(toImage(plane, options.srgb));
+            // The next level is averaged from the unscaled alpha.
+            levels.push_back(coverage < 1.0f ? toCoveredImage(plane, options.srgb, options.alphaCutoff, coverage)
+                                             : toImage(plane, options.srgb));
         }
     return levels;
 }

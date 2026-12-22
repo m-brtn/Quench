@@ -396,6 +396,23 @@ void rebind(std::vector<std::uint32_t>& spirv, const std::map<std::uint32_t, std
     }
 }
 
+// Marks a vertex shader's position invariant: two pipelines with the same vertex shader and other fragment shaders (a
+// depth prepass and the pass drawn over its depth) then place every vertex alike to the last bit.
+void holdPosition(std::vector<std::uint32_t>& spirv) {
+    constexpr std::uint32_t kOpDecorate = 71, kDecorationBuiltIn = 11, kDecorationInvariant = 18, kPosition = 0;
+    constexpr std::size_t kHeaderWords = 5;
+    for (std::size_t i = kHeaderWords; i < spirv.size();) {
+        const std::uint32_t count = spirv[i] >> 16, op = spirv[i] & 0xffff;
+        if (count == 0 || i + count > spirv.size()) return;
+        if (op == kOpDecorate && count == 4 && spirv[i + 2] == kDecorationBuiltIn && spirv[i + 3] == kPosition) {
+            const std::uint32_t invariant[] = {(3u << 16) | kOpDecorate, spirv[i + 1], kDecorationInvariant};
+            spirv.insert(spirv.begin() + std::ptrdiff_t(i + count), std::begin(invariant), std::end(invariant));
+            return;
+        }
+        i += count;
+    }
+}
+
 // Checks the descriptor sets, counts the resources and maps them to SDL's MSL slots; with `msl`, also translates; with
 // `wgsl`, also the bindings for WGSL.
 bool mapResources(const Args& a, const std::vector<std::uint32_t>& spirv, Slots& slots, std::string* msl,
@@ -575,6 +592,7 @@ int main(int argc, char** argv) {
     if (!legalizeAndValidate(spirv, !dxc, dxc ? SPV_ENV_VULKAN_1_2 : SPV_ENV_VULKAN_1_0, log))
         return fail(a, "SPIR-V legalization/validation failed\n" + log);
     renameBlockTypes(spirv);
+    if (a.stage == "vertex") holdPosition(spirv);
 
     Slots slots;
     std::string msl;

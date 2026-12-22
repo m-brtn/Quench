@@ -7,15 +7,13 @@ cbuffer Level : QUENCH_UNIFORM(0) {
     uint2 sizeIn;
     uint startIn;
     uint startOut;
-    float4 depthLimit;
 };
 RWStructuredBuffer<float> levels : QUENCH_RW_STORAGE(0);
 #if defined(QUENCH_ENTRY_driven_depth_cs)
 Texture2D<float> sceneZ : QUENCH_TEXTURE(0);
 SamplerState nearestZ : QUENCH_SAMPLER(0);
 float readZ(uint2 p) {
-    float z = sceneZ.SampleLevel(nearestZ, (float2(p)+.5)/float2(sizeIn), 0).r;
-    return z <= depthLimit.x ? z : 0;
+    return sceneZ.SampleLevel(nearestZ, (float2(p)+.5)/float2(sizeIn), 0).r;
 }
 [numthreads(8,8,1)]
 void driven_depth_cs(uint3 id : SV_DispatchThreadID) {
@@ -96,6 +94,7 @@ cbuffer Camera : QUENCH_UNIFORM(0) {
     float4 planes[85];
     uint4 dirty[4]; // 16 rows of 32 bits, bottom to top in previous NDC
     uint4 cache; // x: baseline ranges and draw metadata match the current job layout
+                 // w: second look of a frame that began with old depth
 };
 #if defined(QUENCH_ENTRY_driven_select_cs)
 uint4 nodeRow(uint offset, uint row) {
@@ -111,13 +110,9 @@ bool depthHidden(float4 p, float radius) {
     float2 a = h.xy - radius * rowLength.xy, b = h.xy + radius * rowLength.xy;
     float2 lo = min(a / front, a / (h.w + radius));
     float2 hi = max(b / front, b / (h.w + radius));
-    // A one-pixel guard for subpixel jitter. Never clamp newly exposed
-    // geometry onto the edge of the previous image.
-    // For a translation d, the old sight line at a blocker at least 1m
-    // away can shift by at most d * (projection scale + 1) / (1 - d).
-    float shift = max(0., rowLength.w - 1.);
-    float2 pad = rowLength.w > 0 ? 2.0 / float2(visibility.zw) +
-                 shift * (rowLength.xy + 1.) / (1. - shift) : 0.;
+    // The last frame's depth: a one-pixel guard for its subpixel jitter. Never
+    // clamp newly exposed geometry onto the edge of that image.
+    float2 pad = rowLength.w * 2.0 / float2(visibility.zw);
     lo -= pad;
     hi += pad;
     if (any(lo <= -1) || any(hi >= 1)) return false;
@@ -183,6 +178,7 @@ void driven_select_cs(uint t : SV_GroupIndex, uint3 group : SV_GroupID) {
     float4x4 model = transpose(float4x4(asfloat(jobs[j]), asfloat(jobs[j+1]),
                                         asfloat(jobs[j+2]), asfloat(jobs[j+3])));
     uint4 src = jobs[j+4], job = jobs[j+5];
+    float scale = asfloat(src.x & 0x7fffffffu);
     if (job.y > 64) {
         for (uint k = t; k < job.y; k += 64) selected[k] = uint2(0,0);
         if (t == 0) frontier[0] = 1;
@@ -194,7 +190,7 @@ void driven_select_cs(uint t : SV_GroupIndex, uint3 group : SV_GroupID) {
                 if (next) {
                     uint leafStart;
                     bool split;
-                    uint2 v = visitCluster(next-1, model, asfloat(src.x), src.y, leafStart, split);
+                    uint2 v = visitCluster(next-1, model, scale, src.y, leafStart, split);
                     if (split) children = v + 1;
                     else selected[leafStart] = v;
                 }
@@ -211,12 +207,15 @@ void driven_select_cs(uint t : SV_GroupIndex, uint3 group : SV_GroupID) {
     for (uint leaf = t; leaf < job.y; leaf += 64) {
         uint2 span;
         if (job.y > 64) span = selected[leaf];
-        else span = chooseRange(leaf, model, asfloat(src.x), src.y);
+        else span = chooseRange(leaf, model, scale, src.y);
         if (!visibility.w && cache.x) {
             uint2 old = ranges[job.x+leaf];
             if ((old.x & 0x7fffffffu) == span.x && old.y == span.y)
                 span.x |= 0x80000000u;
         }
+        // The cut follows from the camera alone and each of its nodes has a slot of its own.
+        // A filled slot has therefore been drawn, unless its instance waits for the second look.
+        if (cache.w && !(src.x >> 31) && ranges[job.x+leaf].y) span = uint2(0,0);
         ranges[job.x+leaf] = span;
     }
 }
@@ -233,7 +232,7 @@ cbuffer Pack : QUENCH_UNIFORM(0) {
     uint jobCount;
     uint scratchStart;
     uint capacity;
-    uint refine;
+    uint refine; // 1: the baseline seen past a depth, 2: what that left out, seen past this frame's
 };
 // Five words per draw, two per saved instance, then the scratch cursor.
 #if defined(QUENCH_ENTRY_driven_measure_cs)
@@ -276,7 +275,12 @@ void driven_measure_cs(uint3 tid : SV_DispatchThreadID) {
         if (refine) {
             // A flagged slice used the full mesh in the depth pass.
             // Reuse it even when the predicted proxy would be hidden.
-            if (count == draws[meta+1] || (draws[meta] & 0x80000000u)) {
+            // The first look drew it whole, so nothing is left for a second.
+            bool whole = draws[meta] >> 31;
+            if (refine == 2 && whole && !(src.x >> 31)) {
+                first = 0;
+                count = 0;
+            } else if (count == draws[meta+1] || whole) {
                 first = draws[meta] & 0x7fffffffu;
                 count = draws[meta+1];
             }

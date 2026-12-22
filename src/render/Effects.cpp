@@ -40,7 +40,10 @@ ActiveEffects selectEffects(const RenderSettings& settings, const DeviceSupport&
     if (settings.indirectLight == IndirectLight::Hybrid)
         e.indirectLight = lighting ? (bounce ? IndirectLight::Hybrid : IndirectLight::Probes)
                                    : (bounce ? IndirectLight::ScreenSpace : IndirectLight::Sky);
-    else if (settings.indirectLight == IndirectLight::ScreenSpace)
+    else if (settings.indirectLight == IndirectLight::Gather && lighting && support.sampledDepth &&
+             support.velocityTarget)
+        e.indirectLight = IndirectLight::Gather;
+    else if (settings.indirectLight == IndirectLight::ScreenSpace || settings.indirectLight == IndirectLight::Gather)
         e.indirectLight = bounce ? IndirectLight::ScreenSpace : IndirectLight::Sky;
     else
         e.indirectLight = lighting ? settings.indirectLight : IndirectLight::Sky;

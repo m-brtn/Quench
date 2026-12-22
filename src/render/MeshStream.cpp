@@ -310,7 +310,8 @@ void MeshStream::bindCluster(InstanceId instance, const Page& page, bool detaile
 bool MeshStream::clusterWanted(InstanceId instance) const {
     const auto& scene = *m_scene.m_impl;
     const auto* entry = scene.instances.get(instance);
-    return entry && entry->page && scene.selectedPage(entry->page) > 0;
+    return entry && entry->page && scene.selectedPage(entry->page) > 0 &&
+           !scene.pageRoots[entry->page - 1].demand->yield;
 }
 
 bool MeshStream::setClusterMesh(InstanceId instance, MeshId mesh, bool detailed) {
@@ -402,6 +403,21 @@ void MeshStream::upload(Entry& entry, std::size_t bytes) {
     --m_stats.pending;
 }
 
+// Every page of a full pool can still be wanted, and its placements pin it. Pages with less than half the need of
+// the one that waits lose their placements to the fallback (clusterWanted), so that the next update can release them.
+// The factor keeps pages of a similar need from taking turns. None yields when all of them would not be enough.
+void MeshStream::makeRoom(const Entry& waiting) {
+    std::vector<Entry*> pages;
+    for (auto& entry : m_entries)
+        if (entry.demand && !entry.meshes.empty() && entry.distance > .5f * waiting.distance) pages.push_back(&entry);
+    std::ranges::sort(pages, std::greater{}, &Entry::distance);
+    auto room = m_settings.residentBytes - m_stats.bytes;
+    std::size_t count = 0;
+    while (count < pages.size() && room < waiting.result->bytes) room += pages[count++]->bytes;
+    if (room < waiting.result->bytes) return;
+    for (std::size_t i = 0; i < count; ++i) pages[i]->demand->yield = true;
+}
+
 void MeshStream::update() {
     m_queue.clear();
     m_stats.wanted = m_stats.deferred = 0;
@@ -414,7 +430,8 @@ void MeshStream::update() {
             entry.failed = false;
             release(entry);
         }
-        if (m_settings.residentBytes && !entry.meshes.empty() && entry.distance > 0) cold.push_back(i);
+        const bool yields = entry.demand && std::exchange(entry.demand->yield, false);
+        if (m_settings.residentBytes && !entry.meshes.empty() && (entry.distance > 0 || yields)) cold.push_back(i);
         // A camera cut can make an outstanding request obsolete. Keep counting the job
         // against maxPending until it finishes, then discard its data without uploading.
         if (entry.distance > m_settings.preload) {
@@ -438,6 +455,7 @@ void MeshStream::update() {
         return x == y ? a < b : x < y;
     });
     std::size_t used = 0;
+    Entry* waiting = nullptr; // the most needed page that found no place
     for (auto i : m_queue) {
         auto& entry = m_entries[i];
         if (!entry.result || !entry.job.done()) continue;
@@ -461,12 +479,14 @@ void MeshStream::update() {
             }
             if (m_stats.bytes > cap - bytes) {
                 ++m_stats.deferred;
+                if (!waiting) waiting = &entry;
                 continue;
             }
         }
         upload(entry, bytes);
         used += bytes;
     }
+    if (waiting && waiting->distance < 0) makeRoom(*waiting);
     if (m_stats.deferred && m_stats.pending >= m_settings.maxPending) {
         const auto waiting = std::ranges::find_if(m_queue, [&](Id i) {
             const auto& e = m_entries[i];

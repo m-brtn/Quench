@@ -53,9 +53,11 @@ public:
     // GTAO from `depth` (at half resolution), accumulated over frames, into alpha of `mask` (an Rgba8Unorm target of
     // the render size, blurred and upsampled): rgb 1, or kept with keepRgb (the traced sun's visibility). `viewProj`
     // is this frame's camera-relative view-projection without the TAA jitter (ScreenSpaceUniforms::
-    // occlusionViewProj), kept with `cameraPos` for the next frame's look into this one.
-    void occlusion(gpu::CommandBuffer& commands, const gpu::Texture& depth, const gpu::Texture& mask, bool keepRgb,
-                   const shader::ScreenSpaceUniforms& uniforms, const glm::mat4& viewProj, const glm::vec3& cameraPos);
+    // occlusionViewProj), kept with `cameraPos` for the next frame's look into this one. `motion`: the frame's motion
+    // vectors, read with rayOrigin.w (else any texture).
+    void occlusion(gpu::CommandBuffer& commands, const gpu::Texture& depth, const gpu::Texture& mask,
+                   gpu::TextureRef motion, bool keepRgb, const shader::ScreenSpaceUniforms& uniforms,
+                   const glm::mat4& viewProj, const glm::vec3& cameraPos);
     // The accumulated occlusion of the last frame: valid when that frame ran occlusion() at this size.
     bool occlusionHistoryValid() const { return m_occlusionValid; }
     // Its view-projection for camera-relative positions of a frame whose camera is at `cameraPos`.

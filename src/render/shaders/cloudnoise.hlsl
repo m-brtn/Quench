@@ -1,15 +1,22 @@
 // The clouds' noise, made by the GPU when clouds first appear (src/render/Clouds.cpp): one fullscreen draw per slice
 // of a 3D texture, every texel a tiling function of its position, so the textures wrap without seams.
 //
-//   kind 0, shape (128^3, Rgba8Unorm): r the clouds' large shapes: Perlin-Worley (Perlin fbm reshaped by Worley fbm)
-//           eroded by Worley fbm at 4, 8 and 16 cells per side (Schneider, "The real-time volumetric cloudscapes of
-//           Horizon Zero Dawn", SIGGRAPH 2015; "Nubis", 2017), spread to about an even distribution over 0..1, so that
-//           the share of it above 1 - c is about c (the coverage of the weather map); g, b, a unused. No octave has
-//           cells under 8 texels: finer ones, at 4 and 2 texels a cell, are noise in a texture of this size.
-//   kind 1, detail (64^3): r, g, b Worley fbm from 2, 4 and 8 cells per side, down to cells of 4 texels: the bumps
-//           and wisps of a cloud's surface.
-//   kind 2, layer (256^2, 2D): r Perlin fbm, g Worley fbm, b fine Perlin fbm, a fine Worley: the 2D cloud layer and
-//           the cirrus.
+//   kind 0, shape (128^3): the clouds' large shapes, each about normal and stored as 0.5 + z / 7 with z in
+//           deviations from the mean, so that a cover c holds cloud where z is above the normal's quantile of 1 - c and
+//           a cloud's flanks rise at the same rate whatever the cover. r Perlin-Worley (Perlin fbm reshaped by Worley
+//           fbm) eroded by Worley fbm at 4, 8 and 16 cells per side (Schneider, "The real-time volumetric cloudscapes
+//           of Horizon Zero Dawn", SIGGRAPH 2015; "Nubis", 2017); g closed cells, the lumps and gaps of a stratocumulus
+//           deck; b broad Perlin fbm: which clouds dissolve, where a deck is thick; a unused. No octave has cells under
+//           8 texels: finer ones, at 4 and 2 texels a cell, are noise in a texture of this size.
+//   kind 1, detail (128^3): how deep the air cuts into a cloud, 0..1 with a mean of QUENCH_CLOUD_CUT: r billows (round
+//           bumps on round bumps from 4 cells per side down to 32, sharp creases between them), g wisps (folded sheets
+//           drawn out by a warp), b billows from 2 cells per side, a wisps from 8.
+//   kind 2, layer (256^2, 2D): r Perlin fbm, g Worley fbm, b fine Perlin fbm, a fine Worley: the 2D cloud layer.
+//   kind 3, high (1024^2, 2D, with mips): the clouds of the upper air. r how much ice forms at a place (marchIce draws
+//           its fall), a fifth of its density: a smooth spectrum without a size of its own, drawn out along x, and
+//           log-normal, as cirrus is: little nearly everywhere, much in a few places; g patches (as the shapes:
+//           0.5 + z / 7); b the cells of altocumulus, 0 in the gaps between them and 1 at their middles; a the waves
+//           that part them into rows.
 //
 // Bindings: fragment uniform slot 0 holds CloudUniforms (only `noise`: x slice, y slices, z kind).
 
@@ -42,10 +49,11 @@ float3 quenchNoiseHash3(int3 c, uint seed) {
     return float3(float(a >> 8), float(b >> 8), float(d >> 8)) * (1.0 / 16777216.0);
 }
 
-int3 wrapCell(int3 c, int period) { return ((c % period) + period) % period; }
+int3 wrapCell(int3 c, int3 period) { return ((c % period) + period) % period; }
+int3 wrapCell(int3 c, int period) { return wrapCell(c, int3(period, period, period)); }
 
-// Gradient noise with a period of `period` lattice cells, about -1..1.
-float tilingPerlin(float3 p, int period, uint seed) {
+// Gradient noise with a period of `period` lattice cells along each axis, about -1..1.
+float tilingPerlin(float3 p, int3 period, uint seed) {
     const float3 i = floor(p);
     const float3 f = p - i;
     const float3 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
@@ -61,6 +69,7 @@ float tilingPerlin(float3 p, int period, uint seed) {
     const float x3 = lerp(corners[6], corners[7], u.x);
     return lerp(lerp(x0, x1, u.y), lerp(x2, x3, u.y), u.z) * 1.6;
 }
+float tilingPerlin(float3 p, int period, uint seed) { return tilingPerlin(p, int3(period, period, period), seed); }
 
 // 1 - the distance to the nearest of one random point per cell, `period` cells per side: 1 at the points, 0 between.
 float tilingWorley(float3 p, int period, uint seed) {
@@ -75,6 +84,12 @@ float tilingWorley(float3 p, int period, uint seed) {
                 best = min(best, dot(r, r));
             }
     return 1.0 - saturate(sqrt(best));
+}
+
+// The same with round tops, 1 - the squared distance: a cap over every point, creases where the caps meet.
+float tilingBillow(float3 p, int period, uint seed) {
+    const float d = 1.0 - tilingWorley(p, period, seed);
+    return 1.0 - d * d;
 }
 
 // Three octaves of Worley noise from `cells` per side of the tile (uvw in 0..1).
@@ -102,12 +117,65 @@ float remapClamped(float v, float lo, float hi, float newLo, float newHi) {
     return saturate(newLo + (v - lo) / max(hi - lo, 1e-5) * (newHi - newLo));
 }
 
+// Billows on billows: every cap carries smaller ones, and the creases between large caps stay deep. Mean 0.61, deviation
+// 0.12 with four octaves (measured over a tile).
+float billowFbm(float3 uvw, int cells, uint seed) {
+    const float a = tilingBillow(uvw * float(cells), cells, seed);
+    const float b = tilingBillow(uvw * float(cells * 2), cells * 2, seed + 11u);
+    const float c = tilingBillow(uvw * float(cells * 4), cells * 4, seed + 23u);
+    const float d = tilingBillow(uvw * float(cells * 8), cells * 8, seed + 37u);
+    return 1.0 - (1.0 - a) * 0.62 - (1.0 - b) * 0.42 * (0.4 + 0.6 * a) - (1.0 - c) * 0.26 * (0.4 + 0.6 * b) -
+           (1.0 - d) * 0.15 * (0.4 + 0.6 * c);
+}
+
+// Folded sheets of cloud, drawn out by a warp: high along thin curved filaments, low between them.
+float wispFbm(float3 uvw, int cells, uint seed) {
+    const float3 warp = float3(perlinFbm(uvw, cells, 2, seed), perlinFbm(uvw, cells, 2, seed + 41u),
+                               perlinFbm(uvw, cells, 2, seed + 83u));
+    const float3 q = uvw + warp * (0.9 / float(cells));
+    float sum = 0.0;
+    float amplitude = 0.5;
+    int period = cells;
+    for (int i = 0; i < 3; ++i) {
+        const float ridge = 1.0 - abs(tilingPerlin(q * float(period), period, seed + 131u + uint(i) * 7u));
+        sum += ridge * ridge * amplitude;
+        amplitude *= 0.55;
+        period *= 2;
+    }
+    return sum;
+}
+
+float stored(float z) { return saturate(0.5 + z / 7.0); }
+
+// Cells that fill the plane, `period` per side of the tile: 0 on the borders between them, 1 well inside. Their points
+// keep some distance from each other, as the cells of a cloud field do.
+float closedCells(float2 uv, int period, uint seed) {
+    const float2 p = uv * float(period);
+    const float2 i = floor(p);
+    const float2 f = p - i;
+    float first = 1e9;
+    float second = 1e9;
+    for (int y = -2; y <= 2; ++y)
+        for (int x = -2; x <= 2; ++x) {
+            const float3 r = quenchNoiseHash3(wrapCell(int3(int(i.x) + x, int(i.y) + y, 0), period), seed);
+            const float2 to = float2(float(x), float(y)) + 0.5 + (r.xy - 0.5) * 0.78 - f;
+            const float d = length(to) * lerp(0.86, 1.16, r.z);
+            if (d < first) {
+                second = first;
+                first = d;
+            } else {
+                second = min(second, d);
+            }
+        }
+    return saturate((second - first) * 1.35);
+}
+
 #if defined(QUENCH_ENTRY_cloud_noise_fs)
 float4 cloud_noise_fs(FullscreenOut vin) : SV_Target0 {
     const float slices = max(cloudNoise.noise.y, 1.0);
     const float3 uvw = float3(vin.uv, (cloudNoise.noise.x + 0.5) / slices);
     const int kind = int(cloudNoise.noise.z);
-    if (kind == 0) {
+    [branch] if (kind == 0) {
         const float worley4 = tilingWorley(uvw * 4.0, 4, 2u);
         const float worley8 = tilingWorley(uvw * 8.0, 8, 13u);
         const float worley16 = tilingWorley(uvw * 16.0, 16, 25u);
@@ -118,14 +186,39 @@ float4 cloud_noise_fs(FullscreenOut vin) : SV_Target0 {
         const float perlinWorley = remapClamped(perlin, worley - 1.0, 1.0, 0.0, 1.0);
         const float fbm = worley * 0.625 + finer * 0.25 + finest * 0.125;
         const float shape = remapClamped(perlinWorley, fbm - 1.0, 1.0, 0.0, 1.0);
-        // About normal with mean 0.780 and deviation 0.053 (measured over the tile): its logistic CDF.
-        return float4(1.0 / (1.0 + exp(-(shape - 0.780) * 31.9)), 0.0, 0.0, 1.0);
+        const float cells = tilingBillow(uvw * 7.0, 7, 51u) * 0.8 + tilingBillow(uvw * 14.0, 14, 52u) * 0.2;
+        const float broad = perlinFbm(uvw, 3, 3, 61u);
+        // The means and deviations are measured over the tile.
+        return float4(stored((shape - 0.780) / 0.053), stored((cells - 0.702) / 0.148), stored(broad / 0.208), 1.0);
     }
-    if (kind == 1) {
-        return float4(worleyFbm(uvw, 2, 5u), worleyFbm(uvw, 4, 6u),
-                      tilingWorley(uvw * 8.0, 8, 7u) * 0.625 + tilingWorley(uvw * 16.0, 16, 18u) * 0.375, 1.0);
+    [branch] if (kind == 1) {
+        const float cut = QUENCH_CLOUD_CUT;
+        return saturate(float4(cut - (billowFbm(uvw, 4, 5u) - 0.610) * 1.7, cut - (wispFbm(uvw, 4, 90u) - 0.560) * 1.5,
+                               cut - (billowFbm(uvw, 2, 17u) - 0.626) * 1.9,
+                               cut - (wispFbm(uvw, 8, 190u) - 0.550) * 1.5));
     }
     const float3 p = float3(vin.uv, 0.0);
+    [branch] if (kind == 3) {
+        float sum = 0.0;
+        float amplitude = 1.0;
+        float power = 0.0;
+        for (int i = 0; i < 6; ++i) {
+            const int3 cellsOf = int3(4 << i, 13 << i, 1);
+            sum += tilingPerlin(p * float3(cellsOf), cellsOf, 34u + uint(i) * 7u) * amplitude;
+            power += amplitude * amplitude;
+            amplitude *= 0.74;
+        }
+        // The deviation of one octave is measured; the mean of the exponential is 1.
+        const float ice = exp(sum / (sqrt(power) * 0.282) * 0.95 - 0.45);
+        // Closed cells: how far a place is from the gap round its cell. Each carries a few lumps.
+        const float2 bend = float2(tilingPerlin(p * 7.0, 7, 36u), tilingPerlin(p * 7.0, 7, 37u)) * 0.018 +
+                            float2(tilingPerlin(p * 61.0, 61, 58u), tilingPerlin(p * 61.0, 61, 59u)) * 0.0022;
+        const float2 b = vin.uv + bend;
+        const float cells = closedCells(b, 44, 38u) * 0.80 + closedCells(b, 101, 39u) * 0.20;
+        const float rows = tilingPerlin(float3(b, 0.0) * float3(9.0, 25.0, 1.0), int3(9, 25, 1), 44u);
+        return float4(saturate(ice * 0.2), stored(perlinFbm(p, 4, 5, 42u) / 0.180), saturate(cells),
+                      saturate(0.5 + rows * 0.8));
+    }
     return float4(perlinFbm(p, 4, 5, 8u) * 0.5 + 0.5, worleyFbm(p, 6, 9u), perlinFbm(p, 16, 3, 10u) * 0.5 + 0.5,
                   worleyFbm(p, 24, 11u));
 }

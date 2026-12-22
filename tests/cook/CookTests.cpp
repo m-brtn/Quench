@@ -167,6 +167,35 @@ QUENCH_TEST(cook_mips_filter_in_linear_light) {
           "1 x 1 level: sRGB %d, linear %d", s, l);
 }
 
+QUENCH_TEST(cook_mips_keep_cutout_coverage) {
+    JobSystem jobs(JobSystemDesc{.workerThreads = 0});
+    // One solid column in four, as thin as a needle: averaged alpha is 0.25 from the third level on.
+    Image image{64, 64, {}};
+    for (int i = 0; i < 64 * 64; ++i) image.rgba.insert(image.rgba.end(), {40, 90, 20, std::uint8_t(i % 4 ? 0 : 255)});
+    // Leave a bare half, so that the coarse levels have something to choose from.
+    for (int i = 0; i < 64 * 64; ++i)
+        if (i / 64 >= 32) image.rgba[std::size_t(i) * 4 + 3] = 0;
+    const auto passing = [](const assets::TextureImage& texture, std::uint32_t level) {
+        const auto texels = texture.level(level);
+        int count = 0;
+        for (std::size_t i = 3; i < texels.size(); i += 4) count += texels[i] >= 128;
+        return float(count) / float(texels.size() / 4);
+    };
+    Result<assets::TextureImage> plain = cookImage(image, {.format = TextureFormat::Rgba8}, jobs);
+    Result<assets::TextureImage> kept = cookImage(image, {.format = TextureFormat::Rgba8, .alphaCutoff = 0.5f}, jobs);
+    REQUIRE(plain && kept, "cook failed");
+    CHECK(passing(*kept, 0) == 0.125f && plain->level(0)[0] == kept->level(0)[0], "level 0 is untouched: %.3f",
+          passing(*kept, 0));
+    for (std::uint32_t level = 1; level < 5; ++level) {
+        CHECK(passing(*kept, level) >= 0.12f && passing(*kept, level) <= 0.51f, "level %u keeps %.3f of 0.125", level,
+              passing(*kept, level));
+        if (level >= 2)
+            CHECK(passing(*plain, level) == 0.0f, "level %u without it: %.3f", level, passing(*plain, level));
+    }
+    // Colour is averaged as before.
+    CHECK(kept->level(3)[1] == plain->level(3)[1], "colour %d and %d", kept->level(3)[1], plain->level(3)[1]);
+}
+
 QUENCH_TEST(cook_rgba8_when_not_a_multiple_of_4) {
     JobSystem jobs;
     std::vector<std::string> notes;
@@ -1387,6 +1416,48 @@ QUENCH_TEST(cook_model_tangents) {
     CHECK(all(tangentsOf(write("given", true, "")), {0, 0, 1, -1}), "the file's tangents kept");
     CHECK(all(tangentsOf(write("mirrored", true, R"(, "scale": [-1, 1, 1])")), {0, 0, 1, 1}),
           "a mirroring node turns w around");
+}
+
+// KHR_materials_clearcoat: factor and roughness survive the cook and the file, its textures are left out with a note.
+QUENCH_TEST(cook_model_clear_coat) {
+    JobSystem jobs(JobSystemDesc{.workerThreads = 0});
+    const std::filesystem::path dir = tmpPath("cook_clear_coat");
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    GltfWriter w;
+    const int positions = w.add(std::vector<float>{0, 0, 0, 1, 0, 0, 0, 0, 1}, 3, "VEC3", kFloat,
+                                R"(, "min": [0, 0, 0], "max": [1, 0, 1])");
+    const int indices = w.add(std::vector<std::uint16_t>{0, 2, 1}, 3, "SCALAR", kUnsignedShort);
+    const auto primitive = [&](int material) {
+        return std::format(R"({{"attributes": {{"POSITION": {}}}, "indices": {}, "material": {}}})", positions, indices,
+                           material);
+    };
+    std::ofstream(dir / "hull.gltf", std::ios::binary) << std::format(
+        R"({{"asset": {{"version": "2.0"}}, "scene": 0, "scenes": [{{"nodes": [0]}}], "nodes": [{{"mesh": 0}}],
+"extensionsUsed": ["KHR_materials_clearcoat"],
+"materials": [{{"name": "matt"}}, {{"name": "lacquer", "extensions": {{"KHR_materials_clearcoat": {{
+"clearcoatFactor": 0.8, "clearcoatRoughnessFactor": 0.2}}}}}}],
+"meshes": [{{"primitives": [{}, {}]}}],
+"buffers": [{{"uri": "hull.bin", "byteLength": {}}}], "bufferViews": [{}], "accessors": [{}]}})",
+        primitive(0), primitive(1), w.bin.size(), join(w.views), join(w.accessors));
+    std::ofstream(dir / "hull.bin", std::ios::binary)
+        .write(reinterpret_cast<const char*>(w.bin.data()), std::streamsize(w.bin.size()));
+    Result<CookedModel> cooked = cookModel(dir / "hull.gltf", "hull", {.lods = 1}, jobs);
+    REQUIRE(cooked, "%s", cooked.error().c_str());
+    Result<std::vector<std::uint8_t>> file = assets::writeModel(cooked->model);
+    REQUIRE(file, "%s", file.error().c_str());
+    Result<assets::ModelData> read = assets::readModel(*file);
+    REQUIRE(read, "%s", read.error().c_str());
+    int seen = 0;
+    for (const assets::ModelMaterial& m : read->materials) {
+        const bool lacquer = m.name == "lacquer";
+        seen += lacquer;
+        CHECK(std::abs(m.clearCoat - (lacquer ? 0.8f : 0.0f)) < 0.003f, "%s: coat %.3f", m.name.c_str(),
+              double(m.clearCoat));
+        if (lacquer)
+            CHECK(std::abs(m.clearCoatRoughness - 0.2f) < 0.003f, "roughness %.3f", double(m.clearCoatRoughness));
+    }
+    CHECK(seen == 1 && read->materials.size() == 2, "%d of %zu materials", seen, read->materials.size());
 }
 
 // Blend shapes: a 3 x 3 grid on the xz plane, its center vertex doubled (the copy used by one quad, its "bump" offset

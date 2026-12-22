@@ -20,6 +20,7 @@ using gpu::TextureUsage;
 
 constexpr ShaderStage kFragment = ShaderStage::Fragment;
 constexpr TextureFormat kLengthFormat = TextureFormat::Rg16Float;
+constexpr gpu::Color kNoSignal{0.0f, 0.0f, 0.0f, 0.0f};
 
 } // namespace
 
@@ -97,16 +98,19 @@ void TemporalFilter::run(gpu::CommandBuffer& commands, const gpu::Texture& signa
                          const FilterInputs& inputs, const FilterParams& params, bool temporal,
                          const gpu::Sampler& point, const gpu::Sampler& linear) {
     shader::RayDenoiseUniforms u{};
-    u.temporal = glm::vec4(params.maxHistory, params.depthTolerance, params.alphaScale ? 1.0f : 0.0f,
+    u.temporal = glm::vec4(params.maxHistory, params.depthTolerance,
+                           params.alphaScale ? (params.holes ? 2.0f : 1.0f) : (params.holes ? 3.0f : 0.0f),
                            inputs.reset || !m_valid ? 1.0f : 0.0f);
     gpu::TextureRef source = signal;
+    const bool part = inputs.area.width > 0;
+    const gpu::LoadOp load = part ? gpu::LoadOp::Clear : gpu::LoadOp::DontCare;
     if (temporal) {
         const int write = m_index ^ 1;
         const std::size_t extra = m_deviationFloor ? 1 : 0; // the deviation's target and sampler
         const gpu::ColorTarget targets[] = {
-            {.texture = m_history[std::size_t(write)], .load = gpu::LoadOp::DontCare, .cycle = true},
-            {.texture = m_length[std::size_t(write)], .load = gpu::LoadOp::DontCare, .cycle = true},
-            {.texture = m_deviation[std::size_t(write)], .load = gpu::LoadOp::DontCare, .cycle = true}};
+            {.texture = m_history[std::size_t(write)], .load = load, .clear = kNoSignal, .cycle = true},
+            {.texture = m_length[std::size_t(write)], .load = load, .clear = kNoSignal, .cycle = true},
+            {.texture = m_deviation[std::size_t(write)], .load = load, .clear = kNoSignal, .cycle = true}};
         if (gpu::RenderPass pass = commands.beginRenderPass(std::span(targets).first(2 + extra))) {
             u.filter = glm::vec4(0.0f, 0.0f, 0.0f, params.clampGamma);
             const gpu::TextureSamplerBinding samplers[] = {{signal, point},
@@ -117,6 +121,7 @@ void TemporalFilter::run(gpu::CommandBuffer& commands, const gpu::Texture& signa
                                                            {inputs.previousDepth, point},
                                                            {m_deviation[std::size_t(m_index)], linear}};
             pass.bindPipeline(m_temporal);
+            if (part) pass.setScissor(inputs.area);
             pass.bindSamplers(kFragment, 0, std::span(samplers).first(6 + extra));
             pass.pushUniforms(kFragment, 1, u);
             pass.draw(3);
@@ -131,12 +136,13 @@ void TemporalFilter::run(gpu::CommandBuffer& commands, const gpu::Texture& signa
     const int steps = std::clamp(params.steps, 1, 3);
     for (int i = 0; i < steps; ++i) {
         const gpu::Texture& target = (steps - 1 - i) % 2 == 0 ? output : m_scratch;
-        const gpu::ColorTarget color{.texture = target, .load = gpu::LoadOp::DontCare, .cycle = true};
+        const gpu::ColorTarget color{.texture = target, .load = load, .clear = kNoSignal, .cycle = true};
         gpu::RenderPass pass = commands.beginRenderPass(color);
         if (!pass) continue;
         u.filter = glm::vec4(float(1 << i), params.planeTolerance, params.alphaScale ? 1.0f : 0.0f, 0.0f);
         const gpu::TextureSamplerBinding samplers[] = {{source, point}, {inputs.depth, point}};
         pass.bindPipeline(m_atrous);
+        if (part) pass.setScissor(inputs.area);
         pass.bindSamplers(kFragment, 0, samplers);
         pass.pushUniforms(kFragment, 1, u);
         pass.draw(3);

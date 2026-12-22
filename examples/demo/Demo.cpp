@@ -508,6 +508,8 @@ bool DemoGame::setRenderSetting(std::string_view name, std::string_view value) {
             s.indirectLight = render::IndirectLight::ScreenSpace;
         else if (value == "hybrid")
             s.indirectLight = render::IndirectLight::Hybrid;
+        else if (value == "gather")
+            s.indirectLight = render::IndirectLight::Gather;
         else
             return false;
     } else if (name == "bounce_radius" && number) {
@@ -794,6 +796,8 @@ std::optional<double> DemoGame::scenarioValue(std::string_view name) const {
     if (name == "reflections") return double(int(e.reflections));
     if (name == "indirect") return double(int(e.indirectLight));
     if (name == "probes") return double(s.probes);
+    if (name == "gather_rays") return double(s.gatherRays);
+    if (name == "depth_reused") return s.depthReused ? 1.0 : 0.0;
     if (name == "denoiser") return double(int(e.rayDenoiser));
     if (name == "path_tracer") return e.pathTracer ? 1.0 : 0.0;
     if (name == "path_samples") return double(s.pathSamples);
@@ -1003,13 +1007,15 @@ std::string DemoGame::perfDetails(App& app) {
         : e.indirectLight == render::IndirectLight::Probes      ? "probes"
         : e.indirectLight == render::IndirectLight::ScreenSpace ? "screen"
         : e.indirectLight == render::IndirectLight::Hybrid      ? "hybrid"
+        : e.indirectLight == render::IndirectLight::Gather      ? "gather"
                                                                 : "sky",
         e.rayDenoiser == render::RayDenoiser::Temporal ? "temporal" : "spatial", e.pathTracer ? 1 : 0,
         double(s.rayMemoryBytes) / (1024.0 * 1024.0));
     if (e.indirectLight == render::IndirectLight::ScreenSpace || e.indirectLight == render::IndirectLight::Hybrid)
         details += std::format(" screen_indirect={} bounce_radius={:.2f}", s.screenIndirect ? 1 : 0,
                                m_renderer->settings().screenBounceRadius);
-    if (e.indirectLight == render::IndirectLight::Probes || e.indirectLight == render::IndirectLight::Hybrid) {
+    if (e.indirectLight == render::IndirectLight::Probes || e.indirectLight == render::IndirectLight::Hybrid ||
+        e.indirectLight == render::IndirectLight::Gather) {
         const render::RenderSettings& rs = m_renderer->settings();
         details += std::format(" probe_spacing={:.2f} probe_updates={} probe_cascades={} probe_relocation={} "
                                "probe_classification={}",

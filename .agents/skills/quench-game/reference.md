@@ -138,6 +138,27 @@ private:
   `IndirectLight::Hybrid` also uses the probe grid for off-screen light on ray tracing devices. A rigid
   `View::indirectFrame` can carry the grid and screen history with a vehicle. Keep `probeCenter` in world
   space. `Renderer::stats().screenIndirect` is false while history warms up, including on a camera cut.
+- **Indirect light for plants, rooms and boats.** In checkouts with `IndirectLight::Gather` a probe per 8 x 8
+  pixels sends rays from the surfaces in view (devices with ray tracing, else `ScreenSpace`). It keeps the
+  direction of the light, so it comes through leaves. Bound it with `indirectRange` (a few tens of metres) and
+  measure: `stats().gatherRays`, GPU range `gather`. Put a baked shade through `quenchBakedShade(share, i.world)`
+  in the surface function, or crowns darken twice. Give every opaque surface its `surface_gbuffer_fs`.
+- **Traced reflections.** Bound them with `reflectionRange` in metres (0: everywhere), as `indirectRange` bounds
+  the light. With both set the prepass and the rays cover only what lies in reach, and `RenderStats::raysIdle`
+  tells that nothing did. A surface function that discards by itself defines `QUENCH_SURFACE_CUT(i)` before
+  `SurfaceEntries.hlsli`: a call that does only that.
+- **Glossy paint and glass.** `MaterialDesc::clearCoat` (1 for lacquer or a pane), `clearCoatRoughness` (.03 to .1)
+  and `clearCoatReflectance` (.04, a pane .08) add a reflecting layer over the material. A clear pane is an
+  alpha-blended material of low opacity with a coat. A glTF's clear coat is cooked into the model.
+- **Dark places.** `RenderSettings::eyeAdaptation` (0 off, about .5) lifts a picture that is dark as a whole.
+  Turn it down at night and in storms.
+- **Sun and sea air.** `RenderSettings::sunGlare` (0 off, 1 a clean lens) with `sunGhosts` draws the dazzle of a sun
+  in the picture; set it to 0 while the light is a moon. `Environment::hazeDensity` (about 4e-5 on a fair day over
+  a sea) with `hazeHeight`, `hazeForward` and `hazeColor` gives the bright band at the horizon. `daylightFor` sets a
+  fitting `hazeColor`.
+- **Sunset.** `Environment::twilight` (about 1 at sunset, 0 when the sun is 9 degrees down) draws the orange arch over
+  the sun and the rose band opposite, and lights high clouds after low ones. Let `skyHorizon` and `skyZenith` hold
+  the blue alone, set `atmosphere` to 0 and keep the directional light the sun until the band is gone.
 - Handles are plain values; removing a mesh or material needs its instances removed first. `setTransform(...,
   teleport = true)` for a respawn (no motion blur from the old place).
 - `render::reversedPerspective(fovY, aspect, near)` is the renderer's projection, for picking and projecting points
@@ -166,7 +187,14 @@ when disabled. Compare close silhouettes and distant foliage with blur on and of
 - **Walls.** Supply world-space `render::Occluder` panels to `Scene::setOccluders` and enable
   `RenderSettings::occlusionCulling`. Keep the panel spanned by `center`, `halfU` and `halfV` inside opaque walls,
   split around doors and windows and replace the list when walls move. `RenderStats::occluded`
-  counts skipped camera instances. Offscreen objects can still cast shadows.
+  counts skipped camera instances. Offscreen objects can still cast shadows. Walls also hide together.
+  Set `occlusionPadding` to the farthest a vertex function moves a vertex (metres) to cull plants as well.
+- **Prepass depth.** `RenderStats::depthReused` tells that the main pass started from the depth of the traced
+  effects' prepass, which spares hidden leaves their shading. It needs a `surface_gbuffer_fs` on every custom
+  opaque surface that the prepass draws.
+- **Draw order.** Solids draw first, then surfaces with a `shadowVertexShader`, cut-outs last. Set `alphaCutoff`
+  only on materials with holes. `RenderStats::plantPass` tells that plants had a pass of their own (from a million
+  triangles in view).
 - **Resident cluster LOD (experimental).** Set `MeshDesc::clusterLod` with `clusterTriangles` zero,
   or put the exact cooked model paths in `SceneAssetsSettings::clusterLodModels` before loading.
   On rigid opaque meshes above 512 triangles, a positive `RenderSettings::clusterLodErrorPixels`
@@ -177,12 +205,12 @@ when disabled. Compare close silhouettes and distant foliage with blur on and of
   opaque depth visibility. Inspect `clusterLodLists`, `clusterLodCommands` and `clusterDepthLevels`.
   Enable `clusterLodTemporalHiZ` to replace a dedicated prepass with previous opaque depth.
   Check `clusterDepthTemporal` for capture and `clusterDepthReused` for use after warmup.
-  Add `clusterLodAdaptiveHiZ` to pause temporal tests in open views. Inspect
-  `clusterDepthSavings` and `clusterDepthBypassed`. Track `clusterResidentBytes`,
+  Add `clusterLodAdaptiveHiZ` to pause temporal tests in open views and, while the eye moves, unless half of
+  the triangles are hidden. Inspect `clusterDepthSavings` and `clusterDepthBypassed`. Track `clusterResidentBytes`,
   `clusterGeometryUploadBytes` and `clusterCutReused` for native arena and index reuse.
   Existing ray and screen-space prepasses retain current depth. Camera cuts reset history.
   CPU audit estimates exclude scene-depth refinement. After submission, `downloadListTriangles()`
-  synchronously counts the last opaque list outside timing regions.
+  synchronously counts what the native lists of the frame drew. Keep it outside timing regions.
   Check `clusterLodDispatches`, `clusterLodShared`, `clusterLodSharedInput` and `clusterLodReservedBytes`.
   `clusterLodBudgetBytes` defaults to an automatic index budget based on render area.
   On checkouts with `clusterWorkspaceBytes`, zero allows 96 MiB of LOD buffer descriptors.
@@ -231,6 +259,8 @@ when disabled. Compare close silhouettes and distant foliage with blur on and of
   world metres. Zero explicitly allows culling without extra motion. Compare `shadowTriangles` and captures,
   including shadows entering from offscreen. The Water demo accepts `set shadow_culling 0` or
   `set shadow_culling 1` and reports `sun_triangles`.
+  `shadowCasterMinSize` (0: off) also leaves casters out of the cascades beyond the first when their radius is a
+  smaller share of their distance: .004 is under ten pixels at 1080p.
 - **Sun shadows.** Register a smaller aligned proxy inside the original bounds with
   `Scene::setShadowMesh(mesh, proxy, texelSize)`. With `shadowLod`, the first cascade and those
   starting before `shadowLodMinDepth` retain the original. Check `shadowProxies`.
@@ -317,7 +347,8 @@ QuenchSurface stripes(QuenchSurfaceInput i) {
 
 ```cmake
 quench_add_shaders(my_game NAME my_surface SOURCE shaders/stripes.hlsl
-    ENTRIES surface_vs:vertex surface_fs:fragment surface_basic_fs:fragment surface_local_shadows_fs:fragment)
+    ENTRIES surface_vs:vertex surface_fs:fragment surface_basic_fs:fragment surface_local_shadows_fs:fragment
+            surface_gbuffer_fs:fragment)
 # Optional: the same function in ray hits (traced reflections, indirect light, the probe grid, the path tracer)
 quench_add_ray_hits(my_game NAME my_hits SURFACES shaders/stripes.hlsl)
 ```
@@ -331,15 +362,18 @@ Result<render::SurfaceId> stripes = m_renderer->addSurface({
     .fragmentShader = quench::shaders::my_surface.find("surface_fs"),
     .basicFragmentShader = quench::shaders::my_surface.find("surface_basic_fs"),
     .localShadowFragmentShader = quench::shaders::my_surface.find("surface_local_shadows_fs"),
+    .gbufferShader = quench::shaders::my_surface.find("surface_gbuffer_fs"), // for traced effects, opaque surfaces
     .rayHitShaders = &quench::shaders::my_hits, // only with quench_add_ray_hits()
     .rayHit = 1,                                // the file's number in SURFACES, from 1
     .name = "stripes"});
 ```
 
+- Fill a `QuenchSurface` from `quenchStandardSurface(i)` or `(QuenchSurface)0`: members are added over time (`coat`,
+  `backlightTint`), and an unset one holds garbage.
 - Without `rayHitShaders` the hits of its materials take the standard surface from the material's values (fine for
   most surfaces; the default). One `quench_add_ray_hits()` set per renderer lists every surface file that needs it.
 - In the hits `QUENCH_SURFACE_HIT` is 1: textures read their 256 x 256 copies at level 0 (at the level of the
-  ray's footprint for the rays to a water's floor), `ddx`, `ddy` and `fwidth`
+  ray's footprint in mirrors and for the rays to a water's floor), `ddx`, `ddy` and `fwidth`
   are 0 (filter by the footprint only in the raster), `pixel` is 0. A surface that declares resources of its own keeps
   them behind `#if !QUENCH_SURFACE_HIT`. The files of a set are compiled into one source: their macros must not
   clash.
@@ -453,7 +487,9 @@ in front of surfaces that reach into them or lie under a camera above them (`sta
 surfaces are drawn over the clouds, and a game's Transparent-stage pass then runs in a render pass of its own
 after them, with the frame's bindings bound as before), no rain or snow falls at or above the cloud base, the
 sky's ambient light and the fog grey with the cover, and surfaces
-reflect a cube of the sky with its clouds (`skyCubeSize`, `skyCubeFacesPerFrame`). Costs and phone settings:
+reflect a cube of the sky with its clouds (`skyCubeSize`, `skyCubeFacesPerFrame`). A closed cover lets a third of a
+clear day's light through, a storm a tenth: `cloudAdaptation` (0.35) says how far the exposure follows. Raise it to
+about 0.6 for snow, lower it to 0.1 or less for a storm that shall stay dark. Costs and phone settings:
 `docs/weather.md`, "Phones and fallbacks"; `examples/demo/sections/WeatherSection.cpp` (presets, a shower cell, the
 sun's day).
 
@@ -748,8 +784,11 @@ m_sea.gustiness = 0.1f;      // the gusts' share of the wind's speed: they rock 
 m_sea.stir = 0.0f;           // ripples of decimetres that pumps and eddies keep up (m; 0.008 for a pool: its caustics)
 ```
 
-- **Reflected light on a hull.** Custom raster surfaces can set `MaterialDesc::waterSlopes` to
-  sample an open sea slope band with caustics on. Keep texture 3 unset, leave emissive at zero
+- **Light the waves throw back.** Set `MaterialDesc::waterLight` on hulls, quays and bridges over an open sea: the
+  moving net of sunlight on their shaded sides (with caustics on). Leave texture 3 unset, emissive at zero and
+  `params[3]` to the renderer. Any surface that ends in `quenchShade` has it.
+- **Wave slopes for a surface of your own.** Custom raster surfaces can set `MaterialDesc::waterSlopes` to
+  sample an open sea slope band with caustics on, instead of `waterLight`. Keep texture 3 unset, leave emissive at zero
   and reserve `params[3]` for the renderer. See `docs/water.md` for sampling and fallbacks.
 - **Lamp shadows.** `RenderSettings::localShadowMapsOnly` selects raster local shadows even on
   ray tracing hardware. Supply a nonzero map size and check for depth array support.
@@ -791,6 +830,12 @@ m_sea.stir = 0.0f;           // ripples of decimetres that pumps and eddies keep
   and air even before the hull moves. Omit the argument for the generic stern wash.
   For submerged jets, supply the downstream rotors' XZ positions instead, their
   world heights in `rotorY` and a positive horizontal `run` in metres to the boil.
+  After 0.34.0 set `WakePropellers::lift` (0–1, default 1) lower for a jet that the game draws as a body of
+  its own, so that no mound of water covers it. Behind a planing hull call
+  `Scene::setWakeTransom(id, WakeTransom{edge, halfWidth, depth})` each frame with the transom's lower edge
+  (world XZ, metres under the sea, 0 while the stern flies): at speed the drawn water dips there, clear and
+  smooth.
+  Put what lies on the drawn water `Scene::wakeHollow(xz)` metres lower. Physics ignores the hollow.
   Keep airborne spray separate. Check takeoff, reverse and decay after stopping.
 - **Bow spray.** With `quench/render/BowSpray.h`, register `render::BowSpray::addSurface(renderer)`
   once and call `spray.create(scene, surface)` per hull. Choose `BowSprayProfile::Runabout`,
@@ -1260,6 +1305,12 @@ the main thread alone makes the frames late. Offscreen and scripted frames feed 
 system` ends it), then `until load_scale < 1 5` and the game's own value for its render scale. Measure what a
 frame costs before choosing the lighter defaults (`perf_begin`, `--gpu-pass-timing` on the native Metal backend,
 `--frame-size` for the phone's frame): the main pass's light per pixel is usually the largest part.
+
+**A big window.** A Retina window holds several times the pixels of 1080p, and a frame with ray tracing costs about in
+proportion. Draw it at a `renderScale` below 1 with `RenderSettings::upscaling = render::Upscaling::Temporal`
+(`device.caps().temporalUpscaling`: MetalFX on the native Metal backend; elsewhere the image is stretched). The game's
+own `PassStage::PostHdr` passes then get the image at the window's size and no `PassContext::depth`: read
+`PassContext::renderDepth`, the depth at the size it was drawn at, by uv.
 
 ## Profiling
 

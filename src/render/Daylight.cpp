@@ -136,6 +136,10 @@ Daylight daylightFor(const glm::vec3& towardSun) {
     const float bounce = luminance(d.sunColor) * 0.012f + luminance(e.skyAmbient) * 0.16f;
     e.groundAmbient = glm::vec3(1.0f, 0.82f, 0.58f) * bounce;
     e.skyGround = glm::mix(k.fog * 0.85f, e.groundAmbient * 1.4f, 0.5f);
+    // What a deep layer of moist air sends back of the sun's light and the sky's (drawn with a hazeDensity only):
+    // nearly white, a little brighter than a white wall in the sun. A low sun gilds it by its own colour.
+    const float height = std::max(towardSun.y, 0.0f);
+    e.hazeColor = d.sunColor * (0.25f + 0.23f * height) * glm::vec3(0.98f, 1.03f, 0.91f) + e.skyAmbient * 0.3f;
     return d;
 }
 

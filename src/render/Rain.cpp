@@ -76,8 +76,8 @@ constexpr float kSplashContinuity = 0.06f;
 // occlusion map under snow looks along a direction at most kSnowSlant (horizontal / vertical) from the vertical:
 // flakes drift almost sideways in a wind, which would hide the ground for metres behind every wall.
 constexpr float kFlakeSize = 0.02f;
-constexpr float kFlakeAlbedo = 0.85f;
-constexpr float kFlakeSkyShare = 0.6f;
+constexpr float kFlakeAlbedo = 0.92f;
+constexpr float kFlakeSkyShare = 0.72f;
 constexpr float kFlakeSun = 0.18f;
 constexpr float kSnowSlant = 0.3f;
 // The shafts: the extinction of rain at precipitation 1 (a visibility of about 2.5 km, 5 km at 0.5), marched from
@@ -496,7 +496,11 @@ void RainRenderer::lightUniforms(const shader::FrameUniforms& fu, float deck) {
     m_uniforms.light = glm::vec4(glm::mix(ground, seen, kSkyShare), m_uniforms.light.w);
     m_uniforms.sun =
         fu.sunDir.w > 0.0f && fu.sunDir.y > 0.0f ? glm::vec4(glm::vec3(fu.sunColor), kSunForward) : glm::vec4(0.0f);
-    m_uniforms.flakeLight = glm::vec4(glm::mix(ground, sky, kFlakeSkyShare) * kFlakeAlbedo, m_uniforms.flakeLight.w);
+    // The flakes hand the light on to each other: what reaches one from below has lost most of the ground's hue, and
+    // from above it comes from the clouds as they are seen.
+    const glm::vec3 below = glm::mix(ground, glm::vec3(glm::dot(ground, glm::vec3(0.2126f, 0.7152f, 0.0722f))), 0.75f);
+    m_uniforms.flakeLight =
+        glm::vec4(glm::mix(below, glm::max(sky, seen), kFlakeSkyShare) * kFlakeAlbedo, m_uniforms.flakeLight.w);
     m_uniforms.lamps = glm::vec4(kSunForward, kLampAround, 0.0f, 0.0f);
 }
 

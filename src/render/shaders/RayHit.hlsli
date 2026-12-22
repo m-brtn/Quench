@@ -3,7 +3,7 @@
 
 // What the rays of the hit passes see (raylight.hlsl, pathtrace.hlsl; ray queries, compiled by DXC): the scene's top
 // level, every instance's triangles and material (RayInstanceData), the base color, metallic-roughness, normal and
-// emissive textures as layers of two texture arrays (256 x 256, no mip levels), the lights and the probe grid. Hits
+// emissive textures as layers of two texture arrays (256 x 256 with mip levels), the lights and the probe grid. Hits
 // are shaded with the standard surface's BRDF from the material's values (anisotropy and normal maps included), or,
 // in a game's set of these entries (quench_add_ray_hits(), QUENCH_RT_SURFACES 1), by the surface function of the
 // instance's surface (RayInstanceData::maps.y; the generated QuenchRaySurfaces.hlsli has them) with the same lighting.
@@ -13,7 +13,8 @@
 // Bindings (fragment): uniform 0 FrameUniforms, uniform 1 RayHitUniforms, uniform 2 LightUniforms; samplers 0 the
 // prepass depth, 1 the G-buffer normal and roughness, 2 the color array (sRGB: base color, emissive), 3 the linear
 // array (metallic-roughness, normal maps), 4 and 5 the probe grid's irradiance and distance atlases, 6 the area lights' table
-// (quench/AreaLights.hlsli), then the entry's own (QUENCH_RT_SAMPLERS in all); storage buffers after them:
+// (quench/AreaLights.hlsli), then the entry's own (QUENCH_RT_SAMPLERS in all; from 10 those of RaySea.hlsli: the sky
+// cube, the water's waves and its bed); storage buffers after them:
 // RayInstanceData[], the packed vertex table and the frame's skinned vertices, the index table;
 // then the acceleration structure.
 
@@ -51,8 +52,8 @@ Texture2DArray<float4> rtAreaTable : QUENCH_TEXTURE(6);
 SamplerState rtAreaSampler : QUENCH_SAMPLER(6);
 
 // The width of a ray where it lands (m), set by a pass before rtSurfaceAt() so that the hit reads its textures at
-// the mip level that fits it (rt_water_fs: its rays are as narrow as the pixels and not filtered afterwards); 0: the
-// textures' first level (reflections, indirect light and the probes, whose rays are spread and filtered).
+// the mip level that fits it (rt_water_fs and the mirrors of rt_reflect_fs: their rays are as narrow as the pixels);
+// 0: the textures' first level (indirect light and the probes, whose rays are spread and filtered).
 static float rtHitFootprint = 0.0;
 static float rtHitLod = 0.0; // the level rtSurfaceAt() chose for its hit
 
@@ -68,8 +69,20 @@ StructuredBuffer<uint> rtVertices : QUENCH_STORAGE(10);
 StructuredBuffer<float4> rtSkinned : QUENCH_STORAGE(11);
 StructuredBuffer<uint> rtIndices : QUENCH_STORAGE(12);
 RaytracingAccelerationStructure rtScene : QUENCH_STORAGE(13);
+#elif QUENCH_RT_SAMPLERS == 10
+StructuredBuffer<RayInstanceData> rtInstances : QUENCH_STORAGE(10);
+StructuredBuffer<uint> rtVertices : QUENCH_STORAGE(11);
+StructuredBuffer<float4> rtSkinned : QUENCH_STORAGE(12);
+StructuredBuffer<uint> rtIndices : QUENCH_STORAGE(13);
+RaytracingAccelerationStructure rtScene : QUENCH_STORAGE(14);
+#elif QUENCH_RT_SAMPLERS == 13
+StructuredBuffer<RayInstanceData> rtInstances : QUENCH_STORAGE(13);
+StructuredBuffer<uint> rtVertices : QUENCH_STORAGE(14);
+StructuredBuffer<float4> rtSkinned : QUENCH_STORAGE(15);
+StructuredBuffer<uint> rtIndices : QUENCH_STORAGE(16);
+RaytracingAccelerationStructure rtScene : QUENCH_STORAGE(17);
 #else
-#error "QUENCH_RT_SAMPLERS: 7 or 9"
+#error "QUENCH_RT_SAMPLERS: 7, 9, 10 or 13"
 #endif
 
 #ifndef QUENCH_RT_SURFACES
@@ -189,6 +202,10 @@ bool rtHitBack(RtHit h, float3 direction) {
     return dot(mul(normalMatrix, cross(a1 - a0, a2 - a0)), direction) >= 0.0 && d.surface.w < 0.5;
 }
 
+// What stops the rays that rtVisibility() sends: an entry whose own rays are of the diffuse light sets the solid
+// casters (QUENCH_RT_MASK_LIGHT_CASTER).
+static uint rtCasters = QUENCH_RT_MASK_CASTER;
+
 // The light that passes along a shadow ray: 0 behind opaque geometry and cut-out texels, the product of the
 // transmittance of the translucent instances it crosses (each counted once), 1 otherwise.
 float3 rtVisibility(float3 origin, float3 direction, float tMax) {
@@ -198,8 +215,7 @@ float3 rtVisibility(float3 origin, float3 direction, float tMax) {
     ray.TMin = 0.0;
     ray.TMax = tMax;
     RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
-    q.TraceRayInline(rtScene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, QUENCH_RT_MASK_CASTER | QUENCH_RT_MASK_TRANSLUCENT,
-                     ray);
+    q.TraceRayInline(rtScene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, rtCasters | QUENCH_RT_MASK_TRANSLUCENT, ray);
     float3 t = float3(1.0, 1.0, 1.0);
     uint seen0 = 0xffffffffu, seen1 = 0xffffffffu;
     while (q.Proceed()) {
@@ -229,6 +245,7 @@ struct RtSurface {
     float3 normal; // shading normal (interpolated), toward the ray's origin
     bool back;     // the ray hit the back of a single-sided triangle (the inside of a closed mesh)
     float3 albedo;
+    float3 through; // of the light on the other side: what comes through a thin surface (0: none)
     float opacity;
     float roughness;
     float metallic;
@@ -311,6 +328,7 @@ RtSurface rtSurfaceAt(RtHit h, float3 origin, float3 direction) {
     s.normal = n;
     s.back = !facing && d.surface.w < 0.5;
     s.albedo = base.rgb;
+    s.through = float3(0.0, 0.0, 0.0);
     s.opacity = base.a;
     s.roughness = saturate(d.surface.x * mr.g);
     s.metallic = saturate(d.surface.y * mr.b);
@@ -344,6 +362,7 @@ RtSurface rtSurfaceAt(RtHit h, float3 origin, float3 direction) {
         quenchMaterial.params[2] = d.params[2];
         quenchMaterial.params[3] = d.params[3];
         quenchMaterial.shading = float4(d.normal0.w, d.normal1.w, d.normal2.w, 0.0);
+        quenchMaterial.coat = float4(0.0, 0.05, 0.04, 0.0);
         quenchTexture0.layer = d.layers.x;
         quenchTexture0.fromLinear = false;
         quenchTexture1.layer = d.layers.y;
@@ -352,7 +371,7 @@ RtSurface rtSurfaceAt(RtHit h, float3 origin, float3 direction) {
         quenchTexture2.fromLinear = true;
         quenchTexture3.layer = d.layers.z;
         quenchTexture3.fromLinear = false;
-        const QuenchSurface c = quenchRaySurface(surface, i);
+        const QuenchSurface c = quenchRaySurface(surface, i, s.through);
         s.albedo = c.albedo;
         s.opacity = c.opacity;
         s.roughness = saturate(c.roughness);
@@ -407,34 +426,14 @@ float3 rtIndirectAt(RtSurface s, float3 V) {
     return quenchProbeIrradiance(rtProbeIrradiance, rtProbeDistance, rtProbeSampler, s.position, s.normal, V, ambient);
 }
 
-// The light a hit sends back along the ray: emissive, the sun (with a shadow ray), the local and area lights
-// (without shadows) and the indirect light; its own reflections are the sky's. `indirectRay`: a ray of the indirect
-// light (rtShadeIndirect), where a hit on a lamp takes no light from that lamp.
-// `mirror`: the share of the sky's and the surroundings' image in a smooth surface that the hit sends back (1 in
-// air; 0 for a hit under water, see rtShadeUnderWater). `lights`: how many of the frame's lights, nearest the camera
-// first (rtLights.count.z: a hit is not in a screen tile; .x: all of them).
-float3 rtShadeLit(RtSurface s, float3 V, bool indirectRay, float mirror, int lights) {
-    float3 color = s.emissive;
-    const float offset = 0.002 * max(length(s.position - quenchFrame.cameraPos.xyz), 1.0);
-    if (quenchFrame.sunDir.w > 0.0 && dot(s.normal, quenchFrame.sunDir.xyz) > 0.0) {
-        const float3 visibility = rtVisibility(s.position + s.normal * offset, quenchFrame.sunDir.xyz, rtHit.params.z);
-        const float3 sunLight = quenchFrame.sunColor.rgb * quenchOvercastSun();
-        color += rtDirectLight(s, V, quenchFrame.sunDir.xyz, sunLight * visibility);
-    }
-    float3 lobeNormal;
-    float lobeRoughness;
-    rtLobe(s, V, lobeNormal, lobeRoughness);
-    QuenchLtc ltc = quenchNoLtc();
-    if (rtLights.count.y > 0.0)
-        ltc = quenchLtcAt(rtAreaTable, s.normal, lobeNormal, V, lobeRoughness, s.albedo, s.metallic);
+// The light of the point, spot and directional lights a surface sends back toward V, without shadows. `indirectRay`: see
+// rtShadeLit.
+float3 rtPunctualLights(RtSurface s, float3 V, bool indirectRay, int lights) {
+    float3 color = float3(0.0, 0.0, 0.0);
     for (int k = 0; k < lights; ++k) {
         const LocalLight light = rtLights.lights[k];
         const int type = int(light.color.w);
-        if (type >= QUENCH_LIGHT_RECT) {
-            const float a = quenchAreaWindow(light, s.position);
-            if (a > 0.0) color += quenchAreaLight(light, s.position, ltc) * a;
-            continue;
-        }
+        if (type >= QUENCH_LIGHT_RECT) continue;
         float3 L = -light.direction.xyz;
         float attenuation = 1.0;
         if (type != 0) {
@@ -457,8 +456,96 @@ float3 rtShadeLit(RtSurface s, float3 V, bool indirectRay, float mirror, int lig
         }
         if (attenuation > 0.0) color += rtDirectLight(s, V, L, light.color.rgb * attenuation);
     }
+    return color;
+}
+
+// Whether a point is on the mesh of a lamp whose light the frame has: within twice the source radius of one of its
+// point or spot lights (LightDesc::sourceRadius; all the frame's local lights, which the raster pass shades with).
+bool rtOnLampOfLight(float3 position) {
+    const int lights = int(rtLights.count.x);
+    for (int k = 0; k < lights; ++k) {
+        const LocalLight light = rtLights.lights[k];
+        const int type = int(light.color.w);
+        if ((type != 1 && type != 2) || light.cone.z <= 0.0) continue;
+        const float3 d = position - light.positionRange.xyz;
+        const float r = 2.0 * light.cone.z;
+        if (dot(d, d) < r * r) return true;
+    }
+    return false;
+}
+
+// The diffuse light of a hit of a ray whose light is one of many (rt_gather_fs): the sun with a shadow ray and what the
+// probe grid holds there, for a leaf on both faces; the lamps without shadows. No highlights: they are toward the eye of
+// the ray, and each would be a spark in the mean.
+float3 rtShadeDiffuse(RtSurface s, float3 V, float3 at) {
+    [branch] if (any(s.emissive > 0.0) && rtOnLampOfLight(s.position)) s.emissive = float3(0.0, 0.0, 0.0);
+    const float3 body = s.albedo * (1.0 - s.metallic);
+    const float offset = 0.002 * max(length(s.position - quenchFrame.cameraPos.xyz), 1.0);
+    const float sunSide = dot(s.normal, quenchFrame.sunDir.xyz);
+    const float3 sent = sunSide > 0.0 ? body : s.through;
+    float3 color = s.emissive;
+    [branch] if (quenchFrame.sunDir.w > 0.0 && any(sent > 0.0)) {
+        const float3 from = s.position + s.normal * (sunSide > 0.0 ? offset : -offset);
+        color += sent * quenchFrame.sunColor.rgb * quenchOvercastSun() *
+                 rtVisibility(from, quenchFrame.sunDir.xyz, rtHit.params.z) * (abs(sunSide) / QUENCH_PI);
+    }
+    [branch] if (rtLights.count.z > 0.0) color += rtPunctualLights(s, V, true, int(rtLights.count.z));
+    [branch] if (rtLights.count.y > 0.0) {
+        const QuenchLtc ltc = quenchLtcAt(rtAreaTable, s.normal, s.normal, V, 1.0, body, 0.0);
+        for (int k = 0; k < int(rtLights.count.z); ++k) {
+            const LocalLight light = rtLights.lights[k];
+            if (int(light.color.w) < QUENCH_LIGHT_RECT) continue;
+            const float a = quenchAreaWindow(light, s.position);
+            if (a > 0.0) color += quenchAreaLight(light, s.position, ltc) * a;
+        }
+    }
+    float3 front = quenchAmbient(s.normal), behind = quenchAmbient(-s.normal);
+    if (rtHit.params.w > 0.5)
+        quenchProbeDrawn(rtProbeIrradiance, rtProbeDistance, rtProbeSampler, s.position, s.normal, V, at, front, behind);
+    // A metal has no body: what it mirrors is as bright as what lies around it.
+    return color + front * lerp(body, s.albedo, s.metallic) + behind * s.through;
+}
+
+// The light a hit sends back along the ray: emissive, the sun (with a shadow ray), the local and area lights
+// (without shadows) and the indirect light; its own reflections are the sky's. `indirectRay`: a ray of the indirect
+// light (rtShadeIndirect), where a hit on a lamp takes no light from that lamp.
+// `mirror`: the share of the sky's and the surroundings' image in a smooth surface that the hit sends back (1 in
+// air; 0 for a hit under water, see rtShadeUnderWater). `lights`: how many of the frame's lights, nearest the camera
+// first (rtLights.count.z: a hit is not in a screen tile; .x: all of them).
+float3 rtShadeLit(RtSurface s, float3 V, bool indirectRay, float mirror, int lights) {
+    float3 color = s.emissive;
+    const float offset = 0.002 * max(length(s.position - quenchFrame.cameraPos.xyz), 1.0);
+    const bool thin = any(s.through > 0.0);
+    const float sunSide = dot(s.normal, quenchFrame.sunDir.xyz);
+    if (quenchFrame.sunDir.w > 0.0 && (sunSide > 0.0 || thin)) {
+        const float3 from = s.position + s.normal * (sunSide > 0.0 ? offset : -offset);
+        const float3 visibility = rtVisibility(from, quenchFrame.sunDir.xyz, rtHit.params.z);
+        const float3 sunLight = quenchFrame.sunColor.rgb * quenchOvercastSun();
+        color += sunSide > 0.0 ? rtDirectLight(s, V, quenchFrame.sunDir.xyz, sunLight * visibility)
+                               : s.through * sunLight * visibility * (-sunSide / QUENCH_PI);
+    }
+    float3 lobeNormal;
+    float lobeRoughness;
+    rtLobe(s, V, lobeNormal, lobeRoughness);
+    QuenchLtc ltc = quenchNoLtc();
+    if (rtLights.count.y > 0.0)
+        ltc = quenchLtcAt(rtAreaTable, s.normal, lobeNormal, V, lobeRoughness, s.albedo, s.metallic);
+    [branch] if (rtLights.count.y > 0.0) {
+        for (int k = 0; k < lights; ++k) {
+            const LocalLight light = rtLights.lights[k];
+            if (int(light.color.w) < QUENCH_LIGHT_RECT) continue;
+            const float a = quenchAreaWindow(light, s.position);
+            if (a > 0.0) color += quenchAreaLight(light, s.position, ltc) * a;
+        }
+    }
+    color += rtPunctualLights(s, V, indirectRay, lights);
     const float3 indirect = rtIndirectAt(s, V);
     color += indirect * s.albedo * (1.0 - s.metallic);
+    [branch] if (thin) {
+        RtSurface other = s;
+        other.normal = -s.normal;
+        color += rtIndirectAt(other, -V) * s.through;
+    }
     const float3 F0 = lerp(((float3)(0.04)), s.albedo, s.metallic);
     const float NdotV = max(dot(s.normal, V), 1e-3);
     const float3 R = reflect(-V, lobeNormal);
@@ -478,21 +565,6 @@ float3 rtShade(RtSurface s, float3 V) { return rtShadeLit(s, V, false, 1.0, int(
 // in or out by where the court's swinging bulbs were that frame, and its patch of the floor went dark and came back.
 float3 rtShadeUnderWater(RtSurface s, float3 V) { return rtShadeLit(s, V, false, 0.0, int(rtLights.count.x)); }
 
-// Whether a point is on the mesh of a lamp whose light the frame has: within twice the source radius of one of its
-// point or spot lights (LightDesc::sourceRadius; all the frame's local lights, which the raster pass shades with).
-bool rtOnLampOfLight(float3 position) {
-    const int lights = int(rtLights.count.x);
-    for (int k = 0; k < lights; ++k) {
-        const LocalLight light = rtLights.lights[k];
-        const int type = int(light.color.w);
-        if ((type != 1 && type != 2) || light.cone.z <= 0.0) continue;
-        const float3 d = position - light.positionRange.xyz;
-        const float r = 2.0 * light.cone.z;
-        if (dot(d, d) < r * r) return true;
-    }
-    return false;
-}
-
 // The light a hit sends back along a ray of the indirect light (the probe rays, the per-pixel rays). The glow of a
 // lamp's own mesh is its light's: a point or spot light with a source radius stands for the lamp it is in and lights
 // the surfaces itself. A ray that saw that glow would count the lamp's light once more, and as a rare bright hit: a
@@ -505,12 +577,22 @@ float3 rtShadeIndirect(RtSurface s, float3 V) {
     return rtShadeLit(s, V, true, 1.0, int(rtLights.count.z));
 }
 
-// Radiance along a ray of the indirect light: the hit's (rtShadeIndirect), or the sky's without the sun disc.
+#if QUENCH_RT_SAMPLERS >= 10
+#include "RaySea.hlsli"
+
+// Radiance along a ray of the indirect light: the hit's (rtShadeIndirect), the water's, or the sky's with its clouds and
+// without the sun disc. For a ray that ends in the water hit.t is the way to it.
 float3 rtRadiance(float3 origin, float3 direction, float tMax, inout uint seed, out RtHit hit) {
-    hit = rtTraceClosest(origin, direction, tMax, QUENCH_RT_MASK_VISIBLE, seed);
-    if (!hit.hit) return quenchCloudySky(direction);
-    const RtSurface s = rtSurfaceAt(hit, origin, direction);
-    return rtShadeIndirect(s, -direction);
+    float way;
+    const bool sea = rtSeaMet(origin, direction, way);
+    hit = rtTraceClosest(origin, direction, sea ? min(tMax, way) : tMax, QUENCH_RT_MASK_VISIBLE, seed);
+    [branch] if (hit.hit) return rtShadeIndirect(rtSurfaceAt(hit, origin, direction), -direction);
+    [branch] if (sea) {
+        hit.t = way;
+        return rtSeaRadiance(origin + direction * way, direction, 0.35 * way, int(rtLights.count.z));
+    }
+    return rtSkyAt(direction, 0.45);
 }
+#endif
 
 #endif

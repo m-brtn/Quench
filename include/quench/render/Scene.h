@@ -157,9 +157,22 @@ struct MaterialDesc {
     // weather's snow cover lies on its up-facing parts (0: none, a surface that is warm or moves; 1: as on open
     // ground). Water takes none.
     float snow = 1.0f;
+    // A clear layer over the material, with reflections of its own (docs/render.md, "Clear coat"): the lacquer of a
+    // painted hull or car body, the polished faces of a pane of glass. clearCoat is its share (0: none, 1: all of
+    // the surface), clearCoatRoughness how sharp its image is, clearCoatReflectance what it reflects seen straight on
+    // (0.04: a lacquer; 0.08: a pane with two faces). The material shows through it, dimmed by what the layer
+    // reflects. On an alpha-blended material the opacity thins the material, not the layer's image. Traced and
+    // screen-space reflections follow the layer's roughness; ray hits and the path tracer leave the layer out.
+    float clearCoat = 0.0f;
+    float clearCoatRoughness = 0.05f;
+    float clearCoatReflectance = 0.04f;
     // Custom raster surfaces only. Reserve texture 3 and params[3] for the open sea's short-wave
     // slopes when caustics are enabled (docs/water.md). Leave texture 3 unset and emissive zero.
     bool waterSlopes = false;
+    // The light that the open sea's waves throw back at what stands over them: the moving net on a hull, a quay or a
+    // bridge's underside (docs/water.md, "The light the waves throw back"; RenderSettings::waterCaustics). Reserves
+    // texture 3 and params[3]: leave the texture unset; not together with waterSlopes or an emissive colour.
+    bool waterLight = false;
 };
 
 // How a skinned mesh's vertices follow their joints. Linear blends the joints' matrices: cheap and exact for one joint,
@@ -205,6 +218,17 @@ struct WakePropellers {
     // A positive run starts each jet underwater at its rotor and places the surface boil downstream.
     glm::vec2 rotorY{0.0f}; // port and starboard world heights (m)
     float run = 0.0f;       // horizontal distance to the surface boil (m)
+    float lift = 1.0f;      // 0..1: how much of the boil stands over the sea. 0: only its foam, under a jet that a game
+                            // draws as a body of its own
+};
+
+// The lower edge of a planing hull's transom (Scene::setWakeTransom). At speed the water leaves it and closes some
+// metres astern: a hollow with a clear sheet of water, veiled by the bubbles from the hull's bottom, and froth as fine
+// as sand around the wash of its drives.
+struct WakeTransom {
+    glm::vec2 edge{0.0f};   // its middle (world xz, m)
+    float halfWidth = 0.0f; // m
+    float depth = 0.0f;     // how far the middle lies under the sea around the hull (m), 0: no hollow
 };
 
 // Rect, Disk and Tube are area lights: an emitting rectangle, disk or cylinder (a light strip, a neon tube).
@@ -271,6 +295,18 @@ struct Environment {
     float fogMaxAmount = 1.0f;                    // 0..1
     float fogSunScatter = 0.6f;                   // 0..1: fog brightens toward the sun
     glm::vec3 fogColor{0.66f, 0.82f, 1.05f};      // fog radiance away from the sun
+    // Moist air over a sea, a layer hundreds of metres deep: its long way toward the horizon scatters the light
+    // many times and glows nearly white, a short way of it is a pale turquoise veil. A band of light on both sides of
+    // the horizon in place of a hard line. The sky, the clouds, the water's reflection and every surface have it.
+    float hazeDensity = 0.0f;                 // extinction of green light at fogBaseHeight (1/m; a fair day 4e-5)
+    float hazeHeight = 900.0f;                // it thins by e every this many metres upward
+    float hazeForward = 0.25f;                // 0..1: how much of its light is scattered on toward the camera
+    glm::vec3 hazeColor{1.10f, 1.12f, 1.02f}; // radiance of a deep layer of it, across the sun's direction
+    // The light that stays in the air around a sun at the horizon or below it, as radiance on the horizon under the sun
+    // (0: none; about 1 at sunset, gone 9 degrees below it): orange along the horizon, gold over it and pale higher up,
+    // on the far side a rose band over the earth's shadow. The gradient of skyHorizon and skyZenith then holds the
+    // blue. High clouds go on catching the sun for minutes after it has set on the ground.
+    glm::vec3 twilight{0.0f};
     float exposure = 1.0f;
     glm::vec2 whiteBalance{1.0f}; // linear red and blue camera gains relative to green, before tone mapping
     glm::vec3 shadowGain{1.0f};   // RGB gain at black, half strength at exposed middle grey
@@ -382,6 +418,12 @@ public:
     // Supply propellers every frame for independent stern crests. Other setters restore the generic wash.
     void setWakeWithLoads(WakeId wake, const glm::vec3& position, const glm::vec2& forward, float speed,
                           float bowContact, glm::vec2 chineLoads, const WakePropellers& propellers = {});
+    // The hollow behind the transom of a hull at speed, in the drawn surface of the water. It stays with the wake
+    // until the next call: move it with the hull, with a depth of 0 while the stern flies.
+    void setWakeTransom(WakeId wake, const WakeTransom& transom);
+    // How far the hollows lie under the sea at a place (world xz) now (m, 0 outside them): for what a game draws at
+    // the water's surface. The physics of a game does not know them.
+    float wakeHollow(const glm::vec2& at) const;
     void removeWake(WakeId wake);
 
     // Particle systems (docs/particles.md). A system spawns at its emitter's place (transform: the emitter's space to

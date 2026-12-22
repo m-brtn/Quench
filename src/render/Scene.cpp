@@ -1,6 +1,7 @@
 #include <quench/render/Scene.h>
 
 #include "SceneImpl.h"
+#include "quench/WaterField.h"
 
 #include <quench/core/Log.h>
 #include <quench/gpu/Device.h>
@@ -737,6 +738,7 @@ void Scene::setWakeWithLoads(WakeId wake, const glm::vec3& position, const glm::
     auto& jets = entry->propellers;
     const float axis = glm::length(jets.direction);
     jets.radius = std::max(jets.radius, 0.0f);
+    jets.lift = glm::clamp(jets.lift, 0.0f, 1.0f);
     if (jets.radius > 0.0f && axis > 1e-6f) {
         jets.direction /= axis;
         jets.thrust = glm::clamp(jets.thrust, 0.0f, 1.0f);
@@ -744,6 +746,28 @@ void Scene::setWakeWithLoads(WakeId wake, const glm::vec3& position, const glm::
         jets = {};
     }
     entry->placed = true;
+}
+
+void Scene::setWakeTransom(WakeId wake, const WakeTransom& transom) {
+    detail::WakeEntry* entry = lookup(m_impl->wakes, wake, "setWakeTransom: stale or null wake");
+    if (!entry) return;
+    entry->transom = transom;
+    entry->transom.depth = transom.halfWidth > 0.0f ? std::max(transom.depth, 0.0f) : 0.0f;
+}
+
+float Scene::wakeHollow(const glm::vec2& at) const {
+    float hollow = 0.0f;
+    const std::uint32_t slots = m_impl->wakes.capacity();
+    for (std::uint32_t i = 0; i < slots; ++i) {
+        const detail::WakeEntry* wake = m_impl->wakes.slot(i);
+        if (!wake || !wake->placed || wake->transom.depth <= 0.0f) continue;
+        const glm::vec2 behind = wake->transom.edge - at;
+        const glm::vec2 lateral(-wake->forward.y, wake->forward.x);
+        hollow = std::max(hollow, shader::quenchTransomHollow(glm::dot(behind, wake->forward),
+                                                              glm::dot(behind, lateral) / wake->transom.halfWidth,
+                                                              wake->transom.depth, wake->speed));
+    }
+    return hollow;
 }
 
 void Scene::removeWake(WakeId wake) {

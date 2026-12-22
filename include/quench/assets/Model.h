@@ -44,6 +44,10 @@ struct ModelMaterial {
     AlphaMode alphaMode = AlphaMode::Opaque;
     float alphaCutoff = 0.5f; // AlphaMode::Mask
     bool doubleSided = false;
+    // glTF's KHR_materials_clearcoat: the share of a clear layer over the material and its roughness, both stored in
+    // steps of 1/255 (render::MaterialDesc::clearCoat)
+    float clearCoat = 0.0f;
+    float clearCoatRoughness = 0.0f;
     std::string baseColorTexture;         // sRGB
     std::string metallicRoughnessTexture; // linear; green: roughness, blue: metallic
     std::string normalTexture;            // linear, tangent space (glTF's: +y toward -v)

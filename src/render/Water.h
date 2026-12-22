@@ -57,6 +57,9 @@ public:
         gpu::TextureSamplerBinding binding{};
         glm::vec4 mapping{0.f};
     };
+    // After simulate succeeds: the light its waves throw back (quench/WaterLight.hlsli) for materials that ask for it.
+    // `mapping`: xy: 1 / the sides of the two tiles' patches, z: 1, w: the level; all 0 when it could not be made.
+    SlopeMap castLight(gpu::CommandBuffer& commands, float level, glm::vec3 towardSun);
     // After simulate succeeds. Make a 2D view of one band for material samplers.
     SlopeMap copySlopes(gpu::CommandBuffer& commands, float level);
     // Outside passes, after the opaque surfaces and the sky: the copies of the image and the depth the surface shows
@@ -95,6 +98,12 @@ public:
     // The optional sun visibility pass and the HDR pass draw the same displaced mesh.
     bool draw(gpu::CommandBuffer& commands, const gpu::Texture& hdr, const gpu::Texture& depth, bool storeDepth,
               const water::WaterDesc& desc, const Draw& draw, RenderStats& stats);
+    // The water as the rays meet it (RaySea.hlsli): the waves of the last simulate() and the bed map as it stands,
+    // their numbers in `uniforms` (sea*). Before the first simulate() a flat water.
+    struct RayView {
+        gpu::TextureSamplerBinding waves, bed;
+    };
+    RayView describeToRays(const water::WaterDesc& desc, shader::RayHitUniforms& uniforms) const;
     // Whether a camera at that height may have water on its lens: under the level, or within the reach of the
     // highest waves over it (after simulate of this frame).
     bool cameraNearSurface(const water::WaterDesc& desc, glm::vec3 camera, float nearPlane) const;
@@ -138,6 +147,7 @@ public:
         glm::vec2 chineLoads{1.0f};
         WakePropellers propellers{};
         float jetFoam = 0.0f; // independent of hull speed
+        WakeTransom transom{};
     };
     struct WakeFrame {
         Water quality = Water::Medium;
@@ -171,6 +181,7 @@ private:
     gpu::GraphicsPipeline m_drawPipeline, m_resolvePipeline, m_copyPipeline, m_bedPipeline, m_wakePipeline;
     gpu::GraphicsPipeline m_hullPipeline;    // open sea with a dry interior
     gpu::GraphicsPipeline m_boundedPipeline; // m_drawPipeline for a water with an end
+    gpu::GraphicsPipeline m_lightPipeline;   // none: the waves throw no light back
     gpu::GraphicsPipeline m_underPipeline;   // none: no view from under the water
     gpu::Sampler m_bedSampler;               // clamp, bilinear
     gpu::ComputePipeline m_spectrumPipeline, m_fftPipeline;
@@ -192,6 +203,10 @@ private:
 
     gpu::Texture m_displacement, m_derivatives, m_slopeMap;
     bool m_slopesFailed = false;
+    gpu::Texture m_light;       // the light the waves throw back: two tiles side by side
+    gpu::Buffer m_lightIndices; // the grid of facets it is made of
+    std::uint32_t m_lightCount = 0;
+    bool m_lightFailed = false;
     gpu::Texture m_extra[2]; // this frame's and the one before (the folded water's mark is kept)
     int m_extraIndex = 0;
     bool m_history = false;
@@ -222,7 +237,8 @@ private:
     };
     std::array<Jet, kMaxJets> m_jets{};
     int m_jetCount = 0;
-    glm::dvec2 m_wakeTravel{0.0}; // integrated flow, independent of camera scrolling
+    glm::vec4 m_sheetEdge{0.0f}, m_sheet{0.0f}; // of WaterDrawUniforms
+    glm::dvec2 m_wakeTravel{0.0};               // integrated flow, independent of camera scrolling
     float m_wakeTexel = 0.25f;
     double m_wakeTime = 0.0;
     double m_wakeOwed = 0.0;  // time not simulated yet (less than a step)

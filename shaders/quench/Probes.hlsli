@@ -18,6 +18,11 @@
 
 #include "quench/Frame.hlsli"
 
+// Diffuse irradiance from the sky hemisphere, blended with the ground bounce by the normal.
+float3 quenchAmbient(float3 N) {
+    return lerp(quenchFrame.groundAmbient.rgb, quenchFrame.skyAmbient.rgb, N.y * 0.5 + 0.5);
+}
+
 static const uint kQuenchProbeRelocation = 1u;
 static const uint kQuenchProbeClassification = 2u;
 
@@ -191,6 +196,66 @@ float3 quenchProbeIrradiance(Texture2D<float4> irradiance, Texture2D<float4> dis
         if (left <= 0.0) break;
     }
     return light + left * fallback;
+}
+
+// The same for one ray among many (a hit of a ray whose light is averaged with others): of the eight probes and the
+// cascades two are drawn, by their share, in place of all. `at`: three numbers in 0..1; `light` of the normal N and
+// `behind` of -N.
+void quenchProbeDrawn(Texture2D<float4> irradiance, Texture2D<float4> distances, SamplerState s, float3 P, float3 N,
+                      float3 V, float3 at, inout float3 light, inout float3 behind) {
+    [branch] if (quenchFrame.rayLighting.y > 0.5) {
+        P = quenchProbeLocalDirection(P - quenchProbeOrigin());
+        N = quenchProbeLocalDirection(N);
+        V = quenchProbeLocalDirection(V);
+    }
+    const int cascades = quenchProbeCascades();
+    const float3 shift = N * 0.2 + V * 0.8;
+    float bias = quenchFrame.probeAtlas.y;
+    int cascade = -1;
+    float3 biased = P;
+    for (int c = 0; c < cascades && cascade < 0; ++c, bias *= 2.0) {
+        biased = P + shift * bias;
+        const float edge = quenchProbeEdge(biased, c);
+        const float blend = c + 1 < cascades ? saturate(edge - 1.0) : smoothstep(0.0, 1.0, edge);
+        if (frac(at.x + at.y * 7.0) < blend) cascade = c;
+    }
+    if (cascade < 0) return;
+    const float spacing = quenchProbeSpacing(cascade);
+    const int3 first = quenchProbeFirst(cascade);
+    const int3 counts = quenchProbeCounts();
+    const float irradianceTile = quenchFrame.probeCounts.w, distanceTile = quenchFrame.probeAtlas.x;
+    const float rows = quenchProbeDataRows();
+    const float3 g = biased / spacing - 0.5;
+    const int3 base = int3(floor(g));
+    const float3 alpha = g - float3(base);
+    float3 sum = float3(0.0, 0.0, 0.0), sumBehind = float3(0.0, 0.0, 0.0);
+    float weights = 0.0;
+    [loop] for (int i = 0; i < 2; ++i) {
+        const float3 u = i == 0 ? at : 1.0 - at;
+        const int3 cell = base + int3(u.x < alpha.x, u.y < alpha.y, u.z < alpha.z);
+        if (any(cell < first) || any(cell >= first + counts)) continue;
+        const int3 slot = quenchProbeSlot(cell);
+        const float3 probe = quenchProbePosition(cell, cascade);
+        const float3 fromProbe = biased - probe;
+        const float d = length(fromProbe);
+        const float2 m =
+            distances.SampleLevel(s, quenchProbeUv(slot, cascade, fromProbe / max(d, 1e-4), distanceTile, 0.0), 0.0)
+                .xy;
+        float w = 1.0;
+        if (d > m.x) {
+            const float variance = abs(m.y - m.x * m.x);
+            const float chebyshev = variance / max(variance + (d - m.x) * (d - m.x), 1e-6);
+            w = max(chebyshev * chebyshev * chebyshev, 0.02);
+        }
+        const float4 e = irradiance.SampleLevel(s, quenchProbeUv(slot, cascade, N, irradianceTile, rows), 0.0);
+        w *= e.a;
+        sum += e.rgb * w;
+        sumBehind += irradiance.SampleLevel(s, quenchProbeUv(slot, cascade, -N, irradianceTile, rows), 0.0).rgb * w;
+        weights += w;
+    }
+    if (weights <= 1e-5) return;
+    light = sum / weights;
+    behind = sumBehind / weights;
 }
 
 #endif

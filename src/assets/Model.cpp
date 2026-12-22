@@ -10,8 +10,8 @@
 // Layout (little endian, every field 4-byte aligned), version 4:
 //   u32 magic "QMDL", u32 version, u32 mesh count, u32 material count, u32 skin count, f32 bounds min[3], max[3]
 //   materials: string name, f32 base color[4], emissive[3], roughness, metallic, alpha cutoff,
-//              u8 alpha mode, u8 double sided, u16 0, string textures[4] (base color, metallic-roughness, normal,
-//              emissive)
+//              u8 alpha mode, u8 double sided, u8 clear coat, u8 its roughness (in 1/255; 0 in files cooked before
+//              0.35.0), string textures[4] (base color, metallic-roughness, normal, emissive)
 //   skins: string name, u32 joint count, string joint names[count], f32 inverse bind matrices[count][16]
 //   meshes: string name, u32 material, u32 vertex count, u32 index count, u32 LOD count, f32 bounds min[3], max[3],
 //           u32 skin (0xffffffff: none), LODs (u32 first index, u32 index count, f32 error),
@@ -124,7 +124,9 @@ Result<std::vector<std::uint8_t>> writeModel(const ModelData& model) {
         w.f32(m.roughness);
         w.f32(m.metallic);
         w.f32(m.alphaCutoff);
-        const std::uint8_t flags[4] = {std::uint8_t(m.alphaMode), std::uint8_t(m.doubleSided ? 1 : 0), 0, 0};
+        const auto unorm = [](float v) { return std::uint8_t(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
+        const std::uint8_t flags[4] = {std::uint8_t(m.alphaMode), std::uint8_t(m.doubleSided ? 1 : 0),
+                                       unorm(m.clearCoat), unorm(m.clearCoatRoughness)};
         w.bytes(flags, 4);
         w.string(m.baseColorTexture);
         w.string(m.metallicRoughnessTexture);
@@ -243,6 +245,8 @@ Result<ModelData> readModel(std::span<const std::uint8_t> file) {
             return truncated("material", i);
         m.alphaMode = AlphaMode(flags[0]);
         m.doubleSided = flags[1] != 0;
+        m.clearCoat = float(flags[2]) / 255.0f;
+        m.clearCoatRoughness = float(flags[3]) / 255.0f;
     }
     // A skin takes at least 8 bytes and 68 per joint.
     if (std::uint64_t(skinCount) * 8 > r.remaining())

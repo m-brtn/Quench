@@ -207,6 +207,20 @@ QUENCH_WATER_FN QuenchWaterTaps quenchWaterTaps(float2 xz, float patch, int casc
     return taps;
 }
 
+// The hollow behind a hull at speed (Scene::setWakeTransom): how far the water lies under the sea there (m). Water
+// that leaves the lower edge of a transom fast enough does not close against it: the transom stands dry, from about
+// 1.6 to 3.2 times sqrt(g x the edge's depth). The surface comes back over the way the hull makes while a body falls
+// that depth. `astern`: metres behind the edge, `across`: from the keel line in half widths, `depth`: of the edge
+// under the sea (m), `speed`: the hull's (m/s).
+QUENCH_WATER_FN float quenchTransomHollow(float astern, float across, float depth, float speed) {
+    if (depth <= 0.0f || speed <= 0.0f || across * across >= 1.0f) return 0.0f;
+    const float fall = sqrt(depth / 4.905f); // s
+    const float dry = smoothstep(1.6f, 3.2f, speed / (6.937f * fall));
+    const float along = smoothstep(-0.9f, -0.3f, astern) * (1.0f - smoothstep(0.0f, 1.5f * fall * speed, astern));
+    // The keel's edge lies deepest, the chines' about at the level.
+    return depth * dry * along * (1.0f - smoothstep(0.35f, 1.0f, abs(across)));
+}
+
 QUENCH_SHARED_END
 
 #endif

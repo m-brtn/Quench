@@ -35,6 +35,23 @@ float3 rtDepthNormal(Texture2D<float> depthTex, int2 p, float3 P) {
 // View distance of a reversed depth (the projection is infinite: near / depth).
 float rtViewDepth(float depth) { return quenchFrame.cameraFwd.w / max(depth, 1e-8); }
 
+// Where the previous frame's image shows the surface of a pixel (its centre and depth), by the motion vectors (this
+// frame's uv minus the previous frame's); false where it did not: off the screen, or another surface in front. The
+// tolerance is relative to the view depth. Motion vectors have no depth, so the surface may be as far away as the
+// previous frame saw it from where it is now (a scene that stands) or as far as it is now (one that moves with the
+// camera, like the cabin of a boat around it).
+bool rtPreviousUv(Texture2D<float4> motion, Texture2D<float> previousDepth, SamplerState previousSampler, float2 pixel,
+                  float depth, float tolerance, out float2 previousUv) {
+    previousUv = pixel * quenchFrame.screen.zw - motion.Load(int3(int2(pixel), 0)).xy;
+    if (any(previousUv < 0.0) || any(previousUv > 1.0)) return false;
+    const float before = previousDepth.SampleLevel(previousSampler, previousUv, 0.0);
+    if (before <= 0.0) return false;
+    const float seen = rtViewDepth(before);
+    const float standing = mul(quenchFrame.prevViewProj, float4(rtWorldAt(pixel, depth), 1.0)).w;
+    const float2 expected = float2(standing, rtViewDepth(depth));
+    return any(abs(seen - expected) <= tolerance * expected);
+}
+
 // A random number in [0, 1) per seed (PCG hash).
 uint rtHash(uint v) {
     const uint state = v * 747796405u + 2891336453u;

@@ -567,6 +567,11 @@ private:
     void applyGraphics() {
         render::RenderSettings settings = renderSettings(m_graphics);
         settings.lightning = weatherPresets()[m_weatherPreset].settings.lightning > 0.0f;
+        // lighting() opens the camera for the clouds already. The renderer follows the light that they let through by a
+        // little more, less in the dark, where it is the lamps that light the court.
+        const TimePreset& time = timePresets()[std::min(m_timePreset, timePresets().size() - 1)];
+        settings.cloudAdaptation =
+            weatherPresets()[m_weatherPreset].adaptation * (time.night || time.elevation < 0.0f ? 0.5f : 1.0f);
         m_renderer->setSettings(settings);
         m_cut = true;
     }
@@ -588,8 +593,10 @@ private:
         const water::WaterDesc pool = poolWater(preset.poolWind, preset.settings.wind.gusts);
         m_scene->setWater(pool);
         m_floats.setWater(pool);
-        applyGraphics();
-        if (m_timePreset < timePresets().size()) applyTime(m_timePreset);
+        if (m_timePreset < timePresets().size())
+            applyTime(m_timePreset);
+        else
+            applyGraphics();
     }
 
     void applyTime(std::size_t index) {
@@ -604,6 +611,7 @@ private:
         m_poolLamps.light(*m_scene, dark);
         lightCourtLanterns(*m_scene, dark);
         lightTerraceCandles(*m_scene, dark);
+        applyGraphics();
     }
 
     // The flashes since the last frame, within earshot: their thunder follows when its sound arrives.

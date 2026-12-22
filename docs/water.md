@@ -325,9 +325,11 @@ know it.
 
 At `Medium` and `High` (`RenderSettings::waterReflections`, on by default) the water mirrors what stands over it, not
 only the sky: from each pixel a march along the reflected direction through the depth of what was drawn before the
-water (12 steps at `Medium`, 24 at `High`, growing with the distance, up to twice the pixel's distance plus 30 m,
-then five halvings to the place where the ray goes behind something), and the copy of the image there in place of
-the sky's reflection. This screen-space march shows only what the image shows: nothing off the screen, nothing hidden behind something
+water (12 steps at `Medium`, 24 at `High`, growing with the distance, up to twice the pixel's distance plus 30 m, up to
+five long steps after them, each 1.8 times as far out as the last and 900 m at most, then five halvings to the place
+where the ray goes behind something), and the copy of the image there in place of the sky's reflection. The long steps
+are for shores, which are wide and deep. Until 2026-12-22 the march ended without them, and with it the image of an
+island 200 m away: on a line across the water, a dark pool of trees before the beach and plain sky in front of it. This screen-space march shows only what the image shows: nothing off the screen, nothing hidden behind something
 else, no water in the water (it is drawn after the copy), fading out toward the screen's edges. Where the march
 finds nothing, the sky cube's reflection stays. `RenderStats::waterReflectionSteps` is 0 when it is off, and in a
 frame in which no opaque instance in view reaches over the water's level (nothing to mirror; not while the camera is
@@ -359,6 +361,18 @@ A hit near the waterline can use a single bilinear sample. As the reflected foot
 takes two samples and High takes four within 2.4 pixels of the hit. The nearby ray-query path uses
 the same scene direction. A miss still falls back to the screen march and then the sky. Thin objects,
 disocclusions and geometry beyond the edge of the screen can still interrupt an image.
+
+With the filter on, two more things shape the image on the open sea:
+
+- **Ripples near the eye.** The last cascade ends at waves of decimetres, and what is shorter was roughness alone, so
+  water beside a quay was as smooth as glass between its waves. Within some tens of metres the shortest cascade's own
+  slopes are read twice more, about 4.2 and 6.7 times shorter and turned to both sides of the wind. They take their
+  share out of the roughness, so the light on the mean stays. They bend the mirror image, the sky and the view into
+  the water.
+- **An image drawn out by the waves.** Waves finer than a pixel spread the reflected directions up and down much more
+  than sideways. That makes the long streaks under a mast, a quay or a low island. The march follows the lowest ray of
+  that spread to find what stands there, then takes the mean of several places up its front. What of the spread meets
+  nothing sees the sky.
 
 A water with an end mirrors the scene only where it is a mirror (since 2026-12-11). One ray a pixel stands for the
 whole reflection of the pixel: where the waves a pixel does not resolve spread it widely, or the waves it does
@@ -407,6 +421,37 @@ of tens of metres and more, too gently curved to matter, and is left out; a basi
 taken. A calm basin has no waves that gather the light at its floor (a pool's chop on a calm day is millimetres
 long, and its light has crossed and run together a few centimetres down) unless it has a stir
 ([Basins](#basins)); Serein Baths' pool, whose game had turned the caustics off, has one since 2026-12-10.
+
+### The light the waves throw back
+
+The sun that a sea reflects lights what stands over it: the moving net of bright threads on a hull's shaded side, a
+quay wall, the underside of a bridge. Set `MaterialDesc::waterLight` on materials near the water:
+
+```cpp
+render::MaterialDesc hull;
+hull.waterLight = true; // reserves texture 3 and params[3]
+```
+
+It runs with an open sea, a sun over the horizon and `RenderSettings::waterCaustics`, in a frame in which such a
+material is in view. The renderer throws the light of a grid of 128 x 128 facets of the frame's own waves along their
+reflected rays and adds up where they land. The result is one RGBA16F map (520 x 260) with a tile each for the waves of
+some metres and of some decimetres. Its four channels hold the net after 0.3 m of the way up and 2.7, 7.4 and
+20 times as far, so it is fine and sharp by the waterline and wide and soft at the sheer. All materials share the map.
+It is drawn in the timed range `water_waves` (8 draws a frame).
+
+The light has its own share by the surface's side and the sun's height: the most where the reflected rays strike the
+surface, less on the sides that face the sun already, little on a deck. A low sun counts as 22 degrees high for the
+rays' way, or the net would have dissolved before it met anything. It fades out from 3 to 6.5 m over the water.
+A gain of 2.6 makes up for an exposure that is set for daylight.
+
+- Leave texture 3 unset. Do not combine it with `waterSlopes` or an emissive colour, which use the same places.
+- A custom surface gets it through `quenchShade`. `quench/WaterLight.hlsli` has the functions for one that wants the
+  net itself, while `quenchMaterial.coat.w` is 1.
+- The water that the light came from has to lie in the sun by the clouds' shadow and the shadow maps, so a pier's
+  shade sends no net. With `IndirectLight::Gather` the screen's probes answer instead: how much of the way down to
+  sunlit water is free. A hull gets no net inside then, and none on the side that shades its own water.
+- Ray-traced sun shadows without the screen's probes have nothing to ask and leave this light out. Basins, ray hits
+  and the path tracer do without it too.
 
 ### Wave slopes for custom materials
 
@@ -532,6 +577,25 @@ pushes foam and entrained air down the core and out towards the edges. Earlier c
 and disperse with the map after a turn or throttle cut. Both screws share the hull's stamp.
 A running propeller can churn water even at zero hull speed.
 
+`WakePropellers::lift` (0..1, default 1) says how much of that crest stands over the sea. Lower it for a jet that a
+game draws as a body of its own, such as the stream of a pump: its foam stays in the map, and no mound covers it.
+
+Water that leaves the lower edge of a planing hull's transom fast enough does not close against it. Tell the scene
+where that edge is with `Scene::setWakeTransom(wake, {edge, halfWidth, depth})` every frame (`edge` in world xz,
+`depth` under the sea around the hull in metres, 0 while the stern flies). From about 1.6 to 3.2 times the square root
+of gravity times the depth the transom comes out dry, and the drawn surface dips to the edge and comes back over the
+way the hull makes while a body falls 2.25 times that depth. For an edge 0.3 m down at 12 m/s that is 4.5 m. In the
+hollow the water is a clear sheet, smoother than the sea around it. Its sides are ruffled. Bubbles from the hull's
+bottom hang in it as a pale veil, and froth as fine as sand lies on it, dense beside the drives' wash and sparse
+farther out, as on photographs of motor yachts under way. The froth and the veil are drawn for the nearest dry transom
+within 60 m of the camera, and fade where a pixel no longer resolves them. `Scene::wakeHollow(xz)` gives the depth of
+the hollows at a place for what a game puts on the drawn water. Physics does not read them.
+
+```cpp
+const glm::vec3 edge = pose * glm::vec4(0.f, keelAtTransom, halfLength, 1.f); // local -Z is forward
+scene.setWakeTransom(wake, {.edge = {edge.x, edge.z}, .halfWidth = 1.f, .depth = std::max(0.f, seaLevel - edge.y)});
+```
+
 Two sheets of foam spread out from the chines. The generic stern wash spreads by diffusion.
 The outward flow starts on either side of the jet, leaving two lanes of clearer water.
 Metre-scale patches in world space vary the landing width and the speed of that flow.
@@ -539,8 +603,7 @@ The wake map carries both foam and entrained air outward and dilutes them as the
 slows, the outer bands thin in patches. Their age is estimated from distance behind the bow and
 forward speed. The loss accumulates in the map so the track remains in the water through turns.
 Fresh foam raises the rendered surface by up to 17 cm, scaled by the square of
-its cover and fading out on coarser rings. The shading normal includes the same slope. Two scales of
-noise break the froth into filaments with openings onto the aerated water. This is a surface effect. It applies no lift to a physics body. Set
+its cover and fading out on coarser rings. The shading normal includes the same slope. This is a surface effect. It applies no lift to a physics body. Set
 `WaterLook::whitecaps` (default 1) to tune crest foam independently of wakes and surf. The overall foam
 control still scales all three.
 
@@ -565,11 +628,12 @@ the same cover at every speed: the foam unevenly from place to place (a noise of
 a band), the air evenly. Foam also rises where the wake's own waves stand higher than 6 cm (the bow wave's two
 lines), as unevenly. Both spread by an area a second, the same on a map of any size (the foam 0.04 m2/s, the air
 0.12), and fade, the foam by 15% a second and the air by 12%; the air is the map's fourth channel. The surface reads
-the map: the waves lift the vertices where the grid is fine enough to show them and tilt the normal; the foam is
-drawn as the crests' is, in clumps and over at most 0.9 of the water; and where air is in the water it is paler,
-milkier and smoother (half the short waves' roughness at full cover). Below 45% air cover the
-shading contribution eases down to zero. This leaves a pale track that outlives the
-foam on it. (As released with 0.21.0 the foam came from a narrow stamp behind the middle of the hull and from the
+the map: the waves lift the vertices where the grid is fine enough to show them and tilt the normal. **White water**
+that a hull or a drive has just thrown up is thick: heaps of half a metre and less with round outer edges, each with
+its lit side and its shaded one, the creases between them darker, frayed into a net of holes where it thins. It
+travels with the water and gives way to the thin foam of the crests as it ages. **Air in the water** makes it paler,
+milkier and smoother (half the short waves' roughness at full cover), in clouds with soft edges and not in one even
+band. This leaves a pale track that outlives the foam on it. (As released with 0.21.0 the foam came from a narrow stamp behind the middle of the hull and from the
 ridge the wave equation leaves behind a stern: one thin, sharp white line behind a boat, which the user found to
 look like a drawn stripe.) The 16 bodies nearest the camera write into it; the map is made when the first one moves
 inside its reach and released 30 s after the last one did (`RenderStats::waterWakes`, `waterWakeSteps`, `waterWakeMap`;
@@ -1498,7 +1562,7 @@ Not built (the rest of part 4 of the [Roadmap](roadmap.md), and what the parts l
   raster's.
 - **Caustics are an estimate from the surface's curvature**, not traced light: no caustic shadows of what stands in
   the water, none from local lights. The water pass only lights submerged surfaces.
-  Above water a custom material can use the [wave slopes](#wave-slopes-for-custom-materials).
+  Above the water of an open sea a material can take [the light the waves throw back](#the-light-the-waves-throw-back).
 - **Wakes**: one wave speed (no Kelvin pattern), one shared 128 m square with finite history; they do not
   move what floats, and there is no splash when a body falls into the water or leaves it.
   [BowSpray](#bow-spray) draws a breaking sheet and emits drops for a moving hull.

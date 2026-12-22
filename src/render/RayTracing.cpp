@@ -3,9 +3,11 @@
 #include <quench/core/Log.h>
 
 #include <render_frame_shaders.h>
+#include <render_gather_shaders.h>
 #include <render_raydenoise_shaders.h>
 #include <render_raylight_shaders.h>
 #include <render_raytrace_shaders.h>
+#include <render_rthin_shaders.h>
 #include <render_water_shaders.h>
 
 #include <glm/matrix.hpp>
@@ -29,6 +31,12 @@ constexpr TextureFormat kMaskFormat = TextureFormat::Rgba8Unorm;
 constexpr TextureFormat kLightFormat = TextureFormat::Rgba16Float;
 constexpr TextureFormat kNormalFormat = TextureFormat::Rgba16Float;
 constexpr TextureFormat kDistanceFormat = TextureFormat::Rg16Float;
+constexpr gpu::Color kNoLight{0.0f, 0.0f, 0.0f, 0.0f};
+// A cheap draw marks the pixels that need a ray with a 1 in the pass's depth (rt_sun_mask_fs, rt_mirror_mask_fs,
+// rt_pane_fill_fs); the rays' draw starts there only: fullscreen_vs draws at 0.
+constexpr TextureFormat kMaskDepthFormat = TextureFormat::Depth16Unorm;
+constexpr gpu::DepthState kWhereMasked{.test = true, .write = false, .compare = gpu::CompareOp::Less};
+constexpr gpu::DepthState kMarks{.test = true, .write = true, .compare = gpu::CompareOp::Always};
 // A skinned bottom level is refitted to each pose and built again after this many refits: refits keep the build's
 // tree, which loosens as limbs move away from the pose it was built in. The top level likewise as instances move.
 constexpr std::uint32_t kRefitsPerBuild = 60;
@@ -37,12 +45,28 @@ constexpr std::uint32_t kTopRefitsPerBuild = 30;
 constexpr std::uint32_t kHitTextureSize = QUENCH_RT_HIT_TEXTURE_SIZE;
 constexpr std::uint32_t kMaxHitLayers = 64;
 constexpr std::uint32_t kWaterFloorLevels = 6; // of the water's traced floor: a blur of up to 32 pixels
+// The rays of the screen's probes (m): what lies beyond is the sky's light. The frames their mean holds.
+constexpr float kGatherReach = 120.0f;
+constexpr float kGatherFrames = 14.0f;
+// Beyond this distance (m) a pane of glass mirrors solid leaves in place of cut-out ones (rt_reflect_fs).
+constexpr float kPaneDetail = 40.0f;
+// The triangles of cut-out meshes that a frame makes solid at most (one larger mesh is made alone), and how often a
+// mesh is made again for another texture: one that two materials share in turns stays with the rays that ask.
+constexpr std::uint32_t kSolidPerFrame = 1u << 20;
+constexpr std::uint32_t kSolidBuilds = 6;
 
 std::array<float, 12> rowsOf(const glm::mat4& m) {
     std::array<float, 12> t{};
     for (int r = 0; r < 3; ++r)
         for (int c = 0; c < 4; ++c) t[std::size_t(r * 4 + c)] = m[c][r];
     return t;
+}
+
+// Without volume: drawn as a plane, a line or a point. No ray can be brought into such an instance's space, and a top
+// level refitted with one in it can lose the whole branch around it (Metal on an Apple M4 Pro, macOS 27.2).
+bool squashed(const glm::mat4& m) {
+    const glm::vec3 x(m[0]), y(m[1]), z(m[2]);
+    return !(std::abs(glm::dot(x, glm::cross(y, z))) > 1e-4f * glm::length(x) * glm::length(y) * glm::length(z));
 }
 
 std::uint32_t grown(std::uint32_t capacity, std::size_t needed, std::uint32_t minimum) {
@@ -76,13 +100,18 @@ bool RayTracing::init(gpu::Device& device, std::uint32_t& pipelines, const RaySa
     }
     const ShaderBlob* fullscreen = shaders::render_frame.find("fullscreen_vs");
     const auto make = [&](gpu::GraphicsPipeline& out, const ShaderBlob* shader,
-                          std::span<const gpu::ColorTargetDesc> targets, const char* name) {
+                          std::span<const gpu::ColorTargetDesc> targets, const char* name, gpu::DepthState depth = {}) {
         if (!shader) {
             log::error("render", "pipeline '{}': the shader is not in this build", name);
             return false;
         }
-        Result<gpu::GraphicsPipeline> p = device.createPipeline(
-            {.vertexShader = fullscreen, .fragmentShader = shader, .colorTargets = targets, .name = name});
+        Result<gpu::GraphicsPipeline> p =
+            device.createPipeline({.vertexShader = fullscreen,
+                                   .fragmentShader = shader,
+                                   .depth = depth,
+                                   .colorTargets = targets,
+                                   .depthFormat = depth.test ? kMaskDepthFormat : TextureFormat::Invalid,
+                                   .name = name});
         if (!p) {
             log::error("render", "pipeline '{}': {}", name, p.error());
             return false;
@@ -94,7 +123,9 @@ bool RayTracing::init(gpu::Device& device, std::uint32_t& pipelines, const RaySa
     const gpu::ColorTargetDesc mask{kMaskFormat};
     const gpu::ColorTargetDesc maskAndLocal[] = {{kMaskFormat}, {kMaskFormat}};
     const gpu::ColorTargetDesc denoiseInputs[] = {{kAlbedoFormat}, {kAlbedoFormat}, {kRoughnessFormat}};
-    if (!make(m_tracePipeline, trace, {&mask, 1}, "render ray trace") ||
+    if (!make(m_tracePipeline, trace, {&mask, 1}, "render ray trace", kWhereMasked) ||
+        !make(m_sunMaskPipeline, shaders::render_raytrace.find("rt_sun_mask_fs"), {&mask, 1}, "render sun mask",
+              kMarks) ||
         !make(m_denoiseInputsPipeline, shaders::render_raydenoise.find("rt_denoise_inputs_fs"), denoiseInputs,
               "render denoise inputs") ||
         !make(m_traceLocalPipeline, shaders::render_raytrace.find("rt_shadow_local_fs"), maskAndLocal,
@@ -119,8 +150,12 @@ bool RayTracing::init(gpu::Device& device, std::uint32_t& pipelines, const RaySa
     }
     const gpu::ColorTargetDesc light{kLightFormat}, distance{kDistanceFormat};
     m_lighting =
+        make(m_mirrorMaskPipeline, shaders::render_raylight.find("rt_mirror_mask_fs"), {&light, 1},
+             "render mirror mask", kMarks) &&
+        make(m_paneFillPipeline, shaders::render_raylight.find("rt_pane_fill_fs"), {&light, 1}, "render pane fill",
+             kMarks) &&
         make(m_reflectPipelines[0][0], shaders::render_raylight.find("rt_reflect_fs"), {&light, 1},
-             "render ray reflect") &&
+             "render ray reflect", kWhereMasked) &&
         make(m_indirectPipelines[0][0], shaders::render_raylight.find("rt_indirect_fs"), {&light, 1},
              "render ray indirect") &&
         make(m_probeTracePipelines[0][0], shaders::render_raylight.find("rt_probe_trace_fs"), {&light, 1},
@@ -132,7 +167,7 @@ bool RayTracing::init(gpu::Device& device, std::uint32_t& pipelines, const RaySa
         make(m_probeDistancePipeline, shaders::render_raylight.find("rt_probe_distance_fs"), {&distance, 1},
              "render probe distance") &&
         make(m_reflectPipelines[0][1], shaders::render_raylight.find("rt_reflect_maps_fs"), {&light, 1},
-             "render ray reflect (normal maps)") &&
+             "render ray reflect (normal maps)", kWhereMasked) &&
         make(m_indirectPipelines[0][1], shaders::render_raylight.find("rt_indirect_maps_fs"), {&light, 1},
              "render ray indirect (normal maps)") &&
         make(m_probeTracePipelines[0][1], shaders::render_raylight.find("rt_probe_trace_maps_fs"), {&light, 1},
@@ -140,15 +175,34 @@ bool RayTracing::init(gpu::Device& device, std::uint32_t& pipelines, const RaySa
         make(m_waterPipelines[0][0], shaders::render_raylight.find("rt_water_fs"), {&light, 1}, "render water rays") &&
         make(m_waterPipelines[0][1], shaders::render_raylight.find("rt_water_maps_fs"), {&light, 1},
              "render water rays (normal maps)") &&
+        make(m_gatherPipelines[0][0], shaders::render_raylight.find("rt_gather_fs"), {&light, 1},
+             "render gather rays") &&
+        make(m_gatherPipelines[0][1], shaders::render_raylight.find("rt_gather_maps_fs"), {&light, 1},
+             "render gather rays (normal maps)") &&
+        make(m_gatherPlacePipeline, shaders::render_gather.find("gather_place_fs"), {&light, 1},
+             "render gather places") &&
+        make(m_gatherProjectPipeline, shaders::render_gather.find("gather_project_fs"), {&light, 1},
+             "render gather light") &&
+        make(m_gatherTemporalPipeline, shaders::render_gather.find("gather_temporal_fs"), {&light, 1},
+             "render gather mean") &&
+        make(m_gatherResolvePipeline, shaders::render_gather.find("gather_resolve_fs"), {&light, 1},
+             "render gather resolve") &&
         m_reflectionFilter.init(device, kLightFormat, "ray reflections", pipelines) &&
         m_indirectFilter.init(device, kLightFormat, "ray indirect", pipelines, true);
     if (!m_lighting)
         log::error("render", "ray-traced lighting pipelines failed (logged); sky reflections and ambient light");
+    if (const ShaderBlob* solid = shaders::render_rthin.find("ray_thin_cs"); solid && device.caps().computeShaders) {
+        Result<gpu::ComputePipeline> p = device.createComputePipeline({.shader = solid, .name = "render solid leaves"});
+        if (p)
+            m_solidPipeline = std::move(*p);
+        else
+            log::warning("render", "solid leaves: {}; the rays of the diffuse light test their texture", p.error());
+    }
     return true;
 }
 
 Result<gpu::GraphicsPipeline> RayTracing::hitPipeline(const char* entry, TextureFormat format, const char* name,
-                                                      bool surfaces) {
+                                                      bool surfaces, bool masked) {
     const ShaderTable* table = surfaces ? m_surfaceTable : &shaders::render_raylight;
     const ShaderBlob* shader = table ? table->find(entry) : nullptr;
     if (!shader)
@@ -158,7 +212,9 @@ Result<gpu::GraphicsPipeline> RayTracing::hitPipeline(const char* entry, Texture
     Result<gpu::GraphicsPipeline> p =
         m_device->createPipeline({.vertexShader = shaders::render_frame.find("fullscreen_vs"),
                                   .fragmentShader = shader,
+                                  .depth = masked ? kWhereMasked : gpu::DepthState{},
                                   .colorTargets = {&color, 1},
+                                  .depthFormat = masked ? kMaskDepthFormat : TextureFormat::Invalid,
                                   .name = name});
     if (p && m_pipelineCount) ++*m_pipelineCount;
     return p;
@@ -167,8 +223,7 @@ Result<gpu::GraphicsPipeline> RayTracing::hitPipeline(const char* entry, Texture
 void RayTracing::setSurfaceHits(const ShaderTable* table) {
     if (table == m_surfaceTable) return;
     m_surfaceTable = table;
-    for (HitVariants* v : {&m_reflectPipelines, &m_indirectPipelines, &m_probeTracePipelines, &m_waterPipelines})
-        (*v)[1] = {};
+    for (HitVariants* v : hitPasses()) (*v)[1] = {};
     m_surfacePipelines = m_surfaceFailed = m_surfaceHits = false;
 }
 
@@ -193,16 +248,18 @@ bool RayTracing::ensureSurfacePipelines() {
         {m_waterPipelines,
          {"rt_water_fs", "rt_water_maps_fs"},
          {"render water rays (surfaces)", "render water rays (surfaces, normal maps)"}},
+        {m_gatherPipelines,
+         {"rt_gather_fs", "rt_gather_maps_fs"},
+         {"render gather rays (surfaces)", "render gather rays (surfaces, normal maps)"}},
     };
     for (const Pass& pass : passes) {
         for (int maps = 0; maps < 2; ++maps) {
-            Result<gpu::GraphicsPipeline> p = hitPipeline(pass.entries[maps], kLightFormat, pass.names[maps], true);
+            Result<gpu::GraphicsPipeline> p = hitPipeline(pass.entries[maps], kLightFormat, pass.names[maps], true,
+                                                          &pass.pipelines == &m_reflectPipelines);
             if (!p) {
                 log::error("render", "ray hits of surfaces: pipeline '{}': {}; their hits take the standard surface",
                            pass.names[maps], p.error());
-                for (HitVariants* v :
-                     {&m_reflectPipelines, &m_indirectPipelines, &m_probeTracePipelines, &m_waterPipelines})
-                    (*v)[1] = {};
+                for (HitVariants* v : hitPasses()) (*v)[1] = {};
                 m_surfaceFailed = true;
                 return false;
             }
@@ -227,7 +284,9 @@ bool RayTracing::ensureBuffer(gpu::Buffer& buffer, std::uint32_t& capacity, std:
     const std::uint32_t size =
         sdl && bytes > step ? std::min(limit, (bytes + step - 1) & ~(step - 1)) : grown(capacity, bytes, 256);
     Result<gpu::Buffer> b =
-        m_device->createBuffer({.usage = gpu::BufferUsage::GraphicsStorageRead, .size = size, .name = name});
+        m_device->createBuffer({.usage = gpu::BufferUsage::GraphicsStorageRead | gpu::BufferUsage::ComputeStorageRead,
+                                .size = size,
+                                .name = name});
     if (!b) {
         log::error("render", "{} ({} bytes): {}", name, size, b.error());
         return false;
@@ -254,11 +313,13 @@ bool RayTracing::ensureTargets(std::uint32_t width, std::uint32_t height, Textur
     if (m_mask && m_width == width && m_height == height && m_targets == targets) return true;
     releaseTargets();
     const TextureUsage depthUsage = TextureUsage::DepthStencilTarget | TextureUsage::Sampled;
-    bool ok = createTarget(m_depth[0], depthFormat, width, height, "render ray depth 0", depthUsage) &&
-              createTarget(m_depth[1], depthFormat, width, height, "render ray depth 1", depthUsage) &&
-              createTarget(m_raw, kMaskFormat, width, height, "render ray trace") &&
-              createTarget(m_mask, kMaskFormat, width, height, "render ray mask") &&
-              m_maskFilter.ensureTargets(width, height);
+    bool ok =
+        createTarget(m_depth[0], depthFormat, width, height, "render ray depth 0", depthUsage) &&
+        createTarget(m_depth[1], depthFormat, width, height, "render ray depth 1", depthUsage) &&
+        createTarget(m_raw, kMaskFormat, width, height, "render ray trace") &&
+        createTarget(m_mask, kMaskFormat, width, height, "render ray mask") &&
+        createTarget(m_marks, kMaskDepthFormat, width, height, "render ray marks", TextureUsage::DepthStencilTarget) &&
+        m_maskFilter.ensureTargets(width, height);
     if (ok && targets.gbuffer)
         ok = createTarget(m_gbufferNormal, kNormalFormat, width, height, "render gbuffer normal") &&
              createTarget(m_gbufferAlbedo, TextureFormat::Rgba8Unorm, width, height, "render gbuffer albedo");
@@ -278,6 +339,25 @@ bool RayTracing::ensureTargets(std::uint32_t width, std::uint32_t height, Textur
         ok = createTarget(m_indirectRaw, kLightFormat, width, height, "render ray indirect trace") &&
              createTarget(m_indirect, kLightFormat, width, height, "render ray indirect") &&
              m_indirectFilter.ensureTargets(width, height);
+    if (ok && targets.gather) {
+        const std::uint32_t across = (width + QUENCH_GATHER_TILE - 1) / QUENCH_GATHER_TILE;
+        const std::uint32_t down = (height + QUENCH_GATHER_TILE - 1) / QUENCH_GATHER_TILE;
+        ok = createTarget(m_gatherPlace, kLightFormat, across, down, "render gather places") &&
+             createTarget(m_gatherRays, kLightFormat, across * QUENCH_GATHER_RAYS, down * QUENCH_GATHER_RAYS,
+                          "render gather rays") &&
+             createTarget(m_gatherLight, kLightFormat, across * 3, down * 2, "render gather light") &&
+             createTarget(m_gather[0], kLightFormat, across * 3, down * 2, "render gather mean 0") &&
+             createTarget(m_gather[1], kLightFormat, across * 3, down * 2, "render gather mean 1") &&
+             createTarget(m_gathered, kLightFormat, width * 2, height, "render gathered light");
+    }
+    if (ok && targets.panes)
+        ok = createTarget(m_paneDepth, depthFormat, width, height, "render pane depth", depthUsage) &&
+             createTarget(m_paneNormal, kNormalFormat, width, height, "render pane normal") &&
+             createTarget(m_paneAlbedo, TextureFormat::Rgba8Unorm, width, height, "render pane albedo") &&
+             createTarget(m_paneMirror, kLightFormat, width, height, "render pane reflections") &&
+             createTarget(m_paneSparse, kLightFormat, (width + 1) / 2, (height + 1) / 2, "render pane rays") &&
+             createTarget(m_paneSparseMarks, kMaskDepthFormat, (width + 1) / 2, (height + 1) / 2, "render pane marks",
+                          TextureUsage::DepthStencilTarget);
     if (ok && targets.waterMirror)
         ok = createTarget(m_waterDirections, kLightFormat, width, height, "render water directions") &&
              createTarget(m_waterMirror, kLightFormat, width, height, "render water reflection");
@@ -325,13 +405,26 @@ void RayTracing::releaseTargets() {
     m_mask = {};
     m_localRaw = {};
     m_local = {};
+    m_marks = {};
     m_reflectionsRaw = {};
     m_reflections = {};
     m_indirectRaw = {};
     m_indirect = {};
+    m_gatherPlace = {};
+    m_gatherRays = {};
+    m_gatherLight = {};
+    m_gathered = {};
+    m_gather = {};
+    m_gatherValid = false;
     m_waterFloor = {};
     m_waterDirections = {};
     m_waterMirror = {};
+    m_paneDepth = {};
+    m_paneNormal = {};
+    m_paneAlbedo = {};
+    m_paneMirror = {};
+    m_paneSparse = {};
+    m_paneSparseMarks = {};
     m_probeRays = {};
     m_probeIrradiance = {};
     m_probeDistance = {};
@@ -484,8 +577,76 @@ void RayTracing::updateHitArray(gpu::CommandBuffer& commands, HitArray& array, s
     if (copied) commands.generateMipmaps(array.texture);
 }
 
+void RayTracing::makeSolid(gpu::CommandBuffer& commands, const SceneImpl& scene, std::span<const RayCaster> casters) {
+    m_solidPlaces.clear();
+    m_solidTriangles = {};
+    if (!m_solidPipeline) return;
+    struct Job {
+        shader::RayThinUniforms uniforms{};
+        const gpu::Texture* texture = nullptr;
+        std::uint32_t triangles = 0;
+    };
+    std::vector<Job> jobs;
+    std::uint32_t total = 0;
+    for (const RayCaster& c : casters) {
+        const MaterialDesc& m = c.material->desc;
+        if (m.alphaCutoff <= 0.0f || c.translucent || c.skinned.buffer || c.material->light > 0) continue;
+        const TextureEntry* t = scene.textures.get(m.textures[0]);
+        if (!t || !t->texture) continue;
+        MeshEntry::SolidLeaves& solid = c.mesh->solid;
+        const void* native = gpu::TextureRef(t->texture).native;
+        if (solid.builds > 0 && solid.texture == native && solid.cutoff == m.alphaCutoff) continue;
+        const std::uint32_t triangles = c.mesh->indexCount / 3;
+        if (triangles == 0 || solid.builds >= kSolidBuilds || (total > 0 && total + triangles > kSolidPerFrame))
+            continue;
+        const auto table = std::lower_bound(m_tableMeshes.begin(), m_tableMeshes.end(), c.instance->desc.mesh,
+                                            [](const TableMesh& e, MeshId id) { return idLess(e.id, id); });
+        if (table == m_tableMeshes.end() || table->id != c.instance->desc.mesh) continue;
+        solid.texture = native;
+        solid.cutoff = m.alphaCutoff;
+        ++solid.builds;
+        const gpu::TextureDesc& d = t->texture.desc();
+        Job job;
+        job.uniforms.mesh = glm::vec4(std::bit_cast<float>(table->firstIndex), std::bit_cast<float>(table->firstVertex),
+                                      float(triangles), std::bit_cast<float>(total * 12u));
+        job.uniforms.cut = glm::vec4(m.alphaCutoff, m.baseColor.a, float(d.width), float(d.height));
+        job.texture = &t->texture;
+        job.triangles = triangles;
+        jobs.push_back(job);
+        m_solidPlaces.push_back({c.mesh, total * 48u});
+        total += triangles;
+    }
+    if (jobs.empty()) return;
+    Result<gpu::Buffer> b = m_device->createBuffer(
+        {.usage = gpu::BufferUsage::Vertex | gpu::BufferUsage::Index | gpu::BufferUsage::ComputeStorageWrite,
+         .size = total * 48u,
+         .name = "render ray solid leaves"});
+    if (!b) {
+        log::error("render", "solid leaves ({} triangles): {}", total, b.error());
+        m_solidPlaces.clear();
+        return;
+    }
+    m_solidTriangles = std::move(*b);
+    const gpu::StorageBufferWrite write{.buffer = m_solidTriangles};
+    gpu::ComputePass pass = commands.beginComputePass({&write, 1});
+    if (!pass) {
+        m_solidPlaces.clear();
+        m_solidTriangles = {};
+        return;
+    }
+    pass.bindPipeline(m_solidPipeline);
+    const std::array<gpu::BufferRef, 2> tables{m_vertices, m_indices};
+    for (const Job& job : jobs) {
+        pass.bindSampler(0, {*job.texture, *m_samplers.material});
+        pass.bindStorageBuffers(0, tables);
+        pass.pushUniforms(0, job.uniforms);
+        pass.dispatch((job.triangles + QUENCH_RT_THIN_GROUP - 1) / QUENCH_RT_THIN_GROUP);
+    }
+}
+
 bool RayTracing::build(gpu::CommandBuffer& commands, const SceneImpl& scene, std::span<const RayCaster> casters,
-                       bool hitData, bool shadowQueries, const gpu::BufferRef& skinned, RayTracingStats& stats) {
+                       bool hitData, bool shadowQueries, RayKinds rays, const gpu::BufferRef& skinned,
+                       RayTracingStats& stats) {
     m_instances.clear();
     m_data.clear();
     m_alphaTextures.clear();
@@ -495,6 +656,11 @@ bool RayTracing::build(gpu::CommandBuffer& commands, const SceneImpl& scene, std
     if (!m_available || casters.empty()) return false;
     if (!updateTables(commands, scene.serial, casters, hitData)) return false;
     m_tableAll = hitData;
+    rays.light = rays.light && hitData;
+    if (rays.light)
+        makeSolid(commands, scene, casters);
+    else
+        m_solidPlaces.clear();
 
     // The hit texture arrays: base color and emissive (sRGB), metallic-roughness and normal maps (linear).
     std::vector<int> colorLayers, linearLayers;
@@ -589,7 +755,7 @@ bool RayTracing::build(gpu::CommandBuffer& commands, const SceneImpl& scene, std
     for (const RayCaster& c : casters) {
         MeshEntry& mesh = *c.mesh;
         const std::uint32_t triangles = mesh.indexCount / 3;
-        if (triangles == 0) continue;
+        if (triangles == 0 || squashed(c.instance->desc.transform)) continue;
         gpu::RayGeometry geometry{.vertices = {mesh.vertices},
                                   .vertexStride = std::uint32_t(mesh.compact ? sizeof(CompactVertex) : sizeof(Vertex)),
                                   .vertexCount = mesh.vertexCount,
@@ -623,59 +789,94 @@ bool RayTracing::build(gpu::CommandBuffer& commands, const SceneImpl& scene, std
                 ++stats.refits;
             }
             bottom = &inst.rayStructure;
-        } else {
-            using Compaction = MeshEntry::Compaction;
-            if (!mesh.rayStructure) {
-                mesh.rayStructure =
-                    create({.vertexCount = mesh.vertexCount, .triangleCount = triangles, .name = "render ray mesh"});
-                if (!mesh.rayStructure) continue;
-                gpu::AccelerationStructurePass* pass = bottomLevels();
-                if (!pass) return false;
-                pass->build(mesh.rayStructure, geometry);
-                // Rigid meshes do not change: a compacted copy replaces the built one once its size is known.
-                pass->queryCompactedSize(mesh.rayStructure);
-                mesh.rayCompaction = Compaction::Queried;
-                ++stats.builds;
-                replaced = true;
-            } else if (mesh.rayCompaction == Compaction::Queried) {
-                if (const std::optional<std::uint32_t> size = m_device->compactedSize(mesh.rayStructure)) {
-                    gpu::AccelerationStructure compacted =
-                        *size > 0 ? create({.compactedSize = *size, .name = "render ray mesh"})
-                                  : gpu::AccelerationStructure{};
-                    mesh.rayCompaction = Compaction::Done;
-                    gpu::AccelerationStructurePass* pass = compacted ? bottomLevels() : nullptr;
-                    if (compacted && !pass) return false;
-                    if (compacted) {
-                        pass->copyAndCompact(mesh.rayStructure, compacted);
-                        stats.compactedBytes +=
-                            std::max(mesh.rayStructure.bytes(), compacted.bytes()) - compacted.bytes();
-                        mesh.rayStructure = std::move(compacted); // the command buffer keeps the source alive
-                        ++stats.compactions;
-                        replaced = true;
-                    }
-                }
-            }
-            bottom = &mesh.rayStructure;
         }
 
         const MaterialDesc& m = c.material->desc;
         const bool cutOut = m.alphaCutoff > 0.0f;
-        std::uint8_t mask = 0;
         const bool emitter = c.material->light > 0;
+        std::uint8_t mask = 0, light = 0;
         if (c.caster) mask |= c.translucent ? QUENCH_RT_MASK_TRANSLUCENT : QUENCH_RT_MASK_CASTER;
         if (hitData)
             mask |= emitter         ? QUENCH_RT_MASK_EMITTER
                     : c.translucent ? QUENCH_RT_MASK_SEE_THROUGH
                                     : QUENCH_RT_MASK_VISIBLE;
         if (mask == 0) continue;
+        if (rays.light && !emitter && !c.translucent)
+            light = QUENCH_RT_MASK_LIGHT | (c.caster ? QUENCH_RT_MASK_LIGHT_CASTER : 0u);
         // A surface with a vertex function is drawn away from its mesh, which is what the bottom level holds: a ray
         // from where a closed, single-sided mesh is drawn can start inside the one the rays meet, and would end on
         // the inside of its own far wall. The back of such an instance is not there for the rays, as it is not for
         // the rasterizer: its hits are candidates, and the shaders pass the back-facing ones (RayInstanceData::maps).
         const bool frontOnly = c.moved && !m.doubleSided && !c.translucent && !emitter;
+
+        // A rigid mesh's level: built once, then replaced by its compacted copy when its size is known.
+        const auto rigid = [&](gpu::AccelerationStructure& level, MeshEntry::Compaction& state,
+                               const gpu::RayGeometry& g, const char* name) {
+            using Compaction = MeshEntry::Compaction;
+            if (!level) {
+                level = create({.vertexCount = g.vertexCount, .triangleCount = triangles, .name = name});
+                if (!level) return true;
+                gpu::AccelerationStructurePass* pass = bottomLevels();
+                if (!pass) return false;
+                pass->build(level, g);
+                pass->queryCompactedSize(level);
+                state = Compaction::Queried;
+                ++stats.builds;
+                replaced = true;
+            } else if (state == Compaction::Queried) {
+                if (const std::optional<std::uint32_t> size = m_device->compactedSize(level)) {
+                    gpu::AccelerationStructure compacted =
+                        *size > 0 ? create({.compactedSize = *size, .name = name}) : gpu::AccelerationStructure{};
+                    state = Compaction::Done;
+                    gpu::AccelerationStructurePass* pass = compacted ? bottomLevels() : nullptr;
+                    if (compacted && !pass) return false;
+                    if (compacted) {
+                        pass->copyAndCompact(level, compacted);
+                        stats.compactedBytes += std::max(level.bytes(), compacted.bytes()) - compacted.bytes();
+                        level = std::move(compacted); // the command buffer keeps the source alive
+                        ++stats.compactions;
+                        replaced = true;
+                    }
+                }
+            }
+            return true;
+        };
+        // The leaves as solid triangles, for the rays of the diffuse light.
+        const gpu::AccelerationStructure* solid = nullptr;
+        if (light != 0 && cutOut && !bottom) {
+            MeshEntry::SolidLeaves& leaves = mesh.solid;
+            const auto made = std::ranges::find(m_solidPlaces, &mesh, &SolidPlace::mesh);
+            if (made != m_solidPlaces.end()) {
+                leaves.structure = {};
+                const gpu::RayGeometry g{.vertices = {m_solidTriangles},
+                                         .vertexOffset = made->offset + triangles * 12u,
+                                         .vertexStride = 12u,
+                                         .vertexCount = triangles * 3u,
+                                         .indices = {m_solidTriangles},
+                                         .indexOffset = made->offset,
+                                         .triangleCount = triangles};
+                if (!rigid(leaves.structure, leaves.compaction, g, "render ray solid leaves")) return false;
+                m_solidPlaces.erase(made);
+            } else if (leaves.structure) {
+                if (!rigid(leaves.structure, leaves.compaction, {}, "render ray solid leaves")) return false;
+            }
+            const TextureEntry* t = scene.textures.get(m.textures[0]);
+            if (leaves.structure && t && leaves.texture == gpu::TextureRef(t->texture).native &&
+                leaves.cutoff == m.alphaCutoff)
+                solid = &leaves.structure;
+        }
+        // Those rays have an instance of their own where they meet another shape, or both sides of a wall.
+        const bool apart = light != 0 && (solid || frontOnly);
+        const bool exact = rays.exact || !apart;
+        if (!bottom && (exact || !solid)) {
+            if (!rigid(mesh.rayStructure, mesh.rayCompaction, geometry, "render ray mesh")) return false;
+            if (!mesh.rayStructure) continue;
+            bottom = &mesh.rayStructure;
+        }
+
         gpu::RayInstance instance{.bottomLevel = bottom,
                                   .transform = rowsOf(c.instance->desc.transform),
-                                  .mask = mask,
+                                  .mask = std::uint8_t(mask | (apart ? 0u : light)),
                                   .flags = c.translucent || cutOut || frontOnly ? gpu::RayInstanceFlags::NonOpaque
                                                                                 : gpu::RayInstanceFlags::Opaque};
         if (hitData || c.translucent || cutOut || frontOnly) {
@@ -732,8 +933,16 @@ bool RayTracing::build(gpu::CommandBuffer& commands, const SceneImpl& scene, std
             instance.id = std::uint32_t(m_data.size());
             m_data.push_back(d);
         }
-        m_instances.push_back(instance);
+        if (exact) m_instances.push_back(instance);
+        if (apart) {
+            instance.bottomLevel = solid ? solid : bottom;
+            instance.mask = light;
+            instance.flags = gpu::RayInstanceFlags::Opaque;
+            m_instances.push_back(instance);
+            if (solid) ++stats.solidLeaves;
+        }
     }
+    m_solidTriangles = {}; // the command buffer keeps it until the levels are built
     endBottomLevels();
     if (m_surfaceHits && !ensureSurfacePipelines()) {
         m_surfaceHits = false;
@@ -809,21 +1018,28 @@ std::uint64_t RayTracing::memoryBytes() const {
            textureBytes(m_probeDistance[0]) * 2 + textureBytes(m_probeData[0]) * 2 + textureBytes(m_probeRays);
 }
 
-void RayTracing::bindHits(gpu::RenderPass& pass, bool probes, gpu::TextureRef directions) {
+void RayTracing::bindHits(gpu::RenderPass& pass, bool probes, gpu::TextureRef directions, bool surroundings,
+                          gpu::TextureRef sceneDepth) {
     const gpu::Sampler& point = *m_samplers.point;
     const gpu::Sampler& linear = *m_samplers.linear;
     const gpu::Sampler& material = *m_samplers.material;
     const gpu::TextureRef white(*m_samplers.white), array(*m_samplers.array);
     const bool grid = probes && m_probesValid;
+    const auto orElse = [&](const gpu::TextureSamplerBinding& b, const gpu::Texture& placeholder) {
+        return b.texture ? b : gpu::TextureSamplerBinding{placeholder, linear};
+    };
     const gpu::TextureSamplerBinding samplers[] = {
-        {depth(), point},
+        {sceneDepth ? sceneDepth : gpu::TextureRef(depth()), point},
         {directions ? directions : (m_gbufferNormal ? gpu::TextureRef(m_gbufferNormal) : white), point},
         {m_hitColor.texture ? gpu::TextureRef(m_hitColor.texture) : array, material},
         {m_hitLinear.texture ? gpu::TextureRef(m_hitLinear.texture) : array, material},
         {grid ? gpu::TextureRef(probeIrradiance()) : white, linear},
         {grid ? gpu::TextureRef(probeDistance()) : white, linear},
-        {*m_samplers.areaTable, point}};
-    pass.bindSamplers(kFragment, 0, samplers);
+        {*m_samplers.areaTable, point},
+        orElse(m_surroundings.sky, *m_samplers.cube),
+        orElse(m_surroundings.waves, *m_samplers.array),
+        orElse(m_surroundings.bed, *m_samplers.array)};
+    pass.bindSamplers(kFragment, 0, std::span(samplers).first(surroundings ? 10 : 7));
     const std::array<gpu::BufferRef, 4> buffers{m_instanceTable, m_vertices,
                                                 m_skinned ? m_skinned : gpu::BufferRef(m_vertices), m_indices};
     pass.bindStorageBuffers(kFragment, 0, buffers);
@@ -905,10 +1121,34 @@ void RayTracing::traceShadows(gpu::CommandBuffer& commands, const shader::RayTra
     std::array<gpu::ColorTarget, 2> targets{
         gpu::ColorTarget{.texture = rawMask ? m_mask : m_raw, .load = gpu::LoadOp::DontCare, .cycle = true},
         gpu::ColorTarget{.texture = rawLocal ? m_local : m_localRaw, .load = gpu::LoadOp::DontCare, .cycle = true}};
-    if (gpu::RenderPass pass = commands.beginRenderPass(std::span(targets.data(), local ? 2 : 1))) {
+    // A soft sun without other rays beside it: only some pixels need rays in a frame that has a history.
+    const FilterParams params{.maxHistory = 16.0f,
+                              .clampGamma = 1.5f,
+                              .holes = !local && soft && uniforms.occlusion.x <= 0.0f &&
+                                       filtering == RayFiltering::Temporal && !inputs.reset && !m_frameReset &&
+                                       m_maskFilter.hasHistory(),
+                              .steps = 2,
+                              .planeTolerance = uniforms.denoise.y};
+    shader::RayTracingUniforms u = uniforms;
+    u.local.z = params.holes ? params.depthTolerance : 0.0f;
+    const gpu::DepthTarget where{
+        .texture = m_marks, .store = gpu::StoreOp::DontCare, .clearDepth = 0.0f, .cycle = true};
+    if (gpu::RenderPass pass =
+            commands.beginRenderPass(std::span(targets.data(), local ? 2 : 1), local ? nullptr : &where)) {
+        if (!local) {
+            const gpu::TextureSamplerBinding known[] = {
+                {depth(), *m_samplers.point},
+                {inputs.velocity, *m_samplers.point},
+                {inputs.previousDepth, *m_samplers.point},
+                {params.holes ? gpu::TextureRef(m_maskFilter.history()) : inputs.velocity, *m_samplers.linear}};
+            pass.bindPipeline(m_sunMaskPipeline);
+            pass.bindSamplers(kFragment, 0, known);
+            pass.pushUniforms(kFragment, 1, u);
+            pass.draw(3);
+        }
         pass.bindPipeline(local ? m_traceLocalPipeline : m_tracePipeline);
         bindShadowScene(pass, depth());
-        pass.pushUniforms(kFragment, 1, uniforms);
+        pass.pushUniforms(kFragment, 1, u);
         if (local) pass.pushUniforms(kFragment, 2, lights);
         pass.draw(3);
         pass.end();
@@ -920,8 +1160,7 @@ void RayTracing::traceShadows(gpu::CommandBuffer& commands, const shader::RayTra
         m_maskFilter.invalidate();
     } else if (filtering == RayFiltering::Temporal) {
         // Sun penumbrae and occlusion: a short history (moving casters), clamped; two a-trous passes.
-        filter(commands, m_maskFilter, m_raw, m_mask, inputs,
-               {.maxHistory = 16.0f, .clampGamma = 1.5f, .steps = 2, .planeTolerance = uniforms.denoise.y}, filtering);
+        filter(commands, m_maskFilter, m_raw, m_mask, inputs, params, filtering);
     } else {
         const gpu::ColorTarget color{.texture = m_mask, .load = gpu::LoadOp::DontCare, .cycle = true};
         if (gpu::RenderPass pass = commands.beginRenderPass(color)) {
@@ -936,8 +1175,7 @@ void RayTracing::traceShadows(gpu::CommandBuffer& commands, const shader::RayTra
     if (local && rawLocal)
         m_localFilter.invalidate();
     else if (local)
-        filter(commands, m_localFilter, m_localRaw, m_local, inputs,
-               {.maxHistory = 16.0f, .clampGamma = 1.5f, .steps = 2, .planeTolerance = uniforms.denoise.y}, filtering);
+        filter(commands, m_localFilter, m_localRaw, m_local, inputs, params, filtering);
     commands.endTiming();
 }
 
@@ -992,11 +1230,12 @@ std::uint32_t RayTracing::updateProbes(gpu::CommandBuffer& commands, shader::Ray
     // The rays see the grid's last state (no probes in the first frame).
     uniforms.params.w = restart ? 0.0f : 1.0f;
     commands.beginTiming("probes");
+    commands.beginTiming("probe_rays");
     {
         const gpu::ColorTarget color{.texture = m_probeRays, .load = gpu::LoadOp::DontCare, .cycle = true};
         if (gpu::RenderPass pass = commands.beginRenderPass(color)) {
             pass.bindPipeline(variant(m_probeTracePipelines));
-            bindHits(pass, !restart);
+            bindHits(pass, !restart, {}, true);
             pass.pushUniforms(kFragment, 1, uniforms);
             pass.pushUniforms(kFragment, 2, lights);
             if (n == 1) {
@@ -1012,6 +1251,7 @@ std::uint32_t RayTracing::updateProbes(gpu::CommandBuffer& commands, shader::Ray
             pass.end();
         }
     }
+    commands.endTiming();
     const auto write = std::size_t(m_probeIndex ^ 1), read = std::size_t(m_probeIndex);
     const gpu::Texture& previousLight = m_probeIrradiance[read];
     const gpu::TextureRef newData = data ? gpu::TextureRef(m_probeData[write]) : gpu::TextureRef(*m_samplers.white);
@@ -1042,28 +1282,76 @@ std::uint32_t RayTracing::updateProbes(gpu::CommandBuffer& commands, shader::Ray
     return band * std::uint32_t(cascades);
 }
 
-void RayTracing::traceReflections(gpu::CommandBuffer& commands, const shader::RayHitUniforms& uniforms,
+bool RayTracing::traceMirrors(gpu::CommandBuffer& commands, const shader::RayHitUniforms& uniforms,
+                              const shader::LightUniforms& lights, const gpu::Texture& target, const gpu::Texture& mask,
+                              const MirrorInputs& in) {
+    const gpu::ColorTarget color{.texture = target, .load = gpu::LoadOp::Clear, .clear = kNoLight, .cycle = true};
+    const gpu::DepthTarget where{.texture = mask, .store = gpu::StoreOp::DontCare, .clearDepth = 0.0f, .cycle = true};
+    gpu::RenderPass pass = commands.beginRenderPass(color, &where);
+    if (!pass) return false;
+    if (in.area.width > 0) pass.setScissor(in.area);
+    const gpu::Sampler& point = *m_samplers.point;
+    const gpu::TextureSamplerBinding surfaces[] = {
+        {in.depth, point}, {in.normal, point}, {in.other, point}, {in.sparse ? *in.sparse : in.other, point}};
+    pass.bindPipeline(in.sparse ? m_paneFillPipeline : m_mirrorMaskPipeline);
+    pass.bindSamplers(kFragment, 0, std::span(surfaces).first(in.sparse ? 4 : 3));
+    pass.pushUniforms(kFragment, 1, uniforms);
+    pass.draw(3);
+    pass.bindPipeline(variant(m_reflectPipelines));
+    bindHits(pass, uniforms.params.w > 0.5f, in.normal, true, in.depth);
+    pass.pushUniforms(kFragment, 1, uniforms);
+    pass.pushUniforms(kFragment, 2, lights);
+    pass.draw(3);
+    pass.end();
+    return true;
+}
+
+void RayTracing::traceReflections(gpu::CommandBuffer& commands, shader::RayHitUniforms uniforms,
                                   const shader::LightUniforms& lights, const FilterInputs& inputs,
                                   RayFiltering filtering) {
     if (!m_lighting || !m_reflections) return;
     commands.beginTiming("reflections");
-    const gpu::ColorTarget color{.texture = filtering == RayFiltering::Raw ? m_reflections : m_reflectionsRaw,
-                                 .load = gpu::LoadOp::DontCare,
-                                 .cycle = true};
-    if (gpu::RenderPass pass = commands.beginRenderPass(color)) {
-        pass.bindPipeline(variant(m_reflectPipelines));
-        bindHits(pass, uniforms.params.w > 0.5f);
-        pass.pushUniforms(kFragment, 1, uniforms);
-        pass.pushUniforms(kFragment, 2, lights);
-        pass.draw(3);
-        pass.end();
-    }
+    // Without a history to take the others from every pixel is traced.
+    const bool history =
+        filtering == RayFiltering::Temporal && !inputs.reset && !m_frameReset && m_reflectionFilter.hasHistory();
+    uniforms.path.z = history ? 1.0f : 0.0f;
+    commands.beginTiming("mirror_rays");
+    traceMirrors(commands, uniforms, lights, filtering == RayFiltering::Raw ? m_reflections : m_reflectionsRaw, m_marks,
+                 {.depth = depth(), .normal = m_gbufferNormal, .other = m_gbufferAlbedo, .area = inputs.area});
+    commands.endTiming();
     // Smooth surfaces keep a short history and a narrow filter (their reflections are sharp), rough ones long ones.
     if (filtering != RayFiltering::Raw)
         filter(commands, m_reflectionFilter, m_reflectionsRaw, m_reflections, inputs,
-               {.maxHistory = 24.0f, .clampGamma = 1.25f, .alphaScale = true, .steps = 2, .planeTolerance = 0.02f},
+               {.maxHistory = 24.0f,
+                .clampGamma = 1.25f,
+                .alphaScale = true,
+                .holes = history,
+                .steps = 2,
+                .planeTolerance = 0.02f},
                filtering);
     commands.endTiming();
+}
+
+void RayTracing::tracePanes(gpu::CommandBuffer& commands, shader::RayHitUniforms uniforms,
+                            const shader::LightUniforms& lights, const gpu::Rect& area) {
+    if (!m_lighting || !m_paneMirror) return;
+    uniforms.path.y = kPaneDetail;
+    uniforms.path.z = 1.0f;
+    uniforms.path.w = 1.0f;
+    // One ray in four, then the whole picture from those, with rays of its own where they are too few.
+    gpu::Rect half{};
+    if (area.width > 0) {
+        half.x = area.x / 2;
+        half.y = area.y / 2;
+        half.width = std::min((area.x + area.width) / 2 + 1, std::int32_t(m_width + 1) / 2) - half.x;
+        half.height = std::min((area.y + area.height) / 2 + 1, std::int32_t(m_height + 1) / 2) - half.y;
+    }
+    const MirrorInputs panes{.depth = m_paneDepth, .normal = m_paneNormal, .other = depth(), .area = half};
+    if (!traceMirrors(commands, uniforms, lights, m_paneSparse, m_paneSparseMarks, panes)) return;
+    uniforms.path.z = 0.0f;
+    traceMirrors(
+        commands, uniforms, lights, m_paneMirror, m_marks,
+        {.depth = m_paneDepth, .normal = m_paneNormal, .other = depth(), .area = area, .sparse = &m_paneSparse});
 }
 
 gpu::TextureRef RayTracing::traceWaterMirror(gpu::CommandBuffer& commands, shader::RayHitUniforms uniforms,
@@ -1108,7 +1396,7 @@ void RayTracing::traceIndirect(gpu::CommandBuffer& commands, const shader::RayHi
                                  .cycle = true};
     if (gpu::RenderPass pass = commands.beginRenderPass(color)) {
         pass.bindPipeline(variant(m_indirectPipelines));
-        bindHits(pass, uniforms.params.w > 0.5f);
+        bindHits(pass, uniforms.params.w > 0.5f, {}, true);
         pass.pushUniforms(kFragment, 1, uniforms);
         pass.pushUniforms(kFragment, 2, lights);
         pass.draw(3);
@@ -1120,6 +1408,78 @@ void RayTracing::traceIndirect(gpu::CommandBuffer& commands, const shader::RayHi
         filter(commands, m_indirectFilter, m_indirectRaw, m_indirect, inputs,
                {.maxHistory = 32.0f, .clampGamma = 2.5f, .steps = 3, .planeTolerance = 0.03f}, filtering);
     commands.endTiming();
+}
+
+std::uint32_t RayTracing::gatherLight(gpu::CommandBuffer& commands, shader::RayHitUniforms uniforms,
+                                      const shader::LightUniforms& lights, const GatherInputs& inputs) {
+    if (!m_lighting || !m_gatherPlace || !m_gbufferNormal || !inputs.velocity) return 0;
+    const gpu::Sampler& point = *m_samplers.point;
+    const auto fullscreen = [&](const gpu::Texture& target, const gpu::GraphicsPipeline& pipeline,
+                                std::span<const gpu::TextureSamplerBinding> samplers, const auto&... block) {
+        const gpu::ColorTarget color{.texture = target, .load = gpu::LoadOp::DontCare, .cycle = true};
+        gpu::RenderPass pass = commands.beginRenderPass(color);
+        if (!pass) return false;
+        pass.bindPipeline(pipeline);
+        pass.bindSamplers(kFragment, 0, samplers);
+        (pass.pushUniforms(kFragment, 1, block), ...);
+        pass.draw(3);
+        pass.end();
+        return true;
+    };
+    commands.beginTiming("gather");
+    const gpu::TextureSamplerBinding surfaces[] = {{depth(), point}, {m_gbufferNormal, point}};
+    bool ok = fullscreen(m_gatherPlace, m_gatherPlacePipeline, surfaces);
+    commands.beginTiming("gather_rays");
+    if (ok) {
+        const gpu::ColorTarget color{.texture = m_gatherRays, .load = gpu::LoadOp::DontCare, .cycle = true};
+        gpu::RenderPass pass = commands.beginRenderPass(color);
+        ok = static_cast<bool>(pass);
+        if (pass) {
+            uniforms.gather = glm::vec4(inputs.image && !inputs.reset ? 1.0f : 0.0f, kGatherReach, 0.0f, 0.0f);
+            pass.bindPipeline(variant(m_gatherPipelines));
+            bindHits(pass, uniforms.params.w > 0.5f, {}, true);
+            const gpu::TextureSamplerBinding own[] = {
+                {inputs.image ? inputs.image : gpu::TextureRef(*m_samplers.white), *m_samplers.linear},
+                {inputs.velocity, point},
+                {m_gatherPlace, point}};
+            pass.bindSamplers(kFragment, 10, own);
+            pass.pushUniforms(kFragment, 1, uniforms);
+            pass.pushUniforms(kFragment, 2, lights);
+            pass.draw(3);
+            pass.end();
+        }
+    }
+    commands.endTiming();
+    if (ok) {
+        const gpu::TextureSamplerBinding rays[] = {{m_gatherPlace, point}, {m_gatherRays, point}};
+        ok = fullscreen(m_gatherLight, m_gatherProjectPipeline, rays);
+    }
+    if (ok) {
+        const gpu::Texture& last = m_gather[std::size_t(m_gatherIndex)];
+        m_gatherIndex ^= 1;
+        const bool history = m_gatherValid && !inputs.reset && !m_frameReset;
+        const shader::GatherUniforms block{glm::vec4(history ? 1.0f : 0.0f, kGatherFrames, 0.0f, 0.0f)};
+        const gpu::TextureSamplerBinding mean[] = {
+            {m_gatherPlace, point}, {m_gatherLight, point}, {last, point}, {inputs.velocity, point}};
+        ok = fullscreen(m_gather[std::size_t(m_gatherIndex)], m_gatherTemporalPipeline, mean, block);
+    }
+    commands.beginTiming("gather_resolve");
+    if (ok) {
+        const bool grid = uniforms.params.w > 0.5f && m_probesValid;
+        const gpu::Sampler& linear = *m_samplers.linear;
+        const gpu::TextureSamplerBinding pixels[] = {
+            {depth(), point},
+            {m_gbufferNormal, point},
+            {m_gather[std::size_t(m_gatherIndex)], point},
+            {grid ? gpu::TextureRef(probeIrradiance()) : gpu::TextureRef(*m_samplers.white), linear},
+            {grid ? gpu::TextureRef(probeDistance()) : gpu::TextureRef(*m_samplers.white), linear}};
+        const shader::GatherUniforms block{glm::vec4(grid ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f)};
+        ok = fullscreen(m_gathered, m_gatherResolvePipeline, pixels, block);
+    }
+    commands.endTiming();
+    commands.endTiming();
+    m_gatherValid = ok;
+    return ok ? m_gatherRays.desc().width * m_gatherRays.desc().height : 0;
 }
 
 bool RayTracing::writeDenoiseInputs(gpu::CommandBuffer& commands, bool prepass) {

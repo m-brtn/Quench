@@ -116,6 +116,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT CMAKE_CROSSCOMPILING_EMULATOR)
                 surface_transmittance_fs:fragment)
     quench_add_shaders(quench_device_tests NAME render_sway SOURCE render/shaders/sway.hlsl
         ENTRIES surface_vs:vertex surface_fs:fragment surface_shadow_vs:vertex surface_deform_cs:compute)
+    quench_add_shaders(quench_device_tests NAME render_leaf SOURCE render/shaders/leaf.hlsl
+        ENTRIES surface_vs:vertex surface_fs:fragment surface_gbuffer_fs:fragment)
     quench_add_shaders(quench_device_tests NAME reload_test SOURCE gpu/shaders/reload.hlsl
         ENTRIES reload_vs:vertex reload_fs:fragment)
     quench_add_shaders(quench_device_tests NAME volume SOURCE gpu/shaders/volume.hlsl
@@ -449,7 +451,10 @@ if(NOT QUENCH_HEADLESS)
                 surface_transmittance_fs:fragment)
     quench_add_shaders(quench_render_tests NAME render_sway SOURCE render/shaders/sway.hlsl
         ENTRIES surface_vs:vertex surface_fs:fragment surface_shadow_vs:vertex surface_deform_cs:compute)
-    quench_add_ray_hits(quench_render_tests NAME render_test_hits SURFACES render/shaders/custom.hlsl)
+    quench_add_shaders(quench_render_tests NAME render_leaf SOURCE render/shaders/leaf.hlsl
+        ENTRIES surface_vs:vertex surface_fs:fragment surface_gbuffer_fs:fragment)
+    quench_add_ray_hits(quench_render_tests NAME render_test_hits
+        SURFACES render/shaders/custom.hlsl render/shaders/leaf.hlsl)
     if(QUENCH_TEST_VULKAN_LOADER)
         quench_add_test_variant(quench_render_tests PREFIX render_vulkan LABEL render vulkan
             ENVIRONMENT ${vulkan_environment}

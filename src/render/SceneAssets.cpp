@@ -257,6 +257,8 @@ Result<void> ModelAsset::finish() {
         desc.alphaCutoff = m.alphaMode == assets::AlphaMode::Mask ? std::max(m.alphaCutoff, 1e-3f) : 0.0f;
         desc.blend = m.alphaMode == assets::AlphaMode::Blend ? BlendMode::AlphaBlend : BlendMode::Opaque;
         desc.doubleSided = m.doubleSided;
+        desc.clearCoat = m.clearCoat;
+        if (m.clearCoat > 0.0f) desc.clearCoatRoughness = m.clearCoatRoughness;
         desc.textures[0] = texture(m.baseColorTexture);
         desc.textures[1] = texture(m.metallicRoughnessTexture);
         desc.textures[2] = texture(m.normalTexture);

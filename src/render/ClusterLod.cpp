@@ -36,11 +36,10 @@ std::shared_ptr<ClusterTree> buildClusterLod(std::span<const Vertex> vertices, s
                                              bool compact) {
     constexpr std::uint32_t proxySize = 512;
     if (indices.size() / 3 <= proxySize || indices.size() > UINT32_MAX / (2 * sizeof(std::uint32_t))) return {};
-    // Tight meshlet bounds for small meshes. Preserve the 512-lane traversal ceiling
-    // and the independent simplification target for parent nodes.
-    const std::uint32_t leafSize = indices.size() / 3 <= 128 * kMaxLodLeaves   ? 128u
-                                   : indices.size() / 3 <= 256 * kMaxLodLeaves ? 256u
-                                                                               : 512u;
+    // Tight meshlet bounds for small meshes. Preserve the 512-lane traversal ceiling: a larger mesh has larger
+    // leaves, never more of them, or no GPU path could select its detail.
+    std::uint32_t leafSize = 128;
+    while (indices.size() / 3 > leafSize * kMaxLodLeaves) leafSize *= 2;
     auto tree = std::make_shared<ClusterTree>();
     auto& out = tree->indices;
     out.resize(indices.size());

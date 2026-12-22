@@ -123,6 +123,13 @@ enum class IndirectLight : std::uint8_t {
     // Cover the directions beyond the screen gather with the probe grid. With only one technique available
     // uses that one, with neither Sky. The screen and per-pixel traced terms share one surface binding.
     Hybrid,
+    // Probes on the surfaces the screen shows, one per 8 x 8 pixels with 9 rays each, smoothed over their neighbours
+    // and the frames (docs/render.md, "Screen probes"). They keep the direction of the light: it shades normal maps,
+    // comes through leaves from behind and dims the sky in rough reflections where the sky is hidden. A hit that the
+    // screen shows takes its light from the last frame, others are lit on their own with the probe grid (also
+    // running), which lights the transparent surfaces too. gpu::Caps::rayTracing and motion vectors, else ScreenSpace,
+    // else Sky.
+    Gather,
 };
 
 // The clouds of the scene's weather (Scene::setWeather; docs/weather.md).
@@ -247,13 +254,17 @@ struct RenderSettings {
     bool localShadowMapsOnly = false;
     Reflections reflections = Reflections::Sky;
     float reflectionRoughness = 0.5f; // traced (or screen-space) reflections up to this roughness, the sky's above
+    // Optional distance from the eye (m) within which to trace reflections, those of panes too. Farther surfaces
+    // mirror the sky, over the outer fifth both. 0: everywhere. With indirectRange a frame without a surface in reach
+    // of either traces nothing (RenderStats::raysIdle): a map seen from high above pays for neither.
+    float reflectionRange = 0.0f;
     IndirectLight indirectLight = IndirectLight::Sky;
     // Radius of the diffuse screen gather in meters (0.1..10). Off-screen and distant light comes from
     // the sky or probes. Smaller radii emphasize contact rather than color bleeding across a room.
     float screenBounceRadius = 2.2f;
-    // Optional distance from the eye (m) within which to evaluate ScreenSpace or Hybrid. Fade out over
-    // the outer fifth. 0 keeps the entire view. This also bounds the extra depth pass and the hybrid
-    // grid's caster set when those passes have no other clients. Distant objects then do not occlude
+    // Optional distance from the eye (m) within which to evaluate ScreenSpace, Hybrid or Gather. Fade out over
+    // the outer fifth. 0 keeps the entire view. This also bounds the extra depth pass and the caster set of the
+    // probes' rays when those passes have no other clients. Distant objects then do not occlude
     // probe rays. Other traced passes such as sun shadows always keep their complete caster set.
     float indirectRange = 0.0f;
     // Positive camera radius (metres) fades screen-space occlusion and reflections over its last
@@ -294,14 +305,27 @@ struct RenderSettings {
     bool bloom = true;
     float bloomStrength = 0.05f;
     float bloomThreshold = 1.6f; // linear HDR value where bloom starts (soft knee)
-    bool sky = true;             // false: the background is clearColor
-    glm::vec3 clearColor{0.0f};  // linear HDR
+    // The sun in the picture dazzles the lens (0: off, 1: as much as a clean lens or an eye): a veil of light around
+    // it, a star of eight soft rays, and sunGhosts times the reflections between the lenses on the line through the
+    // middle of the picture. It dims as something covers the sun's disc, be it a palm, a sail or thin cloud. Drawn
+    // with the bloom, not without it and not by the path tracer.
+    float sunGlare = 0.0f;
+    float sunGhosts = 1.0f;
+    bool sky = true;            // false: the background is clearColor
+    glm::vec3 clearColor{0.0f}; // linear HDR
     // The clouds of the scene's weather (Scene::setWeather), drawn in the sky (with `sky`). Off by default.
     Clouds clouds = Clouds::Off;
     float cloudResolution = 0.5f; // Volumetric: the march's share of the render size per side, 0.25..1
     // Volumetric: each frame's march blended into the previous ones' (reprojected): less noise, so fewer steps do.
     bool cloudTemporal = true;
     int cloudSteps = 64; // Volumetric: steps along a view ray through the cloud layer, 8..256
+    // A closed cover lets a third of a clear day's light through under stratus and a tenth under a storm. How far the
+    // exposure follows it: 0 not at all (the ground is that much darker), 1 so that the ground stays as bright.
+    float cloudAdaptation = 0.35f;
+    // The eye gets used to the dark: a picture that is dark as a whole (inside a wood or a cabin, under a bridge) is
+    // shown brighter, up to 2.6 times. 0: never, 1: as bright as an ordinary one. It opens within about a second,
+    // closes faster and starts over at a cut. Pictures of ordinary brightness stay as the exposure has them.
+    float eyeAdaptation = 0.0f;
     // The clouds shade the sun's light on surfaces (a map 24 km across around the camera; farther away its edge).
     bool cloudShadows = true;
     // Allow high tactical views through clouds. The sky, lighting and reflections remain active.
@@ -317,8 +341,8 @@ struct RenderSettings {
     // right (one far above it also takes the shadow of the clouds below it, one far below misses those above it). A
     // game whose ground lies high (isles above a sea of clouds, mountains) sets its ground's height.
     float cloudShadowHeight = 0.0f;
-    // With clouds: a cube of the sky with its clouds (texels per side, 16..512; 0: none) that surfaces reflect in
-    // place of the sky's radiance, and how many of its faces are drawn again each frame (1..6).
+    // With clouds: a cube of the sky with its clouds (texels per side, 16..512; 0: none, surfaces reflect the sky
+    // without them), and how many of its faces are drawn again each frame (1..6).
     std::uint32_t skyCubeSize = 64;
     int skyCubeFacesPerFrame = 6;
     // With clouds: the weather's lightning (weather::Weather::strikes within 30 km) lights the clouds around each
@@ -365,7 +389,10 @@ struct RenderSettings {
     float vignette = 0.28f;
     bool dither = true;
     DistanceDetail distanceDetail{};
-    bool occlusionCulling = false;        // camera only, against Scene::setOccluders
+    bool occlusionCulling = false; // camera only, against Scene::setOccluders, each alone and all together
+    // The farthest a surface's vertex function moves a vertex (m), such as a crown in the wind. With it instances of
+    // these surfaces are culled behind the occluders as well. Without it they are always drawn.
+    std::optional<float> occlusionPadding{};
     bool gpuClusterCulling = false;       // prefer compute and indexed indirect draws when clusterCulling is enabled
     bool clusterCulling = false;          // also cull hidden subtrees of active cluster LOD meshes
     bool gpuClusterLod = false;           // batched compute selection and indirect draws per compatible run
@@ -374,8 +401,11 @@ struct RenderSettings {
     bool clusterLodAudit = false;         // also estimate GPU cuts on the CPU for comparison counters
     bool clusterLodHiZ = true;            // scene depth with native lists, authored occluders otherwise
     bool clusterVisibilityBuffer = false; // native solid instance IDs before material shading, replaces Hi-Z
-    bool clusterLodAdaptiveHiZ = false;   // sample the benefit and suspend temporal Hi-Z when little is hidden
-    bool clusterLodTemporalHiZ = false;   // reuse opaque depth on native lists without an existing depth prepass
+    bool clusterLodAdaptiveHiZ = false;   // sample the benefit and suspend temporal Hi-Z when it does not pay: below
+                                          // 4 % hidden triangles for a still eye, below half for a moving one
+    // Without a depth prepass native lists start from the last frame's opaque depth. After the eye moved, what that
+    // depth rejects is tested again with this frame's, and drawn when it shows.
+    bool clusterLodTemporalHiZ = false;
     // Aggregate live LOD buffer descriptors, including staging, ranges, draw arguments and Hi-Z.
     // Excludes original mesh assets, driver allocations and in-flight retired resources. Zero selects 96 MiB.
     std::uint32_t clusterWorkspaceBytes = 0;
@@ -387,6 +417,9 @@ struct RenderSettings {
     std::uint32_t surfaceVertexBudget = 0;
     bool cacheStaticShadows = false; // reuse unchanged rigid depth under moving casters
 
+    // Casters whose radius is a smaller share of their distance from the eye stay out of the sun cascades beyond the
+    // first: a few texels there and a few pixels on the screen (0: every caster is drawn).
+    float shadowCasterMinSize = 0.0f;
     // Cull sun casters against camera slices. Without padding, only rigid casters in standard scenes qualify.
     bool shadowCasterCulling = true;
     // Explicit allowance in metres for motion beyond bounds and custom shadow lookups across the scene.
@@ -462,7 +495,10 @@ struct SurfaceDesc {
     const ShaderBlob* shadowFragmentShader = nullptr;
     const ShaderBlob* transmittanceShader = nullptr;
     // surface_gbuffer_fs: the surface's normal, roughness, albedo and metallic for the traced reflections, indirect
-    // light and the denoising upscaler. Without it the standard surface's are written (the material's values).
+    // light and the denoising upscaler. Without it the standard surface's are written (the material's values), and
+    // what the surface cuts out on its own is not cut out of the depth that these effects read. The main pass starts
+    // from that depth only when every custom opaque surface the prepass draws has this entry
+    // (RenderStats::depthReused). A function that discards by itself also defines QUENCH_SURFACE_CUT (docs/render.md).
     const ShaderBlob* gbufferShader = nullptr;
     // The ray hits of this surface's materials (traced reflections, indirect light, the probe grid, the path tracer)
     // shaded by its function: the table of a quench_add_ray_hits() set that lists the surface's file, and the file's
@@ -503,6 +539,9 @@ struct PassContext {
     // Overlay: what the target's values mean. SDR: display values (sRGB-encoded, or linear for sRGB formats). HDR
     // extended linear: linear values, paper white at output.paperWhite.
     gpu::DisplayOutput output{};
+    // PostHdr: the scene depth at the size it was drawn at, also where `depth` is empty because an upscaler came in
+    // between. Read it by uv, not by pixel. Empty with the path tracer and where the depth cannot be sampled.
+    gpu::TextureRef renderDepth{};
 };
 
 using PassFn = std::function<void(PassContext& context)>;
@@ -515,7 +554,7 @@ struct View {
     // A camera cut: no motion from the previous frame; the TAA history, the jitter and the noise sequences restart.
     bool cut = false;
     double time = 0.0; // seconds, for animated surfaces (FrameUniforms::cameraPos.w)
-    // The center of the probe grid (IndirectLight::Probes, RayTraced and Hybrid); unset: the camera. A camera high
+    // The center of the probe grid (every IndirectLight that has one); unset: the camera. A camera high
     // above the ground (top-down, strategy) sets the point it looks at, so the grid covers the ground.
     std::optional<glm::vec3> probeCenter{};
     // Rigid local-to-world transform of a moving interior. The screen gather reprojects nearby surfaces in
@@ -558,6 +597,7 @@ struct RenderStats {
     std::uint32_t clusterLodGpuDraws = 0;     // included in clusterLodDraws
     std::uint64_t clusterLodGpuInput = 0;     // GPU triangles excluded from input/culled/drawn unless auditing
     std::uint64_t shadowTriangles = 0;        // submitted to the sun depth maps
+    bool plantPass = false;                   // plants and cut-outs drawn after the solids in a pass of their own
     std::uint32_t transmittanceInstances = 0; // translucent casters drawn into the transmittance maps (summed)
     std::uint32_t transmittanceDraws = 0;
     std::uint32_t movedInstances = 0; // instances drawn into the motion vectors
@@ -609,11 +649,15 @@ struct RenderStats {
     // Instances in the top level whose hits run their surface's function (SurfaceDesc::rayHit) this frame.
     std::uint32_t rayHitSurfaces = 0;
     std::uint32_t probes =
-        0; // probes traced this frame, in every cascade (IndirectLight::Probes, RayTraced and Hybrid)
+        0; // probes traced this frame, in every cascade (IndirectLight::Probes, RayTraced, Hybrid and Gather)
+    std::uint32_t gatherRays = 0; // rays of the screen's probes this frame at most (IndirectLight::Gather)
+    bool depthReused = false;     // the main pass started from the depth of the prepass
+    // Traced light was asked for, but no surface lies within its range (indirectRange, reflectionRange).
+    bool raysIdle = false;
     std::uint32_t pathSamples = 0; // samples in the path tracer's mean
     // The clouds drawn this frame (Off: none, or no weather on the scene), the size of the volumetric march, how
     // overcast it is around the camera (the weather's mean coverage within 6 km, 0..1: the sky's ambient light moves
-    // toward the overcast's) and the faces of the sky cube drawn.
+    // toward the overcast's) and the faces of the sky cube drawn (without clouds: all six when the sky has changed).
     Clouds clouds = Clouds::Off;
     std::uint32_t cloudWidth = 0;
     std::uint32_t cloudHeight = 0;
@@ -683,6 +727,8 @@ struct RenderStats {
     bool waterCaustics = false;
     // The floor of a water with an end was traced this frame (WaterRefraction::RayTraced).
     bool waterFloorTraced = false;
+    // The sun's glare was drawn this frame (RenderSettings::sunGlare): the sun is in the picture or close to it.
+    bool sunGlare = false;
     // The displaced surface received ray-traced sun shadows this frame.
     bool waterSunTraced = false;
     // The bodies that wrote into the wake map this frame, the steps the map was simulated by, and whether the surface
@@ -728,8 +774,8 @@ public:
                 const gpu::DisplayOutput& output = {});
 
     const RenderStats& stats() const;
-    // Diagnostic only. After submitting the frame, synchronously read the
-    // last native opaque list (including rigid objects without a LOD tree).
+    // Diagnostic only. After submitting the frame, synchronously count the triangles
+    // its native opaque lists drew (including rigid objects without a LOD tree).
     Result<std::uint64_t> downloadListTriangles() const;
     gpu::TextureFormat hdrFormat() const;    // color format of the HDR pass (Opaque, Transparent, PostHdr)
     gpu::TextureFormat depthFormat() const;  // depth format of the HDR pass

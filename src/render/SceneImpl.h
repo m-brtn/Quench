@@ -64,6 +64,15 @@ struct MeshEntry {
     // shadow, then replaced by its compacted copy.
     gpu::AccelerationStructure rayStructure;
     enum class Compaction : std::uint8_t { None, Queried, Done } rayCompaction = Compaction::None;
+    // The leaves of a cut-out mesh as solid triangles (rthin.hlsl), for the rays that gather diffuse light: made for
+    // the first material the mesh is met with, again when its texture is another one.
+    struct SolidLeaves {
+        gpu::AccelerationStructure structure;
+        Compaction compaction = Compaction::None;
+        const void* texture = nullptr;
+        float cutoff = 0.0f, alpha = 1.0f;
+        std::uint32_t builds = 0;
+    } solid;
 };
 
 // Posed by the skinning pass: skinned, with blend shapes, or both.
@@ -92,6 +101,7 @@ struct PageDemand {
     std::uint32_t slot = 0;
     float priority = 0;
     std::uint64_t changed = 0;
+    bool yield = false; // still wanted, but a page needed far more waits for its place in the pool
 };
 
 struct PageRoot {
@@ -161,6 +171,7 @@ struct WakeEntry {
     float bowContact = 1.0f;
     glm::vec2 chineLoads{1.0f};
     WakePropellers propellers{};
+    WakeTransom transom{};
     bool placed = false; // setWake was called
 };
 

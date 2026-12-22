@@ -88,7 +88,8 @@ QUENCH_FLAGS(RayInstanceFlags)
 // counter-clockwise in object space, as the engine's meshes; a mirroring transform keeps them front-facing.
 struct RayInstance {
     const AccelerationStructure* bottomLevel = nullptr;
-    // Object to world: the three rows of a 3 x 4 matrix.
+    // Object to world: the three rows of a 3 x 4 matrix, with a volume: leave out an instance squashed into a plane, a
+    // line or a point. A refit with one in it can lose others on Metal (macOS 27.2).
     std::array<float, 12> transform{1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f};
     std::uint32_t id = 0; // what shaders read as CandidateInstanceID() / CommittedInstanceID(); 24 bits
     std::uint8_t mask = 0xFF;

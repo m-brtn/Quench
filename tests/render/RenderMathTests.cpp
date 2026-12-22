@@ -170,6 +170,12 @@ QUENCH_TEST(effects_screen_space_fallbacks) {
     CHECK(selectEffects(diffuse, full).indirectLight == IndirectLight::Hybrid, "hybrid with both techniques");
     CHECK(selectEffects(diffuse, maps).indirectLight == IndirectLight::ScreenSpace, "hybrid without ray queries");
     CHECK(selectEffects(diffuse, noDepth).indirectLight == IndirectLight::Sky, "hybrid without either technique");
+    diffuse.indirectLight = IndirectLight::Gather;
+    CHECK(selectEffects(diffuse, full).indirectLight == IndirectLight::Gather, "screen probes where rays can run");
+    CHECK(selectEffects(diffuse, maps).indirectLight == IndirectLight::ScreenSpace,
+          "screen probes without ray queries");
+    CHECK(selectEffects(diffuse, noDepth).indirectLight == IndirectLight::Sky, "screen probes without a depth to read");
+    diffuse.indirectLight = IndirectLight::Hybrid;
     auto gridOnly = full;
     gridOnly.screenBounce = false;
     CHECK(selectEffects(diffuse, gridOnly).indirectLight == IndirectLight::Probes, "independent grid fallback");

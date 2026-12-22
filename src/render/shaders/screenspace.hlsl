@@ -18,7 +18,8 @@
 //
 // ss_gtao_temporal_fs: at half resolution, the term accumulated over frames (the noise changes every frame; one
 // frame's term is blotchy, and TAA alone leaves the blotches crawling). The texel's surface is looked up in the
-// history where the camera's motion puts it (the scene is taken as still: no motion vectors here), its four texels
+// history where its motion vector says or, in a frame without them so far, where the camera's motion puts it (the
+// scene is taken as still), its four texels
 // weighted bilinearly and by how well their depth matches; the history takes in the mean of the 3 x 3 new terms
 // around the texel that lie on its surface and is kept within their range, so occlusion that is gone (something
 // moved away) does not linger. A texel without a history keeps its own term. r: the term, g: the depth,
@@ -44,10 +45,11 @@
 // multiply into their traced reflections' weight (sampler 7, FrameUniforms::options.w bit 6).
 //
 // Bindings (fragment): uniform 0 FrameUniforms, uniform 1 ScreenSpaceUniforms. ss_gtao_fs: sampler 0 the prepass
-// depth. ss_gtao_temporal_fs: sampler 0 this frame's term, sampler 1 the history. ss_gtao_blur_fs: sampler 0 the
-// accumulated term (r; g: its depth; half resolution), sampler 1 the depth. ss_reflect_fs: sampler 0 the prepass depth, sampler 1 the G-buffer's normal and roughness, sampler 2 the
-// previous frame's image (linear). ss_reflect_resolve_fs: sampler 0 the term (half resolution), sampler 1 the depth,
-// sampler 2 the G-buffer's normal and roughness.
+// depth. ss_gtao_temporal_fs: sampler 0 this frame's term, sampler 1 the history, sampler 2 the motion vectors
+// (ScreenSpaceUniforms::rayOrigin.w). ss_gtao_blur_fs: sampler 0 the accumulated term (r; g: its depth; half
+// resolution), sampler 1 the depth. ss_reflect_fs: sampler 0 the prepass depth, sampler 1 the G-buffer's normal and
+// roughness, sampler 2 the previous frame's image (linear). ss_reflect_resolve_fs: sampler 0 the term (half
+// resolution), sampler 1 the depth, sampler 2 the G-buffer's normal and roughness.
 
 #include "quench/Bindings.hlsli"
 #include "quench/Common.hlsli"
@@ -182,6 +184,8 @@ Texture2D<float4> termTex : QUENCH_TEXTURE(0);
 SamplerState termSampler : QUENCH_SAMPLER(0);
 Texture2D<float4> historyTex : QUENCH_TEXTURE(1);
 SamplerState historySampler : QUENCH_SAMPLER(1);
+Texture2D<float4> motionTex : QUENCH_TEXTURE(2);
+SamplerState motionSampler : QUENCH_SAMPLER(2);
 
 float4 ss_gtao_temporal_fs(FullscreenOut vin) : SV_Target0 {
     const int2 h = int2(vin.position.xy);
@@ -190,20 +194,25 @@ float4 ss_gtao_temporal_fs(FullscreenOut vin) : SV_Target0 {
     if (term.g <= 0.0 || longest < 1.5) return float4(term, 1.0, 1.0);
     const int2 last = int2(quenchFrame.screen.xy) - 1;
     const int2 halfLast = last >> 1;
-    const float3 P = ssViewAt(float2(min(h * 2, last)) + 0.5, term.g);
+    const int2 p = min(h * 2, last);
+    const float3 P = ssViewAt(float2(p) + 0.5, term.g);
     const float4 now = mul(ss.occlusionViewProj, float4(P, 1.0));
     const float4 then = mul(ss.occlusionHistoryViewProj, float4(P, 1.0));
     if (now.w <= 0.0 || then.w <= 0.0) return float4(term, 1.0, 1.0);
-    // The camera's motion in term texels: none for a still camera, whose texels read their own history.
-    const float2 motion = (then.xy / then.w - now.xy / now.w) * float2(0.25, -0.25) * quenchFrame.screen.xy;
+    // The motion in term texels: none for a still camera and scene, whose texels read their own history.
+    const bool vectors = ss.rayOrigin.w > 0.5;
+    const float2 motion = (vectors ? -0.5 * motionTex.Load(int3(p, 0)).xy
+                                   : (then.xy / then.w - now.xy / now.w) * float2(0.25, -0.25)) *
+                          quenchFrame.screen.xy;
     const float2 t = float2(h) + motion;
     const int2 t0 = int2(floor(t));
     const float2 f = t - floor(t);
-    // The surface's depth in the history's frame. Another surface: further off than the blur's tolerance, or than a
-    // quarter of the effect's radius where that is less (a camera far away with a narrow view).
-    const float expected = then.z / then.w;
+    // The surface's depth in the history's frame: x: where it stands, y: where it moves with the camera (a cabin
+    // around it). Another surface: further off than the blur's tolerance, or than a quarter of the effect's radius
+    // where that is less (a camera far away with a narrow view).
+    const float2 expected = float2(then.z / then.w, vectors ? term.g : then.z / then.w);
     const float tolerance = min(ss.occlusionParams.z, 0.25 * ss.occlusion.z / now.w);
-    const float invTolerance = 1.0 / (tolerance * expected);
+    const float2 invTolerance = 1.0 / (tolerance * expected);
     float sum = 0.0, length = 0.0, weight = 0.0;
     for (int j = 0; j < 2; ++j)
         for (int i = 0; i < 2; ++i) {
@@ -211,7 +220,8 @@ float4 ss_gtao_temporal_fs(FullscreenOut vin) : SV_Target0 {
             if (any(q < int2(0, 0)) || any(q > halfLast)) continue;
             const float3 old = historyTex.Load(int3(q, 0)).rgb;
             const float bilinear = (i == 0 ? 1.0 - f.x : f.x) * (j == 0 ? 1.0 - f.y : f.y);
-            const float w = old.g > 0.0 ? bilinear * saturate(2.0 - 2.0 * abs(old.g - expected) * invTolerance) : 0.0;
+            const float2 off = abs(old.g - expected) * invTolerance;
+            const float w = old.g > 0.0 ? bilinear * saturate(2.0 - 2.0 * min(off.x, off.y)) : 0.0;
             sum += old.r * w;
             length += old.b * w;
             weight += w;

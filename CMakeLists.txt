@@ -396,6 +396,10 @@ if(NOT QUENCH_HEADLESS)
         src/render/MeshStream.cpp
         src/render/SceneParticles.cpp
         src/render/ScreenSpace.cpp
+        src/render/SkyAir.cpp
+        src/render/SkyCube.cpp
+        src/render/SunGlare.cpp
+        src/render/EyeAdaptation.cpp
         src/render/TemporalFilter.cpp
         src/render/ToneMap.cpp
         src/render/Water.cpp)
@@ -408,9 +412,12 @@ if(NOT QUENCH_HEADLESS)
                                                quench_particles quench_weather quench_water PRIVATE quench_meshoptimizer)
     quench_add_shaders(quench_render NAME render_frame SOURCE src/render/shaders/frame.hlsl
         ENTRIES fullscreen_vs:vertex shadow_vs:vertex shadow_fs:fragment depth_vs:vertex sky_fs:fragment
-                velocity_fs:fragment velocity_obj_vs:vertex velocity_skin_vs:vertex velocity_obj_fs:fragment
+                sky_face_fs:fragment velocity_fs:fragment velocity_front_fs:fragment velocity_obj_vs:vertex velocity_skin_vs:vertex velocity_obj_fs:fragment
                 velocity_cutout_fs:fragment taa_fs:fragment bloom_down_fs:fragment bloom_up_fs:fragment tonemap_fs:fragment
-                tonemap_far_fs:fragment fxaa_fs:fragment)
+                tonemap_far_fs:fragment eye_fs:fragment fxaa_fs:fragment)
+    # The sun's glare in the lens (RenderSettings::sunGlare).
+    quench_add_shaders(quench_render NAME render_glare SOURCE src/render/shaders/glare.hlsl
+        ENTRIES glare_visible_fs:fragment glare_fs:fragment)
     quench_add_shaders(quench_render NAME render_standard SOURCE src/render/shaders/standard.hlsl
         ENTRIES surface_vs:vertex surface_fs:fragment surface_basic_fs:fragment surface_local_shadows_fs:fragment
                 surface_solid_fs:fragment surface_solid_basic_fs:fragment surface_solid_local_shadows_fs:fragment
@@ -441,7 +448,7 @@ if(NOT QUENCH_HEADLESS)
     # its accumulation, the sky with the clouds, the clouds over the scene's surfaces, the 2D layer, the sky cube's
     # faces; their noise, drawn once.
     quench_add_shaders(quench_render NAME render_clouds SOURCE src/render/shaders/clouds.hlsl
-        ENTRIES weather_map_fs:fragment cloud_shadow_fs:fragment cloud_shadow_layer_fs:fragment
+        ENTRIES weather_map_fs:fragment cloud_heaps_fs:fragment cloud_shadow_fs:fragment cloud_shadow_layer_fs:fragment
                 cloud_march_fs:fragment cloud_temporal_fs:fragment sky_clouds_fs:fragment sky_layer_fs:fragment
                 sky_cube_fs:fragment sky_cube_layer_fs:fragment clouds_over_fs:fragment
                 clouds_over_layer_fs:fragment)
@@ -464,18 +471,29 @@ if(NOT QUENCH_HEADLESS)
     quench_add_shaders(quench_render NAME render_water SOURCE src/render/shaders/water.hlsl
         ENTRIES water_spectrum_cs:compute water_fft_cs:compute water_resolve_fs:fragment water_copy_fs:fragment
                 water_bed_fs:fragment water_wake_fs:fragment water_under_fs:fragment
+                water_light_vs:vertex water_light_fs:fragment
                 water_vs:vertex water_fs:fragment water_hull_fs:fragment water_bounded_fs:fragment)
     # Ray tracing (gpu::Caps::rayTracing): the rayquery entries need DXC (cmake/QuenchDxc.cmake); without it the sets
     # have the other entries only and the renderer uses the shadow maps and the sky's light.
     quench_add_shaders(quench_render NAME render_raytrace SOURCE src/render/shaders/raytrace.hlsl
         ENTRIES rt_shadow_fs:fragment:rayquery rt_shadow_local_fs:fragment:rayquery
-                rt_water_shadow_fs:fragment:rayquery rt_denoise_fs:fragment)
+                rt_water_shadow_fs:fragment:rayquery rt_denoise_fs:fragment
+                rt_sun_mask_fs:fragment)
     quench_add_shaders(quench_render NAME render_raylight SOURCE src/render/shaders/raylight.hlsl
         ENTRIES rt_reflect_fs:fragment:rayquery rt_indirect_fs:fragment:rayquery rt_probe_trace_fs:fragment:rayquery
                 pt_fs:fragment:rayquery rt_reflect_maps_fs:fragment:rayquery rt_indirect_maps_fs:fragment:rayquery
                 rt_probe_trace_maps_fs:fragment:rayquery pt_maps_fs:fragment:rayquery
                 rt_water_fs:fragment:rayquery rt_water_maps_fs:fragment:rayquery
-                rt_probe_data_fs:fragment rt_probe_irradiance_fs:fragment rt_probe_distance_fs:fragment)
+                rt_gather_fs:fragment:rayquery rt_gather_maps_fs:fragment:rayquery
+                rt_probe_data_fs:fragment rt_probe_irradiance_fs:fragment rt_probe_distance_fs:fragment
+                rt_mirror_mask_fs:fragment
+                rt_pane_fill_fs:fragment)
+    quench_add_shaders(quench_render NAME render_gather SOURCE src/render/shaders/gather.hlsl
+        ENTRIES gather_place_fs:fragment gather_project_fs:fragment gather_temporal_fs:fragment
+                gather_resolve_fs:fragment)
+    # The leaves of cut-out meshes as solid triangles, for the rays that gather diffuse light.
+    quench_add_shaders(quench_render NAME render_rthin SOURCE src/render/shaders/rthin.hlsl
+        ENTRIES ray_thin_cs:compute)
     quench_add_shaders(quench_render NAME render_raydenoise SOURCE src/render/shaders/raydenoise.hlsl
         ENTRIES rt_temporal_fs:fragment rt_temporal_deviation_fs:fragment rt_atrous_fs:fragment
                 rt_denoise_inputs_fs:fragment)

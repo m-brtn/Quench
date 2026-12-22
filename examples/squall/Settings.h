@@ -97,6 +97,8 @@ struct WeatherPreset {
     // What a closed deck of this weather passes of the light above it (the renderer's estimate: a third under thin
     // stratus, a tenth under a storm): the camera opens up by it, as a photographer would.
     float deck = 0.3f;
+    // RenderSettings::cloudAdaptation by day: how far the exposure follows the light under the clouds of the moment.
+    float adaptation = 0.35f;
 };
 const std::array<WeatherPreset, 6>& weatherPresets();
 

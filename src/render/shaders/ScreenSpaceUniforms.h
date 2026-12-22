@@ -16,7 +16,8 @@ struct QUENCH_ALIGN16 ScreenSpaceUniforms {
     float4 occlusionParams;
     // The camera rays (xyz): the position at reversed depth 1 of the point at render pixel coordinates (x, y) (pixel
     // centers at .5), relative to the camera, is rayOrigin + x * rayX + y * rayY; at depth d it is that divided by d
-    // (the projection is infinite: the view depth is near / d).
+    // (the projection is infinite: the view depth is near / d). rayOrigin.w: 1 where the occlusion's history has the
+    // frame's motion vectors.
     float4 rayOrigin;
     float4 rayX;
     float4 rayY;

@@ -16,6 +16,11 @@
 #define QUENCH_RT_MASK_VISIBLE 4u     // seen by reflection, indirect light and path rays (opaque and cut-out)
 #define QUENCH_RT_MASK_SEE_THROUGH 8u // translucent, seen by path rays
 #define QUENCH_RT_MASK_EMITTER 16u    // the shape of an area light, seen by path rays
+// The rays that gather diffuse light (the probe grid's and the screen's probes) meet the same surfaces as solid ones:
+// cut-out leaves as the triangles of rthin.hlsl, both sides of every wall. No ray stops on its way to ask a texture.
+#define QUENCH_RT_MASK_LIGHT 32u        // seen by those rays
+#define QUENCH_RT_MASK_LIGHT_CASTER 64u // shades what they meet
+#define QUENCH_RT_THIN_GROUP 64
 
 QUENCH_SHARED_BEGIN
 
@@ -29,7 +34,8 @@ struct QUENCH_ALIGN16 RayTracingUniforms {
     // the view depth), z: radius of the ambient occlusion (a) in pixels, w: unused
     float4 denoise;
     // x: channels of the local lights' ray-traced shadows in use (LocalLight::cone.y = channel + 1, and the lamps'
-    // images' LightUniforms::lampLow.w), y: 1 when they are hard and written without denoising, zw: unused
+    // images' LightUniforms::lampLow.w), y: 1 when they are hard and written without denoising, z: above 0 where the
+    // sun's rays leave out pixels that have a history (rt_sun_mask_fs): the depth tolerance of that, w: unused
     float4 local;
 };
 
@@ -81,7 +87,10 @@ struct QUENCH_ALIGN16 RayHitUniforms {
     // x: the probes are traced in this many turns (1, 2, 4 or 8), y: this frame's turn, z: 1 where a probe can have
     // no value (this or the previous frame in turns, or classification), w: unused
     float4 probeTurns;
-    // The path tracer: x: bounces, y: samples so far, z: 1 on the first sample, w: unused
+    // The path tracer: x: bounces, y: samples so far, z: 1 on the first sample. Reflections: w: 1 for the panes of
+    // glass in front of the scene (rt_reflect_fs: mirror directions, the pane's view depth in alpha), y: the distance
+    // (m) beyond which the panes' rays meet solid leaves (QUENCH_RT_MASK_LIGHT), z: 1 to trace every other block of
+    // pixels of what is not metal (rt_mirror_mask_fs), for panes 1 while their picture of half the size is drawn
     float4 path;
     float4x4 rotation; // a random rotation of the probe rays, new every frame
     // The floor of a water with an end, seen through its level (rt_water_fs): x: the level (world y, m), y: 1 / the
@@ -89,12 +98,39 @@ struct QUENCH_ALIGN16 RayHitUniforms {
     float4 water;
     // Its rectangle: xy: the centre (world xz, m), zw: the half extents (m)
     float4 waterBounds;
+    // The scene's water as the rays meet it (RaySea.hlsli): x: its level (world y, m), y: how many cascades of waves
+    // the textures hold (0: none yet), z: the mean square slope of the waves no texture holds, w: 1 when there is one
+    float4 sea;
+    float4 seaPatches;    // per cascade: 1 / its patch's length (1/m; 0: none)
+    float4 seaSlopes;     // per cascade: the mean square slope of its waves
+    float4 seaShoal;      // per cascade: 1 / the depth from which its waves are whole over a bed (1/m)
+    float4 seaBody;       // rgb: the share of the light that a deep water sends back, w: modes per side of a cascade
+    float4 seaExtinction; // rgb: what a metre of the water takes from the light (1/m), w: 1 when the bed map is read
+    float4 seaBounds;     // a water with an end: xy: the centre (world xz, m), zw: the half extents (0: the open sea)
+    float4 seaBed[2];     // the bed map's squares, the finest first: xy: the centre, z: 1 / the side (0: none)
+    // The rays of the screen's probes (rt_gather_fs): x: 1 when the last frame's image is there: a hit that the screen
+    // shows takes its light from it, y: how long the rays are (m), zw: unused
+    float4 gather;
+};
+
+// The screen's probes over the frames (gather.hlsl).
+// A mesh for rthin.hlsl.
+struct QUENCH_ALIGN16 RayThinUniforms {
+    float4 mesh; // x: first index in the index table, y: its vertices (RayInstanceData::geometry.y), both asuint(),
+                 // z: triangles, w: the first word of its place in the target, asuint()
+    float4 cut;  // x: alpha cutoff, y: the material's own alpha, zw: the texture's size
+};
+
+struct QUENCH_ALIGN16 GatherUniforms {
+    // x: 1 when the last frame's probes are there, y: how many frames the mean holds at most (1..14), zw: unused
+    float4 history;
 };
 
 // The temporal denoiser (raydenoise.hlsl).
 struct QUENCH_ALIGN16 RayDenoiseUniforms {
     // x: the longest history (frames), y: depth tolerance (relative), z: 1: the history scales with the signal's
-    // alpha (reflections: rough ones keep more), w: 1: no history (a camera cut, a new target)
+    // alpha (reflections: rough ones keep more), 2: also, a pixel with the negative of its alpha has no sample in
+    // this frame, w: 1: no history (a camera cut, a new target)
     float4 temporal;
     // x: step of this a-trous pass (pixels), y: plane distance tolerance (relative to the view depth), z: 1: the
     // radius scales with the signal's alpha, w: unused
