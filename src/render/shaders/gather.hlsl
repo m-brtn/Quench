@@ -9,8 +9,8 @@
 #include "quench/Gather.hlsli"
 #include "quench/WaterLight.hlsli"
 
-#include "GatherRays.hlsli"
 #include "RayTracingUniforms.h"
+#include "GatherRays.hlsli"
 
 #if defined(QUENCH_ENTRY_gather_place_fs)
 Texture2D<float> depthTex : QUENCH_TEXTURE(0);
@@ -35,7 +35,7 @@ float4 gather_place_fs(FullscreenOut vin) : SV_Target0 {
         if (d <= 0.0 || quenchGatherNear(quenchGatherPoint(float2(p) + 0.5, rtViewDepth(d))) <= 0.0) continue;
         const float4 g = normalTex.Load(int3(p, 0));
         // A leaf's roughness is stored with 2 added (surface_gbuffer_fs).
-        return quenchGatherPack(offset, rtViewDepth(d), normalize(g.xyz), g.w > 1.5, 0.0);
+        return quenchGatherPack(offset, rtViewDepth(d), normalize(g.xyz), g.w > 1.5);
     }
     return float4(0.0, 0.0, 0.0, 0.0);
 }
@@ -111,6 +111,9 @@ SamplerState lastSampler : QUENCH_SAMPLER(2);
 Texture2D<float4> motionTex : QUENCH_TEXTURE(3);
 SamplerState motionSampler : QUENCH_SAMPLER(3);
 
+// The mean that tells a change of the light from its noise holds this many frames.
+static const float kGatherFew = 6.0;
+
 // How much a probe at Q stands where one at P does: in the same plane and turned alike, or among the same leaves.
 float gatherLike(QuenchGatherPlace own, float3 P, QuenchGatherPlace other, float3 Q) {
     if (own.leaf != other.leaf) return 0.0;
@@ -129,19 +132,22 @@ float4 gather_temporal_fs(FullscreenOut vin) : SV_Target0 {
     const int2 tile = texel - part * tiles;
     const float4 m = placeTex.Load(int3(tile, 0));
     if (m.x < 0.5) return float4(0.0, 0.0, 0.0, 0.0);
+    if (all(part == 0)) return m;
     const QuenchGatherPlace own = quenchGatherUnpack(tile, m);
     const float3 P = quenchGatherPoint(own.pixel, own.depth);
 
-    // The probe of the last frame that stood where this one stands: the best near the place it had on the screen. Its
-    // depth is brought to this frame both for a scene that stands and for one that moves with the camera (a boat).
-    int2 from = int2(0, 0);
-    float age = 0.0;
+    // What the last frame's probes around this one's place kept, each by how well it stood where this one stands, how
+    // near and how many frames it holds. Its depth is brought to this frame both for a scene that stands and for one
+    // that moves with the camera (a boat). The nearest probe alone would let the light jump: a probe stands on another
+    // pixel every frame, and the nearest one is another one each time.
+    const int2 course = int2(2, 1) * tiles;
+    float4 before = float4(0.0, 0.0, 0.0, 0.0), went = before;
+    float held = 0.0;
     [branch] if (gather.history.x > 0.5) {
         const float2 motion = motionTex.Load(int3(int2(own.pixel), 0)).xy * quenchFrame.screen.xy;
         const float2 was = own.pixel - motion;
         const float stood = mul(quenchFrame.prevViewProj, float4(P, 1.0)).w;
         const int2 centre = int2(floor(was / float(QUENCH_GATHER_TILE)));
-        float best = 0.1;
         [loop] for (int k = 0; k < 9; ++k) {
             const int2 t = centre + int2(k % 3, k / 3) - 1;
             if (any(t < 0) || any(t >= tiles)) continue;
@@ -152,19 +158,29 @@ float4 gather_temporal_fs(FullscreenOut vin) : SV_Target0 {
             const float2 off = (p.pixel - was) / float(QUENCH_GATHER_TILE);
             const float like = max(gatherLike(own, P, p, quenchGatherPoint(now, p.depth + own.depth - stood)),
                                    gatherLike(own, P, p, quenchGatherPoint(now, p.depth)));
-            const float w = like * exp2(-0.7 * dot(off, off));
-            if (w > best) {
-                best = w;
-                from = t;
-                age = p.age;
-            }
+            const float w = like * exp2(-4.0 * dot(off, off));
+            if (w <= 0.0) continue;
+            const float4 c = lastTex.Load(int3(t + course, 0));
+            before += lastTex.Load(int3(t + part * tiles, 0)) * (w * c.z);
+            went += float4(c.x, c.y, 1.0, c.w) * (w * c.z);
+            held += w;
         }
     }
-    const float older = min(age + 1.0, gather.history.y);
-    if (all(part == 0)) return float4(m.x + 128.0 * older, m.yzw);
+    float age = 0.0;
+    if (held > 0.05 && went.z > 0.0) {
+        before /= went.z;
+        age = went.z / held;
+        went /= went.z;
+    }
+    // Light that changed for good: the mean of the last few frames has left the long one by more than its rays' noise
+    // explains. The long one is cut short then.
+    const float noise = sqrt(max(went.w - went.y * went.y, 0.0) * (1.0 / (2.0 * kGatherFew - 1.0))) + 0.01 * went.y;
+    const float change = saturate(0.5 * abs(went.x - went.y) / max(noise, 1e-5) - 1.5);
+    const float older = min(age + 1.0, lerp(gather.history.y, min(kGatherFew, gather.history.y), change));
 
     // This frame's light among the neighbours on the same surface, farther out while there is no history.
     const int reach = age < 3.0 ? 2 : 1;
+    const bool coursePart = all(part == int2(2, 1));
     float4 light = float4(0.0, 0.0, 0.0, 0.0);
     float total = 0.0;
     [loop] for (int y = -reach; y <= reach; ++y) {
@@ -177,13 +193,23 @@ float4 gather_temporal_fs(FullscreenOut vin) : SV_Target0 {
             const float like = x == 0 && y == 0 ? 1.0 : gatherLike(own, P, p, quenchGatherPoint(p.pixel, p.depth));
             if (like <= 0.0) continue;
             const float w = like * exp2(-0.6 * float(x * x + y * y));
-            light += lightTex.Load(int3(t + part * tiles, 0)) * w;
+            [branch] if (coursePart)
+                light.x += w * luminance(float3(lightTex.Load(int3(t + int2(1, 0) * tiles, 0)).x,
+                                                lightTex.Load(int3(t + int2(0, 1) * tiles, 0)).x,
+                                                lightTex.Load(int3(t + tiles, 0)).x));
+            else
+                light += lightTex.Load(int3(t + part * tiles, 0)) * w;
             total += w;
         }
     }
     light /= max(total, 1e-4);
-    [branch] if (age > 0.0) light = lerp(lastTex.Load(int3(from + part * tiles, 0)), light, 1.0 / older);
-    return light;
+    if (coursePart) {
+        // The mean over the last few frames and over all that are kept, how many those are, and the mean of the square.
+        const float l = light.x;
+        return float4(lerp(went.x, l, 1.0 / min(older, kGatherFew)), lerp(went.y, l, 1.0 / older), older,
+                      lerp(went.w, l * l, 1.0 / older));
+    }
+    return lerp(before, light, 1.0 / older);
 }
 #endif
 
@@ -201,6 +227,43 @@ Texture2D<float4> irradianceTex : QUENCH_TEXTURE(3);
 SamplerState irradianceSampler : QUENCH_SAMPLER(3);
 Texture2D<float4> distanceTex : QUENCH_TEXTURE(4);
 SamplerState distanceSampler : QUENCH_SAMPLER(4);
+Texture2D<float4> lastTex : QUENCH_TEXTURE(5); // what this pass made of the last frame
+SamplerState lastSampler : QUENCH_SAMPLER(5);
+Texture2D<float4> motionTex : QUENCH_TEXTURE(6);
+SamplerState motionSampler : QUENCH_SAMPLER(6);
+Texture2D<float> lastDepthTex : QUENCH_TEXTURE(7);
+SamplerState lastDepthSampler : QUENCH_SAMPLER(7);
+
+// The light that the last frames had for the surface at P, seen at a pixel: the pixels around its place in the last
+// frame that showed it. frames: how many are in it (0: none showed it).
+float4 gatherKept(int2 p, float3 P, float depth, int side, out float frames) {
+    const float2 at = float2(p) - motionTex.Load(int3(p, 0)).xy * quenchFrame.screen.xy;
+    const int2 base = int2(floor(at));
+    const float2 f = at - float2(base);
+    const int2 size = int2(quenchFrame.screen.xy);
+    // As far away as it stood then, or as far as it is now (the cabin of a boat around the camera).
+    const float stood = mul(quenchFrame.prevViewProj, float4(P, 1.0)).w;
+    float4 sum = float4(0.0, 0.0, 0.0, 0.0);
+    float total = 0.0;
+    frames = 0.0;
+    [unroll] for (int k = 0; k < 4; ++k) {
+        const int2 o = int2(k & 1, k >> 1);
+        const int2 q = base + o;
+        if (any(q < 0) || any(q >= size)) continue;
+        const float z = rtViewDepth(lastDepthTex.Load(int3(q, 0)));
+        if (min(abs(z - stood), abs(z - depth)) > 0.04 * depth) continue;
+        // A little for the ones beside it: at an edge the camera's jitter shows another surface at the place itself.
+        const float w = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y) + 0.01;
+        const float4 front = lastTex.Load(int3(q, 0));
+        if (front.a < 1.0) continue;
+        sum += (side == 0 ? front : lastTex.Load(int3(q.x + side, q.y, 0))) * w;
+        frames += (front.a - 1.0) * 64.0 * w;
+        total += w;
+    }
+    if (total <= 0.0) return sum;
+    frames /= total;
+    return sum / total;
+}
 
 // quenchGathered()'s two halves. Where no probe stands on a pixel's surface its light is the probe grid's, or the
 // sky's beyond that, and none comes up from the waves.
@@ -231,6 +294,22 @@ float4 gather_resolve_fs(FullscreenOut vin) : SV_Target0 {
         }
         light = lerp(rest, light, a.found);
     }
-    return float4(light, other ? a.found * a.water.x / (a.water.y + 0.005) : 1.0);
+    float4 result = float4(light, other ? a.found * a.water.x / (a.water.y + 0.005) : 1.0);
+    // The probes stand on other pixels every frame. On a bent surface or at an edge that changes which of them a pixel
+    // finds: its light is the mean of the last frames.
+    float older = 1.0;
+    [branch] if (gather.history.y > 1.0) {
+        float frames;
+        const float4 kept = gatherKept(p, P, rtViewDepth(d), other ? width : 0, frames);
+        if (frames > 0.0) {
+            // Light that changed for good comes through sooner.
+            const float a0 = luminance(kept.rgb), b0 = luminance(result.rgb);
+            const float change = saturate(4.0 * abs(a0 - b0) / max(max(a0, b0), 1e-4) - 2.0);
+            older = min(floor(frames + 1.5), lerp(gather.history.y, 2.0, change));
+            result = lerp(kept, result, 1.0 / older);
+        }
+    }
+    if (!other) result.a = 1.0 + older / 64.0;
+    return result;
 }
 #endif

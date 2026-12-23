@@ -167,7 +167,7 @@ public:
     const gpu::Texture& indirect() const { return m_indirect; }
     // What each pixel's surface takes from the screen's probes (quenchGathered in quench/Gather.hlsli). Valid after
     // gatherLight().
-    const gpu::Texture& gathered() const { return m_gathered; }
+    const gpu::Texture& gathered() const { return m_gathered[std::size_t(m_gatheredIndex)]; }
     // Reflection direction and eye distance on the displaced grid (zero distance skips the pixel).
     const gpu::Texture& waterDirections() const { return m_waterDirections; }
     gpu::TextureRef traceWaterMirror(gpu::CommandBuffer& commands, shader::RayHitUniforms uniforms,
@@ -346,9 +346,11 @@ private:
     gpu::Texture m_marks; // the pixels that a pass's rays start from
     gpu::Texture m_waterFloor, m_waterDirections, m_waterMirror;
     // The screen's probes: where they stand, their rays, this frame's light and its mean of the last two frames.
-    gpu::Texture m_gatherPlace, m_gatherRays, m_gatherLight, m_gathered;
+    gpu::Texture m_gatherPlace, m_gatherRays, m_gatherLight;
     std::array<gpu::Texture, 2> m_gather;
     int m_gatherIndex = 0;
+    std::array<gpu::Texture, 2> m_gathered; // what the pixels take from them, in this frame and in the last one
+    int m_gatheredIndex = 0;
     bool m_gatherValid = false;
     // The nearest panes, what they mirror and the same from one ray in four, at half the size (rt_pane_fill_fs).
     gpu::Texture m_paneDepth, m_paneNormal, m_paneAlbedo, m_paneMirror, m_paneSparse, m_paneSparseMarks;

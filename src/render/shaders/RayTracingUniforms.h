@@ -125,7 +125,8 @@ struct QUENCH_ALIGN16 RayThinUniforms {
 
 // The screen's probes over the frames (gather.hlsl).
 struct QUENCH_ALIGN16 GatherUniforms {
-    // x: 1 when the last frame's probes are there, y: how many frames the mean holds at most (1..14), zw: unused
+    // x: 1 when the last frame's probes are there (gather_resolve_fs: the probe grid), y: how many frames the mean
+    // holds at most (there a pixel's mean, 0 without the last frame's), zw: unused
     float4 history;
 };
 

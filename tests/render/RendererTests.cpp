@@ -7163,6 +7163,53 @@ QUENCH_TEST(renderer_screen_probes_find_hidden_light) {
     CHECK(sum(outside) < 6, "beyond the range the environment's light: %d", sum(outside));
 }
 
+// The probes stand on other pixels in every frame, and the light on what stands still must not show it: a floor and a
+// ball under a black roof that take the sky's light past its edges.
+QUENCH_TEST(renderer_screen_probes_hold_still) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    settings.indirectLight = IndirectLight::Gather;
+    settings.probeSpacing = 0.5f;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    if (renderer->effects().indirectLight != IndirectLight::Gather) QUENCH_SKIP("requires ray tracing");
+    Scene scene(device);
+    Environment e = sunOnly();
+    e.skyZenith = e.skyHorizon = e.skyGround = glm::vec3(1.0f);
+    e.fogColor = glm::vec3(1.0f / 0.85f); // skyRadiance's below-horizon blend
+    scene.setEnvironment(e);
+    const MaterialId light = scene.addMaterial({.baseColor = glm::vec4(0.8f, 0.8f, 0.8f, 1), .roughness = 1});
+    scene.addInstance({.mesh = addMesh(scene, planeMesh(glm::vec2(20.0f))), .material = light});
+    scene.addInstance({.mesh = addMesh(scene, sphereMesh(0.4f)),
+                       .material = light,
+                       .transform = glm::translate(glm::mat4(1.0f), {0, 0.4f, 0.6f})});
+    scene.addInstance({.mesh = addMesh(scene, boxMesh(glm::vec3(3.0f, 0.05f, 3.0f))),
+                       .material = scene.addMaterial({.baseColor = glm::vec4(0.0f, 0.0f, 0.0f, 1), .roughness = 1}),
+                       .transform = glm::translate(glm::mat4(1.0f), {0, 1.2f, 0})});
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    View view = lookAt(glm::vec3(0, 0.7f, 4.0f), glm::vec3(0, 0.2f, 0));
+    view.probeCenter = glm::vec3(0, 1.0f, 0);
+    const glm::ivec2 from = pixelOf(view, {-1.2f, 0, 1.4f}), to = pixelOf(view, {1.2f, 0.75f, 0.6f});
+    std::vector<Rgba8> before = settle(device, *renderer, scene, view, *target, 90);
+    double mean = 0.0, step = 0.0;
+    int count = 0;
+    for (int frame = 0; frame < 12; ++frame) {
+        const std::vector<Rgba8> now = settle(device, *renderer, scene, view, *target, 1);
+        for (int y = std::min(from.y, to.y); y <= std::max(from.y, to.y); ++y)
+            for (int x = std::min(from.x, to.x); x <= std::max(from.x, to.x); ++x, ++count) {
+                const float v = sceneValue(at(now, {x, y})).g;
+                mean += double(v);
+                step += double(std::abs(v - sceneValue(at(before, {x, y})).g));
+            }
+        before = now;
+    }
+    REQUIRE(count > 0 && mean > 0.0, "%d pixels", count);
+    std::printf("  under the roof %.4f, its change from frame to frame %.2f%%\n", mean / count, 100.0 * step / mean);
+    CHECK(mean / count > 0.05, "it has the sky's light: %.4f", mean / count);
+    CHECK(step < 0.01 * mean, "it jumps from frame to frame by %.2f%%", 100.0 * step / mean);
+}
+
 // A glowing panel behind a leaf, darkness in front of it: the probes keep the direction of their light, so it comes
 // through the leaf, and an opaque sheet beside it stays dark.
 QUENCH_TEST(renderer_screen_probes_light_a_leaf_from_behind) {

@@ -1276,10 +1276,11 @@ by default until measured on the iPhone, and each runs from the prepass at the r
   about 3 ms at any render scale. A probe's turn is a sub-lattice of the grid (2 turns a 3D checkerboard, 8 every
   other probe along each axis), so every frame's probes are spread evenly; the probe ray target's rows are ordered by
   turn and a frame traces one band of them (a scissor). The irradiance and distance passes still run over every
-  probe: the others keep their values. The hysteresis stays 0.97 per update, so light follows a change n times more
-  slowly in frames. Validity is the irradiance alpha: a probe that comes into a scrolling grid and is not in this
-  frame's turn gets alpha 0 and is left out of the shading (`Probes.hlsli` multiplies its weight by the alpha) until
-  it is traced, instead of showing the light of the cell its slot held before or black; a grid that moves by more than
+  probe: the others keep their values. The hysteresis stays 0.97 per update (0.95 for a grid that moves with
+  `View::indirectFrame`), so light follows a change n times more slowly in frames. Validity is the irradiance alpha:
+  a probe that comes into a scrolling grid and is not in this frame's turn gets alpha 0 and is left out of the shading
+  (`Probes.hlsli` multiplies its weight by the alpha) until it is traced, instead of showing the light of the cell its
+  slot held before or black; a grid that moves by more than
   a cell along an axis (a jump) traces every probe that frame, as a restart does. `RenderStats::probes` is the probes
   traced this frame (2048 / n). With n = 1 the frame is the one before, bit for bit (the demo's ray tracing and
   tunnel captures, mean difference 0.0000). Test `renderer_probe_grid_updates_in_turns` (native backend): a tile lit
@@ -1303,9 +1304,12 @@ by default until measured on the iPhone, and each runs from the prepass at the r
 - **Probe relocation** (`probeRelocation`, default off; 2026-11-07): each traced probe moves inside its cell out of
   geometry (Majercik et al. 2021, "Scaling Probe-Based Real-Time Dynamic Global Illumination for Production"): a
   probe whose rays see more than a quarter back faces is inside and moves through the nearest one, a probe nearer than
-  0.2 spacings to a surface moves away from it, otherwise it moves back toward the middle of its cell; a move that
-  would take it further than 0.45 spacings from the middle is not made. A probe data pass (`rt_probe_data_fs`, a
-  texel per probe, before the irradiance and distance passes) keeps each probe's offset and state; the irradiance
+  0.2 spacings to a surface moves away from it by half of what is missing, otherwise it moves back toward the middle
+  of its cell by 5 % of the way per update; a move that would take it further than 0.45 spacings from the middle is
+  not made. In a gap narrower than 0.4 spacings the probe settles in the middle between the two sides. Before
+  2026-12-23 it was pushed all the way off one side and then off the other, update after update, and the light around
+  it came and went for good (seen in a boat's cabin with probes 0.55 m apart). A probe data pass
+  (`rt_probe_data_fs`, a texel per probe, before the irradiance and distance passes) keeps each probe's offset and state; the irradiance
   atlas gets a copy of it in rows below its tiles, which the shading and the next frame's rays read (the rays start
   from the moved probe, the shading weighs the probe where it is). New probes and a restart start from the middle.
 - **Probe classification** (`probeClassification`, default off; 2026-11-07): a probe whose rays have hit no front
@@ -1397,11 +1401,16 @@ by default until measured on the iPhone, and each runs from the prepass at the r
 
   A probe keeps the light per colour channel as a mean and a direction, not as one value. So it shades normal maps,
   comes through a leaf from behind (`QUENCH_SURFACE_BACKLIGHT`), and gives rough reflections their share of the
-  sky. Its light is averaged with that of like probes around it and over up to 14 frames. Then every pixel takes what its own
-  surface gets from the four probes around it, by plane and normal. Where none fits (a thin stem) it asks two more at
-  random. Timed ranges `gather` with `gather_rays` and `gather_resolve` in it. Sources: `RayTracing::gatherLight`,
-  `src/render/shaders/gather.hlsl`, `rt_gather_fs` in `raylight.hlsl`, `quench/Gather.hlsli`.
+  sky. Its light is averaged with that of like probes around it and over up to 32 frames. Then every pixel takes what
+  its own surface gets from the four probes around it, by plane and normal. Where none fits (a thin stem) it asks two
+  more at random. Timed ranges `gather` with `gather_rays` and `gather_resolve` in it. Sources:
+  `RayTracing::gatherLight`, `src/render/shaders/gather.hlsl`, `rt_gather_fs` in `raylight.hlsl`, `quench/Gather.hlsli`.
 
+  - *Steady light.* A probe stands on another pixel in every frame. So its past is the mean of all the last frame's
+    probes near its place, not of the nearest one alone, and every pixel also keeps the mean of its own light over up
+    to 12 frames. Light that changes for good comes through sooner: a probe also keeps the mean of its last 6 frames
+    and shortens the long one when the two differ by more than the noise of its rays, and a pixel shortens its mean to
+    2 frames where the brightness changes by more than about half.
   - *Water in the sun.* A ray that ends on the sea remembers whether the sun shines there. The probes keep that share
     of their rays beside the light, and what the waves throw back
     ([Water](water.md#the-light-the-waves-throw-back)) comes only from water that the surface sees and the sun
@@ -2155,8 +2164,9 @@ through MoltenVK and the native Metal backend, and `scene_assets_blend_shapes`.
   behind it take the sky cube.
 - Mirror images in lacquer are traced for half of the blocks of a frame. Where the history is lost (a cut, the edge
   of something moving) a block has its neighbours' image for a frame.
-- Screen probes: 9 rays a tile are few, and the picture lives off the average over 14 frames. After a cut or behind a
-  moving edge the light is soft for some frames. What is much thinner than 8 pixels borrows the light of the surfaces
+- Screen probes: 9 rays a tile are few, and the picture lives off the averages over 32 and 12 frames. After a cut or
+  behind a moving edge the light is soft for some frames, and a small change of the light takes about half a second
+  to come through at 60 frames per second. What is much thinner than 8 pixels borrows the light of the surfaces
   around it. The transparent surfaces keep the probe grid's light.
 - MetalFX's denoising scaler was measured and compared with references in tests and in demo captures on the Mac;
   in motion it has not been looked at by a person yet.

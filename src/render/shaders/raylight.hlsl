@@ -668,6 +668,9 @@ static const float kProbeInside = 0.25;
 static const float kProbeMinFront = 0.2;
 static const float kProbeMaxOffset = 0.45;
 static const float kProbeNear = 1.5;
+// The share of its way back that a probe goes in one update: its few rays, other ones every time, miss the nearest
+// thing now and then.
+static const float kProbeReturn = 0.05;
 
 // A traced probe's data (xyz: offset from the middle of its cell, m; w: state) from its rays and its last data.
 float4 rtProbeUpdate(RtProbe p, float4 previous) {
@@ -707,11 +710,21 @@ float4 rtProbeUpdate(RtProbe p, float4 previous) {
         float3 moved = offset;
         if (inside) {
             moved += backDir * (closestBack + 0.5 * minFront);
-        } else if (closestFront < minFront) {
-            moved -= frontDir * (minFront - closestFront);
         } else {
+            // In a gap narrower than twice that distance it stands in the middle. Pushed off one side by all of it, it
+            // is pushed off the other in its next update, and the light around it comes and goes for good.
+            float behind = 1e30;
+            for (uint k = 0u; k < rays; k += quarter ? 4u : 1u) {
+                const float a = rayTex.Load(int3(int(k), int(p.row), 0)).a;
+                const float along = -dot(rtProbeRay(k, rays, rtHit.rotation), frontDir);
+                if (a > 0.0 && along > 0.5) behind = min(behind, a * along);
+            }
+            const float away = min(minFront, 0.5 * (closestFront + behind));
             const float l = length(offset);
-            if (l > 0.0) moved -= offset * (min(closestFront - minFront, l) / l);
+            if (closestFront < away)
+                moved -= frontDir * (0.5 * (away - closestFront));
+            else if (l > 0.0)
+                moved -= offset * (kProbeReturn * min(closestFront - away, l) / l);
         }
         if (dot(moved, moved) < kProbeMaxOffset * kProbeMaxOffset * spacing * spacing) offset = moved;
     }

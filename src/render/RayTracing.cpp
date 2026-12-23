@@ -45,9 +45,11 @@ constexpr std::uint32_t kTopRefitsPerBuild = 30;
 constexpr std::uint32_t kHitTextureSize = QUENCH_RT_HIT_TEXTURE_SIZE;
 constexpr std::uint32_t kMaxHitLayers = 64;
 constexpr std::uint32_t kWaterFloorLevels = 6; // of the water's traced floor: a blur of up to 32 pixels
-// The rays of the screen's probes (m): what lies beyond is the sky's light. The frames their mean holds.
+// The rays of the screen's probes (m): what lies beyond is the sky's light. The frames that the mean of a probe holds,
+// and that of a pixel's light from the probes around it.
 constexpr float kGatherReach = 120.0f;
-constexpr float kGatherFrames = 14.0f;
+constexpr float kGatherFrames = 32.0f;
+constexpr float kGatherPixelFrames = 12.0f;
 // Beyond this distance (m) a pane of glass mirrors solid leaves in place of cut-out ones (rt_reflect_fs).
 constexpr float kPaneDetail = 40.0f;
 // The triangles of cut-out meshes that a frame makes solid at most (one larger mesh is made alone), and how often a
@@ -348,7 +350,8 @@ bool RayTracing::ensureTargets(std::uint32_t width, std::uint32_t height, Textur
              createTarget(m_gatherLight, kLightFormat, across * 3, down * 2, "render gather light") &&
              createTarget(m_gather[0], kLightFormat, across * 3, down * 2, "render gather mean 0") &&
              createTarget(m_gather[1], kLightFormat, across * 3, down * 2, "render gather mean 1") &&
-             createTarget(m_gathered, kLightFormat, width * 2, height, "render gathered light");
+             createTarget(m_gathered[0], kLightFormat, width * 2, height, "render gathered light 0") &&
+             createTarget(m_gathered[1], kLightFormat, width * 2, height, "render gathered light 1");
     }
     if (ok && targets.panes)
         ok = createTarget(m_paneDepth, depthFormat, width, height, "render pane depth", depthUsage) &&
@@ -1220,7 +1223,7 @@ std::uint32_t RayTracing::updateProbes(gpu::CommandBuffer& commands, shader::Ray
     const std::uint32_t probes = std::uint32_t(kProbeCounts.x * kProbeCounts.y * kProbeCounts.z);
     const std::uint32_t band = probes / std::uint32_t(n);
     uniforms.probes =
-        glm::vec4(float(kProbeRays), m_grid.spacing * 2.0f, m_grid.local ? 0.90f : 0.97f, restart ? 1.0f : 0.0f);
+        glm::vec4(float(kProbeRays), m_grid.spacing * 2.0f, m_grid.local ? 0.95f : 0.97f, restart ? 1.0f : 0.0f);
     for (std::size_t c = 0; c < cascades; ++c)
         uniforms.previousGrid[c] = glm::vec4(glm::vec3(m_previousFirst[c]), 0.0f);
     // Probes can be without a value in frames in turns (or after them) and where classification leaves them out.
@@ -1454,10 +1457,10 @@ std::uint32_t RayTracing::gatherLight(gpu::CommandBuffer& commands, shader::RayH
         const gpu::TextureSamplerBinding rays[] = {{m_gatherPlace, point}, {m_gatherRays, point}};
         ok = fullscreen(m_gatherLight, m_gatherProjectPipeline, rays);
     }
+    const bool history = m_gatherValid && !inputs.reset && !m_frameReset;
     if (ok) {
         const gpu::Texture& last = m_gather[std::size_t(m_gatherIndex)];
         m_gatherIndex ^= 1;
-        const bool history = m_gatherValid && !inputs.reset && !m_frameReset;
         const shader::GatherUniforms block{glm::vec4(history ? 1.0f : 0.0f, kGatherFrames, 0.0f, 0.0f)};
         const gpu::TextureSamplerBinding mean[] = {
             {m_gatherPlace, point}, {m_gatherLight, point}, {last, point}, {inputs.velocity, point}};
@@ -1465,6 +1468,8 @@ std::uint32_t RayTracing::gatherLight(gpu::CommandBuffer& commands, shader::RayH
     }
     commands.beginTiming("gather_resolve");
     if (ok) {
+        const gpu::Texture& kept = m_gathered[std::size_t(m_gatheredIndex)];
+        m_gatheredIndex ^= 1;
         const bool grid = uniforms.params.w > 0.5f && m_probesValid;
         const gpu::Sampler& linear = *m_samplers.linear;
         const gpu::TextureSamplerBinding pixels[] = {
@@ -1472,9 +1477,13 @@ std::uint32_t RayTracing::gatherLight(gpu::CommandBuffer& commands, shader::RayH
             {m_gbufferNormal, point},
             {m_gather[std::size_t(m_gatherIndex)], point},
             {grid ? gpu::TextureRef(probeIrradiance()) : gpu::TextureRef(*m_samplers.white), linear},
-            {grid ? gpu::TextureRef(probeDistance()) : gpu::TextureRef(*m_samplers.white), linear}};
-        const shader::GatherUniforms block{glm::vec4(grid ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f)};
-        ok = fullscreen(m_gathered, m_gatherResolvePipeline, pixels, block);
+            {grid ? gpu::TextureRef(probeDistance()) : gpu::TextureRef(*m_samplers.white), linear},
+            {kept, point},
+            {inputs.velocity, point},
+            {previousDepth(), point}};
+        const shader::GatherUniforms block{
+            glm::vec4(grid ? 1.0f : 0.0f, history ? kGatherPixelFrames : 0.0f, 0.0f, 0.0f)};
+        ok = fullscreen(m_gathered[std::size_t(m_gatheredIndex)], m_gatherResolvePipeline, pixels, block);
     }
     commands.endTiming();
     commands.endTiming();

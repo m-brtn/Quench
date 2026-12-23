@@ -7,7 +7,8 @@
 // on (quenchGatherPack), then for red, green (below) and blue the light around it: x the mean, yzw the direction it comes
 // from. The diffuse light on a surface with the normal n is x + dot(yzw, n) (irradiance / pi). The map at the top right
 // knows whether the light that the waves throw up reaches the probe (quench/WaterLight.hlsli): of its rays toward the
-// water that would throw it, x those that met it in the sun, y all. A pass of the renderer finds for every pixel what its
+// water that would throw it, x those that met it in the sun, y all. The one below it is the renderer's own: how the
+// light there went over the last frames (gather_temporal_fs). A pass of the renderer finds for every pixel what its
 // surface takes from the probes around it, once however many surfaces are drawn there: quenchGathered() reads that.
 
 #include "quench/Common.hlsli"
@@ -28,12 +29,11 @@ struct QuenchGatherPlace {
     float depth;  // view depth (m)
     float3 normal;
     bool leaf; // a thin surface that light passes through: the probe looks all around, else over its surface
-    float age; // frames in its mean (0..14)
 };
 
 // Whole numbers up to 2048 are exact in a half float.
-float4 quenchGatherPack(int2 offset, float depth, float3 normal, bool leaf, float age) {
-    const float place = 1.0 + float(offset.x + offset.y * QUENCH_GATHER_TILE) + (leaf ? 64.0 : 0.0) + 128.0 * age;
+float4 quenchGatherPack(int2 offset, float depth, float3 normal, bool leaf) {
+    const float place = 1.0 + float(offset.x + offset.y * QUENCH_GATHER_TILE) + (leaf ? 64.0 : 0.0);
     return float4(place, depth, quenchOctEncode(normal));
 }
 
@@ -46,7 +46,6 @@ QuenchGatherPlace quenchGatherUnpack(int2 tile, float4 m) {
     p.depth = m.y;
     p.normal = quenchOctDecode(m.zw);
     p.leaf = (bits & 64u) != 0u;
-    p.age = float(bits >> 7u);
     return p;
 }
 
@@ -144,7 +143,7 @@ QuenchGathered quenchGathered(Texture2D<float4> map, float2 pixel) {
     const float4 other = map.Load(int3(p.x + int(quenchFrame.screen.x), p.y, 0));
     g.other = other.rgb;
     g.water = other.a;
-    g.found = front.a;
+    g.found = saturate(front.a); // what it has above 1 counts the frames in the light (gather_resolve_fs)
     return g;
 }
 
