@@ -519,11 +519,17 @@ float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
             const float reach = saturate(ww.wash[k].z * 0.093);
             const float along = saturate((0.79 - q.x) / 1.22);
             const float start = 0.64 + 0.46 * smoothstep(0.0, 0.63, along);
-            const float span = 0.18 + reach * (0.25 + 0.98 * along) * (0.64 + 0.36 * chine) * (0.54 + 1.14 * eddy);
+            // It comes down in fingers, some long and some short, and leaves gaps between them towards its lip.
+            const float finger = 0.65 * valueNoise(waterPos * 1.7 + 47.0) + 0.35 * valueNoise(waterPos * 4.1 + 9.0);
+            const float span = 0.18 + reach * (0.25 + 0.98 * along) * (0.64 + 0.36 * chine) *
+                                          max(0.24, 0.54 + 1.14 * eddy + 1.1 * (finger - 0.5));
             const float radial = (across - start) / span;
             const float contact = smoothstep(0.0, 0.20, along) * (1.0 - smoothstep(0.55, 1.0, along));
-            const float sheet = saturate(1.0 - abs(radial - 0.29) * 1.45);
-            const float lip = saturate(1.0 - abs(radial - 0.85) * 3.3);
+            const float gaps = smoothstep(0.32, 0.60, 0.55 * valueNoise(waterPos * 2.3 + 13.0) +
+                                                          0.45 * valueNoise(waterPos * 5.3 + 31.0));
+            const float whole = lerp(1.0, gaps, smoothstep(0.15, 0.75, radial));
+            const float sheet = saturate(1.0 - abs(radial - 0.29) * 1.45) * whole;
+            const float lip = saturate(1.0 - abs(radial - 0.85) * 3.3) * whole;
             const float lands = plane * chine * ww.shape[k].w * contact *
                                 (sheet * (1.35 + uneven) + lip * 2.15 * uneven);
             spray += lands;
@@ -1293,9 +1299,9 @@ float3 waterSheet(float2 p, float astern, float froth, float footprint) {
 // White water that a hull or a drive has thrown up. Fresh, it lies thick, in heaps of half a metre and less. As it
 // thins, bubbles of three sizes open in it, the small ones first: a net is left, then threads and flecks, and eddies
 // wind all of it. `body`: how much of it the wake left here (0..1). `at`: a place that travels with the water (m).
-// `footprint`: the pixel's size (m). x: the cover; y: how much of the light around reaches it (creases are darker);
-// zw: the slope of its relief.
-float4 waterFroth(float2 at, float body, float footprint, float time) {
+// `level`: the y of the surface's normal. `footprint`: the pixel's size (m). x: the cover; y: how much of the light
+// around reaches it (creases are darker); zw: the slope of its relief.
+float4 waterFroth(float2 at, float body, float level, float footprint, float time) {
     const float2 wide = at * 0.8, bent = at * 2.7;
     float2 q = at + 0.50 * float2(waterCurls(wide + float2(0.11 * time, 0.0)),
                                   waterCurls(wide + float2(41.0, 41.0 - 0.10 * time))) +
@@ -1330,10 +1336,35 @@ float4 waterFroth(float2 at, float body, float footprint, float time) {
     [branch] if (thick > 0.0) {
         const float2 lies = 0.5 * (q + at);
         const float3 large = waterHeaps(lies * 1.45 + 3.0), middle = waterHeaps(lies * 3.9 + 17.0);
-        float3 small = float3(0.0, 0.0, 0.45);
-        [branch] if (near > 0.0) small = lerp(small, waterHeaps(q * 10.5 + 29.0), near);
-        slope = thick * (0.23 * large.xy + 0.20 * middle.xy + 0.19 * near * small.xy);
-        light = lerp(light, saturate(0.60 + 0.20 * large.z + 0.20 * middle.z + 0.24 * (small.z - 0.45)), thick);
+        float3 small = float3(0.0, 0.0, 0.45), clots = small;
+        [branch] if (near > 0.0) small = lerp(small, waterHeaps(lerp(at, q, 0.35) * 10.5 + 29.0), near);
+        // From some metres away the heaps are rough with clots a few centimetres across, no two of a size, high where
+        // the water boils and flat where it has come to rest. The eddies that wind the foam into threads would draw
+        // them out into a grain of wood. At arm's length the heaps are soft and grainy with the bubbles themselves.
+        // The shapes lie on the map: on the steep side of a wave the finest would be drawn out into fur.
+        const float flat = smoothstep(0.78, 0.94, level), close = saturate(1.7 - footprint * 110.0);
+        const float grains = saturate(1.6 - footprint * 330.0);
+        float boils = 0.0, grain = 0.0, holes = 0.0;
+        [branch] if (close > 0.0) {
+            const float2 twist = at * 6.1;
+            const float2 p = lerp(at, q, 0.12) + 0.075 * float2(waterCurls(twist + 11.0), waterCurls(twist + 47.0));
+            clots = lerp(clots, waterHeaps(p * 27.0 + 41.0), close);
+            boils = lerp(0.45, 1.0, smoothstep(0.25, 0.70, 0.55 * valueNoise(at * 1.9 + 61.0) +
+                                                               0.45 * valueNoise(at * 5.1 + 23.0)));
+            [branch] if (grains > 0.0) {
+                const float bubble = waterBubbles(p * 73.0 + 19.0), finer = waterBubbles(p * 171.0 + 53.0);
+                grain = flat * grains * (0.55 * (min(bubble, 1.5) - 0.82) + 0.45 * (min(finer, 1.5) - 0.82));
+                holes = flat * grains * (1.0 - smoothstep(0.18, 0.62, bubble)) * (1.0 - boils);
+            }
+            boils *= close * lerp(1.0, 0.30, grains) * lerp(0.4, 1.0, flat);
+        }
+        slope = thick * (0.23 * large.xy + 0.20 * middle.xy + 0.21 * near * small.xy + 0.26 * boils * clots.xy);
+        light = lerp(light, saturate(0.58 + 0.21 * large.z + 0.21 * middle.z + 0.32 * (small.z - 0.45) +
+                                     0.44 * boils * (clots.z - 0.45) + 0.34 * grain), thick);
+        // The water shows through the pits between them.
+        const float pits = 0.30 * near * (1.0 - smoothstep(0.04, 0.30, small.z)) +
+                           0.60 * boils * (1.0 - smoothstep(0.02, 0.26, clots.z)) + 0.8 * holes;
+        return float4(cover * (1.0 - thick * saturate(pits)), light, slope);
     }
     return float4(cover, light, slope);
 }
@@ -2641,7 +2672,7 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
             const float2 p = lerp(i.world.xz, i.rest.xy, 0.33) - wd.wakeTravel.xy;
             const float body = saturate(wakeFoam * min(amount, 1.5));
             const float t = quenchFrame.cameraPos.w;
-            float4 froth = waterFroth(p, body, longSide, t);
+            float4 froth = waterFroth(p, body, N.y, longSide, t);
             // Thin foam lies as silk: soft strands that the water shines through.
             const float2 curl = float2(valueNoise(p * 1.8 + t * 0.53), valueNoise(p * 2.1 - t * 0.46)) - 0.5;
             const float2 q = p + 0.39 * curl;

@@ -617,7 +617,8 @@ const glm::vec3 edge = pose * glm::vec4(0.f, keelAtTransom, halfLength, 1.f); //
 scene.setWakeTransom(wake, {.edge = {edge.x, edge.z}, .halfWidth = 1.f, .depth = std::max(0.f, seaLevel - edge.y)});
 ```
 
-Two sheets of foam spread out from the chines. The generic stern wash spreads by diffusion.
+Two sheets of foam spread out from the chines, in fingers of uneven length with gaps between them towards their lip.
+The generic stern wash spreads by diffusion.
 The outward flow starts on either side of the jet, leaving two lanes of clearer water.
 Metre-scale patches in world space vary the landing width and the speed of that flow.
 The wake map carries both foam and entrained air outward and dilutes them as the sheets stretch. As the current
@@ -659,8 +660,12 @@ the lanes between the sheets and the track. A drive's white water strays from it
 dry transom the hollow closes from its sides, and the water that falls in there churns. The surface reads
 the map: the waves lift the vertices where the grid is fine enough to show them and tilt the normal. **White water**
 that a hull or a drive has just thrown up is thick: heaps of half a metre and less with round outer edges, each with
-its lit side and its shaded one, the creases between them darker. Out of the sun (after sunset, under a heavy sky, in a
-hull's shadow) the sky's cube shapes them: the side that faces the glow over the horizon takes its light. As it thins, bubbles of three sizes (about 0.8, 0.3
+its lit side and its shaded one, the creases between them darker. From some metres away the heaps are rough with clots
+of about 4 cm, no two of a size, and the water shows through the pits between them. At arm's length (a pixel under
+about 3 mm) the clots flatten and the bubbles themselves show, a centimetre across and less. On the steep side of a
+wave these last two fade: they lie on the map and would be drawn out into fur. Out of the sun (after sunset, under a
+heavy sky, in a hull's shadow) the sky's cube shapes the heaps: the side that faces the glow over the horizon takes its
+light. As it thins, bubbles of three sizes (about 0.8, 0.3
 and 0.12 m) open in it, the small ones first, and eddies wind what is left: a net, then threads and flecks. Between
 the threads lies silk, soft strands that the water shines through. It travels with the water. **Air in the water**
 lies under the foam as a veil: white that has been through 1.5 to 2.8 m of the water, so it has the colour of the
