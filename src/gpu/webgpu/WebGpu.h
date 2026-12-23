@@ -124,6 +124,14 @@ struct WgStage {
     std::vector<std::uint32_t> uniforms;        // slots, ascending
 };
 
+// A pipeline that the browser builds beside the program. Its callback holds a share: the owner may go first.
+template <class T>
+struct WgBuild {
+    T object = nullptr;
+    bool done = false;
+    bool dropped = false; // the owner is gone
+};
+
 struct WgPipeline {
     bool compute = false;
     std::uint64_t id = 0;
@@ -141,12 +149,14 @@ struct WgPipeline {
     struct Variant {
         std::array<std::uint32_t, 2> unfilterable{}; // texture slots, per stage
         WGPURenderPipeline pipeline = nullptr;
+        std::shared_ptr<WgBuild<WGPURenderPipeline>> build; // until the first draw
         std::array<WGPUBindGroupLayout, 2> resourceLayouts{};
     };
     std::vector<Variant> variants;
     std::array<WGPUBindGroupLayout, 2> uniformLayouts{};
     // Compute.
     WGPUComputePipeline computePipeline = nullptr;
+    std::shared_ptr<WgBuild<WGPUComputePipeline>> computeBuild; // until the first dispatch
     WGPUBindGroupLayout readLayout = nullptr;
     WGPUBindGroupLayout writeLayout = nullptr;
 };
@@ -158,7 +168,7 @@ struct WgWindow {
     std::uint32_t width = 0; // as configured
     std::uint32_t height = 0;
     std::uint32_t framesUntilRefresh = 0; // 0: none pending
-    WgTexture current;                    // the frame's texture
+    WgTexture current;                    // what a frame draws into, copied to the canvas as it is submitted
 };
 
 // What a stage has bound in a pass, and the uniforms pushed to the command buffer for it.
@@ -205,6 +215,7 @@ struct WgCommands {
     std::vector<std::shared_ptr<WgRead>> reads; // the downloads recorded here, mapped at the submission
     std::vector<bool> debugGroups; // whether each open group reached the encoder (not while a pass is open)
     std::uint32_t pendingPops = 0; // groups closed while a pass was open
+    SDL_Window* window = nullptr;  // whose canvas the submission fills
 };
 
 class WebGpuDevice final : public DeviceImpl {
@@ -309,7 +320,11 @@ private:
                                std::uint32_t* depthSlice);
     Result<void> createStage(const ShaderBlob& blob, WgStage& stage);
     WGPUBindGroupLayout uniformLayout(const WgStage& stage, WGPUShaderStage visibility);
+    WgPipeline::Variant& startVariant(WgPipeline& pipeline, const std::array<std::uint32_t, 2>& unfilterable);
+    // Waits for the browser where it still builds the pipeline; none if that failed.
     const WgPipeline::Variant* variant(WgPipeline& pipeline, const std::array<std::uint32_t, 2>& unfilterable);
+    bool waitForCompute(WgPipeline& pipeline);
+    void presentCanvas(WgCommands& c);
     WGPUBindGroupLayout resourceLayout(const WgStage& stage, WGPUShaderStage visibility, std::uint32_t unfilterable);
     WGPUBindGroup resourceGroup(const WgStage& stage, WGPUBindGroupLayout layout, WgStageState& state,
                                 std::uint32_t unfilterable);
@@ -331,8 +346,7 @@ private:
     void resetPassState(WgCommands& c);
     void endDebugGroups(WgCommands& c);
     WgTexture* dummyTexture(WGPUTextureViewDimension dimension);
-    // A mapped buffer of `size` bytes (a multiple of 4) with `data` at its start, unmapped, kept until the
-    // submission.
+    // A buffer of `size` bytes (a multiple of 4) with `data` in it, kept until the submission.
     WGPUBuffer stagingBuffer(WgCommands& c, const std::byte* data, std::uint64_t size);
     WGPURenderPipeline blitPipeline(WGPUTextureFormat format, bool unfilterable);
     // sourceRegion: offset and size in the source level, 0..1.

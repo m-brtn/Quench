@@ -253,6 +253,7 @@ Result<void> WebGpuDevice::finish(WgCommands* c, std::shared_ptr<std::uint32_t>*
     // Groups left open would make the encoder invalid.
     for (const bool forwarded : c->debugGroups)
         if (forwarded) wgpuCommandEncoderPopDebugGroup(c->encoder);
+    if (c->window) presentCanvas(*c);
     WGPUCommandBuffer buffer = wgpuCommandEncoderFinish(c->encoder, nullptr);
     if (!buffer) {
         closeCommands(c);
@@ -544,6 +545,7 @@ bool WebGpuDevice::prepareDispatch(WgCommands& c) {
     if (!p || !c.computePass || !p->compute) return false;
     const bool pipelineChanged = c.pipelineDirty;
     const WgStage& stage = p->stages[0];
+    if (!waitForCompute(*p)) return false;
     if (p->computePipeline != c.boundCompute) {
         wgpuComputePassEncoderSetPipeline(c.computePass, p->computePipeline);
         c.boundCompute = p->computePipeline;
@@ -704,16 +706,15 @@ void WebGpuDevice::dispatch(void* pass, std::uint32_t groupsX, std::uint32_t gro
 
 WGPUBuffer WebGpuDevice::stagingBuffer(WgCommands& c, const std::byte* data, std::uint64_t size) {
     WGPUBufferDescriptor d = WGPU_BUFFER_DESCRIPTOR_INIT;
-    d.usage = WGPUBufferUsage_CopySrc;
+    d.usage = WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst;
     d.size = size;
-    d.mappedAtCreation = true;
     WGPUBuffer buffer = wgpuDeviceCreateBuffer(m_device, &d);
     if (!buffer) {
         log::error("gpu", "cannot create a staging buffer of {} bytes", size);
         return nullptr;
     }
-    wgpuBufferWriteMappedRange(buffer, 0, data, std::size_t(size));
-    wgpuBufferUnmap(buffer);
+    // Not mappedAtCreation: Safari can answer with an empty range, and the write then throws out of the frame.
+    wgpuQueueWriteBuffer(m_queue, buffer, 0, data, std::size_t(size));
     c.staging.push_back(buffer);
     return buffer;
 }

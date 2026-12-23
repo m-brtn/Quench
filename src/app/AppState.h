@@ -171,6 +171,8 @@ struct AppState {
 
     // Captures and quitting.
     std::string captureRequest;
+    bool loading = false;           // App::setLoading
+    bool pageReady = false;         // the web page's loading screen has gone
     bool scenarioCapturing = false; // the scenario's capture command waits for its frame
     bool capturedFromOptions = false;
     double capturePeak = -1.0; // brightest channel of the last capture, in multiples of paper white; < 0: none yet

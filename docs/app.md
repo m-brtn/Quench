@@ -493,7 +493,8 @@ time, per file and only when a source changed ([Jobs, assets and the cook](asset
   ([Web runs](#web-runs)). No icon, bundle id or orientations there. `DEFERRED_ASSETS` (paths, directories or
   globs relative to the asset root, `music/*.mp3`) are left out of the `.data` and copied beside the page in
   `<OUTPUT_NAME>.assets/`, fetched while the program runs (`fs::requestAsset`;
-  [Deferred assets](assets.md#deferred-assets)); every other platform bundles them as usual.
+  [Deferred assets](assets.md#deferred-assets)); every other platform bundles them as usual. `WEB_PAGE` names a page
+  with a loading screen of the game's own ([The loading screen](#web-runs)).
 - `CUSTOM_MAIN`: the target defines `main` itself (the device test app).
 
 New games start from `templates/game`: `python3 tools/new_game.py "My Game" <directory>` copies it, renames it, pins
@@ -664,7 +665,7 @@ The page needs HTTP (`file://` cannot fetch the `.wasm` and `.data` files) and a
   `--no-audio` does.
 - The microphone is `getUserMedia` ([Audio](audio.md#microphone)): the page must be https or on localhost (else
   its permission is unavailable), the browser shows its own prompt, and its input starts after a user gesture.
-- The page keeps the program's log lines and the browser's warnings and errors in `quenchLog` (an array of strings,
+- The page (`cmake/page.web.js` in it) keeps the program's log lines and the browser's warnings and errors in `quenchLog` (an array of strings,
   at most 20000) and sets `window.quenchExit` to the exit code when the program ends; `Module.FS` is exported, so
   a script on the page can read files the program wrote.
 - `App::mobile()` is true in a phone's or tablet's browser: the user agent names Android, iPhone, iPad or iPod
@@ -676,6 +677,31 @@ The page needs HTTP (`file://` cannot fetch the `.wasm` and `.data` files) and a
   moved SDL's callbacks onto a timer, which paces frames poorly in a browser.)
 - No HDR output (the backend's surface is SDR only), GPU timing or ray tracing there; `--gpu-driver` has no meaning;
   `--hot-reload` and the relaunch were not tried.
+
+**The loading screen.** The page shows the download, then the pipelines the browser compiles ("Compiling shaders
+41 / 121"), and goes with the first frame. On a first visit the compiling takes seconds. It runs beside the
+page, so nothing freezes, and a frame waits for the pipelines it draws with, so nothing is missing from it
+([Architecture](architecture.md)).
+
+- A game whose first frames still lack models holds the screen: `app.setLoading(true)` in `init`,
+  `app.setLoading(false)` once they are there. The screen goes after the next frame. Other platforms ignore it.
+- A game with a loading screen of its own names a page: `quench_add_game(... WEB_PAGE web/page.html)`. Start from a
+  copy of `cmake/shell.web.html`. The page needs a canvas with the id `canvas`, a script element with
+  `@QUENCH_WEB_SCRIPT@` in it (CMake puts `cmake/page.web.js` there) and `{{{ SCRIPT }}}` at the end of the body.
+  `@QUENCH_GAME_NAME@` is the game's name.
+- The page draws, the engine's script does the rest. Before that script the page defines `quenchPage`, every member
+  optional:
+
+| Member | Called with |
+|---|---|
+| `loading(stage, done, total)` | `'download'` and bytes, `'shaders'` and pipelines, `'start'` when all that were asked for are built |
+| `ready()` | nothing, after the first frame |
+| `stopped(reason, detail)` | `'webgpu'` (the browser has none), `'download'` or `'error'` and the message, `'ended'` and the exit code |
+| `pipelines` | a number, not a function: about how many come before the first frame. Without it the total grows while the first frames are drawn. The page's log has the real one: "page ready after 121 pipelines" |
+
+- Keep fixed elements off the edges of a loading screen (use `position: absolute`). Safari takes the colour of its
+  bars from such an element and keeps it when the element has gone. `<meta name="theme-color">` sets the colour, and a
+  script may change it.
 
 **User files in a browser.** Every game built with `quench_add_game()` keeps its default user directory (settings,
 saves, relative captures) between visits of its page, with no code of its own (`src/app/SdlFileSystem.cpp`):
@@ -733,7 +759,7 @@ deferred asset whose download fails.
 node tools/web_check.mjs --page examples/demo/quench-demo.html --out build/web/check/demo \
     --golden tests/golden/metal/apple-m4-pro --compare build/release/tests/quench_image_compare \
     -- --window 960x540 --hdr-headroom 4 --script /repo/examples/demo/scenarios/batch.txt
-tools/check.sh step web   # host-tools, the web build, hello's check scenario, hello's deferred assets (one
+tools/check.sh step web   # host-tools, the web build, hello's check scenario, hello's page packed by package_web.py, its deferred assets (one
                           # fetched and read, one answered with 404: failed after two tries), the demo's batch, its
                           # music on demand (a track fetched, played and crossed, one answered with 404), the
                           # user files across three loads of the demo and a few seconds of each page with
@@ -743,8 +769,19 @@ tools/check.sh step web   # host-tools, the web build, hello's check scenario, h
 The web captures are compared with the Mac's Metal golden images (there are no web ones): the demo's 41 are within
 the thresholds on Chrome 157 on the Mac. `hello`'s capture is not compared: its text names the backend.
 
-**Publishing.** A web build is static files: the `.html`, `.js`, `.wasm` and, with assets, `.data` of a game (and
-the folder `<OUTPUT_NAME>.assets/` of its deferred assets), served over HTTPS by any host. `tools/publish_web.sh` does it for the engine's demo and sample: it assembles `dist/web`
+**Publishing.** A web build is static files, served over HTTPS by any host. `tools/package_web.py` packs them:
+
+```sh
+python3 tools/package_web.py --build build/web --name my_game --out dist/web   # --page index.html, --part-mib 80
+```
+
+It writes the page, the script, `<name>.code` (the WebAssembly) and `<name>.pack` (the assets), and copies the folder
+`<name>.assets/` of the deferred assets. The two large files are gzip data that the page unpacks itself, since static
+hosts seldom compress them, and the page shows one progress for both. A file above 80 MiB is cut into parts for hosts
+with a limit per file. The files carry the build's hash in their address, so a browser never mixes two versions.
+The unpacked files of `build/web` can be published as they are too.
+
+`tools/publish_web.sh` does it for the engine's demo and sample: it assembles `dist/web`
 (`index.html` is the demo's page, `hello.html` the sample, the licences, `version.txt`), checks it in headless Chrome
 (the demo's smoke scenario with `--onscreen`) and, with `--push` and a clean working tree, commits it to the
 `gh-pages` branch that GitHub Pages serves (<https://m-brtn.github.io/Quench/>; a normal push, so the branch keeps

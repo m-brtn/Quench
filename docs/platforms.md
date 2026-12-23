@@ -554,8 +554,9 @@ WebAssembly on the browser's WebGPU. Run so far only in Chromium on the Mac (Web
 - **Threads.** None: the job system runs with zero workers (a build with threads needs cross-origin isolation, COOP
   and COEP headers on the host; not built). The program is linked with Asyncify: the backend waits for the browser
   when the device starts and when a download or a fence is waited for.
-- **What a wait costs.** A wait hands the frame back to the browser, which then expires the canvas's texture: a
-  frame that waits after it acquired the swapchain texture loses it (a WebGPU error, one black frame). Downloads
+- **What a wait costs.** A wait hands the frame back to the browser, which then expires the canvas's texture. Until
+  2026-12-23 a frame on the screen that waited was lost. Since then it draws into a texture of the backend's own
+  and only comes later. Downloads
   are therefore mapped when their command buffer is submitted and read between frames; a `map()` after the
   submission's fence does not wait (the rain's cover readback works this way). `Device::download`, `waitIdle` and
   `Fence::wait` inside a frame on the screen still do; captures are taken in offscreen runs.

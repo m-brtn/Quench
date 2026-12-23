@@ -290,6 +290,10 @@ public:
     // Starts the program again as a new process with `args` (without the program name) and ends this one after the
     // frame, as quit(0); an error, and the app goes on, where it cannot or the process does not start.
     Result<void> relaunch(std::span<const std::string> args);
+    // While true, the page of a web build keeps its loading screen, which otherwise goes with the first frame: for a
+    // game whose first frames still lack models or textures (docs/app.md, "The loading screen"). Other platforms
+    // have none.
+    void setLoading(bool loading);
     // Physical memory of the process in bytes (Apple platforms: the footprint the system charges it, as Xcode's
     // memory gauge shows); nullopt where unknown. Scenario value memory_mb.
     std::optional<std::uint64_t> memoryFootprint() const;

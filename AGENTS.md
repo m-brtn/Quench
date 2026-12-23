@@ -682,7 +682,7 @@ time and sound through miniaudio's Web Audio backend. Run only in Chromium on th
 no WebGPU error; 41 captures within the thresholds of the Mac's Metal golden images) in headless Google Chrome 157,
 and a few seconds of each page on the path a person's page takes; every demo section was also opened once in
 Cursor's built-in Chromium. No ray tracing, GPU timing, HDR output or threads there; the user directory is in
-memory; a capture or a GPU wait in a frame on the screen loses that frame. In Safari 27.0.1 on the user's Mac the
+memory. In Safari 27.0.1 on the user's Mac the
 user saw the demo run (2026-11-10, with a patch of SDL's canvas probe, since replaced by a CSS size the app gives
 the canvas; that build, 0.13.0, stayed black in about 1 of 3 to 5 loads until a resize, frames rendered but not
 shown by Safari: since then the WebGPU backend configures the canvas once more after 20 frames, none of 9 pages
@@ -1294,7 +1294,8 @@ cmake/                 Dependencies (runtime pins), ShaderToolchain (shader comp
                        quench_weather_sounds), EmbedShaders, QuenchTargets (warnings,
                        include directories), QuenchGame (quench_add_game), QuenchTracy (with QUENCH_TRACY:
                        Tracy's client, tracy-capture and tracy-csvexport, their pins)
-                       and Info.ios.plist.in, shell.web.html (the page of a web build), patches/ (SdlIosSimulator: the SDL GPU patch for the iOS Simulator;
+                       and Info.ios.plist.in, shell.web.html (the page of a web build), page.web.js (the
+                       script every such page carries), patches/ (SdlIosSimulator: the SDL GPU patch for the iOS Simulator;
                        MikkTSpaceRotate: a shift by 32 in MikkTSpace masked; DetourAlign8: Detour's tile sections
                        aligned to 8 bytes with 64-bit references; TracyPpqsort: Tracy's changes to PPQSort;
                        SdlVulkan3d: SDL GPU's 3D textures 2D-array compatible only as color targets, for MoltenVK;
@@ -1407,6 +1408,7 @@ tools/windows/         setup_machine.ps1: sets up a rented Windows machine with 
                        check.ps1: builds the windows-release preset there and runs the tests, the demo's smoke run
                        and its benchmark on the GPU (neither has run yet)
 tools/package_demo.sh  builds the demo into dist/ (macOS .app in a zip; --ios: a development-signed .ipa)
+tools/package_web.py   packs a web build of a game for a website (gzip that the page unpacks, one progress)
 tools/publish_web.sh   assembles the web demo and sample in dist/web, checks it in headless Chrome; --push: gh-pages
 tools/format.sh        clang-format over the C and C++ sources (--check)
 tests/                 harness/, core/ (job system included), physics/, assets/ (data/: CC0 Basis Universal test files

@@ -1,60 +1,58 @@
 <!doctype html>
-<!-- The page of a web build (quench_add_game, cmake/QuenchGame.cmake); Emscripten puts the program's script in
-     place of the SCRIPT marker. The app gives the canvas its CSS size before it creates the window (src/app/App.cpp:
-     the whole page, or the size an offscreen run asks for), and SDL follows that size. Program arguments come from
-     the query string, separated by '&': hello.html?--window&1280x720 -->
+<!-- The page of a web build (quench_add_game, cmake/QuenchGame.cmake). CMake puts cmake/page.web.js in place of
+     QUENCH_WEB_SCRIPT, Emscripten the program's script in place of the SCRIPT marker. The app gives the canvas its CSS
+     size before it creates the window (src/app/App.cpp: the whole page, or the size an offscreen run asks for), and SDL
+     follows that size. Program arguments come from the query string, separated by '&': hello.html?--window&1280x720
+     A game with a page of its own starts from a copy of this one (WEB_PAGE). -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="theme-color" content="#101014">
 <title>@QUENCH_GAME_NAME@</title>
 <style>
 html, body { margin: 0; height: 100%; background: #101014; color: #c8c8d0; font: 14px system-ui, sans-serif; }
 body { overflow: hidden; }
 #canvas { display: block; outline: none; }
-#status { position: fixed; left: 0; right: 0; top: 40%; text-align: center; white-space: pre-wrap; padding: 0 2em; }
+/* Not a fixed element: Safari takes the colour of its bars from one along the edges and keeps it. */
+#cover { position: absolute; inset: 0; display: grid; place-content: center; background: #101014; text-align: center; }
+#cover[hidden] { display: none; }
+#track { width: min(320px, 70vw); height: 3px; margin: 0 auto 12px; border-radius: 3px; background: #ffffff24; }
+#bar { width: 0; height: 100%; border-radius: 3px; background: #c8c8d0; }
+#status { white-space: pre-wrap; padding: 0 2em; font-variant-numeric: tabular-nums; }
 </style>
 </head>
 <body>
 <canvas id="canvas" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas>
-<div id="status">Loading…</div>
+<div id="cover"><div id="track"><div id="bar"></div></div><div id="status">Loading…</div></div>
 <script>
-var statusElement = document.getElementById('status');
-function showStatus(text) {
-    statusElement.textContent = text;
-    statusElement.style.display = text ? 'block' : 'none';
-}
-// The program's output and the browser's warnings and errors (WebGPU validation among them), also kept in
-// quenchLog for automated checks of the page.
-var quenchLog = [];
-function keepLog(kind, text) {
-    if (quenchLog.length < 20000) quenchLog.push(kind + ' ' + text);
-}
-['warn', 'error'].forEach(function (kind) {
-    var original = console[kind].bind(console);
-    console[kind] = function () {
-        keepLog(kind, Array.prototype.join.call(arguments, ' '));
-        original.apply(null, arguments);
+var quenchPage = (function () {
+    var cover = document.getElementById('cover'), track = document.getElementById('track');
+    var bar = document.getElementById('bar'), status = document.getElementById('status');
+    function megabytes(bytes) { return (bytes / 1e6).toFixed(1); }
+    return {
+        loading: function (stage, done, total) {
+            bar.style.width = (total ? 100 * done / total : 0) + '%';
+            status.textContent = stage === 'download' ? 'Loading ' + megabytes(done) + ' / ' + megabytes(total) + ' MB'
+                : stage === 'shaders' ? 'Compiling shaders' + (total ? ' ' + done + ' / ' + total : '')
+                : 'Starting…';
+        },
+        ready: function () { cover.hidden = true; },
+        stopped: function (reason, detail) {
+            cover.hidden = false;
+            track.style.display = 'none';
+            status.textContent = {
+                webgpu: 'This browser has no WebGPU (navigator.gpu is missing).\n@QUENCH_GAME_NAME@ needs it.',
+                download: 'The download did not finish: ' + detail + '\nReload the page to try again.',
+                error: 'The program stopped: ' + detail,
+                ended: 'The program ended (exit code ' + detail + ').'
+            }[reason];
+        }
     };
-});
-var Module = {
-    canvas: document.getElementById('canvas'),
-    arguments: location.search.length > 1 ? location.search.substring(1).split('&').map(decodeURIComponent) : [],
-    print: function (text) { keepLog('out', text); console.log(text); },
-    printErr: function (text) { keepLog('log', text); console.info(text); },
-    setStatus: function (text) { showStatus(text); },
-    onAbort: function (what) { showStatus('The program stopped: ' + what); },
-    // The end of the program, called by quench_main (the runtime stays alive, so Emscripten's onExit is not):
-    // quenchExit for automated checks.
-    quenchEnded: function (code) {
-        window.quenchExit = code;
-        Module.canvas.style.display = 'none';
-        showStatus('The program ended (exit code ' + code + ').');
-    }
-};
-if (!navigator.gpu)
-    showStatus('This browser has no WebGPU (navigator.gpu is missing).\n@QUENCH_GAME_NAME@ needs it.');
-window.addEventListener('error', function (event) { showStatus('Error: ' + event.message); });
+})();
+</script>
+<script>
+@QUENCH_WEB_SCRIPT@
 </script>
 {{{ SCRIPT }}}
 </body>

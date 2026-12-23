@@ -51,6 +51,7 @@ quench_add_game(my_game
     DEFERRED_ASSETS music/*.mp3             # web: beside the page in my_game.assets/, fetched while it runs
     MICROPHONE "My Game listens to your spoken commands."  # only a game that records; iOS's prompt shows it
     ORIENTATIONS landscape
+    WEB_PAGE web/page.html                  # only for a loading screen of the game's own ("Web")
     SOURCES src/Game.cpp)
 target_link_libraries(my_game PRIVATE quench_render quench_physics) # quench_animation for characters
 ```
@@ -1437,6 +1438,39 @@ the captures of the user directory into `--out`, and exits with 1 when a check f
 images of the same names, and
 `--onscreen` with a `--quit-after` runs the page as a person's browser would. `<engine>` is the engine checkout
 (`FETCHCONTENT_SOURCE_DIR_QUENCH`, or `build/<preset>/_deps/quench-src`).
+
+**The loading screen** shows the download and the pipelines the browser compiles, and goes with the first frame. Hold
+it while models load (other platforms ignore the call):
+
+```cpp
+app.setLoading(true);                          // in init
+app.setLoading(!m_boat.ready());               // in render, until the first view is complete
+```
+
+A page of the game's own (`WEB_PAGE web/page.html` in `quench_add_game()`) starts from a copy of the engine's
+`cmake/shell.web.html`. It needs a canvas with the id `canvas` and this at the end of its body:
+
+```html
+<script>
+var quenchPage = {                             // every member is optional
+    pipelines: 121,                            // about how many come before the first frame (see the page's log)
+    loading: function (stage, done, total) {}, // 'download' (bytes), 'shaders' (pipelines), then 'start'
+    ready: function () {},                     // the first frame is there: hide the cover
+    stopped: function (reason, detail) {}      // 'webgpu', 'download', 'error' with a message, 'ended' with the code
+};
+</script>
+<script>
+@QUENCH_WEB_SCRIPT@
+</script>
+{{{ SCRIPT }}}
+```
+
+Keep the cover `position: absolute`: Safari tints its bars with a fixed element along the edges and keeps that colour.
+Engine `docs/app.md`, "The loading screen".
+
+**Publishing.** `python3 <engine>/tools/package_web.py --build build/web --name my_game --out dist/web` writes the page
+(`--page index.html` renames it), the script, `my_game.code`, `my_game.pack` and `my_game.assets/`. Check the packed page
+with `web_check.mjs --build dist/web --page my_game.html --onscreen --out build/web/packed -- --quit-after 5`.
 
 Deferred assets (`DEFERRED_ASSETS` above; engine `docs/assets.md`, "Deferred assets"): the web build copies them to
 `build/web/my_game.assets/`, which `web_check.mjs` serves beside the page and a site must publish with it. The game

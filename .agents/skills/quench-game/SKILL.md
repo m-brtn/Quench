@@ -422,8 +422,16 @@ demo; a template game in headless Chrome). What differs there:
 
 - No ray tracing, GPU timing, HDR output or worker threads (`App::jobs()` runs jobs on the frame thread): effects
   take their fallbacks by `gpu::Caps` as on any device, so do not branch on the platform.
+- **First visit and loading screen.** The browser compiles the pipelines beside the page, for seconds on the first visit.
+  The page counts them ("Compiling shaders 41 / 121") and goes with the first frame. Hold it while the models of the
+  first view load: `app.setLoading(true)` in `init`, `app.setLoading(false)` once `AssetRef::ready()`. Create
+  pipelines and scenes at the start, not when they are first seen: a frame waits for a pipeline it draws with.
+  `quench_add_game(... WEB_PAGE web/page.html)` gives a game its own page ([reference.md](reference.md), "Web").
+- **WGSL allows 8192 bytes of variables in a function,** and Safari holds to that while Chrome does not. The shader
+  build optimizes for it. A very large surface shader can still pass in Chrome and fail in Safari, so open the page in
+  both.
 - Never wait for the GPU in a frame on the screen (`Device::download`, `waitIdle`, `Fence::wait`, a `map()` before
-  its fence): the browser takes the frame's swapchain texture back. Poll the fence across frames (a download
+  its fence): the frame comes late. Poll the fence across frames (a download
   recorded into the frame's command buffer: `commands.completionFence()`); take captures in offscreen runs.
 - The default user directory (settings, saves) is kept in the browser's IndexedDB between visits (loaded before
   `init`, stored after each `fs::writeUser`; not the last moment before a tab closes, not across browsers or private
@@ -436,8 +444,10 @@ demo; a template game in headless Chrome). What differs there:
   `fs::AssetState::Present` (`Deferred`, `Fetching`, `Failed`, `Missing` otherwise; never wait for it). On the
   desktop and iOS they are in the bundle, `Present` from the start, so the same code runs there. A site publishes
   the `<name>.assets/` folder with the page. `docs/assets.md`, "Deferred assets".
+- **Publishing.** The engine's `tools/package_web.py` packs a build for a website (gzip that the page unpacks, addresses
+  with the build's hash); add the licence texts of what the game ships. Publish only when the user asks.
 - Cooked textures are BC7 there (`TEXTURE_FORMAT auto`), which desktop browsers have; phones' browsers need
-  `TEXTURE_FORMAT basis` (not tried in a browser).
+  `TEXTURE_FORMAT basis` (run in Chrome and WebKit on a Mac, on no phone).
 - Checks: the same scenarios, run in headless Chrome by the engine's `tools/web_check.mjs`
   ([reference.md](reference.md), "Web"). Say "in headless Chrome on the Mac" when reporting them; how the page
   looks, plays and sounds is the user's to check.

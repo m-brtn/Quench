@@ -122,6 +122,19 @@ run_step() {
         grep -q "web_check: 2 requests answered with 404" "$deferred_log" ||
             fail "web: the failed deferred asset was not tried twice (log: $deferred_log)"
         grep -E "assets: |deferred_web.txt: |web_check: ([0-9]+ requests|passed|[0-9]+ failed)" "$deferred_log"
+        # A page as tools/package_web.py packs it for a website, its files cut into parts: it starts, and the loading
+        # screen goes with the first frame.
+        local packed_log=build/web/check_packed.log
+        python3 tools/package_web.py --build build/web/examples/hello --name hello --page index.html --part-mib 1 \
+            --out build/web/packed >"$packed_log"
+        [[ -f build/web/packed/hello.code.1 ]] || fail "web: the packed page has no second part"
+        node tools/web_check.mjs --build build/web/packed --page index.html --out build/web/check/packed \
+            --timeout 120 --onscreen -- --quit-after 2 >>"$packed_log" 2>&1 || {
+            tail -40 "$packed_log"
+            fail "web: the packed page (log: $packed_log)"
+        }
+        grep -E "page ready after [1-9][0-9]* pipelines" "$packed_log" ||
+            fail "web: the loading screen did not go (log: $packed_log)"
         # HTTP requests through quench::net's fetch backend: a GET, a POST with its body echoed, a chunked body that
         # arrives over 0.75 s, a 404 and a cancel in the middle, against the paths of web_check.mjs's server.
         local net_log=build/web/check_net.log

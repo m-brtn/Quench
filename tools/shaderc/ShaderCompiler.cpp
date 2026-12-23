@@ -24,7 +24,7 @@
 // --wgsl-spirv writes the SPIR-V again with the bindings the WebGPU backend (src/gpu/webgpu) expects of WGSL, for Tint
 // to translate (cmake/QuenchTint.cmake): in the resource set, texture t[n] -> binding 2n and sampler s[n] -> 2n + 1,
 // then the read-only storage buffers in slot order; compute read-write storage buffers in slot order from 0; uniforms
-// as they are.
+// as they are. It is optimized further than the other outputs, for WGSL's limit on a function's variables.
 //
 // Usage: quench_shaderc --input FILE.hlsl --entry NAME --stage vertex|fragment|compute --spirv OUT.spv
 //                       [--reflect OUT] [--msl OUT.metal] [--msl-platform macos|ios] [--include-dir DIR]...
@@ -290,6 +290,23 @@ bool legalizeAndValidate(std::vector<std::uint32_t>& spirv, bool legalize, spv_t
     tools.SetMessageConsumer(consumer);
     if (!tools.Validate(legal.data(), legal.size(), vopts)) return false;
     spirv.swap(legal);
+    return true;
+}
+
+// WGSL allows a function 8192 bytes of variables, and Safari holds shaders to it (Chrome does not). The legalized
+// SPIR-V of a large surface shader has one for every local of every inlined function, up to 23 KB; the optimizer's
+// performance passes turn those that are written once into values.
+bool optimizeForWgsl(std::vector<std::uint32_t>& spirv, spv_target_env env, std::string& log) {
+    spvtools::ValidatorOptions vopts;
+    vopts.SetRelaxBlockLayout(true);
+    spvtools::Optimizer opt(env);
+    opt.SetMessageConsumer([&log](spv_message_level_t, const char*, const spv_position_t& pos, const char* msg) {
+        log += "  [" + std::to_string(pos.index) + "] " + msg + "\n";
+    });
+    opt.RegisterPerformancePasses();
+    std::vector<std::uint32_t> smaller;
+    if (!opt.Run(spirv.data(), spirv.size(), &smaller, vopts, true)) return false;
+    spirv.swap(smaller);
     return true;
 }
 
@@ -609,6 +626,8 @@ int main(int argc, char** argv) {
     if (!a.wgslSpirvOut.empty()) {
         std::vector<std::uint32_t> rebound = spirv;
         rebind(rebound, wgsl);
+        if (!optimizeForWgsl(rebound, dxc ? SPV_ENV_VULKAN_1_2 : SPV_ENV_VULKAN_1_0, log))
+            return fail(a, "the optimizer failed on the SPIR-V for WGSL\n" + log);
         if (!writeBytes(a.wgslSpirvOut, rebound.data(), rebound.size() * sizeof(std::uint32_t)))
             return fail(a, "cannot write " + a.wgslSpirvOut);
     }

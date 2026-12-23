@@ -23,7 +23,7 @@ set(QUENCH_IOS_BUNDLE_ID_SUFFIX "${_quench_bundle_suffix}" CACHE STRING "Appende
 #                 [OUTPUT_NAME <file name>] [BUNDLE_ID <reverse dns>] [VERSION <x.y.z>]
 #                 [ASSETS <dir>] [COOKED_ASSETS <quench_cook_assets name>...] [DEFERRED_ASSETS <pattern>...]
 #                 [ICON <square png, 1024 px or larger>] [ORIENTATIONS landscape|portrait|all]
-#                 [MICROPHONE <the reason shown to the player>] [CUSTOM_MAIN])
+#                 [MICROPHONE <the reason shown to the player>] [WEB_PAGE <html file>] [CUSTOM_MAIN])
 # ASSETS is copied as it is; COOKED_ASSETS (cmake/QuenchCook.cmake) are cooked first and merged into the same assets/.
 # DEFERRED_ASSETS: in a web build these files are not in the page's .data package but beside the page in
 # <OUTPUT_NAME>.assets/<path>, fetched while the program runs (fs::requestAsset; docs/assets.md, "Deferred assets").
@@ -35,12 +35,15 @@ set(QUENCH_IOS_BUNDLE_ID_SUFFIX "${_quench_bundle_suffix}" CACHE STRING "Appende
 # entry (stores reject usage strings an app does not use) and cannot record: requestPermission() and start() fail
 # with an error that names this option. macOS executables are not bundles (no Info.plist): the prompt there is the
 # terminal's or the launching app's.
+# WEB_PAGE: the page of a web build in place of cmake/shell.web.html, with a loading screen of the game's own. It has
+# a canvas with the id "canvas", @QUENCH_WEB_SCRIPT@ inside a script element and {{{ SCRIPT }}} after it; @QUENCH_GAME_NAME@
+# gives the name (docs/app.md, "The loading screen").
 # CUSTOM_MAIN: the target defines main itself instead of linking quench_main (the device test app).
 # The sources get QUENCH_GAME_NAME and QUENCH_GAME_VERSION (string literals) for AppDesc. Every game links quench_net
 # (HTTPS requests, docs/net.md) and quench_assistant (docs/assistant.md) besides quench_main.
 function(quench_add_game target)
     cmake_parse_arguments(PARSE_ARGV 1 arg "CUSTOM_MAIN"
-                          "NAME;OUTPUT_NAME;BUNDLE_ID;VERSION;ASSETS;ICON;ORIENTATIONS;MICROPHONE"
+                          "NAME;OUTPUT_NAME;BUNDLE_ID;VERSION;ASSETS;ICON;ORIENTATIONS;MICROPHONE;WEB_PAGE"
                           "SOURCES;COOKED_ASSETS;DEFERRED_ASSETS")
     if(NOT arg_NAME OR NOT arg_SOURCES)
         message(FATAL_ERROR "quench_add_game: NAME and SOURCES are required")
@@ -134,10 +137,19 @@ namespace {
         set(_gen ${CMAKE_CURRENT_BINARY_DIR}/quench_game/${target})
         file(MAKE_DIRECTORY ${_gen})
         set(QUENCH_GAME_NAME ${arg_NAME})
-        configure_file(${CMAKE_CURRENT_FUNCTION_LIST_DIR}/shell.web.html ${_gen}/shell.html @ONLY)
-        set_target_properties(${target} PROPERTIES SUFFIX ".html" LINK_DEPENDS ${_gen}/shell.html)
+        set(_page ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/shell.web.html)
+        if(arg_WEB_PAGE)
+            get_filename_component(_page "${arg_WEB_PAGE}" ABSOLUTE)
+        endif()
+        file(READ ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/page.web.js QUENCH_WEB_SCRIPT)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/page.web.js)
+        configure_file(${_page} ${_gen}/shell.html @ONLY)
+        # Safari builds pipelines in parallel only through this.
+        set(_pre_js ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/gpu/webgpu/pipeline_workers.js)
+        set_target_properties(${target} PROPERTIES SUFFIX ".html" LINK_DEPENDS "${_gen}/shell.html;${_pre_js}")
         target_link_options(${target} PRIVATE -sASYNCIFY=1 -sASYNCIFY_STACK_SIZE=65536 -sALLOW_MEMORY_GROWTH=1
-                            -sSTACK_SIZE=1048576 -sEXPORTED_RUNTIME_METHODS=FS --shell-file ${_gen}/shell.html)
+                            -sSTACK_SIZE=1048576 -sEXPORTED_RUNTIME_METHODS=FS --shell-file ${_gen}/shell.html
+                            --pre-js ${_pre_js})
         if(_asset_dirs)
             set(_stage ${_gen}/assets)
             file(MAKE_DIRECTORY ${_stage})

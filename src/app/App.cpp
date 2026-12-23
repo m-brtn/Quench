@@ -162,6 +162,8 @@ bool App::canRelaunch() const {
 
 bool App::mobile() const { return m_state.mobile; }
 
+void App::setLoading(bool loading) { m_state.loading = loading; }
+
 Result<void> App::relaunch(std::span<const std::string> args) {
     if (!canRelaunch()) return Error{"relaunch: not possible on this platform"};
     std::vector<const char*> argv{m_state.program.c_str()};
@@ -535,6 +537,14 @@ bool render(AppState& s, double& waitMs, Uint64& submitCounter) {
     s.fencePerf[s.nextFence] = s.perf ? s.perf->serial : 0;
     if (s.perf && s.device->caps().gpuTiming) ++s.perf->timedFrames;
     s.nextFence = (s.nextFence + 1) % s.fences.size();
+#if QUENCH_PLATFORM_WEB
+    if (!s.loading && !s.pageReady) {
+        s.pageReady = true;
+        EM_ASM({
+            if (Module['quenchReady']) Module['quenchReady']();
+        });
+    }
+#endif
 
     if (!capturePath.empty()) {
         QUENCH_PROFILE_ZONE("app.capture");

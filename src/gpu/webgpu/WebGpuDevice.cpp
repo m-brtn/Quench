@@ -80,6 +80,67 @@ void sleepUntil(const bool& done) {
     while (!done) emscripten_sleep(1);
 }
 
+// Pipelines the browser was asked for and those it has finished, for a page that shows its progress
+// (Module.quenchPipelines; docs/app.md, "Web runs").
+int g_pipelinesAsked = 0, g_pipelinesBuilt = 0;
+
+void reportPipelines() {
+    EM_ASM(
+        {
+            if (Module.quenchPipelines) Module.quenchPipelines($0, $1);
+        },
+        g_pipelinesBuilt, g_pipelinesAsked);
+}
+
+template <class T>
+struct BuildCall {
+    std::shared_ptr<WgBuild<T>> build;
+    std::string name;
+};
+
+template <class T, class Info>
+void startBuild(std::shared_ptr<WgBuild<T>>& build, Info& info, const std::string& name) {
+    build = std::make_shared<WgBuild<T>>();
+    info.mode = WGPUCallbackMode_AllowSpontaneous;
+    info.userdata1 = new BuildCall<T>{build, name};
+    ++g_pipelinesAsked;
+    reportPipelines();
+}
+
+template <class T>
+void endBuild(WGPUCreatePipelineAsyncStatus status, T object, WGPUStringView message, void* user,
+              void (*releaseObject)(T)) {
+    const std::unique_ptr<BuildCall<T>> call(static_cast<BuildCall<T>*>(user));
+    WgBuild<T>& build = *call->build;
+    build.done = true;
+    if (build.dropped) {
+        if (object) releaseObject(object);
+    } else if (status == WGPUCreatePipelineAsyncStatus_Success) {
+        build.object = object;
+    } else if (status != WGPUCreatePipelineAsyncStatus_CallbackCancelled) {
+        log::error("gpu", "cannot create pipeline '{}': {}", call->name, text(message));
+    }
+    ++g_pipelinesBuilt;
+    reportPipelines();
+}
+
+// The finished pipeline (none after an error), after a wait where the browser still builds it.
+template <class T>
+T finishBuild(std::shared_ptr<WgBuild<T>>& build) {
+    sleepUntil(build->done);
+    const T object = build->object;
+    build.reset();
+    return object;
+}
+
+template <class T>
+void dropBuild(std::shared_ptr<WgBuild<T>>& build, void (*releaseObject)(T)) {
+    if (!build) return;
+    build->dropped = true;
+    if (build->object) releaseObject(build->object);
+    build.reset();
+}
+
 WGPUCompareFunction toWgpu(CompareOp op) {
     switch (op) {
     case CompareOp::Never: return WGPUCompareFunction_Never;
@@ -550,9 +611,12 @@ void WebGpuDevice::release(Kind kind, void* native) noexcept {
         auto* pipeline = static_cast<WgPipeline*>(native);
         for (WgStage& stage : pipeline->stages)
             if (stage.module) wgpuShaderModuleRelease(stage.module);
-        for (WgPipeline::Variant& v : pipeline->variants)
+        for (WgPipeline::Variant& v : pipeline->variants) {
             if (v.pipeline) wgpuRenderPipelineRelease(v.pipeline);
+            dropBuild(v.build, wgpuRenderPipelineRelease);
+        }
         if (pipeline->computePipeline) wgpuComputePipelineRelease(pipeline->computePipeline);
+        dropBuild(pipeline->computeBuild, wgpuComputePipelineRelease);
         delete pipeline; // the layouts belong to the device's cache
         break;
     }
@@ -832,15 +896,21 @@ Result<void*> WebGpuDevice::createPipeline(const GraphicsPipelineDesc& desc) {
     p.multisample.count = desc.sampleCount > 1 ? 4 : 1;
     p.multisample.alphaToCoverageEnabled = desc.alphaToCoverage;
 
-    // The variant most draws use is built now, so that errors of the description show at creation.
-    if (!variant(p, {0, 0})) return fail(std::format("cannot create pipeline '{}'", p.name));
+    // The browser starts on the variant most draws use now, on as many threads as it likes. The first draw waits.
+    startVariant(p, {0, 0});
     return static_cast<void*>(pipeline.release());
 }
 
 const WgPipeline::Variant* WebGpuDevice::variant(WgPipeline& p, const std::array<std::uint32_t, 2>& unfilterable) {
-    for (const WgPipeline::Variant& v : p.variants)
-        if (v.unfilterable == unfilterable) return &v;
-    WgPipeline::Variant v;
+    const auto it = std::find_if(p.variants.begin(), p.variants.end(),
+                                 [&](const WgPipeline::Variant& v) { return v.unfilterable == unfilterable; });
+    WgPipeline::Variant& v = it != p.variants.end() ? *it : startVariant(p, unfilterable);
+    if (v.build) v.pipeline = finishBuild(v.build);
+    return v.pipeline ? &v : nullptr;
+}
+
+WgPipeline::Variant& WebGpuDevice::startVariant(WgPipeline& p, const std::array<std::uint32_t, 2>& unfilterable) {
+    WgPipeline::Variant& v = p.variants.emplace_back();
     v.unfilterable = unfilterable;
     v.resourceLayouts[0] = resourceLayout(p.stages[0], WGPUShaderStage_Vertex, unfilterable[0]);
     v.resourceLayouts[1] = resourceLayout(p.stages[1], WGPUShaderStage_Fragment, unfilterable[1]);
@@ -867,11 +937,18 @@ const WgPipeline::Variant* WebGpuDevice::variant(WgPipeline& p, const std::array
     fragment.targetCount = p.colorTargets.size();
     fragment.targets = p.colorTargets.data();
     d.fragment = &fragment;
-    v.pipeline = wgpuDeviceCreateRenderPipeline(m_device, &d);
+    WGPUCreateRenderPipelineAsyncCallbackInfo info = WGPU_CREATE_RENDER_PIPELINE_ASYNC_CALLBACK_INFO_INIT;
+    info.callback = [](WGPUCreatePipelineAsyncStatus status, WGPURenderPipeline built, WGPUStringView message,
+                       void* user, void*) { endBuild(status, built, message, user, wgpuRenderPipelineRelease); };
+    startBuild(v.build, info, p.name);
+    wgpuDeviceCreateRenderPipelineAsync(m_device, &d, info);
     wgpuPipelineLayoutRelease(layout);
-    if (!v.pipeline) return nullptr;
-    p.variants.push_back(v);
-    return &p.variants.back();
+    return v;
+}
+
+bool WebGpuDevice::waitForCompute(WgPipeline& p) {
+    if (p.computeBuild) p.computePipeline = finishBuild(p.computeBuild);
+    return p.computePipeline != nullptr;
 }
 
 Result<void*> WebGpuDevice::createComputePipeline(const ComputePipelineDesc& desc) {
@@ -914,12 +991,12 @@ Result<void*> WebGpuDevice::createComputePipeline(const ComputePipelineDesc& des
     d.layout = layout;
     d.compute.module = stage.module;
     d.compute.entryPoint = sv(stage.entry);
-    p.computePipeline = wgpuDeviceCreateComputePipeline(m_device, &d);
+    WGPUCreateComputePipelineAsyncCallbackInfo info = WGPU_CREATE_COMPUTE_PIPELINE_ASYNC_CALLBACK_INFO_INIT;
+    info.callback = [](WGPUCreatePipelineAsyncStatus status, WGPUComputePipeline built, WGPUStringView message,
+                       void* user, void*) { endBuild(status, built, message, user, wgpuComputePipelineRelease); };
+    startBuild(p.computeBuild, info, p.name);
+    wgpuDeviceCreateComputePipelineAsync(m_device, &d, info);
     wgpuPipelineLayoutRelease(layout);
-    if (!p.computePipeline) {
-        release(Kind::ComputePipeline, pipeline.release());
-        return Error{std::format("cannot create compute pipeline '{}'", desc.name)};
-    }
     return static_cast<void*>(pipeline.release());
 }
 
@@ -988,7 +1065,7 @@ TextureFormat WebGpuDevice::swapchainFormat(SDL_Window* window) const {
     return w ? wg::fromWgpu(w->format) : TextureFormat::Invalid;
 }
 
-TextureRef WebGpuDevice::acquireSwapchainTexture(void*, SDL_Window* window) {
+TextureRef WebGpuDevice::acquireSwapchainTexture(void* commands, SDL_Window* window) {
     WgWindow* w = findWindow(window);
     if (!w) return {};
     int width = 0, height = 0;
@@ -997,7 +1074,7 @@ TextureRef WebGpuDevice::acquireSwapchainTexture(void*, SDL_Window* window) {
     WGPUSurfaceConfiguration config = WGPU_SURFACE_CONFIGURATION_INIT;
     config.device = m_device;
     config.format = w->format;
-    config.usage = WGPUTextureUsage_RenderAttachment;
+    config.usage = WGPUTextureUsage_CopyDst;
     config.width = std::uint32_t(width);
     config.height = std::uint32_t(height);
     config.alphaMode = WGPUCompositeAlphaMode_Opaque;
@@ -1016,31 +1093,55 @@ TextureRef WebGpuDevice::acquireSwapchainTexture(void*, SDL_Window* window) {
         config.width = w->width;
         wgpuSurfaceConfigure(w->surface, &config);
     }
-    for (WgTexture::View& v : w->current.views) wgpuTextureViewRelease(v.view);
-    w->current.views.clear();
-    if (w->current.texture) wgpuTextureRelease(w->current.texture);
-    w->current.texture = nullptr;
-    WGPUSurfaceTexture surfaceTexture = WGPU_SURFACE_TEXTURE_INIT;
-    wgpuSurfaceGetCurrentTexture(w->surface, &surfaceTexture);
-    if (!surfaceTexture.texture || (surfaceTexture.status != WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal &&
-                                    surfaceTexture.status != WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal)) {
-        log::error("gpu", "no canvas texture (status {})", std::uint32_t(surfaceTexture.status));
-        if (surfaceTexture.texture) wgpuTextureRelease(surfaceTexture.texture);
-        w->width = w->height = 0; // configure again
-        return {};
+    WgTexture& current = w->current;
+    if (!current.texture || current.desc.width != w->width || current.desc.height != w->height) {
+        for (WgTexture::View& v : current.views) wgpuTextureViewRelease(v.view);
+        current.views.clear();
+        if (current.texture) {
+            wgpuTextureDestroy(current.texture);
+            wgpuTextureRelease(current.texture);
+        }
+        WGPUTextureDescriptor d = WGPU_TEXTURE_DESCRIPTOR_INIT;
+        d.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc;
+        d.size = {w->width, w->height, 1};
+        d.format = w->format;
+        current.texture = wgpuDeviceCreateTexture(m_device, &d);
+        current.format = w->format;
+        current.id = m_nextId++;
+        current.desc = {};
+        current.desc.format = wg::fromWgpu(w->format);
+        current.desc.usage = TextureUsage::ColorTarget;
+        current.desc.width = w->width;
+        current.desc.height = w->height;
+        if (!current.texture) return {};
     }
-    w->current.texture = surfaceTexture.texture;
-    w->current.format = w->format;
-    w->current.id = m_nextId++;
-    w->current.desc = {};
-    w->current.desc.format = wg::fromWgpu(w->format);
-    w->current.desc.usage = TextureUsage::ColorTarget;
-    w->current.desc.width = w->width;
-    w->current.desc.height = w->height;
+    static_cast<WgCommands*>(commands)->window = window;
     TextureRef ref;
     ref.native = &w->current;
     ref.desc = w->current.desc;
     return ref;
+}
+
+// The canvas's texture lives only until the program returns to the browser, which a wait inside a frame does (for a
+// pipeline, for a download). So a frame draws into a texture of its own and takes the canvas's at the end.
+void WebGpuDevice::presentCanvas(WgCommands& c) {
+    WgWindow* w = findWindow(c.window);
+    if (!w || !w->current.texture) return;
+    WGPUSurfaceTexture canvas = WGPU_SURFACE_TEXTURE_INIT;
+    wgpuSurfaceGetCurrentTexture(w->surface, &canvas);
+    if (!canvas.texture || (canvas.status != WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal &&
+                            canvas.status != WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal)) {
+        log::error("gpu", "no canvas texture (status {})", std::uint32_t(canvas.status));
+        if (canvas.texture) wgpuTextureRelease(canvas.texture);
+        w->width = w->height = 0; // configure again
+        return;
+    }
+    WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT, to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+    from.texture = w->current.texture;
+    to.texture = canvas.texture;
+    const WGPUExtent3D size{w->width, w->height, 1};
+    wgpuCommandEncoderCopyTextureToTexture(c.encoder, &from, &to, &size);
+    wgpuTextureRelease(canvas.texture);
 }
 
 // ------------------------------------------------------------------ fences

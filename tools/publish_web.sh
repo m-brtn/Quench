@@ -4,10 +4,11 @@
 #
 #   tools/publish_web.sh             # build the web preset, assemble dist/web, check it in headless Chrome
 #   tools/publish_web.sh --no-build  # take build/web as it is (tools/check.sh step web built and checked it)
+#   tools/publish_web.sh --no-check  # without the start in headless Chrome (a build that has been checked already)
 #   tools/publish_web.sh --push      # also commit the site to the gh-pages branch and push it (a normal push)
 #
 # The site: index.html (the demo's page; its arguments come from the query string, index.html?--section&sky),
-# hello.html (the sample), their .js, .wasm and .data files (split above 80 MiB for the demo), the folders of their deferred assets
+# hello.html (the sample), their scripts and packed files (tools/package_web.py), the folders of their deferred assets
 # (quench-demo.assets/: the demo's music; hello.assets/),
 # LICENSE, THIRD_PARTY_LICENSES, Emscripten's licence and the licences of its system libraries in
 # licenses/emscripten/, version.txt (the version and the commit) and .nojekyll (the files are served as they are). The check starts the site's index.html in headless Chrome (no window)
@@ -25,12 +26,14 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SITE="$ROOT/dist/web"
 BUILD=1
+CHECK=1
 PUSH=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
     --no-build) BUILD=0 ;;
+    --no-check) CHECK=0 ;;
     --push) PUSH=1 ;;
-    -h | --help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h | --help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -63,13 +66,9 @@ for f in "$DEMO"/quench-demo.{html,js,wasm,data} "$HELLO"/hello.{html,js,wasm}; 
 done
 rm -rf "$SITE"
 mkdir -p "$SITE/licenses/emscripten"
-cp "$DEMO/quench-demo.html" "$SITE/index.html"
-cp "$DEMO"/quench-demo.{js,wasm,data} "$HELLO"/hello.{html,js,wasm} "$SITE/"
-[[ ! -f "$HELLO/hello.data" ]] || cp "$HELLO/hello.data" "$SITE/"
-# Deferred assets (quench_add_game's DEFERRED_ASSETS) beside their page: quench-demo.assets/ (its music), hello.assets/.
-for d in "$DEMO/quench-demo.assets" "$HELLO/hello.assets"; do
-    [[ ! -d "$d" ]] || cp -R "$d" "$SITE/"
-done
+# With their deferred assets (quench_add_game's DEFERRED_ASSETS): quench-demo.assets/ (its music), hello.assets/.
+python3 tools/package_web.py --build "$DEMO" --name quench-demo --page index.html --out "$SITE"
+python3 tools/package_web.py --build "$HELLO" --name hello --out "$SITE"
 cp LICENSE THIRD_PARTY_LICENSES "$SITE/"
 # Emscripten's own licence and those of the system libraries it links (musl, libc++, libc++abi, compiler-rt, ...).
 EM_ROOT="$(em-config EMSCRIPTEN_ROOT)"
@@ -86,17 +85,20 @@ cp "$EM_LICENSE" "$SITE/licenses/emscripten/LICENSE"
 [[ -f "$SITE/licenses/emscripten/libc/musl/COPYRIGHT" ]] || fail "musl's COPYRIGHT was not found in $EM_ROOT"
 printf 'Quench %s, commit %s%s\nhttps://github.com/m-brtn/Quench\n' "$VERSION" "$HASH" "$DIRTY" >"$SITE/version.txt"
 touch "$SITE/.nojekyll"
-node tools/split_web_data.mjs "$SITE" "$HASH"
 du -sh "$SITE" | awk '{print "dist/web: " $1}'
 
-step "check: the site's index.html in headless Chrome (no window)"
-LOG="$ROOT/dist/web_check.log"
-node tools/web_check.mjs --build "$SITE" --page index.html --out "$ROOT/dist/web_check" --timeout 300 --onscreen -- \
-    --script /repo/examples/demo/scenarios/smoke.txt >"$LOG" 2>&1 || {
-    tail -40 "$LOG"
-    fail "the site's check (log: $LOG)"
-}
-grep -E "scenario: [^ ]*smoke.txt: |web_check: (passed|[0-9]+ failed)" "$LOG"
+CHECKED="not checked again after packing"
+if [[ $CHECK -eq 1 ]]; then
+    step "check: the site's index.html in headless Chrome (no window)"
+    LOG="$ROOT/dist/web_check.log"
+    node tools/web_check.mjs --build "$SITE" --page index.html --out "$ROOT/dist/web_check" --timeout 300 --onscreen -- \
+        --script /repo/examples/demo/scenarios/smoke.txt >"$LOG" 2>&1 || {
+        tail -40 "$LOG"
+        fail "the site's check (log: $LOG)"
+    }
+    grep -E "scenario: [^ ]*smoke.txt: |web_check: (passed|[0-9]+ failed)" "$LOG"
+    CHECKED="checked in headless Chrome on the Mac"
+fi
 
 if [[ $PUSH -eq 0 ]]; then
     echo "dist/web is ready (not published: --push)"
@@ -131,7 +133,7 @@ if git -C "$WORK/site" rev-parse --verify --quiet HEAD >/dev/null && git -C "$WO
     echo "gh-pages already holds this site"
 else
     git -C "$WORK/site" commit --quiet -m "Publish the web demo $VERSION ($HASH)" \
-        -m "Built by tools/publish_web.sh from commit $HASH (the web preset) and checked in headless Chrome on the Mac."
+        -m "Built by tools/publish_web.sh from commit $HASH (the web preset), $CHECKED."
     git -C "$WORK/site" push origin "$TEMP_BRANCH:gh-pages"
     echo "published: branch gh-pages"
 fi

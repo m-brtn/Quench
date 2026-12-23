@@ -256,13 +256,20 @@ run in Chromium on the Mac only ([Platforms](platforms.md#web-webassembly)).
   unfilterable with a non-filtering sampler. The backend learns this from the textures bound at a draw: a pipeline
   has a variant per mask of unfilterable texture slots, created on first use, and such a slot gets a nearest
   sampler. Bind group layouts and bind groups are cached.
+- **Pipelines are built beside the program** (`create...PipelineAsync`), all that are asked for at once. The first
+  draw or dispatch with a pipeline waits until it is ready, so nothing is left out of a frame. Safari builds them
+  one after another even so: `src/gpu/webgpu/pipeline_workers.js`, linked before the program, has workers build each
+  one first on devices of their own, and the page's device then finds it compiled (up to 8 workers, 3 on a phone).
+- **Function variables.** WGSL allows 8192 bytes of them in a function. Safari holds to that, Chrome does not.
+  `quench_shaderc` therefore runs SPIRV-Tools' optimizer on what Tint translates.
 - **Uniforms** are copied into 256 KiB pages bound with dynamic offsets. **Uploads** go through staging buffers
   (rows at a 256-byte pitch, sizes padded to 4 bytes).
-- **Downloads and fences.** The browser maps a buffer only between frames, and a wait inside a frame expires the
-  canvas's texture. A download's staging buffer is therefore mapped when its command buffer is submitted, the
+- **The canvas.** Its texture expires when a frame waits. A frame on the screen therefore draws into a texture of
+  the backend's own, which its submission copies to the canvas.
+- **Downloads and fences.** The browser maps a buffer only between frames. A download's staging buffer is therefore mapped when its command buffer is submitted, the
   callback copies the rows, and the submission's fence signals when the queue's work is done and every download
   of it was read; `map()` after the fence does not wait. `Device::download` and waits before the fence still do
-  (Asyncify): fine offscreen, a lost frame on the screen.
+  (Asyncify).
 - **Lifetimes.** Released textures and buffers are destroyed after the open command buffers have closed.
 - **Own blit and mipmaps** (WGSL in the backend), indirect draws as one call per command, MSAA 1 or 4.
 - **Not there:** ray tracing, GPU timestamps, HDR swapchain compositions, storage textures, line fill mode, 3D blit
