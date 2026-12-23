@@ -4106,6 +4106,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     ScreenArea paneArea, mirrorArea; // where the panes and the surfaces that can mirror are
     bool prepassExact = true;        // the prepass draws what the main pass draws, to the pixel
     bool wantsSlopes = false, wantsWaterLight = false, wantsBehind = false;
+    depthCopied = false; // the passes before the copy draw soft edges hard
     // ---- Draw lists
     opaque.clear();
     transparent.clear();
@@ -5396,7 +5397,6 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     // Transparent surfaces that fade in front of what stands behind them (MaterialDesc::softness) read a copy of the
     // depth, taken after the water.
     const bool copiesDepth = wantsBehind && !pathFrame && depthCopyPipeline;
-    depthCopied = false;
     const auto& detail = settings.distanceDetail;
     const bool farBlur = !pathFrame && detail.blur && detail.valid();
     const bool keepDepth = farBlur || taa || hasLaterPasses || raining || particlesDrawn;
