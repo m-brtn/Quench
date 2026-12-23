@@ -5,10 +5,10 @@
 // and the sky with its clouds.
 //
 // The water's surface is a grid that its vertex shader moves and is not in the top level. A ray that comes down to the
-// water's level before it meets anything ends in it (rtSeaMet), and rtSeaRadiance() is the light that it finds there:
-// the sky's image on the waves of the water's own textures (of the frame before: the water is evaluated after the rays), the
-// sun's glitter, and what the water and the bed under it send back of the light they get. The level stands for the
-// surface: a crest does not hide the foot of what stands in the water.
+// water before it meets anything ends in it (rtSeaMet), and rtSeaRadiance() is the light that it finds there: the sky's
+// image on the waves of the water's own textures (of the frame before: the water is evaluated after the rays), the sun's
+// glitter, the foam of the wakes, and what the water and the bed under it send back of the light they get. Close to the
+// camera the water stands as high as its waves there (water_near_fs), farther away its level stands for the surface.
 
 #include "quench/Fog.hlsli"
 #include "quench/WaterField.h"
@@ -22,13 +22,65 @@ SamplerState rtWavesSampler : QUENCH_SAMPLER(8);
 Texture2DArray<float4> rtBed : QUENCH_TEXTURE(9); // the water's depth over its bed
 SamplerState rtBedSampler : QUENCH_SAMPLER(9);
 
-// Whether a ray comes down to the water, and how far away that is (m; 0 where it starts a little under the level: at
-// the waterline of what stands in the waves).
-bool rtSeaMet(float3 origin, float3 direction, out float way) {
+// The water close to the camera (water_near_fs) over a width (m): x: how high it stands over its level (m), y: the share
+// of it that foam covers, z: the air that a hull has beaten into it. All 0 beyond that square.
+float3 rtSeaNear(float2 xz, float width) {
+    float3 near = float3(0.0, 0.0, 0.0);
+    [branch] if (rtHit.seaNear.z > 0.0) {
+        const float2 uv = (xz - rtHit.seaNear.xy) * rtHit.seaNear.z + 0.5;
+        const float2 edge = min(uv, 1.0 - uv);
+        const float inside = saturate(min(edge.x, edge.y) * 12.0);
+        const float lod = log2(max(width * rtHit.seaNear.z * rtHit.seaBody.w, 1.0));
+        [branch] if (inside > 0.0)
+            near = rtWaves.SampleLevel(rtWavesSampler, float3(uv, float(QUENCH_WATER_NEAR_LAYER)), lod).xyz * inside;
+    }
+    return near;
+}
+
+// How far a ray goes before it is under the waves of that map: it ends in the faces that turn to it, which hide the
+// troughs behind them, as they do for the eye. `over`: its start over the level, `height`: over the water there (m, more
+// than 0). Where it leaves the map the level stands for the water.
+float rtSeaMarch(float3 origin, float3 direction, float over, float height) {
+    static const int kSteps = 10;
+    const float down = -direction.y, crest = rtHit.seaNear.w;
+    const float level = max(over, 0.0) / down;
+    if (rtHit.seaNear.z <= 0.0) return level;
+    const float2 room = (0.5 / rtHit.seaNear.z - (origin.xz - rtHit.seaNear.xy) * sign(direction.xz)) /
+                        max(abs(direction.xz), 1e-5);
+    const float edge = min(room.x, room.y), from = max(over - crest, 0.0) / down;
+    if (edge <= from) return level;
+    const float to = min((over + crest) / down, edge);
+    float t = from;
+    float clear = from > 0.0 ? max(crest - rtSeaNear(origin.xz + direction.xz * from, 0.0).x, 1e-3) : height;
+    [loop] for (int k = 1; k <= kSteps; ++k) {
+        // Short steps first where the ray starts among the waves.
+        const float u = float(k) / float(kSteps);
+        const float next = lerp(from, to, from > 0.0 ? u : u * u);
+        const float gap = over - down * next - rtSeaNear(origin.xz + direction.xz * next, 0.5 * (next - t)).x;
+        if (gap <= 0.0) return lerp(t, next, clear / (clear - gap));
+        t = next;
+        clear = gap;
+    }
+    return max(level, t);
+}
+
+// Whether a ray comes down to the water, and how far away that is (m; 0 where it starts a little under the surface: at
+// the waterline of what stands in the waves). `image`: the ray is a part of a picture, in which waves hide each other.
+bool rtSeaMet(float3 origin, float3 direction, bool image, out float way) {
     way = 0.0;
-    const float height = origin.y - rtHit.sea.x;
-    if (rtHit.sea.w <= 0.0 || direction.y > -5e-4 || height < -0.6) return false;
-    way = max(height, 0.0) / -direction.y;
+    const float over = origin.y - rtHit.sea.x;
+    if (rtHit.sea.w <= 0.0 || direction.y > -5e-4) return false;
+    const float height = over - rtSeaNear(origin.xz, 0.0).x;
+    if (height < -0.6) return false;
+    [branch] if (height > 0.0) {
+        [branch] if (image) {
+            way = rtSeaMarch(origin, direction, over, height);
+        } else {
+            way = height / -direction.y;
+            // Where the ray comes down the water stands at another height.
+            way = max(over - rtSeaNear(origin.xz + direction.xz * way, 0.1 * way).x, 0.0) / -direction.y;
+        }
+    }
     if (way > 60000.0) return false;
     [branch] if (rtHit.seaBounds.z > 0.0) {
         const float2 at = origin.xz + direction.xz * way;
@@ -58,27 +110,34 @@ float3 rtSkyAt(float3 direction, float roughness) {
     return quenchSkyReflection(rtSkyCube, rtSkyCubeSampler, direction, roughness);
 }
 
-// The light that comes back from the water at P (at its level) against `direction`. `footprint`: how wide the ray is
-// there (m): narrower waves are not seen one by one, they roughen the surface. `lights`: how many of the frame's
-// lights shine on it. `sunlit`: how much of the sun reaches it.
-float3 rtSeaRadiance(float3 P, float3 direction, float footprint, int lights, out float sunlit) {
+// How much longer than wide the hardware's anisotropic filter makes a piece of the water at most.
+static const float kRtSeaAnisotropy = 8.0;
+
+// The light that comes back from the water at P (on its surface) against `direction`. `spread`: the piece of it that the
+// ray stands for, xy and zw its two edges (world xz, m): narrower waves are not seen one by one, they roughen the
+// surface. `lights`: how many of the frame's lights shine on it. `sunlit`: how much of the sun reaches it.
+float3 rtSeaSeen(float3 P, float3 direction, float4 spread, int lights, out float sunlit) {
     sunlit = 0.0;
     const float3 V = -direction;
     const float depth = rtSeaDepth(P.xz);
     const int held = int(rtHit.sea.y);
     const float modes = rtHit.seaBody.w;
-    const float width = footprint / sqrt(max(V.y, 0.06));
+    const float2 edges = float2(length(spread.xy), length(spread.zw));
+    const float longer = max(edges.x, edges.y);
+    const float shorter = max(min(edges.x, edges.y), longer / kRtSeaAnisotropy);
     float2 slope = float2(0.0, 0.0);
     float rough = rtHit.sea.z;
     for (int c = 0; c < 4; ++c) {
         const float scale = rtHit.seaPatches[c];
         if (scale <= 0.0) continue;
         const float share = rtHit.seaExtinction.w > 0.5 ? quenchWaterShoal(depth, rtHit.seaShoal[c]) : 1.0;
-        const float lod = log2(max(width * scale * modes, 1.0));
-        const float seen = c < held ? saturate(1.0 - lod / log2(modes)) : 0.0;
-        [branch] if (seen > 0.05 && share > 0.0)
-            slope += rtWaves.SampleLevel(rtWavesSampler, float3(P.xz * scale + 0.5 / modes, float(c)), lod).xy * share;
-        rough += rtHit.seaSlopes[c] * share * share * (1.0 - seen);
+        // The waves along the piece's length are lost sooner than those across it.
+        const float2 lod = log2(max(float2(shorter, longer) * (scale * modes), 1.0));
+        const float2 seen = c < held ? saturate(1.0 - lod / log2(modes)) : float2(0.0, 0.0);
+        [branch] if (seen.x > 0.05 && share > 0.0)
+            slope += rtWaves.SampleGrad(rtWavesSampler, float3(P.xz * scale + 0.5 / modes, float(c)),
+                                        spread.xy * scale, spread.zw * scale).xy * share;
+        rough += rtHit.seaSlopes[c] * share * share * (1.0 - 0.5 * (seen.x + seen.y));
     }
     rough = clamp(rough, 1e-4, 0.4);
     float3 n = normalize(float3(-slope.x, 1.0, -slope.y));
@@ -109,10 +168,12 @@ float3 rtSeaRadiance(float3 P, float3 direction, float footprint, int lights, ou
     s.light = 0;
     float3 color = float3(0.0, 0.0, 0.0);
     const float3 sun = quenchFrame.sunDir.xyz;
+    float3 lit = quenchFrame.skyAmbient.rgb;
     [branch] if (quenchFrame.sunDir.w > 0.0 && sun.y > 0.0) {
         const float3 arrives = rtVisibility(P + float3(0.0, 0.03, 0.0), sun, rtHit.params.z);
         sunlit = max(arrives.x, max(arrives.y, arrives.z));
         const float3 E = quenchFrame.sunColor.rgb * quenchOvercastSun() * arrives;
+        lit += E * ((0.25 + 0.75 * saturate(dot(n, sun))) / QUENCH_PI);
         const float3 H = normalize(sun + V);
         const float glint = ggxSpec(saturate(dot(n, H)), NdotV, saturate(dot(n, sun)), s.roughness) * saturate(dot(n, sun));
         color += E * (s.albedo * (sun.y * 0.97 / QUENCH_PI) +
@@ -121,7 +182,20 @@ float3 rtSeaRadiance(float3 P, float3 direction, float footprint, int lights, ou
     color += rtPunctualLights(s, V, false, lights);
     color += quenchFrame.skyAmbient.rgb * s.albedo;
     color = lerp(color, mirrored, fresnel);
+    // A wake: milky with fine bubbles, white where its foam lies (water_fs).
+    const float3 near = rtSeaNear(P.xz, sqrt(shorter * longer));
+    [branch] if (near.y + near.z > 0.01) {
+        const float3 milk = 0.92 * exp(-rtHit.seaExtinction.rgb * lerp(2.8, 1.5, near.z)) * rtHit.seaFoam.rgb;
+        color = lerp(color, milk * lit, 0.68 * near.z);
+        color = lerp(color, 0.94 * rtHit.seaFoam.rgb * lit, near.y);
+    }
     return color;
+}
+
+// The same for a ray `footprint` m wide.
+float3 rtSeaRadiance(float3 P, float3 direction, float footprint, int lights, out float sunlit) {
+    const float width = footprint / sqrt(max(-direction.y, 0.06));
+    return rtSeaSeen(P, direction, float4(width, 0.0, 0.0, width), lights, sunlit);
 }
 
 float3 rtSeaRadiance(float3 P, float3 direction, float footprint, int lights) {

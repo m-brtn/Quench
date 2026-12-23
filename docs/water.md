@@ -453,6 +453,27 @@ A gain of 2.6 makes up for an exposure that is set for daylight.
 - Ray-traced sun shadows without the screen's probes have nothing to ask and leave this light out. Basins, ray hits
   and the path tracer do without it too.
 
+### The water as rays meet it
+
+Hulls, glass and the diffuse light of the screen's probes see the sea through rays ([Rendering](render.md)). The water's
+grid is not in the ray tracing structures. A ray that comes down to the water ends there, and `RaySea.hlsli` works out
+what it finds: the sky's image on the waves of the water's own textures, the sun's glitter, what the water and its bed
+send back, the foam and the milky water of a wake.
+
+Close to the camera the rays know the water as it stands (since 2026-12-23). `water_near_fs` draws a map of its height
+over the level with the wakes in it, of the foam on it and of the air that a hull has beaten into it: a square of 48, 64
+or 96 m at `Low`, `Medium` and `High`, 0.75 to 0.375 m to a texel. It is the fifth layer of the waves' slopes and is drawn
+with them (`water_waves`), only in frames whose rays shade what they hit, and not for a water with an end. Beyond it the
+level stands for the water.
+
+- Before this the level stood for the water everywhere. A hull in the trough of a wave then lay under it, and its rays went
+  on through the water to the bed: cloudy patches in the light and in the image on its sides, which changed with the waves.
+- The rays of a mirror's picture end in the first face of a wave that turns to them, as the eye's do, so waves hide each
+  other in a window. They look for it in ten steps between the height of the crests and the depth of the troughs. The rays
+  of the diffuse light take the height of the place where they come down.
+- A wake's foam and its milky water show in the hull beside them and light it.
+- Test: `renderer_mirrors_meet_the_waves`.
+
 ### Wave slopes for custom materials
 
 A raster material with `MaterialDesc::waterSlopes` reserves texture 3 and `params[3]`.

@@ -108,12 +108,14 @@ struct QUENCH_ALIGN16 RayHitUniforms {
     float4 seaExtinction; // rgb: what a metre of the water takes from the light (1/m), w: 1 when the bed map is read
     float4 seaBounds;     // a water with an end: xy: the centre (world xz, m), zw: the half extents (0: the open sea)
     float4 seaBed[2];     // the bed map's squares, the finest first: xy: the centre, z: 1 / the side (0: none)
+    float4 seaNear;       // the water close to the camera (water_near_fs): xy: the centre, z: 1 / the side (0: none),
+                          // w: how high its crests stand over the level (m)
+    float4 seaFoam;       // rgb: the foam's colour
     // The rays of the screen's probes (rt_gather_fs): x: 1 when the last frame's image is there: a hit that the screen
     // shows takes its light from it, y: how long the rays are (m), zw: unused
     float4 gather;
 };
 
-// The screen's probes over the frames (gather.hlsl).
 // A mesh for rthin.hlsl.
 struct QUENCH_ALIGN16 RayThinUniforms {
     float4 mesh; // x: first index in the index table, y: its vertices (RayInstanceData::geometry.y), both asuint(),
@@ -121,6 +123,7 @@ struct QUENCH_ALIGN16 RayThinUniforms {
     float4 cut;  // x: alpha cutoff, y: the material's own alpha, zw: the texture's size
 };
 
+// The screen's probes over the frames (gather.hlsl).
 struct QUENCH_ALIGN16 GatherUniforms {
     // x: 1 when the last frame's probes are there, y: how many frames the mean holds at most (1..14), zw: unused
     float4 history;

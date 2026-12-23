@@ -59,11 +59,13 @@ float3 quenchCloudySky(float3 dir) {
 float quenchOvercastSun() { return 1.0 - quenchFrame.overcast.w; }
 
 // The sky a surface reflects along R, without the sun's disc (surface sampler 15): the cube of the sky with its
-// clouds, blurred by its mips with the roughness, or the clear sky's. A device that can draw neither has the sky's
+// clouds, blurred by its mips as wide as the roughness spreads the image, or the clear sky's. A device that can draw neither has the sky's
 // gradient under the cover: the formulas of the whole sky here would cost every pixel time, also where the cube is read.
 float3 quenchSkyReflection(TextureCube<float4> cube, SamplerState s, float3 R, float roughness) {
     [branch] if (quenchFrame.skyCube.x > 0.0) {
-        return cube.SampleLevel(s, R, saturate(roughness) * quenchFrame.skyCube.y).rgb;
+        // The lobe's width goes with the square of the roughness, a level's texels are twice as wide as the last one's.
+        const float level = quenchFrame.skyCube.y + 2.0 * log2(max(roughness, 0.01)) - 0.65;
+        return cube.SampleLevel(s, R, clamp(level, 0.0, quenchFrame.skyCube.y)).rgb;
     }
     const float3 above = lerp(quenchFrame.skyHorizon.rgb, quenchFrame.skyZenith.rgb, sqrt(saturate(R.y)));
     return lerp(lerp(above, quenchFrame.skyGround.rgb, saturate(-12.0 * R.y)), quenchFrame.overcast.rgb,

@@ -49,8 +49,8 @@ struct QUENCH_ALIGN16 CloudUniforms {
     float4 temporal;      // x: how many rays a pixel's history holds at most, y: 1 when the history is valid, zw: how
                           // far this frame's rows of steps are shifted, along the ray and toward the sun (0..1)
     float4 drift;         // xy: how far the air has moved since the last frame (world xz, m), zw: unused
-    float4 params;        // x: mode (1 layer, 2 volumetric), y: cube face (sky_cube_fs), z: cube size, w: the highest
-                          // cloud top on the map (m): the top of the march
+    float4 params;        // x: mode (1 layer, 2 volumetric; sky_cube_fs: the share it takes of the face), y: cube face
+                          // (sky_cube_fs), z: cube size, w: the highest cloud top on the map (m): the top of the march
     float4 history;       // xy: size of the accumulated clouds (pixels), zw: 1 / it
     float4 offset;        // xy: where in a pixel of the march this frame's rays pass, from its centre (pixels,
                           // -0.5..0.5), z: how many times longer each step toward the sun is than the last, w: the

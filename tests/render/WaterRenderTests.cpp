@@ -1449,6 +1449,66 @@ QUENCH_TEST(renderer_water_light_stays_out_of_a_hull) {
     CHECK(std::abs(gained[1]) < 1.0f, "and nothing in it: %.1f", double(gained[1]));
 }
 
+// A polished plate in the trough of a high sea, all of it more than half a metre under the sea's level and clear of the
+// water around it. Its rays end in the waves: the glowing floor under the sea does not show in it.
+QUENCH_TEST(renderer_mirrors_meet_the_waves) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings(Water::Medium);
+    settings.reflections = Reflections::RayTraced;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    if (renderer->effects().reflections != Reflections::RayTraced) QUENCH_SKIP("requires ray tracing");
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 20.0f;
+    desc.look.foam = 0.0f;
+    desc.look.absorption = glm::vec3(4.0f); // nothing shows through it straight either
+    constexpr double kTime = 21.5;
+    const water::Waves waves(desc.sea, {.cascades = 4, .resolution = 64});
+    water::Surface surface;
+    surface.evaluate(waves, kTime, 4, 64);
+    glm::vec2 trough(0.0f);
+    float lowest = 0.0f;
+    for (float z = -40.0f; z <= 40.0f; z += 1.0f)
+        for (float x = -40.0f; x <= 40.0f; x += 1.0f)
+            if (const float h = surface.height({x, z}); h < lowest) {
+                lowest = h;
+                trough = {x, z};
+            }
+    REQUIRE(lowest < -1.6f, "a deep trough: %.2f m", double(lowest));
+    const glm::vec3 middle(trough.x, lowest + 0.65f, trough.y);
+    const View view{.view = glm::lookAt(middle + glm::vec3(0.0f, 1.5f, 2.6f), middle, glm::vec3(0, 1, 0)),
+                    .fovY = 0.2f,
+                    .nearPlane = 0.1f,
+                    .time = kTime};
+    const auto look = [&](bool sea) -> glm::vec3 {
+        Scene scene(device);
+        scene.addLight({.type = LightType::Directional,
+                        .color = glm::vec3(2.0f),
+                        .direction = glm::normalize(glm::vec3(0.3f, -0.8f, -0.4f))});
+        const auto part = [&](glm::vec3 half, glm::vec3 at, const MaterialDesc& paint) {
+            const Result<MeshId> mesh = scene.addMesh(boxMesh(half).desc());
+            if (mesh)
+                scene.addInstance({.mesh = *mesh,
+                                   .material = scene.addMaterial(paint),
+                                   .transform = glm::translate(glm::mat4(1), at)});
+        };
+        part({1.2f, 0.3f, 0.03f}, middle, {.baseColor = glm::vec4(0.95f), .roughness = 0.03f, .metallic = 1.0f});
+        part({40.0f, 0.1f, 40.0f}, {trough.x, lowest - 4.0f, trough.y},
+             {.baseColor = glm::vec4(0.0f, 0.0f, 0.0f, 1.0f), .emissive = glm::vec3(3.0f, 0.0f, 0.0f)});
+        if (sea) scene.setWater(desc);
+        std::vector<Rgba8> pixels;
+        for (int frame = 0; frame < 8; ++frame) pixels = renderOnce(device, *renderer, scene, view, *target);
+        return meanAround(pixels, 48, 48, 12);
+    };
+    const glm::vec3 dry = look(false), wet = look(true);
+    std::printf("  a trough of %.2f m; the plate without a sea %.0f %.0f %.0f, in it %.0f %.0f %.0f\n", double(lowest),
+                double(dry.r), double(dry.g), double(dry.b), double(wet.r), double(wet.g), double(wet.b));
+    CHECK(dry.r > dry.g + 80.0f, "the floor shows in the plate without a sea");
+    CHECK(wet.r < wet.g + 6.0f, "and not through the waves: %.1f %.1f", double(wet.r), double(wet.g));
+}
+
 // Behind the transom of a hull at speed the drawn water lies lower: a plate a hand's breadth under the sea stands clear
 // of it there. Slow water closes at once.
 QUENCH_TEST(renderer_water_opens_behind_a_transom) {

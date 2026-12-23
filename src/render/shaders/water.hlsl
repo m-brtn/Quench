@@ -32,6 +32,8 @@
 // (bounded water only). Fragment uniform slot 2 holds LightUniforms.
 // water_bed_fs: sampler 0 the depth of the bed instances seen from above.
 // water_wake_fs: uniform slot 1 WaterWakeUniforms, sampler 0 the wake map before the step.
+// water_near_fs: uniform slot 1 WaterDrawUniforms, samplers 0 the displacement, 1 the bed map, 2 the wake map. It
+// fills a layer of the derivatives' texture behind the cascades (QUENCH_WATER_NEAR_LAYER), which only rays read.
 //
 // Wakes (the wake map: water_wake_fs): a local square in which the water that bodies push aside spreads
 // as waves (the wave equation on a grid: one speed for every wave, so a wake is a V whose angle follows the body's
@@ -580,11 +582,12 @@ float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
 #endif
 // The open sea's own entries leave a basin's walls, lee and shifted reads out: code that never runs there still costs
 // each of their pixels time.
-#if defined(QUENCH_ENTRY_water_fs) && !defined(QUENCH_WATER_BOUNDED)
+#if (defined(QUENCH_ENTRY_water_fs) && !defined(QUENCH_WATER_BOUNDED)) || defined(QUENCH_ENTRY_water_near_fs)
 #define QUENCH_WATER_OPEN 1
 #endif
 
-#if defined(QUENCH_ENTRY_water_vs) || defined(QUENCH_ENTRY_water_fs) || defined(QUENCH_ENTRY_water_under_fs)
+#if defined(QUENCH_ENTRY_water_vs) || defined(QUENCH_ENTRY_water_fs) || defined(QUENCH_ENTRY_water_under_fs) ||   \
+    defined(QUENCH_ENTRY_water_near_fs)
 #include "quench/Common.hlsli"
 #include "quench/Frame.hlsli"
 #include "quench/WaterField.h"
@@ -749,6 +752,31 @@ float3 waterBasinDisplacement(Texture2DArray<float4> tex, SamplerState texSample
         }
     }
     return wave;
+}
+
+// How high the surface stands over the level at a world xz (m), as the vertices have it near the camera: the cascades'
+// displacement at the rest place whose water stands there now (found in three steps), less the shore's share.
+// WaterDrawUniforms::ring.z: the width it is asked for (m); shorter waves are left out.
+float waterHeightOver(Texture2DArray<float4> waves, SamplerState wavesSampler, Texture2DArray<float4> bed,
+                      SamplerState bedSampler, float2 xz) {
+    const int count = int(wd.place.y);
+    const float n = wd.place.z;
+    float4 shares = float4(1.0, 1.0, 1.0, 1.0);
+    [branch] if (wd.shore.w > 0.5) shares = waterShoals(waterBedDepth(bed, bedSampler, xz));
+    float2 rest = xz;
+    float height = 0.0;
+    for (int step = 0; step < 3; ++step) {
+        float3 moved = float3(0.0, 0.0, 0.0);
+        const WaterBasinAt basin = waterBasinAt(rest);
+        for (int c = 0; c < count; ++c) {
+            const float lod = log2(max(wd.ring.z * wd.patches[c] * n, 1.0));
+            if (lod < wd.place.w)
+                moved += waterBasinDisplacement(waves, wavesSampler, basin, rest, c, lod) * shares[c];
+        }
+        rest = xz - moved.xz;
+        height = moved.y;
+    }
+    return height;
 }
 
 // The wash up a shore (docs/water.md, "Shores"): the sea's waves end at the waterline, where one after the other
@@ -2684,6 +2712,50 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
 }
 #endif
 
+// ---------------------------------------------------------------- the water close to the camera, for the rays
+
+// The surface is not in the structures the rays are traced through: a ray that comes down to the water ends at its
+// level (RaySea.hlsli). For what stands in the waves that is not enough. In a trough the lower part of a hull lies under
+// the level, and its rays looked through the water at the sea's bed. A square around the camera holds what they need to
+// know of the water there: x: how high it stands over its level (m), y: the share of it that a wake's foam covers,
+// z: the air that a hull and its drives have beaten into it (0..1).
+#if defined(QUENCH_ENTRY_water_near_fs)
+#include "quench/Fullscreen.hlsli"
+
+Texture2DArray<float4> nearWavesTex : QUENCH_TEXTURE(0);
+SamplerState nearWavesSampler : QUENCH_SAMPLER(0);
+Texture2DArray<float4> nearBedTex : QUENCH_TEXTURE(1);
+SamplerState nearBedSampler : QUENCH_SAMPLER(1);
+Texture2D<float4> nearWakeTex : QUENCH_TEXTURE(2);
+SamplerState nearWakeSampler : QUENCH_SAMPLER(2);
+
+float4 water_near_fs(FullscreenOut i) : SV_Target0 {
+    // ring: xy: the square's centre, z: its texel (m).
+    const float2 xz = wd.ring.xy + (i.position.xy - 0.5 * wd.place.z) * wd.ring.z;
+    float height = waterHeightOver(nearWavesTex, nearWavesSampler, nearBedTex, nearBedSampler, xz);
+    float2 churned = float2(0.0, 0.0);
+    [branch] if (wd.wake.z > 0.0) {
+        const float2 at = (xz - wd.wake.xy) * wd.wake.z + 0.5;
+        const float envelope = wakeEnvelope(at);
+        [branch] if (envelope > 0.0) {
+            // A texel here is some of the wake map's.
+            const float2 a = float2(0.25, 0.25) * (wd.ring.z * wd.wake.z);
+            const float2 b = float2(-a.x, a.y);
+            const float4 mean = 0.25 * (nearWakeTex.SampleLevel(nearWakeSampler, at + a, 0.0) +
+                                        nearWakeTex.SampleLevel(nearWakeSampler, at - a, 0.0) +
+                                        nearWakeTex.SampleLevel(nearWakeSampler, at + b, 0.0) +
+                                        nearWakeTex.SampleLevel(nearWakeSampler, at - b, 0.0));
+            height += envelope * (mean.r + 0.17 * mean.b * mean.b);
+            churned = envelope * mean.ba;
+        }
+    }
+    // What waterFroth() and its silk cover on average.
+    const float body = saturate(churned.x * min(wd.foam.w, 1.5));
+    const float cover = lerp(0.70 * body, 1.0, smoothstep(0.40, 0.78, body));
+    return float4(height, cover, saturate(churned.y), 1.0);
+}
+#endif
+
 // The view from under the surface: over the image before the water is drawn, every pixel whose place on the lens (the
 // near plane) is in the water takes the water between the eye and what it shows; the surface's own pixels are drawn
 // over it afterwards (water_fs, from below). The lens can stand half in the water: the pixels over the waterline on
@@ -2705,29 +2777,10 @@ SamplerState underBedSampler : QUENCH_SAMPLER(4);
 Texture2D<float4> underWeatherMaps : QUENCH_TEXTURE(5);
 SamplerState underWeatherSampler : QUENCH_SAMPLER(5);
 
-// The surface's height (world y) over a world xz, as the vertices have it near the camera: the cascades'
-// displacement at the rest place whose water stands there now (found in three steps), less the shore's share.
+// The surface's height (world y) over a world xz.
 float waterSurfaceOver(float2 xz) {
-    const int count = int(wd.place.y);
-    const float n = wd.place.z;
-    float4 shares = float4(1.0, 1.0, 1.0, 1.0);
-    [branch] if (wd.shore.w > 0.5) shares = waterShoals(waterBedDepth(underBedTex, underBedSampler, xz));
-    float2 rest = xz;
-    float height = 0.0;
-    for (int step = 0; step < 3; ++step) {
-        float3 moved = float3(0.0, 0.0, 0.0);
-        const WaterBasinAt basin = waterBasinAt(rest);
-        for (int c = 0; c < count; ++c) {
-            const float lod = log2(max(wd.ring.z * wd.patches[c] * n, 1.0));
-            if (lod < wd.place.w) {
-                moved += waterBasinDisplacement(underDisplacementTex, underDisplacementSampler, basin, rest, c, lod) *
-                         shares[c];
-            }
-        }
-        rest = xz - moved.xz;
-        height = moved.y;
-    }
-    return wd.place.x + height;
+    return wd.place.x +
+           waterHeightOver(underDisplacementTex, underDisplacementSampler, underBedTex, underBedSampler, xz);
 }
 
 float4 water_under_fs(FullscreenOut i) : SV_Target0 {

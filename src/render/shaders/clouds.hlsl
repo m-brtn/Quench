@@ -1894,20 +1894,26 @@ float4 sky_layer_fs(FullscreenOut vin) : SV_Target0 {
 #endif
 
 #if defined(QUENCH_ENTRY_sky_cube_fs)
-// A face of the sky cube: the sky and the volumetric clouds without the sun disc (surfaces add the sun themselves).
+// A face of the sky cube: the sky and the volumetric clouds without the sun disc (surfaces add the sun themselves). A
+// face that is drawn over itself takes a share of the new one, whose rays start elsewhere in every texel and round
+// (cloud_march_fs).
 float4 sky_cube_fs(FullscreenOut vin) : SV_Target0 {
-    const float3 dir = quenchCubeDirection(int(cloud.params.y), vin.uv);
+    const float3 dir = quenchCubeDirection(int(cloud.params.y), vin.uv + cloud.offset.xy / cloud.params.z);
+    const float share = cloud.params.x;
+    const float2 texel = vin.position.xy + 191.0 * cloud.params.y;
+    const float jitter = share < 1.0 ? frac(hash12(texel) + cloud.temporal.z) : 0.5;
+    const float lightJitter = share < 1.0 ? frac(hash12(texel.yx + 71.7) + cloud.temporal.w) : 0.5;
     float3 where;
     [branch] if (cloud.ambientTop.w > 0.5) {
-        const float4 bank = marchStorm(dir, 0.5, int(cloud.march.x), false, where);
-        return float4(stormSky(dir, bank, 0.0), 1.0);
+        const float4 bank = marchStorm(dir, jitter, int(cloud.march.x), false, where);
+        return float4(stormSky(dir, bank, 0.0), share);
     }
-    float4 clouds = marchClouds(dir, 0.5, 0.5, int(cloud.march.x), int(cloud.march.y), false, where);
+    float4 clouds = marchClouds(dir, jitter, lightJitter, int(cloud.march.x), int(cloud.march.y), true, where);
     [branch] if (clouds.a > 0.01 && dir.y > 0.0) {
         float reach;
-        clouds = cloudOver(clouds, cloudHigh(dir, 2.0 / cloud.params.z, 0.5, 0.5, 8, 1.0, reach));
+        clouds = cloudOver(clouds, cloudHigh(dir, 2.0 / cloud.params.z, jitter, lightJitter, 8, 1.0, reach));
     }
-    return float4(cloudySkyColor(dir, clouds, where.x * 1000.0), 1.0);
+    return float4(cloudySkyColor(dir, clouds, where.x * 1000.0), share);
 }
 #endif
 

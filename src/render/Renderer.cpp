@@ -5275,7 +5275,12 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     if (waterDrawn) {
         commands.beginTiming("water_waves");
         waterDrawn = water.simulate(commands, *scene.water,
-                                    {.quality = waterMode, .compute = effects.waterCompute, .time = view.time},
+                                    {.quality = waterMode,
+                                     .compute = effects.waterCompute,
+                                     .time = view.time,
+                                     .camera = cameraPos,
+                                     .rays = hitData,
+                                     .blank = white},
                                     pointClamp, stats);
         if (waterDrawn && wantsSlopes && waterCaustics && !scene.water->bounded())
             slopes = water.copySlopes(commands, scene.water->level);

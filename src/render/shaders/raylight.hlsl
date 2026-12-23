@@ -251,6 +251,29 @@ RtMirrorMask rt_pane_fill_fs(FullscreenOut vin) {
 #endif
 
 #if defined(QUENCH_ENTRY_rt_reflect_fs)
+// How a mirror's picture goes on from the pixel p, whose ray starts at P and is mirrored into M, to the next one along
+// `step`: how far on that ray starts, and how much its way turns. By the surface that is drawn beside p, or as a flat
+// mirror where that is another one. A curved pane or a flared bow holds much of the world in a few pixels.
+void rtMirrorBeside(int2 p, int2 step, float d, float3 P, float3 N, float3 M, out float3 along, out float3 turn) {
+    const float3 eye = quenchFrame.cameraPos.xyz;
+    const float3 level = rtWorldAt(float2(p + step) + 0.5, d);
+    along = level - P;
+    turn = reflect(normalize(level - eye), N) - M;
+    // Two pixels apart, for the few bits of the stored normals.
+    [loop] for (int side = 2; side >= -2; side -= 4) {
+        const int2 q = p + step * side;
+        if (any(q < 0) || any(q >= int2(quenchFrame.screen.xy))) continue;
+        const float beside = rtDepth.Load(int3(q, 0));
+        if (beside <= 0.0) continue;
+        const float3 n = normalize(rtGbuffer.Load(int3(q, 0)).xyz);
+        const float3 off = rtWorldAt(float2(q) + 0.5, beside) - P;
+        if (dot(n, N) < 0.9 || abs(dot(off, N)) > 0.25 * length(off)) continue;
+        along = off / float(side);
+        turn = (reflect(normalize(P + off - eye), n) - M) / float(side);
+        return;
+    }
+}
+
 // One ray per pixel in a direction of the GGX lobe of the G-buffer's normal and roughness, for surfaces below the
 // roughness cutoff: rgb the radiance it brings, a the roughness relative to the cutoff (0.02..1; 0: not traced). For the
 // panes of glass in front of the scene (RayHitUniforms::path.w) the depth and the normals are the panes', the ray the
@@ -273,12 +296,13 @@ float4 rt_reflect_fs(FullscreenOut vin) : SV_Target0 {
     // Lacquer and polished metal are mirrors to the eye. Their narrow lobe would only leave grain on the edges in the
     // image, more than the few frames of history they keep can take out.
     const float alpha = max(g.w * g.w * smoothstep(0.04, 0.10, g.w), 1e-5);
-    float3 R = reflect(-V, pane ? N : rtGgxVisibleNormal(N, V, alpha, u));
-    if (dot(R, N) <= 0.0) R = reflect(-V, N);
+    const float3 M = reflect(-V, N);
+    float3 R = pane ? M : reflect(-V, rtGgxVisibleNormal(N, V, alpha, u));
+    if (dot(R, N) <= 0.0) R = M;
     const float3 origin = P + N * (rtHit.params.y * max(quenchViewDepth(P), 1.0));
     // The water ends the rays that come down to it.
     float way;
-    const bool sea = rtSeaMet(origin, R, way);
+    const bool sea = rtSeaMet(origin, R, true, way);
     const float reach = sea ? min(rtHit.params.z, way) : rtHit.params.z;
     // A lamp that draws its own image (LightDesc::highlightRange) is not seen a second time: a ray that ends in one
     // goes on from behind it, once.
@@ -302,16 +326,26 @@ float4 rt_reflect_fs(FullscreenOut vin) : SV_Target0 {
         }
     }
     float3 radiance;
-    [branch] if (hit.hit) {
-        radiance = rtShade(rtSurfaceAt(hit, from, R), -R);
-        if (hit.t > 40.0) radiance = rtThroughAir(radiance, from + R * hit.t, from);
-    } else if (sea) {
-        // As wide as the pixel and part of the lobe: the rest of it is the filter's.
-        const float3 at = origin + R * way;
-        const float own = length(rtWorldAt(centre + float2(1.0, 0.0), d) - P);
-        const float pixel = own * (1.0 + way / max(quenchViewDepth(P), 1e-3));
-        radiance = rtSeaRadiance(at, R, pixel + 0.6 * alpha * way, int(rtLights.count.z));
-        if (way > 40.0) radiance = rtThroughAir(radiance, at, origin);
+    [branch] if (hit.hit || sea) {
+        // The ray stands for what its pixel shows of the world, and part of the lobe: the rest of it is the filter's.
+        float3 alongX, alongY, turnX, turnY;
+        rtMirrorBeside(p, int2(1, 0), d, P, N, M, alongX, turnX);
+        rtMirrorBeside(p, int2(0, 1), d, P, N, M, alongY, turnY);
+        const float t = hit.hit ? length(from - origin) + hit.t : way;
+        const float3 x = alongX + turnX * t, y = alongY + turnY * t;
+        const float2 lobe = 1.0 + 0.6 * alpha * t / max(float2(length(x), length(y)), 1e-5);
+        const float3 at = origin + R * t;
+        [branch] if (hit.hit) {
+            const float2 wide = float2(length(x), length(y)) * lobe;
+            rtHitFootprint = max(sqrt(wide.x * wide.y), 0.25 * max(wide.x, wide.y));
+            radiance = rtShade(rtSurfaceAt(hit, from, R), -R);
+        } else {
+            // Those rays come down to the water at the same height, not after the same way.
+            const float4 spread = float4((x.xz - R.xz * (x.y / R.y)) * lobe.x, (y.xz - R.xz * (y.y / R.y)) * lobe.y);
+            float sunlit;
+            radiance = rtSeaSeen(at, R, spread, int(rtLights.count.z), sunlit);
+        }
+        if (t > 40.0) radiance = rtThroughAir(radiance, at, origin);
     } else {
         radiance = rtSkyAt(R, 0.6 * g.w);
     }
@@ -463,7 +497,7 @@ float4 rt_gather_fs(FullscreenOut vin) : SV_Target0 {
     uint seed = rtSeed(uint2(texel), uint(quenchFrame.options.y), 0x1f83u);
     rtCasters = QUENCH_RT_MASK_LIGHT_CASTER;
     float way;
-    const bool sea = rtSeaMet(origin, dir, way);
+    const bool sea = rtSeaMet(origin, dir, false, way);
     const float reach = sea ? min(rtHit.gather.y, way) : rtHit.gather.y;
     RtHit hit = rtTraceClosest(origin, dir, reach, QUENCH_RT_MASK_LIGHT, seed);
     // A trunk in the wind is drawn beside the one the rays meet: a ray that starts inside that one passes its far wall.
@@ -518,7 +552,7 @@ float4 rt_probe_trace_fs(FullscreenOut vin) : SV_Target0 {
     }
     uint seed = rtSeed(uint2(ray, row), uint(quenchFrame.options.y), 0x2545u);
     float way;
-    const bool sea = rtSeaMet(origin, dir, way);
+    const bool sea = rtSeaMet(origin, dir, false, way);
     rtCasters = QUENCH_RT_MASK_LIGHT_CASTER;
     const RtHit hit =
         rtTraceClosest(origin, dir, sea ? min(rtHit.params.z, way) : rtHit.params.z, QUENCH_RT_MASK_LIGHT, seed);

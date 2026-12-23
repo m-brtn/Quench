@@ -1095,6 +1095,10 @@ material.clearCoatRoughness = 0.05f; // a sharp image
   around it that lie on its own pane. Where they differ by more than 0.015 of the exposed white once the pane's
   reflectance (Schlick's) has weighted them, or where none lies on it, the pixel gets a ray of its own: the edge of a
   bright cloud, a rail, a thin glint. Filling those in as well tore a glint along a windscreen into dashes.
+- **What a pixel of a mirror shows.** A bent windscreen or a flared bow squeezes the world in one direction and draws it
+  out in the other. `rt_reflect_fs` follows the rays of the pixels beside it to the same place, by the surface drawn
+  there, and takes that piece of the world: the hit's textures at the level that fits it, the sea's waves filtered along
+  its two sides, the finer ones as roughness.
 - Not covered: the area lights' highlights in the layer, the hits of rays and the path tracer.
 - A custom surface that fills a `QuenchSurface` itself sets `coat` (0 for none); starting from
   `quenchStandardSurface` or `(QuenchSurface)0` does it.
@@ -1180,7 +1184,7 @@ by default until measured on the iPhone, and each runs from the prepass at the r
   and maps). A ray that hits reads the instance's triangle and material from the tables (`RayHit.hlsli`): the
   interpolated normal and uv, the base color, metallic-roughness, normal and emissive textures as layers of two
   256 x 256 texture arrays (every material texture once, scaled down, at most 64 layers; with mip levels since
-  2026-12-11, which only the rays to a water's floor read: every other ray reads level 0), and shades
+  2026-12-11, which the rays to a water's floor and those of mirrors read: every other ray reads level 0), and shades
   it with the standard surface's BRDF: the emissive light, the sun with a shadow ray, the local lights without shadow
   rays, and the probe grid or the sky's ambient light. Its albedo, roughness, metallic, normal, emissive and
   anisotropy are the standard surface's from the material's values, or, for a surface whose hits are in the game's
@@ -1379,6 +1383,8 @@ by default until measured on the iPhone, and each runs from the prepass at the r
     of their rays beside the light, and what the waves throw back
     ([Water](water.md#the-light-the-waves-throw-back)) comes only from water that the surface sees and the sun
     reaches: none inside a hull.
+  - *Hulls among the waves.* Close to the camera rays meet the water at the height it has there, not at the sea's level
+    ([Water](water.md#the-water-as-rays-meet-it)).
   - *Range.* `indirectRange` bounds the probes and their prepass. The outer fifth fades to the ambient light. The
     probe grid's rays keep the whole scene. The rays reach 120 m.
   - *Occlusion.* The probes see what stands farther than some decimetres themselves. The frame's ambient occlusion

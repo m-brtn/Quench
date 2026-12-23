@@ -149,7 +149,7 @@ sample costs about 0.2 µs with 16 cells (M4 Pro, Release).
 | `cloudAdaptation` | how far the exposure follows a closed cover, 0 to 1 (0.35; [Light under the clouds](#light-under-the-clouds)) |
 | `cloudsOverScene` | Composite clouds between the camera and surfaces (on). Turn off for tactical views while keeping clouds in the sky and reflections, and their lighting. |
 | `cloudShadowHeight` | the height of the plane the cloud shadow map lies on (0 m): only the clouds above it shade, so a game over a sea of clouds sets it to its ground's height |
-| `skyCubeSize`, `skyCubeFacesPerFrame` | the sky cube with the clouds that surfaces reflect: texels per side (64; 0: none, surfaces reflect the sky without its clouds) and faces drawn again per frame (6) |
+| `skyCubeSize`, `skyCubeFacesPerFrame` | the sky cube with the clouds that surfaces reflect: texels per side (64; 0: none, surfaces reflect the sky without its clouds; 256 with one face per frame where glass and lacquer are close) and faces drawn again per frame (6) |
 
 `Renderer::effects().clouds` and `.skyCube` say what runs after the fallbacks; `RenderStats::clouds`, `cloudWidth`,
 `cloudHeight`, `cloudCover`, `skyCubeFaces` and `cloudsOverScene` (the clouds were also drawn over the scene's
@@ -207,10 +207,11 @@ today (SDL GPU's Metal and Vulkan through MoltenVK, the native Metal backend, th
    back by the air's drift), Catmull-Rom filtered so that it stays sharp, and kept within the range of this frame's
    rays around; what lay far outside it counts less. A cut or a change of mode starts it again. The first 10 frames
    are marched at the full `cloudResolution`, after that 0.56 of it a side is enough to keep the picture.
-5. **The sky cube** (with `skyCubeSize`): the sky with its clouds (16 steps, three light steps, no detail)
-   into an Rgba16Float
+5. **The sky cube** (with `skyCubeSize`): the sky with its clouds (24 steps, four light steps) into an Rgba16Float
    cube, `skyCubeFacesPerFrame` faces per frame in turns (all six on the first frame, a cut or a change of mode),
-   with mips for rough reflections.
+   with mips for rough reflections. A face that is drawn again starts its steps elsewhere in every texel and takes a
+   share of the new picture (the mean of all rounds so far, then a fifth), which hides how few the steps are. In the
+   middle of a face a texel is 1.8 degrees wide at 64 a side, a blur in a pane close by, and 0.45 at 256.
 6. **In the HDR pass** the sky with the clouds over it replaces the plain sky: the march's result upsampled (or the
    layer drawn per pixel), haze toward the horizon. The high clouds behind the low ones are a part of the march and
    its accumulation. With the 2D layer they are drawn per pixel in this pass.
@@ -403,8 +404,8 @@ clouds and their shadows are where the volumetric ones would be. Its altocumulus
   stratus deck is about 1.4 times, at 0.6 about 1.7 times as bright as at 0. Snow under a closed cover wants about
   0.6 to stay white, a thunderstorm 0.1 or less to stay dark. A night scene halves it.
 - **Reflections:** the sky cube (surface sampler 15, `quenchSkyReflection`) holds the sky with its clouds; surfaces
-  reflect it in place of the sky's radiance (the lake in the demo, SSR's misses too), blurred by its mips with the
-  roughness.
+  reflect it in place of the sky's radiance (the lake in the demo, SSR's misses too), blurred by its mips as wide as
+  the roughness spreads the image (with its square, whatever the cube's size).
 - **The traced effects** (ray-traced reflections' misses, the probe grid's sky rays, the path tracer) see the sky
   blended toward the deck's radiance by the cover (`quenchCloudySky`), not the clouds themselves, and their hits get
   the sun's light dimmed by the mean cover (`quenchOvercastSun`), not the shadow map. A simplification: the probes

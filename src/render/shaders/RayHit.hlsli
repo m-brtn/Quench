@@ -584,7 +584,7 @@ float3 rtShadeIndirect(RtSurface s, float3 V) {
 // without the sun disc. For a ray that ends in the water hit.t is the way to it.
 float3 rtRadiance(float3 origin, float3 direction, float tMax, inout uint seed, out RtHit hit) {
     float way;
-    const bool sea = rtSeaMet(origin, direction, way);
+    const bool sea = rtSeaMet(origin, direction, false, way);
     hit = rtTraceClosest(origin, direction, sea ? min(tMax, way) : tMax, QUENCH_RT_MASK_VISIBLE, seed);
     [branch] if (hit.hit) return rtShadeIndirect(rtSurfaceAt(hit, origin, direction), -direction);
     [branch] if (sea) {

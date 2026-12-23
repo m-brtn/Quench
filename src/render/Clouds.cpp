@@ -70,8 +70,11 @@ constexpr int kRayPlaces = 24;
 // that has built up as it drifts, changes and turns with the camera.
 constexpr std::uint32_t kFreshFrames = 10;
 constexpr float kSettledShare = 0.56f;
-constexpr int kCubeSteps = 16;
-constexpr int kCubeLightSteps = 3;
+constexpr int kCubeSteps = 24;
+constexpr int kCubeLightSteps = 4;
+// A face of the sky cube that is drawn again takes this share of the new picture at least (the first few times more:
+// the mean of all so far): the rounds hide the noise of its few steps, and it still follows the drifting clouds.
+constexpr float kCubeShare = 0.2f;
 // How overcast it is: the mean coverage within this distance of the camera.
 constexpr float kCoverRadius = 6000.0f;
 // The share of the light above a closed cloud deck that reaches the ground, all of it diffuse, follows the deck's
@@ -234,6 +237,11 @@ bool CloudRenderer::init(gpu::Device& device, TextureFormat hdrFormat, TextureFo
         weatherTarget{kWeatherFormat}, shadowTarget{kWeatherMapsFormat}, cloudTarget{kCloudFormat},
         hdrTarget{hdrFormat};
     const gpu::ColorTargetDesc marchTargets[] = {{kCloudFormat}, {kCloudFormat}};
+    // A face of the sky cube over the one drawn before it, by the shader's alpha.
+    const gpu::ColorTargetDesc cubeTarget{kCloudFormat,
+                                          {true, gpu::BlendFactor::SrcAlpha, gpu::BlendFactor::OneMinusSrcAlpha,
+                                           gpu::BlendOp::Add, gpu::BlendFactor::One, gpu::BlendFactor::Zero,
+                                           gpu::BlendOp::Add}};
     // The clouds over the scene's surfaces: color + destination * transmittance, the image's alpha as it is.
     const gpu::ColorTargetDesc overTarget{hdrFormat,
                                           {true, gpu::BlendFactor::One, gpu::BlendFactor::SrcAlpha, gpu::BlendOp::Add,
@@ -257,7 +265,7 @@ bool CloudRenderer::init(gpu::Device& device, TextureFormat hdrFormat, TextureFo
              make(m_marchPipeline, clouds, "cloud_march_fs", marchTargets, false, "render clouds") &&
              make(m_temporalPipeline, clouds, "cloud_temporal_fs", marchTargets, false, "render clouds accumulation") &&
              make(m_overPipeline, clouds, "clouds_over_fs", {&overTarget, 1}, false, "render clouds over the scene") &&
-             make(m_cubePipeline, clouds, "sky_cube_fs", {&cloudTarget, 1}, false, "render sky cube") &&
+             make(m_cubePipeline, clouds, "sky_cube_fs", {&cubeTarget, 1}, false, "render sky cube") &&
              make(m_skyPipeline, clouds, "sky_clouds_fs", {&hdrTarget, 1}, true, "render sky (clouds)");
     // The 2D noise of the layer, drawn once.
     ok = ok && createTexture(m_layerNoise, {.format = kNoiseFormat,
@@ -810,15 +818,24 @@ void CloudRenderer::render(gpu::CommandBuffer& commands, const RenderSettings& s
         cu.march.x = float(kCubeSteps);
         cu.march.y = float(kCubeLightSteps);
         cu.offset = glm::vec4(0.0f, 0.0f, lightStride(kCubeLightSteps));
-        cu.params = glm::vec4(0.0f, 0.0f, float(m_cubeSize), u.params.w);
         const bool volume = mode == Clouds::Volumetric;
+        if (redraw) m_cubeFacesDrawn = 0;
         for (std::uint32_t i = 0; i < faces; ++i) {
             const auto face = std::uint32_t(m_cubeFace);
-            gpu::RenderPass pass = commands.beginRenderPass(
-                gpu::ColorTarget{.texture = m_cube, .layer = face, .load = gpu::LoadOp::DontCare});
+            // How many times this face has been drawn since the sky last changed at once.
+            const int rounds = m_cubeFacesDrawn / 6;
+            const bool over = volume && rounds > 0;
+            cu.params = glm::vec4(over ? std::max(1.0f / float(rounds + 1), kCubeShare) : 1.0f, float(face),
+                                  float(m_cubeSize), u.params.w);
+            cu.temporal.z = glm::fract(float(rounds % 1024) * 0.618034f);
+            cu.temporal.w = glm::fract(float(rounds % 1024) * 0.754878f);
+            cu.offset.x = over ? glm::fract(float(rounds % 1024) * 0.569840f) - 0.5f : 0.0f;
+            cu.offset.y = over ? cu.temporal.w - 0.5f : 0.0f;
+            gpu::RenderPass pass = commands.beginRenderPass(gpu::ColorTarget{
+                .texture = m_cube, .layer = face, .load = over ? gpu::LoadOp::Load : gpu::LoadOp::DontCare});
             m_cubeFace = (m_cubeFace + 1) % 6;
             if (!pass) continue;
-            cu.params.y = float(face);
+            if (++m_cubeFacesDrawn >= 6 * 2048) m_cubeFacesDrawn -= 6 * 1024; // the rows of steps go round in 1024
             if (volume) {
                 const gpu::TextureSamplerBinding bindings[] = {weatherBinding,
                                                                {m_shapeNoise, m_noiseSampler},
@@ -838,7 +855,6 @@ void CloudRenderer::render(gpu::CommandBuffer& commands, const RenderSettings& s
             pass.draw(3);
             pass.end();
         }
-        m_cubeFacesDrawn = std::min(m_cubeFacesDrawn + int(faces), 6);
         commands.generateMipmaps(m_cube);
         commands.endTiming();
         fu.skyCube = glm::vec4(1.0f, float(gpu::fullMipCount(m_cubeSize, m_cubeSize) - 1), 0.0f, 0.0f);

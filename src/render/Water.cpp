@@ -32,6 +32,7 @@ constexpr TextureFormat kBedFormat = TextureFormat::R16Float;
 constexpr float kBedSides[QUENCH_WATER_BED_LAYERS] = {256.0f, 2048.0f};
 static_assert(WaterRenderer::kBedLayers == QUENCH_WATER_BED_LAYERS);
 static_assert(WaterRenderer::kMaxWakes == QUENCH_WATER_WAKES);
+static_assert(water::kMaxCascades == QUENCH_WATER_NEAR_LAYER);
 // The wake map: its side (m), the step it is simulated by (s), the speed of its waves (m/s), what a second leaves of
 // the water's motion and of the foam, and how long it runs on after the last body wrote into it (s).
 constexpr float kWakeSide = 128.0f;
@@ -197,6 +198,12 @@ bool WaterRenderer::init(gpu::Device& device, TextureFormat hdrFormat, TextureFo
         log::warning("render", "water's wake map: its pipeline failed; no wakes");
         m_wakePipeline = {};
     }
+    // The water close to the camera, for frames that trace rays: without it they meet the water at its level.
+    if (device.caps().rayTracing && !make(m_nearPipeline, {.vertexShader = fullscreen,
+                                                           .fragmentShader = set.find("water_near_fs"),
+                                                           .colorTargets = {&wakeTarget, 1},
+                                                           .name = "render water near"}))
+        log::warning("render", "rays meet the water at its level only (logged)");
     // The bed map: where its formats can be drawn and read, else the waves reach every shore whole.
     if (bedDepthFormat != TextureFormat::Invalid &&
         device.supportsFormat(kBedFormat, gpu::TextureType::Texture2DArray,
@@ -302,25 +309,26 @@ bool WaterRenderer::ensureTextures(int modes) {
     m_extra[0] = {};
     m_extra[1] = {};
     m_history = false;
+    m_near = glm::vec4(0.0f);
     const auto n = std::uint32_t(modes);
-    const auto make = [&](gpu::Texture& out, TextureFormat format, const char* name) {
+    const auto make = [&](gpu::Texture& out, TextureFormat format, const char* name, int layers = kCascades) {
         Result<gpu::Texture> t = m_device->createTexture({.type = gpu::TextureType::Texture2DArray,
                                                           .format = format,
                                                           .usage = TextureUsage::ColorTarget | TextureUsage::Sampled,
                                                           .width = n,
                                                           .height = n,
-                                                          .layers = std::uint32_t(kCascades),
+                                                          .layers = std::uint32_t(layers),
                                                           .mipLevels = gpu::fullMipCount(n, n),
                                                           .name = name});
         if (!t) {
-            log::error("render", "{} ({} x {} x {}): {}; no water", name, n, n, kCascades, t.error());
+            log::error("render", "{} ({} x {} x {}): {}; no water", name, n, n, layers, t.error());
             return false;
         }
         out = std::move(*t);
         return true;
     };
     if (!make(m_displacement, kFieldFormat, "render water displacement") ||
-        !make(m_derivatives, kFieldFormat, "render water derivatives") ||
+        !make(m_derivatives, kFieldFormat, "render water derivatives", kCascades + (m_nearPipeline ? 1 : 0)) ||
         !make(m_extra[0], kExtraFormat, "render water extra 0") ||
         !make(m_extra[1], kExtraFormat, "render water extra 1")) {
         m_displacement = {};
@@ -627,6 +635,8 @@ bool WaterRenderer::simulate(gpu::CommandBuffer& commands, const water::WaterDes
         pass.end();
     }
     commands.generateMipmaps(m_displacement);
+    m_near = glm::vec4(0.0f);
+    if (frame.rays && m_nearPipeline && !m_waves.basin().active) mapForRays(commands, desc, frame, pointClamp);
     commands.generateMipmaps(m_derivatives);
     commands.generateMipmaps(m_extra[write]);
     m_extraIndex = write;
@@ -635,6 +645,52 @@ bool WaterRenderer::simulate(gpu::CommandBuffer& commands, const water::WaterDes
     stats.waterModes = std::uint32_t(modes);
     stats.waterHeight = m_waves.significantHeight();
     return true;
+}
+
+void WaterRenderer::placeSurface(shader::WaterDrawUniforms& wd, const water::WaterDesc& desc) const {
+    wd.place = glm::vec4(desc.level, float(m_waves.drawnCascades()), float(m_modes),
+                         float(m_displacement.desc().mipLevels - 1));
+    for (int c = 0; c < kCascades; ++c) {
+        wd.patches[c] = 1.0f / m_waves.patchLength(c);
+        wd.shoal[c] = 1.0f / m_waves.wholeDepth(c);
+    }
+    wd.shore.w = bedLayers() > 0 ? 1.0f : 0.0f;
+    if (wd.shore.w > 0.0f)
+        for (int layer = 0; layer < kBedLayers; ++layer) {
+            const BedLayer& has = m_bedLayers[std::size_t(layer)];
+            if (has.valid) wd.bed[layer] = glm::vec4(has.square.centre, 1.0f / has.square.side, 0.0f);
+        }
+    wd.foam = glm::vec4(desc.look.foamColor, std::max(desc.look.foam, 0.0f));
+    if (m_wakeLive && m_wake[m_wakeIndex]) wd.wake = glm::vec4(m_wakeCentre, 1.0f / kWakeSide, m_wakeTexel);
+}
+
+void WaterRenderer::mapForRays(gpu::CommandBuffer& commands, const water::WaterDesc& desc, const Frame& frame,
+                               const gpu::Sampler& pointClamp) {
+    // The finer the waves' textures, the wider: 48, 64 and 96 m.
+    const float side = 0.25f * float(m_modes) + 32.0f, texel = side / float(m_modes);
+    const glm::vec2 centre = glm::round(glm::vec2(frame.camera.x, frame.camera.z) / texel) * texel;
+    shader::WaterDrawUniforms wd{};
+    placeSurface(wd, desc);
+    wd.ring = glm::vec4(centre, texel, 0.0f);
+    const gpu::ColorTarget target{
+        .texture = m_derivatives, .layer = QUENCH_WATER_NEAR_LAYER, .load = gpu::LoadOp::DontCare};
+    gpu::RenderPass pass = commands.beginRenderPass({&target, 1});
+    if (!pass) return;
+    // Without a bed or a wake their samplers read a texture of the right kind that the shader never looks at.
+    const gpu::TextureSamplerBinding textures[] = {
+        {m_displacement, m_vertexSampler},
+        wd.shore.w > 0.0f ? gpu::TextureSamplerBinding{m_bed, m_bedSampler}
+                          : gpu::TextureSamplerBinding{m_extra[0], pointClamp},
+        wd.wake.z > 0.0f ? gpu::TextureSamplerBinding{m_wake[m_wakeIndex], m_floorSampler}
+                         : gpu::TextureSamplerBinding{frame.blank, pointClamp}};
+    pass.bindPipeline(m_nearPipeline);
+    pass.bindSamplers(kFragment, 0, textures);
+    pass.pushUniforms(kFragment, 1, wd);
+    pass.draw(3);
+    pass.end();
+    // Where the rays begin to look for the waves: over all but a rare crest, and over the wave at a fast bow.
+    const float crest = 0.9f * m_waves.significantHeight() + (wd.wake.z > 0.0f ? 0.4f : 0.05f);
+    m_near = glm::vec4(centre, 1.0f / side, crest);
 }
 
 bool WaterRenderer::copyBehind(gpu::CommandBuffer& commands, const gpu::Texture& hdr, const gpu::Texture& depth,
@@ -966,7 +1022,7 @@ WaterRenderer::RayView WaterRenderer::describeToRays(const water::WaterDesc& des
             uniforms.seaSlopes[c] = m_waves.unresolvedSlopes(c, QUENCH_WATER_SLOPE_LEVELS - 1);
             uniforms.seaShoal[c] = 1.0f / m_waves.wholeDepth(c);
         }
-        view.waves = {m_derivatives, m_vertexSampler};
+        view.waves = {m_derivatives, m_wavesSampler};
     }
     if (bed) {
         for (int layer = 0; layer < kBedLayers; ++layer) {
@@ -975,6 +1031,8 @@ WaterRenderer::RayView WaterRenderer::describeToRays(const water::WaterDesc& des
         }
         view.bed = {m_bed, m_bedSampler};
     }
+    uniforms.seaNear = waves ? m_near : glm::vec4(0.0f);
+    uniforms.seaFoam = glm::vec4(desc.look.foamColor, 0.0f);
     return view;
 }
 
@@ -987,13 +1045,10 @@ bool WaterRenderer::draw(gpu::CommandBuffer& commands, const gpu::Texture& hdr, 
     const int cells = m_cells;
 
     shader::WaterDrawUniforms wd{};
-    wd.place = glm::vec4(desc.level, float(m_waves.drawnCascades()), float(m_modes),
-                         float(m_displacement.desc().mipLevels - 1));
-    for (int c = 0; c < kCascades; ++c) wd.patches[c] = 1.0f / m_waves.patchLength(c);
+    placeSurface(wd, desc);
     wd.lens = glm::vec4(0.5f * draw.proj[0][0], 0.5f * draw.proj[1][1], draw.nearPlane, 0.0f);
     wd.absorption = glm::vec4(glm::max(desc.look.absorption, glm::vec3(0.0f)), 0.0f);
     wd.scattering = glm::vec4(glm::max(desc.look.scattering, glm::vec3(0.0f)), std::max(desc.look.whitecaps, 0.0f));
-    wd.foam = glm::vec4(desc.look.foamColor, std::max(desc.look.foam, 0.0f));
     // The share of the sea that breaking waves whiten for a wind (Monahan and O'Muircheartaigh 1980).
     const float whitecaps =
         std::min(3.84e-6f * std::pow(std::max(desc.sea.windSpeed, 0.0f), 3.41f), 0.3f) * desc.sea.choppiness;
@@ -1004,11 +1059,7 @@ bool WaterRenderer::draw(gpu::CommandBuffer& commands, const gpu::Texture& hdr, 
     // cascade's are whole from about 1.25 of the height of the sea from that cascade on and fade from there to the
     // waterline; the surf's foam washes over the shallower part of the sea's own depth, a wash every peak period
     // (within what looks like a wash).
-    const bool bed = bedLayers() > 0;
-    for (int layer = 0; bed && layer < kBedLayers; ++layer) {
-        const BedLayer& has = m_bedLayers[std::size_t(layer)];
-        if (has.valid) wd.bed[layer] = glm::vec4(has.square.centre, 1.0f / has.square.side, 0.0f);
-    }
+    const bool bed = wd.shore.w > 0.0f;
     // The spectrum's heights, not the sampled modes': the same at every quality level, and what water::Waves::shoals
     // gives a game for the things it floats.
     const float height = m_waves.spectrumHeight();
@@ -1017,16 +1068,14 @@ bool WaterRenderer::draw(gpu::CommandBuffer& commands, const gpu::Texture& hdr, 
                          : draw.refractToFloor ? 1.0f
                                                : 0.0f,
                          1.0f * height + 0.25f, std::clamp(m_waves.peakPeriod(), 3.0f, 9.0f), bed ? 1.0f : 0.0f);
-    for (int c = 0; c < kCascades; ++c) wd.shoal[c] = 1.0f / m_waves.wholeDepth(c);
     // The wash up a shore: how high over the level the water runs up it (a calm sea laps a few centimetres; the
     // height is bounded so that the lifted mesh stays near the level).
     wd.waves.w = washReach();
     wd.under.w = desc.bounded() ? 0.f : draw.reflectionHeight;
     wd.effects = glm::vec4(float(std::max(draw.reflectionSteps, 0)), std::max(draw.caustics, 0.0f),
                            draw.rain ? 1.0f : 0.0f, draw.gusts ? 1.0f : 0.0f);
-    const bool wakes = m_wakeLive && m_wake[m_wakeIndex];
+    const bool wakes = wd.wake.z > 0.0f;
     if (wakes) {
-        wd.wake = glm::vec4(m_wakeCentre, 1.0f / kWakeSide, m_wakeTexel);
         wd.wakeTravel = glm::vec4(glm::vec2(m_wakeTravel), float(m_jetCount), 0.f);
         for (int i = 0; i < m_jetCount; ++i) {
             wd.jetStart[i] = m_jets[i].start;

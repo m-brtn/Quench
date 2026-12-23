@@ -15,6 +15,9 @@
 #define QUENCH_WATER_BED_LAYERS 2
 #define QUENCH_WATER_BED_ABOVE 256.0f
 #define QUENCH_WATER_BED_RANGE 512.0f
+// The layer behind the four cascades in the derivatives' texture: the water close to the camera for the rays
+// (water_near_fs).
+#define QUENCH_WATER_NEAR_LAYER 4
 // Bodies whose wakes are stamped into the wake map in one frame.
 #define QUENCH_WATER_WAKES 16
 #define QUENCH_WATER_JETS 4

@@ -11,6 +11,7 @@
 // or the bed changes. The waves fade over its shallows and the surf's foam lies along its waterline.
 
 #include "shaders/RayTracingUniforms.h"
+#include "shaders/WaterUniforms.h"
 
 #include <quench/SceneUniforms.h>
 #include <quench/gpu/CommandBuffer.h>
@@ -48,6 +49,11 @@ public:
         Water quality = Water::Medium;
         bool compute = true; // the waves on the GPU (where computes())
         double time = 0.0;   // View::time
+        glm::vec3 camera{0.0f};
+        // The next frame's rays may meet this water: also the map of the water close to the camera. `blank` (any 2D
+        // texture) is bound there while no wake is on the water.
+        bool rays = false;
+        gpu::TextureRef blank{};
     };
     // Outside passes: the waves at the frame's time into the cascades' textures. False when something could not be
     // made (logged): no water this frame.
@@ -174,6 +180,10 @@ private:
     bool ensureMesh(int cells);
     bool evaluateOnGpu(gpu::CommandBuffer& commands, float turn);
     bool evaluateOnCpu(gpu::CommandBuffer& commands, double time);
+    // What the shaders need to know to find the surface over a place: the waves, the bed under them and the wakes.
+    void placeSurface(shader::WaterDrawUniforms& wd, const water::WaterDesc& desc) const;
+    void mapForRays(gpu::CommandBuffer& commands, const water::WaterDesc& desc, const Frame& frame,
+                    const gpu::Sampler& pointClamp);
 
     gpu::Device* m_device = nullptr;
     gpu::TextureFormat m_hdrFormat = gpu::TextureFormat::Invalid;
@@ -183,6 +193,7 @@ private:
     gpu::GraphicsPipeline m_boundedPipeline; // m_drawPipeline for a water with an end
     gpu::GraphicsPipeline m_lightPipeline;   // none: the waves throw no light back
     gpu::GraphicsPipeline m_underPipeline;   // none: no view from under the water
+    gpu::GraphicsPipeline m_nearPipeline;    // none: the rays meet the water at its level
     gpu::Sampler m_bedSampler;               // clamp, bilinear
     gpu::ComputePipeline m_spectrumPipeline, m_fftPipeline;
     gpu::Sampler m_wavesSampler;  // repeat, trilinear, anisotropic: the pixels'
@@ -203,6 +214,7 @@ private:
 
     gpu::Texture m_displacement, m_derivatives, m_slopeMap;
     bool m_slopesFailed = false;
+    glm::vec4 m_near{0.0f};     // RayHitUniforms::seaNear: the map in the last layer of m_derivatives
     gpu::Texture m_light;       // the light the waves throw back: two tiles side by side
     gpu::Buffer m_lightIndices; // the grid of facets it is made of
     std::uint32_t m_lightCount = 0;

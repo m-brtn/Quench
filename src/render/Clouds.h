@@ -120,7 +120,7 @@ private:
     gpu::Texture m_cube;
     std::uint32_t m_cubeSize = 0;
     int m_cubeFace = 0;              // the next face to draw
-    int m_cubeFacesDrawn = 0;        // since the cube was made: valid at 6
+    int m_cubeFacesDrawn = 0;        // since the cube was made or the sky changed at once: valid at 6
     Clouds m_skyMode = Clouds::Off;  // what drawSky draws this frame
     Clouds m_lastMode = Clouds::Off; // last frame's (the history and cube belong to it)
     bool m_shadows = false;
