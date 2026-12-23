@@ -26,6 +26,12 @@ float2 glarePlace(float3 d) {
     return float2(0.5 + 0.5 * d.x / (max(d.z, 1e-4) * glare.lens.x), 0.5 - 0.5 * d.y / (max(d.z, 1e-4) * glare.lens.y));
 }
 
+// The lens's own axes across a direction in the camera's: x to the right, y up.
+void glareAxes(float3 z, out float3 x, out float3 y) {
+    x = normalize(float3(z.z, 0.0, -z.x));
+    y = cross(z, x);
+}
+
 #if defined(QUENCH_ENTRY_glare_visible_fs)
 Texture2D<float4> pictureTex : QUENCH_TEXTURE(0);
 SamplerState pictureSampler : QUENCH_SAMPLER(0);
@@ -33,15 +39,17 @@ Texture2D<float4> beforeTex : QUENCH_TEXTURE(1);
 SamplerState beforeSampler : QUENCH_SAMPLER(1);
 
 // How much of the sun's disc the picture shows: its brightness there against the disc's own, so whatever stands or
-// drifts before the sun dims the glare by as much as it hides, a palm's leaves as well as thin cloud.
+// drifts before the sun dims the glare by as much as it hides, a palm's leaves as well as thin cloud. yz: the middle of
+// what shows, from the middle of the disc, in its radii: of a sun half set the light comes from over the horizon.
 float4 glare_visible_fs(FullscreenOut vin) : SV_Target0 {
     const float3 z = glare.sun.xyz;
-    const float3 x = normalize(cross(abs(z.y) < 0.95 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0), z));
-    const float3 y = cross(z, x);
+    float3 x, y;
+    glareAxes(z, x, y);
     const float3 sun = quenchFrame.sunDir.xyz;
     const float bare = luminance(skyRadiance(sun));
     const float full = max(luminance(quenchSunDisc(((float3)(0.0)), sun)) * 0.8, 1e-4);
     float seen = 0.0;
+    float2 middle = float2(0.0, 0.0);
     float inside = 0.0;
     const int taps = 28;
     for (int i = 0; i < taps; ++i) {
@@ -50,13 +58,18 @@ float4 glare_visible_fs(FullscreenOut vin) : SV_Target0 {
         const float2 uv = glarePlace(z + (x * cos(a) + y * sin(a)) * tan(r));
         if (any(uv < 0.0) || any(uv > 1.0)) continue;
         inside += 1.0;
-        seen += saturate((luminance(pictureTex.SampleLevel(pictureSampler, uv, 0.0).rgb) - 1.6 * bare) / full);
+        const float shows =
+            saturate((luminance(pictureTex.SampleLevel(pictureSampler, uv, 0.0).rgb) - 1.6 * bare) / full);
+        seen += shows;
+        middle += shows * float2(cos(a), sin(a)) * r / glare.sun.w;
     }
-    const float before = beforeTex.SampleLevel(beforeSampler, float2(0.5, 0.5), 0.0).r;
+    const float3 last = beforeTex.SampleLevel(beforeSampler, float2(0.5, 0.5), 0.0).rgb;
     // Off the picture's edge nothing tells whether the sun still shines: the last look holds.
-    const float now = inside > 0.0 ? seen / inside : before;
-    const float weight = glare.light.w >= 1.0 ? 1.0 : glare.light.w * inside / float(taps);
-    return float4(lerp(before, now, weight), 0.0, 0.0, 1.0);
+    const bool fresh = glare.light.w >= 1.0;
+    const float3 before = fresh && inside < 1.0 ? float3(last.r, 0.0, 0.0) : last;
+    const float3 now = float3(inside > 0.0 ? seen / inside : before.r, seen > 0.02 ? middle / seen : before.yz);
+    const float weight = fresh ? 1.0 : glare.light.w * inside / float(taps);
+    return float4(lerp(before, now, weight), 1.0);
 }
 #endif
 
@@ -80,22 +93,28 @@ float ghostIris(float2 p, float2 at, float r, float rim) {
 }
 
 float4 glare_fs(FullscreenOut vin) : SV_Target0 {
-    const float visible = visibleTex.SampleLevel(visibleSampler, float2(0.5, 0.5), 0.0).r;
-    const float share = smoothstep(0.0, 0.9, visible) * glare.lens.w;
+    const float3 visible = visibleTex.SampleLevel(visibleSampler, float2(0.5, 0.5), 0.0).rgb;
+    const float share = smoothstep(0.0, 0.9, visible.r) * glare.lens.w;
     if (share <= 0.002) return float4(0.0, 0.0, 0.0, 0.0);
     const float2 ndc = float2(vin.uv.x * 2.0 - 1.0, 1.0 - vin.uv.y * 2.0);
     const float3 ray = normalize(float3(ndc * glare.lens.xy, 1.0));
-    const float3 z = glare.sun.xyz;
+    // Around the middle of the part of the disc that shows.
+    float3 x, y;
+    glareAxes(glare.sun.xyz, x, y);
+    const float3 z = normalize(glare.sun.xyz + (x * visible.y + y * visible.z) * glare.sun.w);
+    glareAxes(z, x, y);
     const float angle = 2.0 * asin(saturate(length(ray - z) * 0.5)) * 57.29578;
-    // Around the sun, in the lens's own axes.
-    const float3 x = normalize(float3(z.z, 0.0, -z.x));
-    const float3 y = cross(z, x);
     const float2 around = float2(dot(ray, x), dot(ray, y));
     const float phi = atan2(around.y, around.x);
 
-    // ---- the veil: red light scatters widest
-    const float3 a = max(angle, 0.45) * float3(0.93, 1.0, 1.24);
+    // ---- the veil: red light scatters widest. Its heart is round: a flat one of the disc's size would show as a second
+    // disc in front of the sea or the cloud that hides a part of the first.
+    const float3 wide = float3(0.93, 1.0, 1.24);
+    const float3 a = max(angle, 0.05) * wide;
+    const float3 core = 0.45 * wide;
+    const float3 peak = 10.0 / (core * core * core) + 5.0 / (core * core);
     float3 light = 10.0 / (a * a * a) + 5.0 / (a * a) * exp(-a / 32.0);
+    light = light * peak / (light + peak);
 
     // ---- the star: eight soft rays of unequal length, each a bundle of finer ones
     const float spread = 0.785398; // 45 degrees

@@ -152,8 +152,10 @@ struct QUENCH_ALIGN16 WaterWakeUniforms {
     // The transom: xy: the middle of its lower edge (world xz, m), z: half its width (m), w: the edge's depth (m; 0:
     // no hollow behind it)
     float4 transoms[QUENCH_WATER_WAKES];
-    float4 boils[QUENCH_WATER_WAKES]; // x: how much of the drives' boil stands over the sea (0..1), yzw: unused
-    float4 pulse;                     // x: time at this step (s, wraps at 128), y: seconds before the current hull pose
+    // x: how much of the drives' boil stands over the sea (0..1), y: how white their wash is (1: a screw deep under a
+    // hull), zw: unused
+    float4 boils[QUENCH_WATER_WAKES];
+    float4 pulse; // x: time at this step (s, wraps at 128), y: seconds before the current hull pose
     // x: what is left after the step of the air a body has beaten into the water, y: the share of its foam and
     // z: of that air a texel takes from its four neighbours in a step, w: same for vertical velocity
     float4 churned;

@@ -7480,6 +7480,43 @@ QUENCH_TEST(renderer_sun_glare) {
           double(coveredOff));
 }
 
+// A sun half set behind a dark sea: its glare thins away over the water. It used to draw the hidden half of the disc.
+QUENCH_TEST(renderer_sun_glare_draws_no_second_disc) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    settings.bloom = true;
+    settings.bloomThreshold = 1e6f; // the glare alone
+    settings.sunGlare = 0.004f;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    Scene scene(device);
+    Environment e = sunOnly();
+    e.sunDisc = glm::vec3(400.0f);
+    e.sunAngularRadius = 0.0105f; // 0.6 degrees, as games draw a low sun
+    scene.setEnvironment(e);
+    addSun(scene, {0, 0, 1});
+    scene.addInstance({.mesh = addMesh(scene, boxMesh({4, 4, .05f})),
+                       .material = scene.addMaterial({.baseColor = {0, 0, 0, 1}, .roughness = 1}),
+                       .transform = glm::translate(glm::mat4(1), {0, -4, -2})});
+    View view = lookAt({0, 0, 0}, {0, 0, -1});
+    view.fovY = 0.06f; // 18.6 pixels to a degree
+    std::vector<Rgba8> pixels;
+    for (int i = 0; i < 12; ++i) {
+        view.time += 0.1;
+        pixels = renderOnce(device, *renderer, scene, view, *target);
+    }
+    CHECK(renderer->stats().sunGlare, "no glare of a sun half set");
+    const auto below = [&](std::size_t rows) { return sceneValue(pixels[(kSize / 2 + rows) * kSize + kSize / 2]).g; };
+    const float edge = below(1), deep = below(7), far = below(14);
+    std::printf("  glare over the sea: %.3f at its edge, %.3f 0.4 degrees below, %.3f 0.8 below\n", double(edge),
+                double(deep), double(far));
+    CHECK(edge > 0.5f, "no glare over the edge of the sea: %.3f", double(edge));
+    CHECK(deep < 0.6f * edge && far < 0.5f * deep, "the hidden half of the sun shows: %.3f, %.3f, %.3f", double(edge),
+          double(deep), double(far));
+}
+
 // Every surface's haze reads the sky from a ring of bearings worked out on the CPU: it has to be the sky that the GPU
 // draws. And the light around a sun that has set: warm over it, the gradient's blue on the far side.
 QUENCH_TEST(renderer_air_around_the_horizon) {

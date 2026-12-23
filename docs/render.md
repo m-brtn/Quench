@@ -541,9 +541,11 @@ like a camera's.
 
 A pass of one texel compares the picture at 28 places of the sun's disc with the disc's own brightness. Whatever
 stands before the sun dims the glare by as much as it hides, a palm's leaves as well as thin cloud, and the result is
-held over a few frames. Sources: `src/render/SunGlare.cpp`, `src/render/shaders/glare.hlsl`. The glare goes into the
-bloom's target, so it needs `bloom`, and the path tracer's frame has none. `RenderStats::sunGlare` tells whether it
-was drawn. Use it by day and at sunset; at night the directional light is a moon.
+held over a few frames. The glare stands around the middle of what shows of the disc, and its heart is round, so a sun
+half set lights the sea under it without its hidden half showing there. Sources: `src/render/SunGlare.cpp`,
+`src/render/shaders/glare.hlsl`. The glare goes into the bloom's target, so it needs `bloom`, and the path tracer's
+frame has none. `RenderStats::sunGlare` tells whether it was drawn. Use it by day and at sunset; at night the
+directional light is a moon.
 
 ### Haze over the sea
 
