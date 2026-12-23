@@ -818,8 +818,8 @@ turns, two runs each: weather, clouds, sky cube and the HDR pass, ms.
 | Phone defaults: half size, 48 steps, 1 face | 0.19, 1.14, 0.17, 0.47 | 0.22, 2.51, 0.36, 0.53 |
 
 A phone gets the march back to 1.88 ms on the same Mac with `cloudSteps = 32` (one run), and by less with every step
-down in `cloudResolution`. In Cruiser the clouds range went from 2.9 to 3.8 ms among trade cumulus, from 1.6 to 1.2
-under a closed deck and from 26.6 to 5.9 in its storm seen from the water (`stormSky`).
+down in `cloudResolution`. In Cruiser the clouds range went from 2.9 to 3.7 ms among trade cumulus, from 1.6 to 1.1
+under a closed deck and from 25.2 to 4.3 in its storm seen from the water (`stormSky`).
 
 The rest of this chapter describes the clouds before that.
 
