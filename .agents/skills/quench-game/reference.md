@@ -138,8 +138,8 @@ private:
   `IndirectLight::Hybrid` also uses the probe grid for off-screen light on ray tracing devices. A rigid
   `View::indirectFrame` can carry the grid and screen history with a vehicle. Keep `probeCenter` in world
   space. `Renderer::stats().screenIndirect` is false while history warms up, including on a camera cut.
-- **Indirect light for plants, rooms and boats.** In checkouts with `IndirectLight::Gather` a probe per 8 x 8
-  pixels sends rays from the surfaces in view (devices with ray tracing, else `ScreenSpace`). It keeps the
+- **Indirect light for plants, rooms and boats.** Since 0.35.0 `IndirectLight::Gather` puts a probe on every
+  8 x 8 pixels that sends rays from the surfaces in view (devices with ray tracing, else `ScreenSpace`). It keeps the
   direction of the light, so it comes through leaves. Bound it with `indirectRange` (a few tens of metres) and
   measure: `stats().gatherRays`, GPU range `gather`. Put a baked shade through `quenchBakedShade(share, i.world)`
   in the surface function, or crowns darken twice. Give every opaque surface its `surface_gbuffer_fs`.
@@ -834,7 +834,7 @@ m_sea.stir = 0.0f;           // ripples of decimetres that pumps and eddies keep
   and air even before the hull moves. Omit the argument for the generic stern wash.
   For submerged jets, supply the downstream rotors' XZ positions instead, their
   world heights in `rotorY` and a positive horizontal `run` in metres to the boil.
-  After 0.34.0 set `WakePropellers::lift` (0–1, default 1) lower for a jet that the game draws as a body of
+  Since 0.35.0 set `WakePropellers::lift` (0–1, default 1) lower for a jet that the game draws as a body of
   its own, so that no mound of water covers it. `WakePropellers::foam` (default 1) says how white the
   wash is: about 2.6 for a pump's jet, 4 for a small outboard behind a slow boat, whose track is then one
   band that stays in the water and thins out astern. Behind a planing hull call

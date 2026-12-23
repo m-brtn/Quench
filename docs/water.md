@@ -1600,9 +1600,10 @@ Not built (the rest of part 4 of the [Roadmap](roadmap.md), and what the parts l
   bounded water's edge is a straight cut, and its basin's walls are the rectangle's (a round or free-form pool sends
   its waves back from the rectangle around it). Its basin sends the waves back once from each wall and has no seiches
   ([Basins](#basins)).
-- **Ray visibility**. The water receives [traced sun shadows](#ray-traced-sun-shadows). The waves remain
-  outside the acceleration structures, so the water cannot cast ray-traced shadows or appear in traced
-  reflections, indirect lighting or the reference path tracer.
+- **Ray visibility**. The water receives [traced sun shadows](#ray-traced-sun-shadows), and the rays of reflections and
+  of diffuse light end on the open sea ([The water as rays meet it](#the-water-as-rays-meet-it)). The waves remain
+  outside the acceleration structures, so the water cannot cast ray-traced shadows or appear in the reference path
+  tracer.
 - **The waves only fade at a shore**, the long ones first. They do not slow, steepen, turn toward a beach or roll
   over: the surf is foam drawn by the depth, the place and the time, and what a long wave loses over a shelf does
   not become a bore of white water. The waves left over a shallow bed are higher than a real sea's there (up to

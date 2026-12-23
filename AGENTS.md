@@ -6,22 +6,22 @@ people who want to make games: what the engine does and where it runs; verificat
 
 ## Project overview
 
-**Since 0.34.0 (2026-12-22, not released).** `IndirectLight::Gather` lights the frame from a probe on
-every 8 x 8 pixels, traced into the ray tracing structures with the probe grid behind them. The
+**Current release (2026-12-23) · [0.35.0](docs/releases/v0.35.0.md).** `IndirectLight::Gather` lights the frame from a
+probe on every 8 x 8 pixels, traced into the ray tracing structures with the probe grid behind them. The
 clouds have marched cirrus and altocumulus, twilight and a bright air over the sea. New for games:
-`RenderSettings::sunGlare` and `eyeAdaptation`, `MaterialDesc::clearCoat` and `waterLight`,
-`Scene::setWakeTransom` and `wakeHollow` (the hollow behind a planing hull), `WakePropellers::lift`,
-`PassContext::renderDepth` (the scene's depth at its own size below 100% render scale),
-`QUENCH_SURFACE_CUT(i)` and `Buoyancy::Water::velocity.y` (how fast the surface rises there, so that a fast hull rides
-a wave instead of running through it). Native Metal on the Mac shades passes of up to 4 million pixels in tiles of
-16 x 16. See `docs/render.md`, `docs/weather.md`, `docs/water.md`, `docs/performance.md` and
-`devlog/2026-12-22.md`. Run on the Mac only, checked in stills and offscreen clips.
+`RenderSettings::sunGlare` and `eyeAdaptation`, `MaterialDesc::clearCoat`, `waterLight` and `softness` (spray fades
+out in front of what it touches), `Scene::setWakeTransom` and `wakeHollow` (the hollow behind a planing hull),
+`WakePropellers::lift` and `foam`, `PassContext::renderDepth` (the scene's depth at its own size below 100% render
+scale), `QUENCH_SURFACE_CUT(i)` and `Buoyancy::Water::velocity.y` (how fast the surface rises there, so that a fast
+hull rides a wave instead of running through it). Native Metal on the Mac shades passes of up to 4 million pixels in
+tiles of 16 x 16. Released without the checks at the maintainer's request: the last full run was on `a57f811`, five
+fixes came after it. The notes list what ran where.
 
-**Current release (2026-12-21) · [0.34.0](docs/releases/v0.34.0.md).** Set
+**Previous release (2026-12-21) · [0.34.0](docs/releases/v0.34.0.md).** Set
 `RenderSettings::waterReflectionFilter` to filter the scene image on the open sea.
 Screen and ray hits share the same direction. Short waves still modulate Fresnel.
 
-**Previous release (2026-12-21) · [0.33.0](docs/releases/v0.33.0.md).** Screen-space
+**Earlier release (2026-12-21) · [0.33.0](docs/releases/v0.33.0.md).** Screen-space
 gather and moving probe volumes support indirect lighting in vehicle interiors.
 
 **Earlier release (2026-12-19) · [0.32.1](docs/releases/v0.32.1.md).** Moving hulls and jets

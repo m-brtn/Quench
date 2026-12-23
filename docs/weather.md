@@ -803,11 +803,12 @@ range; 2026-11-07). "Added" is the weather, clouds and sky cube ranges and the H
 | Storm, full size | 0.22, 2.80, 0.21 | 3.23 | 0.22, 3.11, 0.21 | 3.55 |
 | Phone defaults: half size, 48 steps, 1 face | 0.22, 1.11, 0.15 | 1.48 | 0.22, 1.07, 0.15 | 1.44 |
 
-**Since 2026-12-22** the clouds have more shape, the upper air is volumetric, and at the same settings they cost about
-twice as much, in a storm three times. The same scenario on the M4 Pro at 1920 x 1080, 0.34.0 and the new clouds in
-turns, two runs each: weather, clouds, sky cube and the HDR pass, ms.
+**Since 0.35.0** the clouds have more shape, the upper air is volumetric, and at the same settings they cost about
+twice as much, in a storm three times. The same scenario on the M4 Pro at 1920 x 1080, 0.34.0 and the clouds of the
+morning of 2026-12-22 in turns, two runs each: weather, clouds, sky cube and the HDR pass, ms. The heaps' maps came that
+evening and were not measured with this scenario.
 
-| Setting | 0.34.0 | new |
+| Setting | 0.34.0 | 2026-12-22, morning |
 |---|---|---|
 | Clouds off | -, -, -, 0.44 | -, -, -, 0.57 |
 | 2D layer | 0.21, -, 0.07, 0.54 | 0.21, -, 0.17, 1.00 |
@@ -818,8 +819,8 @@ turns, two runs each: weather, clouds, sky cube and the HDR pass, ms.
 | Phone defaults: half size, 48 steps, 1 face | 0.19, 1.14, 0.17, 0.47 | 0.22, 2.51, 0.36, 0.53 |
 
 A phone gets the march back to 1.88 ms on the same Mac with `cloudSteps = 32` (one run), and by less with every step
-down in `cloudResolution`. In Cruiser the clouds range went from 2.9 to 3.7 ms among trade cumulus, from 1.6 to 1.1
-under a closed deck and from 25.2 to 4.3 in its storm seen from the water (`stormSky`).
+down in `cloudResolution`. In Cruiser, with the heaps' maps, the clouds range went from 2.9 to 3.7 ms among trade
+cumulus, from 1.6 to 1.1 under a closed deck and from 25.2 to 4.3 in its storm seen from the water (`stormSky`).
 
 The rest of this chapter describes the clouds before that.
 
