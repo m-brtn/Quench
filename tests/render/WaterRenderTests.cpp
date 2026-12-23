@@ -1758,6 +1758,49 @@ QUENCH_TEST(renderer_water_keeps_a_wake_behind_a_body) {
     }
 }
 
+// The waves of a hull break into foam where it goes fast for its length. A boat of 6.6 m at 1.8 m/s (a sailing boat at
+// three and a half knots) leaves none, at 5 m/s its waves are white. These hulls churn up nothing themselves.
+QUENCH_TEST(renderer_slow_hulls_leave_smooth_wakes) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::Medium));
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    scene.addLight({.type = LightType::Directional,
+                    .color = glm::vec3(2.4f),
+                    .direction = glm::normalize(glm::vec3(0.6f, -0.7f, 0.6f))});
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 0.0f;
+    scene.setWater(desc);
+    View view{.view = glm::lookAt(glm::vec3(0.0f, 30.0f, 0.0f), glm::vec3(0.0f), glm::vec3(0, 0, -1)),
+              .fovY = 0.7f,
+              .nearPlane = 0.1f,
+              .time = 1.0};
+    const auto white = [&](float speed) {
+        const WakeId wake = scene.addWake({.halfLength = 3.3f, .halfWidth = 1.1f, .draft = 0.5f, .foam = 0.0f});
+        view.time += 5.0; // starts the wake map anew
+        std::vector<Rgba8> image;
+        const std::vector<Rgba8> still = renderOnce(device, *renderer, scene, view, *target);
+        constexpr int frames = 150;
+        for (int frame = 0; frame <= frames; ++frame) {
+            view.time += 1.0 / 30.0;
+            const float x = 4.0f - speed * float(frames - frame) / 30.0f;
+            scene.setWake(wake, {x, 0.0f, 0.0f}, {1.0f, 0.0f}, speed);
+            image = renderOnce(device, *renderer, scene, view, *target);
+        }
+        scene.removeWake(wake);
+        int count = 0;
+        for (std::size_t i = 0; i < image.size(); ++i) count += int(image[i].r) > int(still[i].r) + 40;
+        return count;
+    };
+    const int slow = white(1.8f), fast = white(5.0f);
+    std::printf("  white pixels of %u: %d behind a hull at 1.8 m/s, %d at 5 m/s\n", kSize * kSize, slow, fast);
+    CHECK(slow < 10, "a slow hull's waves do not break: %d pixels", slow);
+    CHECK(fast > 200, "a fast one's do: %d pixels", fast);
+}
+
 // From two metres under still water, looking straight up with a wide lens: the sky stands in Snell's window, a disc
 // of 48.6 degrees around the zenith, and outside it the surface mirrors the dark water below. What lies in the water
 // is seen through it: a red box six metres away has lost its red. From high above the lens is not in the water.

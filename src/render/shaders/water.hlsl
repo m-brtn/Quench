@@ -341,8 +341,8 @@ float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
     // where it leaves (its stern), by the hull's draught times its speed, and the two spread as its wake. Behind
     // its stern, as wide as the hull, its propeller and the water that closes there churn up foam and beat air
     // into the water: unevenly from place to place (a wash of white water in clumps, not a band), spreading as it
-    // ages, the foam gone within seconds, the pale water under it later. Where a wake's wave stands high it breaks
-    // into foam (the bow wave's two lines).
+    // ages, the foam gone within seconds, the pale water under it later. Where the wave of a fast hull stands high it
+    // breaks into foam (the bow wave's two lines).
     const float2 world = ww.place.xy + (i.uv - 0.5) * ww.place.z;
     float foam = lerp(s.b, around.b, ww.churned.y);
     float air = lerp(s.a, around.a, ww.churned.z);
@@ -355,6 +355,7 @@ float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
     float dilution = 0.0;
     float hollow = 0.0;
     float clean = 0.0;
+    float breaking = 0.0; // how readily a hull's waves break here (0..1)
     const int stamps = int(ww.wave.w);
     for (int k = 0; k < stamps; ++k) {
         // A fast bow can cross several texels in one rendered frame. Evaluate
@@ -364,6 +365,13 @@ float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
         const float2 offset = world - ww.from[k].xy + travel * ww.pulse.y;
         const float2 q = float2(dot(offset, heading) / ww.shape[k].x,
                                 dot(offset, float2(-heading.y, heading.x)) / ww.shape[k].y);
+        // A hull's waves break once it goes fast for its length: from a Froude number of about a quarter. A sailing
+        // boat at three knots slides through the water with a smooth wake, however high its waves stand in this map
+        // (they all travel at one speed, close to hers, and heap up around her).
+        const float way = abs(ww.wash[k].z);
+        const float froude = way * rsqrt(19.62 * ww.shape[k].x);
+        const float reached = 3.0 * ww.shape[k].x + 3.5 * way;
+        breaking = max(breaking, smoothstep(0.26, 0.55, froude) * saturate(3.0 - 2.0 * length(offset) / reached));
         const float4 transom = ww.transoms[k];
         [branch] if (transom.w > 0.0) {
             const float2 behind = transom.xy - world - travel * ww.pulse.y;
@@ -557,7 +565,7 @@ float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
     air *= 1.0 - clean;
     foam += saturate(dt * spray * 1.65) * (1.0 - foam);
     air += saturate(dt * bubbles) * (1.0 - air);
-    foam += dt * 2.0 * saturate((height - 0.06) / 0.1) * uneven * (1.0 - foam);
+    foam += dt * 2.0 * breaking * saturate((height - 0.06) / 0.1) * uneven * (1.0 - foam);
     // The waves leave the map at its rim instead of coming back from it.
     const float2 rim = min(i.uv, 1.0 - i.uv);
     const float kept = saturate(min(rim.x, rim.y) / (12.0 * texel));
@@ -2644,8 +2652,22 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
             froth.x = max(silk, net);
             const float3 out_ = normalize(float3(N.x - froth.z, N.y, N.z - froth.w));
             const float toSun = dot(out_, quenchFrame.sunDir.xyz);
+            // Out of the sun the sky alone gives it its shape: the side of a heap that faces the glow over the
+            // horizon takes that light, the other side the blue above, and the hollows lie darker.
+            float3 sky = ambient;
+            float open = 0.35 + 0.65 * froth.y;
+            const float3 seen = float3(0.2126, 0.7152, 0.0722);
+            const float dim = 1.0 - saturate(0.5 * dot(sun, seen) / max(dot(ambient, seen), 1e-5));
+            [branch] if (dim > 0.0 && quenchFrame.skyCube.x > 0.0) {
+                const float3 faces = normalize(float3(N.x - 1.5 * froth.z, N.y, N.z - 1.5 * froth.w));
+                const float3 there = quenchSkyReflection(waterSkyCube, waterSkyCubeSampler, faces, 1.0);
+                const float3 above = quenchSkyReflection(waterSkyCube, waterSkyCubeSampler, float3(0, 1, 0), 1.0);
+                const float3 share = clamp(there / max(above, 1e-5), 0.45, 2.0);
+                sky *= lerp(float3(1, 1, 1), lerp(dot(share, seen).xxx, share, 0.7), dim);
+                open = lerp(open, froth.y * froth.y, 0.6 * dim);
+            }
             const float3 white = wd.foam.rgb * (sun * ((0.18 + 0.82 * saturate(toSun)) * froth.y / QUENCH_PI) +
-                                                (ambient + localLit) * (0.35 + 0.65 * froth.y));
+                                                sky * open + localLit * (0.35 + 0.65 * froth.y));
             color = lerp(color, white, froth.x);
         }
     }

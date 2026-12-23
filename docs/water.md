@@ -647,15 +647,20 @@ with idle propellers writes nothing. Behind its stern, in an ellipse that narrow
 to 0.34 times at full planing, a body churns up foam and beats air into the
 water from 0.6 m/s on (all of it from 3 m/s), at a rate that goes with its speed over its length, so the stern leaves
 the same cover at every speed: the foam unevenly from place to place (a noise of the place in the world: clumps, not
-a band), the air evenly. Foam also rises where the wake's own waves stand higher than 6 cm (the bow wave's two
-lines), as unevenly. Both spread by an area a second, the same on a map of any size (the foam 0.04 m2/s, the air
+a band), the air evenly. Foam also rises where the waves of a hull that goes fast for its length stand higher than
+6 cm (the bow wave's two lines), as unevenly: from a Froude number (its speed over the root of gravity times its
+length) of 0.26 on, all of it from 0.55. A 6.6 m sailing boat reaches those at four and at nine knots, so at three
+knots she leaves a smooth wake and the thread of froth of her outboard. (Until 2026-12-23 every hull's waves broke.
+They all travel at 1.6 m/s in the map, close to such a boat's speed, heaped up around her and laid a net of foam
+twice as wide as she is long.) Both spread by an area a second, the same on a map of any size (the foam 0.04 m2/s, the air
 0.25), and fade, the foam by 10% a second and the air by 6%; the air is the map's fourth channel. Water with air in it
 keeps turning over: eddies of one to two metres carry both along, which tears the edges of a jet's track and mixes
 the lanes between the sheets and the track. A drive's white water strays from its axis and lands in bursts. Behind a
 dry transom the hollow closes from its sides, and the water that falls in there churns. The surface reads
 the map: the waves lift the vertices where the grid is fine enough to show them and tilt the normal. **White water**
 that a hull or a drive has just thrown up is thick: heaps of half a metre and less with round outer edges, each with
-its lit side and its shaded one, the creases between them darker. As it thins, bubbles of three sizes (about 0.8, 0.3
+its lit side and its shaded one, the creases between them darker. Out of the sun (after sunset, under a heavy sky, in a
+hull's shadow) the sky's cube shapes them: the side that faces the glow over the horizon takes its light. As it thins, bubbles of three sizes (about 0.8, 0.3
 and 0.12 m) open in it, the small ones first, and eddies wind what is left: a net, then threads and flecks. Between
 the threads lies silk, soft strands that the water shines through. It travels with the water. **Air in the water**
 lies under the foam as a veil: white that has been through 1.5 to 2.8 m of the water, so it has the colour of the
