@@ -40,13 +40,15 @@ constexpr float kWakeSpeed = 1.6f;
 constexpr float kWakeKept = 0.86f;
 // Diffusion of vertical velocity (m^2/s). Short crests lose energy faster than the broad swell.
 constexpr float kWakeViscosity = 0.032f;
-constexpr float kWakeFoamKept = 0.85f;
+constexpr float kWakeFoamKept = 0.90f;
 // What a second leaves of the air a body has beaten into the water, and how fast its foam and that air spread
 // (m^2/s).
-constexpr float kWakeAirKept = 0.88f;
+constexpr float kWakeAirKept = 0.94f;
 constexpr float kWakeFoamSpread = 0.04f;
-constexpr float kWakeAirSpread = 0.12f;
+constexpr float kWakeAirSpread = 0.25f;
 constexpr double kWakeRunsOn = 30.0;
+// The width of the map's rim, over which the surface lets go of it (m; wakeEnvelope in water.hlsl).
+constexpr float kWakeRim = 24.0f;
 // m/s: a body slower than this through the water leaves it alone unless it is pumping a jet.
 constexpr float kWakeRest = 0.05f;
 // The grid's triangles as the rasterizer sees them from under the water (SV_IsFrontFace there).
@@ -700,7 +702,9 @@ bool WaterRenderer::simulateWakes(gpu::CommandBuffer& commands, const WakeFrame&
     if (moving && moving->planing > 0.f && glm::length(moving->forward) > 1e-4f) {
         const float follow = glm::smoothstep(1.f, 4.f, moving->speed) *
                              (1.f - glm::smoothstep(200.f, 320.f, glm::distance(eye, moving->position)));
-        wanted = glm::mix(wanted, moving->position - 18.f * glm::normalize(moving->forward), follow);
+        // As far ahead of it as its track is long: the bow's waves stay clear of the map's fading rim.
+        const float astern = glm::clamp(0.5f * kWakeSide - kWakeRim - moving->halfLength - 8.f, 12.f, 32.f);
+        wanted = glm::mix(wanted, moving->position - astern * glm::normalize(moving->forward), follow);
     }
     const glm::vec2 anchor = glm::round(wanted / texel) * texel;
     // The bodies that move through the water inside the map: one at rest leaves the water alone, one outside the

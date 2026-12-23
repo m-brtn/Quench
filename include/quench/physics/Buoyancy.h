@@ -29,7 +29,8 @@ public:
     static constexpr float kWaterDensity = 1025.0f; // kg/m^3: sea water
 
     // The water at a place: the height of its surface (world y, m) above a world xz, the surface's unit normal there
-    // and the water's own velocity (m/s; a current).
+    // and the water's own velocity (m/s; a current). Its y is how fast the surface rises at this place as the waves
+    // pass: BoatDynamics damps a hull's heave and pitch against it.
     struct Water {
         float height = 0.0f;
         glm::vec3 normal{0.0f, 1.0f, 0.0f};

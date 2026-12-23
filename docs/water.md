@@ -612,7 +612,8 @@ along the heading: `halfLength`, `halfWidth`, `draft`, and `foam`, a scale for w
 `Scene::setWake(wake, position, forward, speed)`. The renderer simulates their waves and foam in the **wake map** (the
 timed range `water_wakes`): a square of 128 m (256, 512 or 1024 texels a side). By default its centre lies
 32 m ahead of the camera. For a single moving hull with planing enabled, the centre shifts toward a
-point 18 m astern between 1 and 4 m/s forward speed. This keeps the wake in view on a fly-in.
+point 12 to 32 m astern (the shorter the hull, the farther) between 1 and 4 m/s forward speed. This keeps
+the wake in view on a fly-in, and about 70 m of a runabout's track.
 The map returns to camera tracking between 200 and 320 m horizontal distance from the hull.
 Two 16-bit float targets take turns at 60 Hz (three steps a frame at most). Waves travel at
 1.6 m/s and are absorbed at the rim. Each step diffuses vertical velocity across the four
@@ -627,13 +628,20 @@ water from 0.6 m/s on (all of it from 3 m/s), at a rate that goes with its speed
 the same cover at every speed: the foam unevenly from place to place (a noise of the place in the world: clumps, not
 a band), the air evenly. Foam also rises where the wake's own waves stand higher than 6 cm (the bow wave's two
 lines), as unevenly. Both spread by an area a second, the same on a map of any size (the foam 0.04 m2/s, the air
-0.12), and fade, the foam by 15% a second and the air by 12%; the air is the map's fourth channel. The surface reads
+0.25), and fade, the foam by 10% a second and the air by 6%; the air is the map's fourth channel. Water with air in it
+keeps turning over: eddies of one to two metres carry both along, which tears the edges of a jet's track and mixes
+the lanes between the sheets and the track. A drive's white water strays from its axis and lands in bursts. Behind a
+dry transom the hollow closes from its sides, and the water that falls in there churns. The surface reads
 the map: the waves lift the vertices where the grid is fine enough to show them and tilt the normal. **White water**
 that a hull or a drive has just thrown up is thick: heaps of half a metre and less with round outer edges, each with
-its lit side and its shaded one, the creases between them darker, frayed into a net of holes where it thins. It
-travels with the water and gives way to the thin foam of the crests as it ages. **Air in the water** makes it paler,
-milkier and smoother (half the short waves' roughness at full cover), in clouds with soft edges and not in one even
-band. This leaves a pale track that outlives the foam on it. (As released with 0.21.0 the foam came from a narrow stamp behind the middle of the hull and from the
+its lit side and its shaded one, the creases between them darker. As it thins, bubbles of three sizes (about 0.8, 0.3
+and 0.12 m) open in it, the small ones first, and eddies wind what is left: a net, then threads and flecks. Between
+the threads lies silk, soft strands that the water shines through. It travels with the water. **Air in the water**
+lies under the foam as a veil: white that has been through 1.5 to 2.8 m of the water, so it has the colour of the
+water a game has chosen (milky turquoise over the clear sea). It also smooths the short waves (half their roughness
+at full cover). This leaves a pale track that outlives the foam on it. (Until 2026-12-23 the veil was mixed from the
+scattering tint and cut into puffs, and thin foam vanished instead of opening. The user found the track murky beside
+the version before. As released with 0.21.0 the foam came from a narrow stamp behind the middle of the hull and from the
 ridge the wave equation leaves behind a stern: one thin, sharp white line behind a boat, which the user found to
 look like a drawn stripe.) The 16 bodies nearest the camera write into it; the map is made when the first one moves
 inside its reach and released 30 s after the last one did (`RenderStats::waterWakes`, `waterWakeSteps`, `waterWakeMap`;
@@ -649,6 +657,10 @@ outside the square and releases the whole map after half a minute without motion
 [`render::BowSpray`](../include/quench/render/BowSpray.h) in `quench_render` draws a
 breaking sheet and small ballistic drops at each shoulder. The wake map carries the foam
 that spreads on the surface. Both layers respond to the same port and starboard loads.
+The sheet is made of the same bubbles and heaps as the wake's white water
+(`src/render/shaders/FoamField.hlsli`), drawn out along its flight: closed where it leaves the
+hull, a net farther out, with a lip torn into fingers. The sky lights it as it lights the foam
+on the sea, so the one runs into the other without a step in brightness.
 
 Call `BowSpray::addSurface(renderer)` once per renderer and pass the resulting surface
 to `spray.create(scene, surface)` once per hull. Check both results. A null surface
@@ -784,6 +796,16 @@ centre of mass with positive X to starboard, Y up and negative Z forward.
 Use the orientation from local to world, world velocity in m/s and angular
 velocity in radians per second. Return water height in world coordinates
 and current velocity for each sample. Wind points downwind in world space.
+
+Return in `velocity.y` how fast the surface rises at that fixed place: with
+`water::Surface`, the height now less the height on the last frame, over the
+time between them. Heave and pitch are damped against the surface under the
+hull, which comes up as the waves pass and as the hull runs up their slopes.
+Damping against still water would hold a fast hull down until it cuts through
+the crest. The water also pushes square to its surface along the hull, so a
+climb costs way. Roll stays damped against still water. When a frame takes
+several physics ticks, move the height between the two frames' surfaces as
+well: a sea that stands still for a frame and then jumps throws light boats.
 
 - A hull carries a relative share of total displacement across six samples.
   Set `centre` on its equilibrium waterline and `draft` to the design immersion

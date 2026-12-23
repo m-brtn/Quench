@@ -11,8 +11,9 @@ every 8 x 8 pixels, traced into the ray tracing structures with the probe grid b
 clouds have marched cirrus and altocumulus, twilight and a bright air over the sea. New for games:
 `RenderSettings::sunGlare` and `eyeAdaptation`, `MaterialDesc::clearCoat` and `waterLight`,
 `Scene::setWakeTransom` and `wakeHollow` (the hollow behind a planing hull), `WakePropellers::lift`,
-`PassContext::renderDepth` (the scene's depth at its own size below 100% render scale) and
-`QUENCH_SURFACE_CUT(i)`. Native Metal on the Mac shades passes of up to 4 million pixels in tiles of
+`PassContext::renderDepth` (the scene's depth at its own size below 100% render scale),
+`QUENCH_SURFACE_CUT(i)` and `Buoyancy::Water::velocity.y` (how fast the surface rises there, so that a fast hull rides
+a wave instead of running through it). Native Metal on the Mac shades passes of up to 4 million pixels in tiles of
 16 x 16. See `docs/render.md`, `docs/weather.md`, `docs/water.md`, `docs/performance.md` and
 `devlog/2026-12-22.md`. Run on the Mac only, checked in stills and offscreen clips.
 

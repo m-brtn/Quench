@@ -4206,6 +4206,17 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                                (std::uint64_t(variant) << 48) |
                                (std::uint64_t(inst->desc.material.index & 0xffffff) << 24) |
                                std::uint64_t(inst->desc.mesh.index & 0xffffff);
+                    // For the same reason cut-outs go from the near to the far across meshes and materials too, in
+                    // bands that each reach half as far again: in a wood of a dozen kinds of trees the near crowns
+                    // of one kind would otherwise be shaded over the far ones of all kinds before it.
+                    if (rank == 2) {
+                        const float octaves = std::log2(std::max(item.distance, 8.f) / 8.f);
+                        const auto band = std::uint64_t(std::min(2.f * octaves, 15.f));
+                        item.key = (rank << 62) | (band << 58) | (std::uint64_t(surfaceIndex & 0x1ff) << 49) |
+                                   (std::uint64_t(variant) << 44) |
+                                   (std::uint64_t(inst->desc.material.index & 0x3fffff) << 22) |
+                                   std::uint64_t(inst->desc.mesh.index & 0x3fffff);
+                    }
                     if (reuse) {
                         while (oldCaster < depthCasters.size() && depthCasters[oldCaster].slot < i)
                             invalidateDepth(depthCasters[oldCaster++].sphere);

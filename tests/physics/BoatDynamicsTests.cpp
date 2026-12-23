@@ -106,3 +106,50 @@ QUENCH_TEST(physics_boat_balance) {
     auto dry = boat.step(tick, {.position = {0, 3, 0}}, {.balance = .1f}, {}, calm);
     CHECK(dry.torque == glm::vec3(0), "no airborne assistance");
 }
+
+QUENCH_TEST(physics_boat_follows_the_waves) {
+    BoatDynamics b;
+    b.hulls.push_back({.length = 5.f, .draft = .4f});
+    const float weight = b.mass * 9.81f;
+    // The surface rises ahead by .1 m a metre and the hull climbs it at its own rate: no more and no less than its
+    // weight.
+    const auto slope = [](glm::vec3 p) { return Buoyancy::Water{.height = -.1f * p.z}; };
+    const auto climbing = b.step(tick, {.velocity = {0, 1, -10}}, {}, {}, slope);
+    CHECK(std::abs(climbing.force.y - weight) < 1.f, "climbing with the slope %.1f N of %.1f", double(climbing.force.y),
+          double(weight));
+    const auto level = b.step(tick, {.velocity = {0, 0, -10}}, {}, {}, slope);
+    CHECK(level.force.y > weight + 3000.f, "held level it is pushed up, %.1f N", double(level.force.y));
+    const auto flat = b.step(tick, {.velocity = {0, 0, -10}}, {}, {}, calm);
+    CHECK(climbing.force.z - flat.force.z > .09f * weight && climbing.force.z - flat.force.z < .11f * weight,
+          "a climb costs way, %.1f N", double(climbing.force.z - flat.force.z));
+    // A passing wave lifts a hull at rest at its own speed, on both sides alike.
+    const auto rising = [](glm::vec3) { return Buoyancy::Water{.velocity = {0, 1, 0}}; };
+    CHECK(std::abs(b.step(tick, {.velocity = {0, 1, 0}}, {}, {}, rising).force.y - weight) < 1.f, "carried up");
+    CHECK(b.step(tick, {}, {}, {}, rising).force.y > weight + 3000.f, "pushed up by a rising sea");
+    const auto rocking = [](glm::vec3 p) { return Buoyancy::Water{.velocity = {0, p.x, 0}}; };
+    CHECK(glm::length(b.step(tick, {}, {}, {}, rocking).torque) < 1.f, "roll stays damped against still water");
+
+    // Head on into waves of 40 m and 2 m at 4 m/s: the hull stays with the surface.
+    const auto ride = [&](bool told) {
+        const float k = 6.2832f / 40.f, w = std::sqrt(9.81f * k);
+        BoatDynamics::Motion m{.velocity = {0, 0, -4}};
+        float time = 0, deepest = 0;
+        for (int i = 0; i < 1800; ++i) {
+            time += tick;
+            const auto sea = [&](glm::vec3 p) {
+                return Buoyancy::Water{.height = std::sin(k * p.z - w * time),
+                                       .velocity = {0, told ? -w * std::cos(k * p.z - w * time) : 0.f, 0}};
+            };
+            const auto loads = b.step(tick, m, {}, {}, sea);
+            m.velocity.y += tick * (loads.force.y / b.mass - 9.81f);
+            m.angular.x += tick * loads.torque.x / (b.mass * 2.2f);
+            m.position += m.velocity * tick;
+            m.rotation = glm::normalize(glm::quat(1.f, .5f * tick * m.angular) * m.rotation);
+            if (i > 480) deepest = std::max(deepest, sea(m.position).height - m.position.y);
+        }
+        return deepest;
+    };
+    const float told = ride(true), still = ride(false);
+    CHECK(told < .2f && told < .7f * still, "%.2f m under the surface, %.2f without its speed", double(told),
+          double(still));
+}

@@ -238,6 +238,11 @@ moves, then the cut-outs (`alphaCutoff > 0`). Leaves behind hills and houses the
 the ground under leaves, which is now shaded before they cover it. Looking down on trees over an expensive ground
 shader can cost a few percent more than the reverse. Set `alphaCutoff` only on materials that need it.
 
+Cut-outs are drawn from the near to the far in bands of distance, across surfaces, materials and meshes. Each band
+reaches half as far again as the one before. Otherwise the near crowns of one kind of tree would be shaded over the
+far ones of every kind drawn earlier. The price is more draws: instances of one mesh join in one draw only inside a
+band.
+
 From a million triangles of plants and cut-outs in view they also get a pass of their own
 (`RenderStats::plantPass`). A tile-based GPU starts to shade a pass when all of its triangles are binned. With two
 passes it bins the plants while it shades the solids. The image and the depth are stored and loaded once more.
@@ -478,7 +483,7 @@ intended view. Extra draws, buffer traffic and CPU tests can cost more than the 
    gets a second pass into its transmittance map (below).
 2. **HDR pass** (`Rgba16Float`, reversed depth: near 1, far 0, infinite far plane): opaque surfaces, solids first,
    then those with a `shadowVertexShader` (plants in the wind), cut-outs last, each group sorted by pipeline and
-   material ("Draw order" below), then game `Opaque` passes, then the sky (atmosphere or gradient, sun disc, fog toward the
+   material, the cut-outs by distance first ("Draw order" below), then game `Opaque` passes, then the sky (atmosphere or gradient, sun disc, fog toward the
    horizon; with clouds, the sky with the clouds over it), then, with water on the scene, the water's surface
    ([Water](water.md#in-the-frame): the pass is cut for copies of the image and the depth, which the surface shows
    bent and dimmed behind it; its waves were evaluated into their textures before the pass), then alpha-blended and

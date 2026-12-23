@@ -69,7 +69,8 @@ struct BoatDynamics {
     std::vector<Sail> sails;
     std::vector<Drive> drives;
 
-    // wind is a velocity towards the downwind direction. Sample the water at each station.
+    // wind is a velocity towards the downwind direction. Sample the water at each station: its height, the current and,
+    // in velocity.y, how fast the surface rises there. Without that a hull follows only the slopes it runs over.
     Loads step(float dt, const Motion& body, const Control& controls, glm::vec3 wind,
                const std::function<Buoyancy::Water(glm::vec3)>& waterAt);
 };

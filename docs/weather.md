@@ -171,14 +171,18 @@ today (SDL GPU's Metal and Vulkan through MoltenVK, the native Metal backend, th
    into a cloud (round billows on billows, torn wisps); a 256² tiling 2D noise for the layer; and a 1024² one with
    mips for the upper air (where ice forms, patches, the cells of altocumulus). No octave has cells under 8 texels in
    the shapes: finer ones are noise in a texture of this size.
-2. **The weather map:** the field drawn by the GPU into a 512² Rgba8Unorm texture, 250 m texels over 128 km around
+2. **The heaps' maps** (`cloud_heaps_fs`): the heaped clouds as seen from above, in two 1024² Rgba16Float maps, 40 km
+   and 132 km around the camera. A texel holds the turret that is the highest there: its height, its radius, how tall it
+   is for its type and how far its cloud has come. Each frame draws a few of the maps' 64 strips, as many as the air, the
+   weather and the camera have moved on for, and all of them after a jump.
+3. **The weather map:** the field drawn by the GPU into a 512² Rgba8Unorm texture, 250 m texels over 128 km around
    the camera (on its texel grid, so it does not swim), with mips. **The cloud shadow map:** a 512² map over 24 km
    (47 m texels): the clouds' transmittance along the sun's direction above the plane y = `cloudShadowHeight` (16
    steps through the shape above it), or the layer's where the layer is above it, and, since 0.14.0, the height of
    those clouds (their mean height and its deviation, weighed by what each step takes), so that a surface among or
    above them is shaded by the share over it only. The two maps change slowly: each is drawn every other frame, in turns, and at once when
    it moved with the camera, after a cut or a change of mode.
-3. **The march** (Volumetric) at `cloudResolution` into an Rgba16Float target (premultiplied radiance and
+4. **The march** (Volumetric) at `cloudResolution` into an Rgba16Float target (premultiplied radiance and
    transmittance) and a second one that says where along the ray its clouds are (their mean distance and its
    deviation, weighed by what each step takes and stored premultiplied by that weight). The layer is a shell on a
    sphere of the planet's radius (6360 km), so the clouds meet the horizon. The march ends at the highest top on the
@@ -203,14 +207,14 @@ today (SDL GPU's Metal and Vulkan through MoltenVK, the native Metal backend, th
    back by the air's drift), Catmull-Rom filtered so that it stays sharp, and kept within the range of this frame's
    rays around; what lay far outside it counts less. A cut or a change of mode starts it again. The first 10 frames
    are marched at the full `cloudResolution`, after that 0.56 of it a side is enough to keep the picture.
-4. **The sky cube** (with `skyCubeSize`): the sky with its clouds (16 steps, three light steps, no detail)
+5. **The sky cube** (with `skyCubeSize`): the sky with its clouds (16 steps, three light steps, no detail)
    into an Rgba16Float
    cube, `skyCubeFacesPerFrame` faces per frame in turns (all six on the first frame, a cut or a change of mode),
    with mips for rough reflections.
-5. **In the HDR pass** the sky with the clouds over it replaces the plain sky: the march's result upsampled (or the
+6. **In the HDR pass** the sky with the clouds over it replaces the plain sky: the march's result upsampled (or the
    layer drawn per pixel), haze toward the horizon. The high clouds behind the low ones are a part of the march and
    its accumulation. With the 2D layer they are drawn per pixel in this pass.
-6. **Over the scene's surfaces** when the camera or the scene reaches the clouds: the next section.
+7. **Over the scene's surfaces** when the camera or the scene reaches the clouds: the next section.
 
 ### Marine clouds
 
@@ -305,24 +309,32 @@ above them sees the ground through their gaps only. Before, they were a part of 
 ### What the clouds are made of
 
 **Shapes** (after Schneider, "The real-time volumetric cloudscapes of Horizon Zero Dawn", SIGGRAPH 2015, and Nubis,
-2017). The weather map gives the cover and the type at a place. The large shapes come from one noise at 6 km per
-tile, sheared downwind with the height and slower to change along the height than along the ground: one column of
-rising air holds a cloud together from its base to its top.
+2017). The weather map gives the cover and the type at a place. Heaped clouds and decks have shapes of their own, with a
+mix of both between the types.
 
-- A flat base, and flanks that lean in with the height by the type's own profile: a small cloud ends low, only the
-  largest reach their type's top. Tall clouds are wide ones, with the same shapes at more than twice the size.
-- A tower (towering cumulus, cumulonimbus) stands out from a wide foot, and its flanks have turrets the size of
-  hills with the billows on them. A cumulonimbus spreads into an anvil at the layer's top.
-- A deck of stratocumulus is a field of closed cells and rolls, a kilometre or two across with smaller ones among
-  them, thick in their middles and thin along the seams. From a cover of 0.8 on its gaps close.
+- **A heaped cloud is a thing with a place, a size and a life** (the heaps' maps). It is a pile of 5 to 17 turrets, each
+  half an ellipsoid on one flat base: high ones in the middle, lower ones around them. Clouds come in four sizes, from
+  80 m to 2.1 km in radius, the largest only where the type is a tower. Each grows, stands for a while and dissolves, and
+  the next one comes up elsewhere. In a fuller sky there are more of them, and once every place has one they grow. The
+  tops lean downwind. A noise cut at some level runs together into winding bands instead.
+- A tower (towering cumulus, cumulonimbus) has turrets the size of hills with the billows on them. A cumulonimbus
+  spreads into an anvil at the layer's top.
+- **A deck** comes from one noise at 6 km per tile. Stratocumulus is a field of closed cells and rolls, a kilometre or
+  two across with smaller ones among them, thick in their middles and thin along the seams. From a cover of 0.8 on its
+  gaps close.
 - **The air cuts into the flanks**, 300 m deep: round billows with creases between them on a growing cloud, torn
   wisps under its base and all over a dissolving one. Within 7 km a second reading adds bumps on the bumps. From 24
   to 50 km, where they would alias, larger readings take over, the hills that the billows stand on. The outline before
   the cuts lies as far out as they take back on the mean, so the cover stays what the map asks for.
-- **Under a full cover heaps stay apart high up.** Their tops end where each one's own shape does. A cloud that
-  reaches its type's top is cut off there, and a town of them shared one smooth slanted roof.
+- **Under a full cover heaps stay apart high up.** None grows out of the top of its type: a wide one is flatter. Cut off
+  there, a town of them shared one smooth slanted roof.
 
-The noises move through the field's evolution time: the clouds boil, grow and dissolve instead of only scrolling.
+The turrets rise and sink and the noises move through the field's evolution time: the clouds boil, grow and dissolve
+instead of only scrolling.
+
+**What is weak.** The maintainer finds the heaped clouds poor. The lit side of a great one is one even white, its outline
+a row of equal crumbs, and a map seen from above has no overhangs. Volumes from a simulation were tried on 2026-12-22
+and turned down (`devlog/2026-12-22.md`).
 
 **Light** (Hillaire, "Physically based sky, atmosphere and cloud rendering in Frostbite", 2016; Wrenninge, "Oz: the
 great and volumetric", 2013). Beer-Lambert extinction with a mean free path of 18 m at full density. A sample takes

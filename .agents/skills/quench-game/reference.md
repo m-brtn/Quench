@@ -877,7 +877,9 @@ and each `Sail` in `sails`. Each `Drive` in `drives` selects
 X starboard, Y up, bow along negative Z. Set mass to the rigid body mass.
 
 Call `step` once per fixed tick with `Motion` (world pose and velocities), `Control`,
-downwind velocity and a `Buoyancy::Water` sampler. Apply the force and torque from
+downwind velocity and a `Buoyancy::Water` sampler. Return the current in its `velocity` and, in `velocity.y`,
+how fast the surface rises at that place (two frames' `water::Surface` heights over the time between them), or a
+fast hull cuts the crests instead of climbing them. Apply the force and torque from
 `Loads` at the centre of mass before integration. Skip the regular
 buoyancy pass for that hull. The sails and auxiliary have separate controls.
 Use `Control::canvas` for area, `Control::sheetLimit` for maximum sheet angle

@@ -3,6 +3,7 @@
 #include <glm/gtc/constants.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace quench {
@@ -44,21 +45,51 @@ BoatDynamics::Loads BoatDynamics::step(float dt, const Motion& body, const Contr
         // Six independently wetted stations per hull. Separate hull centres
         // supply the righting arm even with a dry windward hull.
         float share = mass * (h.share / total) / 6.f;
-        for (float side : {-.31f, .31f})
-            for (float z : {-.35f, 0.f, .35f}) {
-                V p = h.centre + V(side * h.beam, 0, z * h.length);
-                auto world = point(p);
-                auto w = waterAt(world);
-                float immersion = std::clamp(1.f + (w.height - world.y) / h.draft, 0.f, 2.7f);
+        constexpr std::array stations{-.35f, 0.f, .35f};
+        constexpr std::array sides{-.31f, .31f};
+        std::array<std::array<Buoyancy::Water, 3>, 2> water;
+        std::array<std::array<V, 3>, 2> places, world;
+        for (std::size_t s = 0; s < 2; ++s)
+            for (std::size_t i = 0; i < 3; ++i) {
+                places[s][i] = h.centre + V(sides[s] * h.beam, 0, stations[i] * h.length);
+                world[s][i] = point(places[s][i]);
+                water[s][i] = waterAt(world[s][i]);
+            }
+        // The surface under each pair of stations: its slope along the hull, and how fast it comes up as the waves pass
+        // and the hull runs onto them. Heave and pitch are damped against it. Against still water the hull would be
+        // held down until it cuts through the crest. Roll is damped against still water: the chines and the keel hold
+        // it.
+        V bow(world[0][0].x - world[0][2].x, 0, world[0][0].z - world[0][2].z);
+        const float run = glm::length(bow);
+        bow = run > .2f * h.length ? bow / run : V(0);
+        std::array<float, 3> slope{}, rise{};
+        for (std::size_t i = 0; i < 3; ++i) {
+            const std::size_t fore = i == 0 ? 0 : i - 1, aft = i == 2 ? 2 : i + 1;
+            const auto level = [&](std::size_t at) { return .5f * (water[0][at].height + water[1][at].height); };
+            if (bow != V(0))
+                slope[i] =
+                    (level(fore) - level(aft)) / (run * (stations[aft] - stations[fore]) / (stations[2] - stations[0]));
+            rise[i] = .5f * (water[0][i].velocity.y + water[1][i].velocity.y) + slope[i] * glm::dot(body.velocity, bow);
+        }
+        for (std::size_t s = 0; s < 2; ++s)
+            for (std::size_t i = 0; i < 3; ++i) {
+                const V p = places[s][i];
+                const auto& w = water[s][i];
+                float immersion = std::clamp(1.f + (w.height - world[s][i].y) / h.draft, 0.f, 2.7f);
                 if (immersion == 0.f) continue;
                 V u = flow(p, w.velocity);
                 float contact = std::min(1.f, 3.f * immersion);
-                float rise = (R * u).y;
+                float closing = rise[i] - (body.velocity + glm::cross(body.angular, R * p)).y;
                 float plane = h.planingSpeed > 0.f ? glm::smoothstep(.35f, 1.f, u.z / h.planingSpeed) : 0.f;
-                float support = 9.81f * (immersion + contact * plane * (.52f - .24f * z)) + 5.f * contact * rise;
+                float support =
+                    9.81f * (immersion + contact * plane * (.52f - .24f * stations[i])) + 5.f * contact * closing;
+                const float lift = share * std::max(0.f, support);
                 // Moving crew shifts the weight relative to its support.
                 // Keep the sampled waterplane fixed and move only the lever.
-                apply(p - V(controls.balance, 0, 0), V(0, share * std::max(0.f, support), 0));
+                apply(p - V(controls.balance, 0, 0), V(0, lift, 0));
+                // The water carries a hull square to its surface: a climb costs way, a run down the back returns it.
+                // On the centreline, so that a crest under one bow does not throw the boat off its course.
+                apply(V(0, p.y, p.z), bow * (-std::clamp(slope[i], -.5f, .5f) * lift));
                 float froude = std::abs(u.z) / std::sqrt(9.81f * h.length);
                 float wave = h.planingSpeed > 0.f
                                  ? 1.f + 1.7f * plane * (1.f - plane)
