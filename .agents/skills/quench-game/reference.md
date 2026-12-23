@@ -150,6 +150,10 @@ private:
 - **Glossy paint and glass.** `MaterialDesc::clearCoat` (1 for lacquer or a pane), `clearCoatRoughness` (.03 to .1)
   and `clearCoatReflectance` (.04, a pane .08) add a reflecting layer over the material. A clear pane is an
   alpha-blended material of low opacity with a coat. A glTF's clear coat is cooked into the model.
+- **Spray, mist and smoke that touch things.** `MaterialDesc::softness` (metres along the view) fades an
+  alpha-blended material out in front of what stands behind it, waves included, where it would end in a hard line. The
+  standard surface does it by itself. A custom one defines `QUENCH_SURFACE_SOFT` before `SurfaceEntries.hlsli` or
+  multiplies its opacity by `quenchClearance(i, metres)`.
 - **Dark places.** `RenderSettings::eyeAdaptation` (0 off, about .5) lifts a picture that is dark as a whole.
   Turn it down at night and in storms.
 - **Sun and sea air.** `RenderSettings::sunGlare` (0 off, 1 a clean lens) with `sunGhosts` draws the dazzle of a sun

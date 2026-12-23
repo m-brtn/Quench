@@ -284,6 +284,17 @@ float3 quenchTransmittance(QuenchSurface s) { return quenchTransmittanceOf(s.alb
 
 #if !QUENCH_SURFACE_HIT
 
+// How far a blended surface with a MaterialDesc::softness lies in front of what stands behind it, as a share of `metres`
+// along the view: 0 where it touches it, 1 from there on. 1 too where the frame has no copy of the depth.
+float quenchClearance(QuenchSurfaceInput i, float metres) {
+    [branch] if (quenchMaterial.emissive.w <= 0.0) return 1.0;
+    // The transparent surfaces find that copy where the opaque ones have their traced indirect light.
+    const float z = quenchRayIndirect.Load(int3(int2(i.pixel), 0)).r;
+    const float here = dot(i.world - quenchFrame.cameraPos.xyz, quenchFrame.cameraFwd.xyz);
+    const float there = z > 0.0 ? quenchFrame.cameraFwd.w / z : 1e9;
+    return smoothstep(0.0, max(metres, 1e-3), there - here);
+}
+
 // The rain on a surface (docs/weather.md, "Wetness and puddles"), where the rain has reached it lately (the rain
 // occlusion map's memory: quenchRainExposureLately) and by its material's MaterialUniforms::weather: wet surfaces
 // darker (less where metallic) and glossier, standing water in the hollows of up-facing materials with puddles

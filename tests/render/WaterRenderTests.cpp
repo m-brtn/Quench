@@ -7,6 +7,7 @@
 #include "render/Effects.h"
 
 #include <quench/render/MeshBuilder.h>
+#include <quench/render/Projection.h>
 #include <quench/render/Renderer.h>
 #include <quench/water/Water.h>
 #include <quench/weather/Weather.h>
@@ -263,6 +264,52 @@ QUENCH_TEST(renderer_water_leaves_what_is_above_it) {
                     ground = meanAround(dry, int(kSize) / 2, int(kSize) - 8);
     CHECK(glm::distance(sea, ground) > 12.0f, "the water is drawn under the box: %.0f %.0f %.0f", double(sea.r),
           double(sea.g), double(sea.b));
+}
+
+// A veil that stands in still water fades towards its waterline with a softness, which cuts off a hard one.
+QUENCH_TEST(renderer_water_meets_soft_edges) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::Low));
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const glm::vec3 eye(0.0f, 2.0f, 0.0f);
+    const View view{.view = glm::lookAt(eye, glm::vec3(0.0f, 0.0f, -6.0f), glm::vec3(0, 1, 0)),
+                    .fovY = 0.9f,
+                    .nearPlane = 0.1f,
+                    .time = 5.0};
+    enum class Veil { None, Hard, Soft };
+    const auto render = [&](Veil veil) {
+        Scene scene(device);
+        water::WaterDesc desc;
+        desc.sea.windSpeed = 0.0f;
+        scene.setWater(desc);
+        if (veil != Veil::None) {
+            Result<MeshId> plane = scene.addMesh(planeMesh(glm::vec2(1.5f)).desc());
+            CHECK(plane, "plane");
+            const MaterialId green = scene.addMaterial({.baseColor = {0, 0, 0, 1},
+                                                        .emissive = {0, 1.5f, 0},
+                                                        .blend = BlendMode::AlphaBlend,
+                                                        .softness = veil == Veil::Soft ? 2.0f : 0.0f});
+            const glm::mat4 upright = glm::rotate(glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, -6.0f)),
+                                                  glm::radians(90.0f), glm::vec3(1, 0, 0));
+            if (plane) scene.addInstance({.mesh = *plane, .material = green, .transform = upright});
+        }
+        return renderOnce(device, *renderer, scene, view, *target);
+    };
+    const std::vector<Rgba8> none = render(Veil::None), hard = render(Veil::Hard), soft = render(Veil::Soft);
+    CHECK(renderer->stats().water == Water::Low, "water drawn");
+    // How much of the veil shows at a height over the water.
+    const auto share = [&](float height) {
+        const glm::vec4 clip =
+            reversedPerspective(view.fovY, 1.0f, view.nearPlane) * view.view * glm::vec4(0.0f, height, -6.0f, 1.0f);
+        const int x = int(kSize / 2), y = int((0.5f - clip.y / clip.w * 0.5f) * float(kSize));
+        const float bare = float(at(none, x, y).g);
+        return (float(at(soft, x, y).g) - bare) / std::max(float(at(hard, x, y).g) - bare, 1.0f);
+    };
+    std::printf("  soft by hard 0.1 m over the water %.2f, 0.7 m %.2f\n", double(share(.1f)), double(share(.7f)));
+    CHECK(share(.1f) < .5f, "it melts into the water: %.2f", double(share(.1f)));
+    CHECK(share(.7f) > .95f, "it is whole above it: %.2f", double(share(.7f)));
 }
 
 // A red deck below still water. Only the moving interior should look like the dry reference.

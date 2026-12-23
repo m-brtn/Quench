@@ -173,6 +173,11 @@ struct MaterialDesc {
     // bridge's underside (docs/water.md, "The light the waves throw back"; RenderSettings::waterCaustics). Reserves
     // texture 3 and params[3]: leave the texture unset; not together with waterSlopes or an emissive colour.
     bool waterLight = false;
+    // An alpha-blended material fades over this distance (m along the view) in front of what stands behind it, the
+    // scene's water included, so that a veil of spray or mist meets it without a cut line (docs/render.md, "Soft
+    // edges"). 0: none. The standard surface does it by itself, a custom one with QUENCH_SURFACE_SOFT or with its own
+    // use of quenchClearance (quench/Surface.hlsli). A frame that shows such a material copies its depth once.
+    float softness = 0.0f;
 };
 
 // How a skinned mesh's vertices follow their joints. Linear blends the joints' matrices: cheap and exact for one joint,

@@ -411,7 +411,7 @@ if(NOT QUENCH_HEADLESS)
     target_link_libraries(quench_render PUBLIC quench_core quench_assets quench_gpu quench_gpu_shaders quench_glm
                                                quench_particles quench_weather quench_water PRIVATE quench_meshoptimizer)
     quench_add_shaders(quench_render NAME render_frame SOURCE src/render/shaders/frame.hlsl
-        ENTRIES fullscreen_vs:vertex shadow_vs:vertex shadow_fs:fragment depth_vs:vertex sky_fs:fragment
+        ENTRIES fullscreen_vs:vertex shadow_vs:vertex shadow_fs:fragment depth_vs:vertex depth_copy_fs:fragment sky_fs:fragment
                 sky_face_fs:fragment velocity_fs:fragment velocity_front_fs:fragment velocity_obj_vs:vertex velocity_skin_vs:vertex velocity_obj_fs:fragment
                 velocity_cutout_fs:fragment taa_fs:fragment bloom_down_fs:fragment bloom_up_fs:fragment tonemap_fs:fragment
                 tonemap_far_fs:fragment eye_fs:fragment fxaa_fs:fragment)

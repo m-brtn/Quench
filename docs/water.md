@@ -678,10 +678,16 @@ outside the square and releases the whole map after half a minute without motion
 [`render::BowSpray`](../include/quench/render/BowSpray.h) in `quench_render` draws a
 breaking sheet and small ballistic drops at each shoulder. The wake map carries the foam
 that spreads on the surface. Both layers respond to the same port and starboard loads.
-The sheet is made of the same bubbles and heaps as the wake's white water
-(`src/render/shaders/FoamField.hlsli`), drawn out along its flight: closed where it leaves the
-hull, a net farther out, with a lip torn into fingers. The sky lights it as it lights the foam
-on the sea, so the one runs into the other without a step in brightness.
+A boat throws a cloud of drops. The sheet is dense where it leaves the hull and thins out to
+single drops towards its lip and over its crests, so nothing of it hangs in the air as a ribbon
+or a net. The drops keep their size and fly on with the water while the sheet grows and shrinks.
+Drops finer than a pixel turn into a veil of the same cover. A hull of the `Displacement` profile
+pushes a lower, shorter roller of dense white water instead, whose lip comes apart in tufts.
+Both were drawn after photographs of [boats at speed](https://unsplash.com/s/photos/speedboat-splash)
+and of [large yachts](https://unsplash.com/s/photos/superyacht-bow-wave).
+The sky lights the sheet as it lights the foam on the sea, so the one runs into the other without
+a step in brightness. Where the sheet falls back into a wave it fades out over some decimetres
+([soft edges](render.md#soft-edges)).
 
 Call `BowSpray::addSurface(renderer)` once per renderer and pass the resulting surface
 to `spray.create(scene, surface)` once per hull. Check both results. A null surface

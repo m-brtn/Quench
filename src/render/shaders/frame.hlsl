@@ -108,6 +108,17 @@ float4 velocity_fs(FullscreenOut vin) : SV_Target0 {
 }
 #endif
 
+#if defined(QUENCH_ENTRY_depth_copy_fs)
+Texture2D<float> depthTex : QUENCH_TEXTURE(0);
+SamplerState depthSampler : QUENCH_SAMPLER(0);
+
+// The depth of what stands behind the transparent surfaces, for those that fade in front of it (MaterialDesc::softness):
+// the depth itself is bound for their test.
+float4 depth_copy_fs(FullscreenOut i) : SV_Target0 {
+    return float4(depthTex.SampleLevel(depthSampler, i.uv, 0.0), 0.0, 0.0, 1.0);
+}
+#endif
+
 #if defined(QUENCH_ENTRY_velocity_front_fs)
 Texture2D<float> depthTex : QUENCH_TEXTURE(0);
 SamplerState depthSampler : QUENCH_SAMPLER(0);

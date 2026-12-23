@@ -1103,6 +1103,27 @@ material.clearCoatRoughness = 0.05f; // a sharp image
 - A custom surface that fills a `QuenchSurface` itself sets `coat` (0 for none); starting from
   `quenchStandardSurface` or `(QuenchSurface)0` does it.
 
+### Soft edges
+
+`MaterialDesc::softness` lets an alpha-blended material fade out in front of what stands behind it, over that many
+metres along the view. A veil of spray, mist or smoke that cuts through a wave, a wall or a deck then melts into it.
+Without it the veil ends there in a hard line, and what remains of a curved sheet looks like a splinter.
+
+```cpp
+const MaterialId mist = scene.addMaterial({.baseColor = {0.9f, 0.9f, 0.9f, 0.4f},
+                                           .blend = BlendMode::AlphaBlend,
+                                           .softness = 0.3f}); // whole from 0.3 m in front of anything
+```
+
+- What stands behind is everything drawn before the transparent surfaces: the opaque scene and the scene's water with
+  its waves. Two veils do not fade against each other.
+- The standard surface does it by itself. A custom surface defines `QUENCH_SURFACE_SOFT` before it includes
+  `quench/SurfaceEntries.hlsli`, or multiplies its opacity by `quenchClearance(i, metres)` itself where the distance
+  depends on the place (the [bow spray](water.md#bow-spray) does). The material needs a `softness` above 0 either way.
+- A frame with such a material in view copies its depth once into an `R32Float` target. Without one the edges stay hard.
+  Shadows, ray hits and the path tracer take the material without the fade.
+- Tests: `renderer_soft_edges` (a veil through a wall) and `renderer_water_meets_soft_edges` (a veil standing in water).
+
 ### Ray-traced shadows and ambient occlusion
 
 [Water receives traced sun shadows](water.md#ray-traced-sun-shadows) in a separate pass on the displaced
@@ -1723,6 +1744,7 @@ maps"), so a game can show them (the demo's "Frame and fallbacks" panel); it is 
 | Probe grid, per-pixel indirect light | the same and the hit shaders | `skyAmbient` and `groundAmbient` |
 | Screen probes (`Gather`) | the same, a sampleable depth and an `Rg16Float` target (the motion vectors) | the screen-space gather, else `skyAmbient` and `groundAmbient` |
 | Mirror rays of panes | ray-traced reflections | the sky cube in the panes |
+| [Soft edges](#soft-edges) | a sampleable depth and an `R32Float` target; not in the path tracer's frame | hard edges |
 | Solid leaves for the rays of diffuse light | `gpu::Caps::computeShaders` | the leaves' textures, at more cost |
 | Path tracer | the same and the hit shaders | the real-time frame |
 | Temporal ray denoiser | a sampleable depth and an `Rg16Float` target (the motion vectors) | spatial |

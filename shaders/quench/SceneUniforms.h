@@ -205,7 +205,10 @@ struct QUENCH_ALIGN16 DrawUniforms {
 
 struct QUENCH_ALIGN16 MaterialUniforms {
     float4 baseColor; // rgb: linear albedo, a: opacity
-    float4 emissive;  // rgb: linear radiance, w: 1 in the depth pass of a cascade when the opacity is dithered into it
+    // rgb: linear radiance, w: in the depth pass of a cascade 1 when the opacity is dithered into it, in the image over
+    // how many metres a blended material fades in front of what stands behind it (MaterialDesc::softness; 0: it does
+    // not, or the frame has no copy of the depth)
+    float4 emissive;
     float4 surface;   // x: roughness, y: metallic, z: alpha cutoff (0: off), w: textures set (bit n: texture n)
     float4 params[4]; // MaterialDesc::params, for the surface shader
     // x: anisotropy (0: isotropic), yz: cos and sin of its rotation, w: the shape of an area light, shown with its

@@ -7315,6 +7315,52 @@ QUENCH_TEST(renderer_pane_mirrors_the_scene) {
     CHECK(hidden.r < 20 && hidden.g > 40, "a box in front of the pane hides it: %d %d", hidden.r, hidden.g);
 }
 
+// A blended surface with a softness fades in front of the wall it cuts through (MaterialDesc::softness), where one
+// without it ends at a hard line. Clear of the wall, and with nothing behind it, it is as it was.
+QUENCH_TEST(renderer_soft_edges) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings());
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const View view = lookAt({0, 0, 6.0f}, {0, 0, 0});
+    // A veil turned by 45 degrees through a wall at z = 0: at x it stands x in front of the wall.
+    const glm::mat4 turned = glm::rotate(glm::rotate(glm::mat4(1), glm::radians(-45.0f), glm::vec3(0, 1, 0)),
+                                         glm::radians(90.0f), glm::vec3(1, 0, 0));
+    const auto render = [&](float softness, bool wall) {
+        Scene scene(device);
+        scene.setEnvironment(sunOnly());
+        scene.addInstance({.mesh = addMesh(scene, planeMesh(glm::vec2(5.0f))),
+                           .material = scene.addMaterial({.baseColor = {0, 0, 0, 1},
+                                                          .emissive = {0, .5f, 0},
+                                                          .blend = BlendMode::AlphaBlend,
+                                                          .softness = softness}),
+                           .transform = turned});
+        if (wall)
+            scene.addInstance({.mesh = addMesh(scene, boxMesh({8.0f, 8.0f, .05f})),
+                               .material = scene.addMaterial({.baseColor = {0, 0, 0, 1}}),
+                               .transform = glm::translate(glm::mat4(1), {0, 0, -.05f})});
+        return renderOnce(device, *renderer, scene, view, *target);
+    };
+    const std::vector<Rgba8> hard = render(0, true), soft = render(1, true), open = render(0, false),
+                             openSoft = render(1, false);
+    const auto share = [&](float x) {
+        const glm::ivec2 p = pixelOf(view, {x, 0, x});
+        return sceneValue(at(soft, p)).g / std::max(sceneValue(at(hard, p)).g, 1e-3f);
+    };
+    const int behind = at(soft, pixelOf(view, {-1, 0, 0})).g, line = at(hard, pixelOf(view, {.15f, 0, .15f})).g;
+    std::printf("  behind the wall %d, hard at the wall %d; soft by hard at 0.15 m %.2f, 0.5 m %.2f, 1.4 m %.2f\n",
+                behind, line, double(share(.15f)), double(share(.5f)), double(share(1.4f)));
+    CHECK(behind < 10 && line > 100, "the wall hides one half (%d), a hard edge is as bright as the rest (%d)", behind,
+          line);
+    CHECK(share(.15f) < .2f, "it fades out towards the wall: %.2f", double(share(.15f)));
+    CHECK(std::abs(share(.5f) - .5f) < .15f, "half of it at half the distance: %.2f", double(share(.5f)));
+    CHECK(share(1.4f) > .97f, "all of it clear of the wall: %.2f", double(share(1.4f)));
+    int apart = 0;
+    for (std::size_t i = 0; i < open.size(); ++i) apart = std::max(apart, std::abs(open[i].g - openSoft[i].g));
+    CHECK(apart <= 1, "with nothing behind it a soft veil is a hard one: %d levels apart", apart);
+}
+
 // The eye opens in the dark: a picture that is dark as a whole is lifted, a bright one stays, and 0 is off.
 QUENCH_TEST(renderer_eye_adaptation) {
     QUENCH_GPU_DEVICE(device);

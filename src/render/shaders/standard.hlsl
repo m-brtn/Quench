@@ -15,6 +15,8 @@
 #endif
 #if defined(QUENCH_ENTRY_surface_solid_fs) || defined(QUENCH_ENTRY_surface_solid_basic_fs) || defined(QUENCH_ENTRY_surface_solid_local_shadows_fs)
 #define QUENCH_SOLID_SURFACE 1
+#else
+#define QUENCH_SURFACE_SOFT 1 // MaterialDesc::softness
 #endif
 
 #include "quench/SurfaceEntries.hlsli"

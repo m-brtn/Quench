@@ -580,7 +580,8 @@ struct RendererImpl {
     TextureFormat shadowFormat = TextureFormat::Invalid;
     TextureFormat velocityFormat = TextureFormat::Rg16Float;
     TextureFormat transmittanceFormat = TextureFormat::Rgba16Float;
-    TextureFormat ldrFormat = TextureFormat::Rgba8Unorm; // FXAA input; Rgba16Float for HDR output
+    TextureFormat ldrFormat = TextureFormat::Rgba8Unorm;                       // FXAA input; Rgba16Float for HDR output
+    static constexpr TextureFormat kDepthCopyFormat = TextureFormat::R32Float; // depthBehind
     bool hdrOutputLogged = false;
 
     SurfaceEntry standard;
@@ -591,7 +592,7 @@ struct RendererImpl {
 
     FramePipeline shadowPipeline, rainOccluderPipeline, skyPipeline, velocityPipeline, velocityFrontPipeline,
         velocityObjPipeline, velocitySkinPipeline, velocityCutoutPipeline, velocitySkinCutoutPipeline, taaPipeline,
-        bloomDownPipeline, bloomUpPipeline;
+        bloomDownPipeline, bloomUpPipeline, depthCopyPipeline;
     std::array<FramePipeline, 2> depthPipelines; // the ray tracing prepass of plain surfaces: [doubleSided]
     std::array<bool, 2> depthFailed{};
     gpu::ComputePipeline skinPipeline;      // empty: skinned instances are drawn in their bind pose (logged at init)
@@ -609,6 +610,8 @@ struct RendererImpl {
     std::uint32_t targetShadowSize = 0;
     TextureFormat targetLdrFormat = TextureFormat::Invalid;
     gpu::Texture hdr, depth, velocity, ldr, shadowMap;
+    gpu::Texture depthBehind; // the depth behind the transparent surfaces (MaterialDesc::softness), made when wanted
+    bool depthCopied = false; // it holds this frame's
     std::array<ShadowCache, kMaxCascades> shadowCache;
     gpu::Texture transmittanceMap; // made when a frame first has translucent casters
     gpu::Texture upscaled;         // Upscaling::Spatial and Temporal: the output-size image
@@ -646,6 +649,7 @@ struct RendererImpl {
     gpu::ComputePipeline ownerReset, ownerMark, ownerFilter;
     bool prepareOwners();
     bool resolveOwners(gpu::CommandBuffer& commands);
+    void copyDepth(gpu::CommandBuffer& commands); // sets depthCopied
     std::uint64_t ownerBytes() const {
         return visibilityIds ? std::uint64_t(visibilityIds.desc().width) * visibilityIds.desc().height * 4 : 0;
     }
@@ -1139,6 +1143,14 @@ Result<void> RendererImpl::init() {
                                             .name = "render sky"});
         !r)
         return r;
+    const gpu::ColorTargetDesc depthTarget{kDepthCopyFormat, {}};
+    if (support.sampledDepth && supports(kDepthCopyFormat, gpu::TextureType::Texture2D, targetSampled))
+        if (Result<void> r = make(depthCopyPipeline, {.vertexShader = fullscreen,
+                                                      .fragmentShader = frame.find("depth_copy_fs"),
+                                                      .colorTargets = {&depthTarget, 1},
+                                                      .name = "render depth copy"});
+            !r)
+            return r;
     if (support.sampledDepth && support.velocityTarget) {
         if (Result<void> r = make(velocityPipeline, {.vertexShader = fullscreen,
                                                      .fragmentShader = frame.find("velocity_fs"),
@@ -1649,6 +1661,7 @@ bool RendererImpl::ensureTargets(std::uint32_t rw, std::uint32_t rh, std::uint32
     hdr = {};
     imageDrawn = false;
     depth = {};
+    depthBehind = {};
     velocity = {};
     ldr = {};
     // Sun maps are independent of camera resolution. Replacing them during a scale
@@ -2327,6 +2340,31 @@ bool RendererImpl::resolveOwners(gpu::CommandBuffer& commands) {
     refined = true;
     drivenReady = commands.prepareIndexedList(refinedArgs, lodIndices, n);
     return true;
+}
+
+void RendererImpl::copyDepth(gpu::CommandBuffer& commands) {
+    if (!depthBehind) {
+        Result<gpu::Texture> t = device->createTexture({.format = kDepthCopyFormat,
+                                                        .usage = TextureUsage::ColorTarget | TextureUsage::Sampled,
+                                                        .width = renderWidth,
+                                                        .height = renderHeight,
+                                                        .name = "render depth copy"});
+        if (!t) {
+            log::error("render", "a copy of the depth ({} x {}): {}; soft edges stay hard", renderWidth, renderHeight,
+                       t.error());
+            depthCopyPipeline = {}; // not again every frame
+            return;
+        }
+        depthBehind = std::move(*t);
+    }
+    gpu::RenderPass pass = commands.beginRenderPass(
+        gpu::ColorTarget{.texture = depthBehind, .load = gpu::LoadOp::DontCare, .cycle = true});
+    if (!pass) return;
+    pass.bindPipeline(depthCopyPipeline);
+    pass.bindSampler(kFragment, 0, {depth, pointClamp});
+    pass.draw(3);
+    pass.end();
+    depthCopied = true;
 }
 
 bool RendererImpl::buildDrivenDepth(gpu::CommandBuffer& commands, const gpu::Texture& z) {
@@ -3390,7 +3428,9 @@ void RendererImpl::bindMaterial(gpu::RenderPass& pass, const SceneImpl& scene, c
     u.baseColor = m.baseColor;
     const bool dithered = shadowPass && shadowModeOf(m) == ShadowMode::Translucent &&
                           (localMap || effects.translucentShadows == TranslucentShadows::Dithered);
-    u.emissive = glm::vec4(m.emissive, dithered ? 1.0f : 0.0f);
+    const float softness =
+        !shadowPass && depthCopied && m.blend != BlendMode::Opaque ? std::max(m.softness, 0.0f) : 0.0f;
+    u.emissive = glm::vec4(m.emissive, dithered ? 1.0f : softness);
     std::array<gpu::TextureSamplerBinding, 4> bindings{};
     std::uint32_t mask = 0;
     for (std::size_t i = 0; i < 4; ++i) {
@@ -4065,7 +4105,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     bool panes = false;              // blended glass with a clear layer is in view and its reflections are traced
     ScreenArea paneArea, mirrorArea; // where the panes and the surfaces that can mirror are
     bool prepassExact = true;        // the prepass draws what the main pass draws, to the pixel
-    bool wantsSlopes = false, wantsWaterLight = false;
+    bool wantsSlopes = false, wantsWaterLight = false, wantsBehind = false;
     // ---- Draw lists
     opaque.clear();
     transparent.clear();
@@ -4153,6 +4193,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         if (inView) {
             wantsSlopes |= m.waterSlopes && !m.waterLight;
             wantsWaterLight |= m.waterLight;
+            wantsBehind |= m.softness > 0.0f && m.blend != BlendMode::Opaque;
             if (m.blend == BlendMode::Opaque) {
                 // A rigid mesh by its box (a wide ground's sphere reaches as high as it is wide), others by their
                 // sphere.
@@ -5352,6 +5393,10 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     const bool cloudsOver = !pathFrame && settings.sky && settings.cloudsOverScene && support.sampledDepth &&
                             clouds.drawsSky() && clouds.drawsOver(cameraPos.y, sceneTop);
     stats.cloudsOverScene = cloudsOver;
+    // Transparent surfaces that fade in front of what stands behind them (MaterialDesc::softness) read a copy of the
+    // depth, taken after the water.
+    const bool copiesDepth = wantsBehind && !pathFrame && depthCopyPipeline;
+    depthCopied = false;
     const auto& detail = settings.distanceDetail;
     const bool farBlur = !pathFrame && detail.blur && detail.valid();
     const bool keepDepth = farBlur || taa || hasLaterPasses || raining || particlesDrawn;
@@ -5451,11 +5496,11 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         if (plants)
             for (auto& b : opaqueBatches) b.plant = isPlant(b);
         stats.plantPass = plants;
+        const bool keptDepth = keepDepth || cloudsOver || waterDrawn || copiesDepth; // by the opaque surfaces' passes
         const gpu::DepthTarget dt{.texture = depth,
                                   .load = loadDepth ? gpu::LoadOp::Load : gpu::LoadOp::Clear,
-                                  .store = keepDepth || cloudsOver || waterDrawn || stats.clusterDepthTemporal || plants
-                                               ? gpu::StoreOp::Store
-                                               : gpu::StoreOp::DontCare,
+                                  .store = keptDepth || stats.clusterDepthTemporal || plants ? gpu::StoreOp::Store
+                                                                                             : gpu::StoreOp::DontCare,
                                   .clearDepth = 0.0f,
                                   .cycle = !loadDepth};
         gpu::RenderPass pass = commands.beginRenderPass(color, &dt);
@@ -5497,6 +5542,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 pass.bindSampler(kFragment, 0, shadowBinding);
                 pass.bindSampler(kFragment, 5, transmittanceBinding);
                 pass.bindSamplers(kFragment, 6, opaqueSurfaces ? opaqueTraced : paneTraced);
+                if (!opaqueSurfaces && depthCopied) pass.bindSampler(kFragment, 8, {depthBehind, pointClamp});
                 pass.bindSamplers(kFragment, 10, probeBindings);
                 pass.bindSampler(kFragment, 12, {areaTable, pointClamp});
                 pass.bindSampler(kFragment, 13, localMapBinding);
@@ -5520,7 +5566,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             drawPart(OpaquePart::Solids);
             if (plants && !stats.clusterDepthTemporal) {
                 pass.end();
-                if (reopen(keepDepth || cloudsOver || waterDrawn)) {
+                if (reopen(keptDepth)) {
                     bindFrame(true);
                     drawPart(OpaquePart::Plants);
                 }
@@ -5559,16 +5605,15 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 }
                 commands.endTiming();
                 // The second look has a pass of its own after the plants: their vertex work must not wait for it.
-                const bool kept = keepDepth || waterDrawn || cloudsOver;
-                if (plants || (!revealed && !waterDrawn && !cloudsOver && more)) {
-                    if (reopen(kept || revealed)) {
+                if (plants || (!revealed && !waterDrawn && !cloudsOver && !copiesDepth && more)) {
+                    if (reopen(keptDepth || revealed)) {
                         bindFrame(true);
                         if (plants) drawPart(OpaquePart::Plants);
                     }
                 }
                 if (revealed) {
                     if (pass) pass.end();
-                    if (reopen(kept)) {
+                    if (reopen(keptDepth)) {
                         bindFrame(true);
                         drawPart(OpaquePart::Revealed);
                     }
@@ -5617,8 +5662,12 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                     stats.waterWakeMap = water.wakeMap();
                 }
                 commands.endTiming();
-                if (!cloudsOver && more && reopen(keepDepth)) bindFrame(true);
             }
+            if (copiesDepth) {
+                if (pass) pass.end();
+                copyDepth(commands);
+            }
+            if ((waterDrawn || copiesDepth) && !cloudsOver && more && reopen(keepDepth)) bindFrame(true);
             if (cloudsOver) {
                 // The second half of the pass goes on with the image and the depth as they are (the frame's uniforms
                 // stay pushed: Clouds::drawOver pushes the same ones).

@@ -14,7 +14,7 @@
 namespace quench::render {
 namespace {
 
-constexpr float kSpraySweep = 0.80f;
+constexpr float kSpraySweep = 0.80f; // kSweep in bow_spray.hlsl
 
 // The transverse arc is shared by the rendered crest and the launch points of free drops.
 glm::vec3 sprayArc(float u, float v) {
@@ -57,7 +57,7 @@ struct Hull {
 Hull shape(BowSprayProfile profile) {
     switch (profile) {
     case BowSprayProfile::Runabout: return {{0.84f, 2.1f}, -0.49f, -0.12f, 1.6f, 7.f, {0.63f, 0.60f, 0.58f}, 0.f};
-    case BowSprayProfile::Displacement: return {{2.2f, 15.f}, -0.65f, 0.05f, 1.3f, 6.8f, {1.70f, 1.22f, 2.15f}, 0.10f};
+    case BowSprayProfile::Displacement: return {{2.2f, 15.f}, -0.65f, 0.05f, 1.3f, 6.8f, {1.30f, 1.15f, 1.75f}, 0.10f};
     default: return {{1.35f, 3.85f}, -0.77f, -0.30f, 1.8f, 8.6f, glm::vec3(1), 0.f};
     }
 }
@@ -114,8 +114,11 @@ Result<void> BowSpray::create(Scene& scene, SurfaceId surface, std::uint32_t max
         const auto mesh = makeSheet(scene);
         if (!mesh) return Error{mesh.error()};
         m_mesh = *mesh;
-        m_material = scene.addMaterial(
-            {.surface = surface, .blend = BlendMode::AlphaBlend, .doubleSided = true, .name = "aerated bow wave"});
+        m_material = scene.addMaterial({.surface = surface,
+                                        .blend = BlendMode::AlphaBlend,
+                                        .doubleSided = true,
+                                        .name = "aerated bow wave",
+                                        .softness = 1.f}); // the shader sets the distance by the hull's size
     }
     for (std::size_t j = 0; j < m_sides.size(); ++j) {
         auto& state = m_sides[j];
@@ -332,10 +335,14 @@ glm::vec2 BowSpray::update(Scene& scene, const BowSprayInput& input, const std::
             // Integrate travel so throttle changes cannot rewind the crest.
             const float travel = length * (3.f + kSpraySweep);
             state.phase += dt * glm::clamp(0.82f * input.speed / travel, 1.15f, 3.4f);
+            // The pattern's places stay small numbers. It has long flown past when it starts over.
+            if (state.phase > 256.f) state.phase -= 256.f;
+            // How far the water flies at full speed: the pattern keeps this scale while the sheet grows and shrinks.
+            const float flight = glm::length(glm::vec3(3.20f, 1.62f, 3.57f) * size);
             scene.setTransform(state.sheet, state.pose, !wasActive || m_submerged);
             scene.setInstanceColor(state.sheet, glm::vec4(1),
                                    {state.phase, glm::smoothstep(0.f, 0.48f, force) * (0.81f + 0.19f * state.impact),
-                                    sign * 13.8f, kSpraySweep});
+                                    sign * 13.8f, flight});
         }
         state.spray = force * (0.53f + 0.27f * hit + 0.20f * state.impact);
     }

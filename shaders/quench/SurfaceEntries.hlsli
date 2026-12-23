@@ -93,6 +93,9 @@ float4 QUENCH_SURFACE_FS(QuenchVaryings v, bool front : SV_IsFrontFace) : SV_Tar
 #ifndef QUENCH_SOLID_SURFACE
     if (quenchMaterial.surface.z > 0.0 && s.opacity < quenchMaterial.surface.z) discard;
 #endif
+#ifdef QUENCH_SURFACE_SOFT
+    s.opacity *= quenchClearance(i, quenchMaterial.emissive.w);
+#endif
 #ifndef QUENCH_SURFACE_NO_RAIN
     quenchApplyRain(s, i);
 #endif
