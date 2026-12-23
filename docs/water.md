@@ -331,7 +331,10 @@ where the ray goes behind something), and the copy of the image there in place o
 are for shores, which are wide and deep. Until 2026-12-22 the march ended without them, and with it the image of an
 island 200 m away: on a line across the water, a dark pool of trees before the beach and plain sky in front of it. This screen-space march shows only what the image shows: nothing off the screen, nothing hidden behind something
 else, no water in the water (it is drawn after the copy), fading out toward the screen's edges. Where the march
-finds nothing, the sky cube's reflection stays. `RenderStats::waterReflectionSteps` is 0 when it is off, and in a
+finds nothing, the sky cube's reflection stays. A bank whose foot on the screen lies behind something near (the wing
+of a seaplane, a rail) is looked for up the image: the first place that shows something farther than the point where
+the march lost sight of its ray stands in for it, unless the sky comes first. (Until 2026-12-23 the sky's light stood
+there: a bright patch of sea under a wing, before a wood.) `RenderStats::waterReflectionSteps` is 0 when it is off, and in a
 frame in which no opaque instance in view reaches over the water's level (nothing to mirror; not while the camera is
 at or under the surface, where the march also draws the mirror under the water). A pixel whose reflectance is under
 3% (a steep look down) does not march.
@@ -600,6 +603,12 @@ A running propeller can churn water even at zero hull speed.
 
 `WakePropellers::lift` (0..1, default 1) says how much of that crest stands over the sea. Lower it for a jet that a
 game draws as a body of its own, such as the stream of a pump: its foam stays in the map, and no mound covers it.
+
+`WakePropellers::foam` (default 1) says how white the wash is. 1 suits a screw deep under a hull. From about 2.5 the
+track is one band without gaps: a pump's jet, which is all froth where it strikes the sea (about 2.6), or a small
+outboard that blows its exhaust out through the hub behind a slow boat (about 4). The band lies where it was left, so
+it falls behind at the boat's speed and thins into threads after some lengths. Eddies of metres wind only the wash of
+drives with a `radius` over about 0.3 m. A narrower one stays a straight band.
 
 Water that leaves the lower edge of a planing hull's transom fast enough does not close against it. Tell the scene
 where that edge is with `Scene::setWakeTransom(wake, {edge, halfWidth, depth})` every frame (`edge` in world xz,

@@ -24,6 +24,17 @@ float2 clipToUv(float4 c) {
     return float2(n.x * 0.5 + 0.5, 0.5 - n.y * 0.5);
 }
 
+#if defined(QUENCH_ENTRY_bloom_down_fs)
+// One pixel whose value is not a number would spread over the bloom's levels as a black square. It sends no light then.
+// Past the range of the image a value counts as the most the image holds.
+float3 finite(float3 c) {
+    const uint3 bits = asuint(c) & 0x7fffffffu;
+    const float3 held = min(c, 65504.0);
+    return float3(bits.x > 0x7f800000u ? 0.0 : held.x, bits.y > 0x7f800000u ? 0.0 : held.y,
+                  bits.z > 0x7f800000u ? 0.0 : held.z);
+}
+#endif
+
 // ---------------------------------------------------------------- shadow casters
 // Solid casters without a cut-out: depth only. Cut-out and translucent casters run their surface in the cascades
 // (surface_shadow_fs and surface_transmittance_fs in quench/SurfaceEntries.hlsli).
@@ -294,7 +305,10 @@ SamplerState srcSampler : QUENCH_SAMPLER(0);
 #endif
 
 #if defined(QUENCH_ENTRY_bloom_down_fs)
-float3 karisWeight(float3 c) { return c / (1.0 + luminance(c)); }
+float3 karisWeight(float3 c) {
+    c = finite(c);
+    return c / (1.0 + luminance(c));
+}
 
 // 13-tap downsample (Jimenez 2014). post.params x: threshold, w: 1 on the first pass (Karis average against
 // fireflies, then a soft threshold).

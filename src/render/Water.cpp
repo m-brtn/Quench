@@ -794,7 +794,7 @@ bool WaterRenderer::simulateWakes(gpu::CommandBuffer& commands, const WakeFrame&
         }
         ww.jets[count] = glm::vec4(s.propellers.direction, s.propellers.thrust);
         ww.transoms[count] = glm::vec4(s.transom.edge, std::max(s.transom.halfWidth, texel), s.transom.depth);
-        ww.boils[count] = glm::vec4(s.propellers.lift, 0.0f, 0.0f, 0.0f);
+        ww.boils[count] = glm::vec4(s.propellers.lift, std::max(s.propellers.foam, 0.0f), 0.0f, 0.0f);
         const float depth = s.transom.depth, off = glm::distance(s.transom.edge, eye);
         const float dry = depth > 0.0f ? shader::quenchTransomHollow(0.0f, 0.0f, depth, s.speed) / depth : 0.0f;
         if (dry > 0.0f && off < nearest && s.transom.halfWidth > 0.0f) {

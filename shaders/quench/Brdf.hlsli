@@ -26,7 +26,7 @@ float3 envBRDFApprox(float3 F0, float rough, float NdotV) {
     return F0 * AB.x + AB.y;
 }
 
-float3 fresnelSchlick(float3 F0, float VdotH) { return F0 + (1.0 - F0) * pow(1.0 - VdotH, 5.0); }
+float3 fresnelSchlick(float3 F0, float VdotH) { return F0 + (1.0 - F0) * pow(saturate(1.0 - VdotH), 5.0); }
 
 // The roughness (alpha) along the anisotropy direction (x) and across it (y) for a perceptual roughness and an
 // anisotropy of 0..1, as KHR_materials_anisotropy.

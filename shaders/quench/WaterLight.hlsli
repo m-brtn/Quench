@@ -18,7 +18,7 @@
 // The way to the light that the map was made for: a low sun counts as QUENCH_WATER_LIGHT_LOW, or its rays would run
 // tens of metres over the water before they meet anything and the net would have dissolved.
 float3 quenchWaterLightWay(float3 L) {
-    const float y = max(L.y, QUENCH_WATER_LIGHT_LOW);
+    const float y = clamp(L.y, QUENCH_WATER_LIGHT_LOW, 1.0);
     return float3(L.xz * (sqrt(1.0 - y * y) * rsqrt(max(dot(L.xz, L.xz), 1e-6))), y).xzy;
 }
 

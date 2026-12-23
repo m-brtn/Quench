@@ -143,7 +143,8 @@ float3 rtSeaSeen(float3 P, float3 direction, float4 spread, int lights, out floa
     float3 n = normalize(float3(-slope.x, 1.0, -slope.y));
     const float facing = dot(n, V);
     if (facing < 0.04) n = normalize(n + V * (0.04 - facing));
-    const float NdotV = max(dot(n, V), 0.04);
+    // A ray straight down onto a wave: rounding takes the cosine past 1, and a power of what is left is not a number.
+    const float NdotV = clamp(dot(n, V), 0.04, 1.0);
     // The mean reflectance of a rough water (Bruneton et al. 2010).
     const float sigma = sqrt(0.5 * rough);
     const float fresnel =

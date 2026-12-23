@@ -225,6 +225,8 @@ struct WakePropellers {
     float run = 0.0f;       // horizontal distance to the surface boil (m)
     float lift = 1.0f;      // 0..1: how much of the boil stands over the sea. 0: only its foam, under a jet that a game
                             // draws as a body of its own
+    float foam = 1.0f; // how white the wash is: 1: a screw deep under a hull, 2 to 4: a pump's jet that strikes the
+                       // sea, or a small screw that blows its engine's exhaust out behind a slow boat
 };
 
 // The lower edge of a planing hull's transom (Scene::setWakeTransom). At speed the water leaves it and closes some

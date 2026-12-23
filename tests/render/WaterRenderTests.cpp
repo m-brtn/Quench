@@ -1556,6 +1556,90 @@ QUENCH_TEST(renderer_mirrors_meet_the_waves) {
     CHECK(wet.r < wet.g + 6.0f, "and not through the waves: %.1f %.1f", double(wet.r), double(wet.g));
 }
 
+// A board near the camera hides where a dark wall meets the sea (as a wing hides the foot of a shore): the water under
+// the board still shows the wall, as dark as the water beside it, and not the sky.
+QUENCH_TEST(renderer_water_shows_what_stands_behind_a_near_board) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings(Water::Medium);
+    settings.waterReflectionFilter = true;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    Scene scene(device);
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 2.0f;
+    desc.look.foam = 0.0f;
+    scene.setWater(desc);
+    const auto block = [&](glm::vec3 half, glm::vec3 at, float shade) {
+        const Result<MeshId> mesh = scene.addMesh(boxMesh(half).desc());
+        REQUIRE(mesh, "%s", mesh.error().c_str());
+        scene.addInstance(
+            {.mesh = *mesh,
+             .material = scene.addMaterial({.baseColor = glm::vec4(shade, shade, shade, 1.0f), .roughness = 1.0f}),
+             .transform = glm::translate(glm::mat4(1), at)});
+    };
+    block({400.0f, 30.0f, 2.0f}, {0.0f, 10.0f, -150.0f}, 0.02f);
+    block({10.0f, 0.45f, 0.1f}, {10.0f, 2.95f, 0.0f}, 0.5f); // over the right half of the picture
+    const View view{.view = glm::lookAt(glm::vec3(0, 3, 10), glm::vec3(0, 3, 0), glm::vec3(0, 1, 0)),
+                    .fovY = 0.9f,
+                    .nearPlane = 0.1f,
+                    .time = 3.0};
+    const std::vector<Rgba8> pixels = renderOnce(device, *renderer, scene, view, *target);
+    float beside = 0.0f, under = 0.0f;
+    for (int y = 58; y < 70; ++y)
+        for (int x = 8; x < 40; ++x) {
+            const Rgba8 l = at(pixels, x, y), r = at(pixels, int(kSize) - 1 - x, y);
+            beside += float(l.r + l.g + l.b), under += float(r.r + r.g + r.b);
+        }
+    std::printf("  the water beside the board %.1f, under it %.1f\n", double(beside / 384.0f), double(under / 384.0f));
+    CHECK(under < 1.15f * beside && under > 0.85f * beside, "as dark under the board: %.2f times",
+          double(under / beside));
+}
+
+// A mirror that sends the look straight down onto a calm sea, through a long lens: over many pixels the ray meets the
+// water at a right angle, but for the rounding of its numbers. Each of them shows water.
+QUENCH_TEST(renderer_mirrors_look_straight_down_on_water) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings(Water::Medium);
+    settings.reflections = Reflections::RayTraced;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    if (renderer->effects().reflections != Reflections::RayTraced) QUENCH_SKIP("requires ray tracing");
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    Scene scene(device);
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 0.0f;
+    desc.look.foam = 0.0f;
+    scene.setWater(desc);
+    const Result<MeshId> plate = scene.addMesh(boxMesh({0.5f, 0.5f, 0.02f}).desc());
+    REQUIRE(plate, "%s", plate.error().c_str());
+    const glm::vec3 middle(0.0f, 5.0f, 0.0f);
+    scene.addInstance(
+        {.mesh = *plate,
+         .material = scene.addMaterial(
+             {.baseColor = glm::vec4(0.95f, 0.95f, 0.95f, 1.0f), .roughness = 0.02f, .metallic = 1.0f}),
+         .transform = glm::rotate(glm::translate(glm::mat4(1), middle), glm::radians(45.0f), glm::vec3(1, 0, 0))});
+    int black = 0, seen = 0;
+    float mean = 0.0f;
+    // Around the right angle, which the few bits of the stored normals put a little off the middle.
+    for (int k = 0; k < 9; ++k) {
+        const glm::vec3 eye(0.0002f * float(k % 3 - 1), 5.0f + 0.0002f * float(k / 3 - 1), 3.0f);
+        const View view{
+            .view = glm::lookAt(eye, middle, glm::vec3(0, 1, 0)), .fovY = 0.002f, .nearPlane = 0.1f, .time = 1.0};
+        for (const Rgba8& p : renderOnce(device, *renderer, scene, view, *target)) {
+            black += p.r + p.g + p.b < 3;
+            mean += float(p.r + p.g + p.b);
+            ++seen;
+        }
+    }
+    mean /= float(seen);
+    std::printf("  %d of %d pixels black, mean %.1f\n", black, seen, double(mean));
+    CHECK(mean > 20.0f, "the water shows in the mirror: %.1f", double(mean));
+    CHECK(black == 0, "%d pixels without a number", black);
+}
+
 // Behind the transom of a hull at speed the drawn water lies lower: a plate a hand's breadth under the sea stands clear
 // of it there. Slow water closes at once.
 QUENCH_TEST(renderer_water_opens_behind_a_transom) {
@@ -1799,6 +1883,62 @@ QUENCH_TEST(renderer_slow_hulls_leave_smooth_wakes) {
     std::printf("  white pixels of %u: %d behind a hull at 1.8 m/s, %d at 5 m/s\n", kSize * kSize, slow, fast);
     CHECK(slow < 10, "a slow hull's waves do not break: %d pixels", slow);
     CHECK(fast > 200, "a fast one's do: %d pixels", fast);
+}
+
+// A small screw behind a slow boat leaves white water in the line of her way. With more air in it
+// (WakePropellers::foam) it is a band without gaps for some lengths.
+QUENCH_TEST(renderer_small_drives_leave_a_white_band) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::Medium));
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    scene.addLight({.type = LightType::Directional,
+                    .color = glm::vec3(2.4f),
+                    .direction = glm::normalize(glm::vec3(0.6f, -0.7f, 0.6f))});
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 0.0f;
+    scene.setWater(desc);
+    // 14.6 m of water across, +x to the right.
+    View view{.view = glm::lookAt(glm::vec3(0.0f, 20.0f, 0.0f), glm::vec3(0.0f), glm::vec3(0, 0, -1)),
+              .fovY = 0.7f,
+              .nearPlane = 0.1f,
+              .time = 1.0};
+    const float perMetre = float(kSize) / 14.6f;
+    constexpr float speed = 2.8f, screw = 6.5f;
+    const int middle = int(kSize) / 2, from = middle + int((screw - 9.0f) * perMetre),
+              to = middle + int((screw - 1.0f) * perMetre), beside = int(0.4f * perMetre);
+    // The columns from 1 to 9 m behind the screw that have white water in the line of its way.
+    const auto covered = [&](float foam) {
+        const WakeId wake = scene.addWake({.halfLength = 3.3f, .halfWidth = 1.1f, .draft = 0.1f, .foam = 0.5f});
+        view.time += 5.0; // starts the wake map anew
+        const std::vector<Rgba8> still = renderOnce(device, *renderer, scene, view, *target);
+        std::vector<Rgba8> image;
+        constexpr int frames = 180;
+        for (int frame = 0; frame <= frames; ++frame) {
+            view.time += 1.0 / 30.0;
+            const float x = screw - speed * float(frames - frame) / 30.0f;
+            scene.setWakeWithLoads(
+                wake, {x + 3.5f, 0.0f, 0.0f}, {1.0f, 0.0f}, speed, 1.0f, glm::vec2(0.0f),
+                {.port = {x, 0.0f}, .direction = {-1.0f, 0.0f}, .thrust = {0.4f, 0.0f}, .radius = 0.23f, .foam = foam});
+            image = renderOnce(device, *renderer, scene, view, *target);
+        }
+        scene.removeWake(wake);
+        int columns = 0;
+        for (int x = from; x < to; ++x) {
+            bool white = false;
+            for (int y = middle - beside; y <= middle + beside; ++y)
+                white = white || int(at(image, x, y).r) > int(at(still, x, y).r) + 60;
+            columns += white;
+        }
+        return columns;
+    };
+    const int thin = covered(1.0f), band = covered(4.0f), all = to - from;
+    std::printf("  columns with white water: %d of %d, %d with four times the air\n", thin, all, band);
+    CHECK(band >= all * 9 / 10, "the band has no gaps: %d of %d columns", band, all);
+    CHECK(thin < all * 8 / 10, "less air leaves some: %d of %d columns", thin, all);
 }
 
 // From two metres under still water, looking straight up with a wide lens: the sky stands in Snell's window, a disc

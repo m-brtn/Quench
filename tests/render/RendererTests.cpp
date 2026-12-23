@@ -22,6 +22,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -1776,6 +1777,46 @@ QUENCH_TEST(renderer_bloom_spreads_bright_light) {
     CHECK(off <= 3, "black beside the sphere without bloom: %d", off);
     CHECK(on > off + 20, "bloom lights the pixels beside the sphere: %d vs %d", on, off);
     CHECK(sum(at(pixels, {kSize / 2, kSize / 2})) > 600, "the sphere is bright");
+}
+
+// A speck whose light is not a number (a fault of a game's own numbers, say) stays the few pixels it is: the bloom
+// around it is as it was.
+QUENCH_TEST(renderer_keeps_a_broken_pixel_small) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    settings.sky = false;
+    settings.bloom = true;
+    settings.bloomStrength = 0.2f;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const View view = lookAt(glm::vec3(0, 0, 4.0f), glm::vec3(0));
+    constexpr glm::vec3 kSpeck(0.7f, 0.0f, 0.0f);
+    const auto look = [&](float speck) {
+        Scene scene(device);
+        const auto part = [&](float radius, glm::vec3 at, float glow) {
+            const MaterialId paint =
+                scene.addMaterial({.baseColor = glm::vec4(0, 0, 0, 1), .emissive = glm::vec3(glow)});
+            scene.addInstance({.mesh = addMesh(scene, sphereMesh(radius, 12, 24)),
+                               .material = paint,
+                               .transform = glm::translate(glm::mat4(1), at)});
+        };
+        part(4.0f, {0.0f, 0.0f, -6.0f}, 0.35f); // a wall of soft light
+        part(0.25f, glm::vec3(0.0f), 40.0f);
+        part(0.05f, kSpeck, speck);
+        return renderOnce(device, *renderer, scene, view, *target);
+    };
+    const std::vector<Rgba8> whole = look(0.35f), broken = look(std::numeric_limits<float>::quiet_NaN());
+    int darker = 0;
+    const glm::ivec2 middle = pixelOf(view, kSpeck);
+    for (int y = -4; y <= 4; ++y)
+        for (int x = -4; x <= 4; ++x) {
+            const glm::ivec2 p = middle + glm::ivec2(x, y);
+            darker += sum(at(broken, p)) + 24 < sum(at(whole, p));
+        }
+    std::printf("  %d of the 81 pixels around it darker\n", darker);
+    CHECK(darker <= 6, "only the speck itself is dark: %d pixels", darker);
 }
 
 QUENCH_TEST(renderer_runs_game_passes_in_stage_order) {

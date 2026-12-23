@@ -356,6 +356,7 @@ float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
     float hollow = 0.0;
     float clean = 0.0;
     float breaking = 0.0; // how readily a hull's waves break here (0..1)
+    float narrow = 0.0;   // 1: near a wash too narrow for eddies of metres
     const int stamps = int(ww.wave.w);
     for (int k = 0; k < stamps; ++k) {
         // A fast bow can cross several texels in one rendered frame. Evaluate
@@ -402,6 +403,8 @@ float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
         const float plane = ww.wash[k].x;
         // With explicit screws only a little foam still comes from hull closure.
         const float radius = ww.chines[k].z;
+        narrow = max(narrow, radius > 0.0 ? saturate((0.35 - radius) / 0.12) * saturate(3.0 - length(offset) / reached)
+                                          : 0.0);
         const float2 stern = float2((q.x + 0.85) / 0.5, q.y / lerp(1.25, 0.34, plane));
         const float wash = sqrt(saturate(1.0 - dot(stern, stern))) * (radius > 0.0 ? 0.17 : 1.0);
         [branch] if (wash > 0.0) {
@@ -437,14 +440,19 @@ float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
                     height += ww.boils[k].x * drive * min(0.43, 0.56 * radius) * (here.x - before);
                     const float churn = drive * here.y;
                     const float rate = 0.83 + 0.22 * abs(ww.wash[k].z) / radius;
-                    // Its white water strays from the axis and spreads here more, there less.
-                    const float stray = 2.0 * valueNoise(slice * 0.45 + 11.0 * float(j) + 40.0) - 1.0;
-                    const float burst = 0.55 + 1.1 * valueNoise(slice * 1.1 + 3.0 * float(j) + 60.0);
-                    const float froth = jetSection(float2(p.x, (p.y - 2.4 * stray) / burst), ww.pulse.x, float(j),
-                                                   minWidth, bend, breaker).y;
-                    const float white = ww.chines[k].w * rate * drive * froth * (0.20 + uneven);
+                    // Its white water strays from the axis and spreads here more, there less. The more air is in it,
+                    // the more it is one band without gaps.
+                    const float full = saturate(0.5 * ww.boils[k].y - 0.5);
+                    const float stray = (2.0 * valueNoise(slice * 0.45 + 11.0 * float(j) + 40.0) - 1.0) *
+                                        lerp(2.4, 0.5, full);
+                    const float burst = lerp(0.55, 0.9, full) +
+                                        lerp(1.1, 0.7, full) * valueNoise(slice * 1.1 + 3.0 * float(j) + 60.0);
+                    const float froth = jetSection(float2(p.x, (p.y - stray) / burst), ww.pulse.x, float(j), minWidth,
+                                                   bend, lerp(breaker, max(breaker, 0.6), full)).y;
+                    const float white = ww.chines[k].w * ww.boils[k].y * rate * drive * froth *
+                                        lerp(0.20 + uneven, 0.70 + 0.4 * uneven, full);
                     spray += white;
-                    bubbles += 1.5 * white;
+                    bubbles += lerp(1.5, 3.0, full) * white;
                     // The aerated core runs astern, then spreads as it slows.
                     const float spread = clamp(p.y * 0.52, -1.0, 1.0);
                     const float2 jet = (axis * 2.9 + lateral * spread) * (churn / metres);
@@ -542,12 +550,12 @@ float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
                               0.34 * sin(waterPos.yx * float2(1.13, 1.37) + 1.7));
     }
     // Churned water keeps turning over. Eddies of a metre or two tear the edges of what was beaten into it and mix
-    // it with the water beside.
+    // it with the water beside. A small screw's or a jet ski's wash is a straight band: its eddies are as small as it.
     [branch] if (air > 0.02) {
         const float3 e = float3(0.15, 0.0, 0.15 * ww.place.z * texel);
         const float here = wakeEddies(waterPos);
         drift += float2(wakeEddies(waterPos + e.yx) - here, here - wakeEddies(waterPos + e.xy)) *
-                 (2.4 * saturate(1.6 * air) / e.z);
+                 (2.4 * (1.0 - 0.9 * narrow) * saturate(1.6 * air) / e.z);
     }
     // First-order upwind transport. Limit the Courant number, including on the finest map.
     [branch] if (dot(drift, drift) > 0.0) {
@@ -1527,8 +1535,12 @@ static const float kWaterFarGrowth = 1.8;
 static const float kWaterFarthest = 900.0;
 
 // cone: spread of a filtered hit in pixels at unit ray length / view depth. Zero under the surface.
-float4 waterReflectScene(float3 P, float3 R, int steps, float dither, float cone, out float met) {
+// lost: where the march ended behind something nearer (a wing across the far waterline), how deep in the view the ray
+// was when the image last showed it (m), so that the caller can look for what stands behind that; 0 where the image
+// showed the ray to its end.
+float4 waterReflectScene(float3 P, float3 R, int steps, float dither, float cone, out float met, out float lost) {
     met = 1e9;
+    lost = 0.0;
     // Project the starting point and the direction once. Up to the perspective divide the ray is
     // linear in t in both clip space and view depth, including the five refinements at a hit.
     const float4 base = mul(quenchFrame.viewProj, float4(P, 1.0));
@@ -1563,7 +1575,9 @@ float4 waterReflectScene(float3 P, float3 R, int steps, float dither, float cone
             // How far the ray went into the depth in this step bounds how far behind a surface it can be if it went
             // through that surface in this step; farther behind, it passes behind something in front of it.
             const float stride = abs(advance) * (t - before);
-            [branch] if (behind > (fine ? 1.5 : 1.0) * stride + 0.4 + 0.02 * depth) {
+            const float through = (fine ? 1.5 : 1.0) * stride + 0.4 + 0.02 * depth;
+            [branch] if (behind > through) {
+                if (lost <= 0.0) lost = max(start + advance * before, 1e-3);
                 before = t;
                 continue;
             }
@@ -1573,7 +1587,9 @@ float4 waterReflectScene(float3 P, float3 R, int steps, float dither, float cone
                 const float mid = 0.5 * (lo + hi);
                 const float4 mc = base + delta * mid;
                 const float2 mu = float2(0.5 + 0.5 * mc.x / mc.w, 0.5 - 0.5 * mc.y / mc.w);
-                if (start + advance * mid > waterBehindDepth(mu)) {
+                const float past = start + advance * mid - waterBehindDepth(mu);
+                // A ray that comes out from behind something nearer met nothing there: the hit lies after it.
+                if (past > 0.0 && (lost <= 0.0 || past < through)) {
                     hi = mid;
                     hu = mu;
                 } else {
@@ -1585,6 +1601,7 @@ float4 waterReflectScene(float3 P, float3 R, int steps, float dither, float cone
                 before = t;
                 continue;
             }
+            lost = 0.0;
             const float2 rim = min(hu, 1.0 - hu);
             const float shown = saturate(min(rim.x, rim.y) * 12.0);
             met = hi;
@@ -1607,9 +1624,15 @@ float4 waterReflectScene(float3 P, float3 R, int steps, float dither, float cone
             }
             return float4(behindTex.SampleLevel(behindSampler, hu, 0.0).rgb, shown);
         }
+        lost = 0.0;
         before = t;
     }
     return float4(0.0, 0.0, 0.0, 0.0);
+}
+
+float4 waterReflectScene(float3 P, float3 R, int steps, float dither, float cone, out float met) {
+    float lost;
+    return waterReflectScene(P, R, steps, dither, cone, met, lost);
 }
 
 float4 waterReflectScene(float3 P, float3 R, int steps, float dither) {
@@ -1622,6 +1645,34 @@ float4 waterReflectScene(float3 P, float3 R, int steps, float dither) {
 // leaves next to nothing of a low bank a few hundred metres away, whose reflection people see and expect.
 static const float kWaterImageSpread = 0.62;
 
+// What stands behind something nearer that hides its foot: a shore under the wing of an aircraft, over the rail of a
+// boat. The ray went out of sight `lost` m deep in the view. Up the spread of the reflected directions (tangents over
+// the horizon from `low` to `high`), the first place where the image shows something farther than that stands there,
+// unless the sky comes first. A place far along a direction shows where the direction itself does in the image. rgb:
+// its light, a: how much of it counts, `met`: how far along the lowest ray it stands (m).
+float4 waterReflectOver(float3 P, float3 ahead, float low, float high, float lost, inout float met) {
+    const float4 level = mul(quenchFrame.viewProj, float4(ahead, 0.0));
+    const float4 up = mul(quenchFrame.viewProj, float4(0.0, 1.0, 0.0, 0.0));
+    const float start = quenchViewDepth(P);
+    const float along = dot(ahead, quenchFrame.cameraFwd.xyz);
+    const int kPlaces = 8;
+    [branch] if (along <= 0.05) return float4(0.0, 0.0, 0.0, 0.0);
+    [loop] for (int k = 1; k <= kPlaces; ++k) {
+        const float s = float(k) / float(kPlaces);
+        const float4 clip = level + up * lerp(low, high, s * s);
+        [branch] if (clip.w <= 0.0) break;
+        const float2 at = float2(0.5 + 0.5 * clip.x / clip.w, 0.5 - 0.5 * clip.y / clip.w);
+        [branch] if (any(at < 0.0) || any(at > 1.0)) break;
+        const float depth = waterBehindDepth(at);
+        [branch] if (depth > 2e4) break;
+        [branch] if (depth <= max(lost, start)) continue;
+        const float2 rim = min(at, 1.0 - at);
+        met = (depth - start) / along * sqrt(1.0 + low * low);
+        return float4(behindTex.SampleLevel(behindSampler, at, 0.0).rgb, saturate(min(rim.x, rim.y) * 12.0));
+    }
+    return float4(0.0, 0.0, 0.0, 0.0);
+}
+
 // The image of what stands on the open sea in waves finer than the pixels: their slopes draw it out up and down (the
 // long streaks under a mast or a quay), far more than sideways. A march along the lowest ray of that spread finds what
 // stands there; places up its front, as high as the other rays reach at that distance, make the mean. `loose`: the
@@ -1631,31 +1682,43 @@ float4 waterReflectBank(float3 P, float3 R, int steps, float dither, float loose
     const float flat = max(length(R.xz), 1e-3);
     const float rise = R.y / flat;
     const float low = max(rise - 1.35 * loose, min(rise, 0.004));
+    const float high = rise + 1.35 * loose;
     const float3 ahead = float3(R.x / flat, 0.0, R.z / flat);
-    const float4 first = waterReflectScene(P, normalize(ahead + float3(0.0, low, 0.0)), steps, dither, 0.0, met);
+    float lost;
+    float4 first = waterReflectScene(P, normalize(ahead + float3(0.0, low, 0.0)), steps, dither, 0.0, met, lost);
+    [branch] if (first.a <= 0.0 && lost > 0.0) first = waterReflectOver(P, ahead, low, high, lost, met);
     [branch] if (first.a <= 0.0 || loose * met < 0.01) return first;
     const float away = met * rsqrt(1.0 + low * low);
-    const float high = rise + 1.35 * loose;
     const float4 base = mul(quenchFrame.viewProj, float4(P + ahead * away, 1.0));
     const float4 up = mul(quenchFrame.viewProj, float4(0.0, away, 0.0, 0.0));
     const float expected = base.w;
-    float3 light = float3(0.0, 0.0, 0.0);
+    float3 light = float3(0.0, 0.0, 0.0), over = float3(0.0, 0.0, 0.0);
     float hit = 0.0, all = 0.0;
+    bool stands = false;
     const int kPlaces = 7;
-    [loop] for (int k = 0; k < kPlaces; ++k) {
+    [loop] for (int k = kPlaces - 1; k >= 0; --k) {
         const float s = (float(k) + 0.2 + 0.6 * dither) / float(kPlaces);
         const float tilt = lerp(low, high, s);
         const float off = (tilt - rise) / max(loose, 1e-4);
         const float w = exp(-0.5 * off * off);
-        all += w;
         const float4 clip = base + up * tilt;
         const float2 at = float2(0.5 + 0.5 * clip.x / clip.w, 0.5 - 0.5 * clip.y / clip.w);
-        [branch] if (any(at < 0.0) || any(at > 1.0)) continue;
-        // Something stands there (not the sky behind it), and not something in front of what the ray met.
-        const float depth = waterBehindDepth(at);
-        [branch] if (depth > 2e4 || depth < 0.6 * expected - 2.0) continue;
-        light += behindTex.SampleLevel(behindSampler, at, 0.0).rgb * w;
-        hit += w;
+        const bool inside = at.x >= 0.0 && at.y >= 0.0 && at.x <= 1.0 && at.y <= 1.0;
+        const float depth = inside ? waterBehindDepth(at) : 1e9;
+        [branch] if (depth < 0.6 * expected - 2.0) {
+            // Something nearer hides this place. What the image shows over it reaches down here too, as it stands on
+            // the water. With only the sky over it nothing is known of the place, and it does not count.
+            if (!stands) continue;
+        } else {
+            // Something stands there, or the sky shows behind it.
+            stands = depth < 2e4;
+            if (stands) over = behindTex.SampleLevel(behindSampler, at, 0.0).rgb;
+        }
+        all += w;
+        if (stands) {
+            light += over * w;
+            hit += w;
+        }
     }
     [branch] if (hit <= 0.0) return float4(first.rgb, 0.0);
     return float4(light / hit, first.a * hit / all);

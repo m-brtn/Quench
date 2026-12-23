@@ -835,7 +835,9 @@ m_sea.stir = 0.0f;           // ripples of decimetres that pumps and eddies keep
   For submerged jets, supply the downstream rotors' XZ positions instead, their
   world heights in `rotorY` and a positive horizontal `run` in metres to the boil.
   After 0.34.0 set `WakePropellers::lift` (0–1, default 1) lower for a jet that the game draws as a body of
-  its own, so that no mound of water covers it. Behind a planing hull call
+  its own, so that no mound of water covers it. `WakePropellers::foam` (default 1) says how white the
+  wash is: about 2.6 for a pump's jet, 4 for a small outboard behind a slow boat, whose track is then one
+  band that stays in the water and thins out astern. Behind a planing hull call
   `Scene::setWakeTransom(id, WakeTransom{edge, halfWidth, depth})` each frame with the transom's lower edge
   (world XZ, metres under the sea, 0 while the stern flies): at speed the drawn water dips there, clear and
   smooth.
