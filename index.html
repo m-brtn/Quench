@@ -1,37 +1,46 @@
-<!doctypehtml><html lang=en><head><meta charset=utf-8><meta content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"name=viewport><title>Quench Demo</title><style>body,html{margin:0;height:100%;background:#101014;color:#c8c8d0;font:14px system-ui,sans-serif}body{overflow:hidden}#canvas{display:block;outline:0}#status{position:fixed;left:0;right:0;top:40%;text-align:center;white-space:pre-wrap;padding:0 2em}</style></head><body><canvas id=canvas oncontextmenu=event.preventDefault() tabindex=-1></canvas><div id=status>Loading…</div><script>var statusElement=document.getElementById("status");function showStatus(n){statusElement.textContent=n,statusElement.style.display=n?"block":"none"}var quenchLog=[];function keepLog(n,e){quenchLog.length<2e4&&quenchLog.push(n+" "+e)}["warn","error"].forEach(function(n){var e=console[n].bind(console);console[n]=function(){keepLog(n,Array.prototype.join.call(arguments," ")),e.apply(null,arguments)}});var Module={canvas:document.getElementById("canvas"),arguments:location.search.length>1?location.search.substring(1).split("&").map(decodeURIComponent):[],print:function(n){keepLog("out",n),console.log(n)},printErr:function(n){keepLog("log",n),console.info(n)},setStatus:function(n){showStatus(n)},onAbort:function(n){showStatus("The program stopped: "+n)},quenchEnded:function(n){window.quenchExit=n,Module.canvas.style.display="none",showStatus("The program ended (exit code "+n+").")}};navigator.gpu||showStatus("This browser has no WebGPU (navigator.gpu is missing).\nQuench Demo needs it."),window.addEventListener("error",function(n){showStatus("Error: "+n.message)})</script><script>(async function startDemo(parts, size, version) {
+<!doctypehtml><html lang=en><head><meta charset=utf-8><meta content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"name=viewport><meta content=#101014 name=theme-color><title>Quench Demo</title><style>body,html{margin:0;height:100%;background:#101014;color:#c8c8d0;font:14px system-ui,sans-serif}body{overflow:hidden}#canvas{display:block;outline:0}#cover{position:absolute;inset:0;display:grid;place-content:center;background:#101014;text-align:center}#cover[hidden]{display:none}#track{width:min(320px,70vw);height:3px;margin:0 auto 12px;border-radius:3px;background:#ffffff24}#bar{width:0;height:100%;border-radius:3px;background:#c8c8d0}#status{white-space:pre-wrap;padding:0 2em;font-variant-numeric:tabular-nums}</style></head><body><canvas id=canvas oncontextmenu=event.preventDefault() tabindex=-1></canvas><div id=cover><div id=track><div id=bar></div></div><div id=status>Loading…</div></div><script>var quenchPage=function(){var e=document.getElementById("cover"),n=document.getElementById("track"),t=document.getElementById("bar"),d=document.getElementById("status");function o(e){return(e/1e6).toFixed(1)}return{loading:function(e,n,i){t.style.width=(i?100*n/i:0)+"%",d.textContent="download"===e?"Loading "+o(n)+" / "+o(i)+" MB":"shaders"===e?"Compiling shaders"+(i?" "+n+" / "+i:""):"Starting…"},ready:function(){e.hidden=!0},stopped:function(t,o){e.hidden=!1,n.style.display="none",d.textContent={webgpu:"This browser has no WebGPU (navigator.gpu is missing).\nQuench Demo needs it.",download:"The download did not finish: "+o+"\nReload the page to try again.",error:"The program stopped: "+o,ended:"The program ended (exit code "+o+")."}[t]}}}()</script><script>var quenchLog=[],Module=function(){var n=window.quenchPage||{},e=!1,o=0,t=n.pipelines||0;function r(n,e){quenchLog.length<2e4&&quenchLog.push(n+" "+e)}function a(o,t,r){!e&&n.loading&&n.loading(o,t,r)}function c(o,t){e=!0,n.stopped&&n.stopped(o,t)}["warn","error"].forEach(function(n){var e=console[n].bind(console);console[n]=function(){r(n,Array.prototype.join.call(arguments," ")),e.apply(null,arguments)}});var i=document.getElementById("canvas");return i.addEventListener("pointerdown",function(){window.focus(),i.focus()}),window.addEventListener("error",function(n){c("error",n.message)}),navigator.gpu||c("webgpu",""),{canvas:i,arguments:location.search.length>1?location.search.substring(1).split("&").map(decodeURIComponent):[],print:function(n){r("out",n),console.log(n)},printErr:function(n){r("log",n),console.info(n)},setStatus:function(n){var e=n.match(/\((\d+(?:\.\d+)?)\/(\d+)\)/);e&&+e[2]>1e5?a("download",+e[1],+e[2]):n||o||a("shaders",0,t)},quenchPipelines:function(n,e){n<=o||(o=n,t=Math.max(t,e),a(o<t?"shaders":"start",o,t))},quenchReady:function(){e||(e=!0,r("page","ready after "+o+" pipelines"),n.ready&&n.ready(),i.focus())},quenchStopped:c,onAbort:function(n){c("error",String(n))},quenchEnded:function(n){window.quenchExit=n,i.style.display="none",c("ended",n)}}}()</script><script>
+(async function (code, pack, total, version, program) {
     if (!navigator.gpu) return;
-    try {
-        let bytes = new Uint8Array(size);
-        let received = 0;
-        await Promise.all(parts.map(async ([file, offset, length]) => {
-            const response = await fetch(file);
-            if (!response.ok) throw new Error(file + ' HTTP ' + response.status);
-            const end = offset + length;
-            const reader = response.body.getReader();
-            while (true) {
-                const {done, value} = await reader.read();
-                if (done) break;
-                if (offset + value.length > end) throw new Error('Oversized ' + file);
-                bytes.set(value, offset);
-                offset += value.length;
-                received += value.length;
-                Module.setStatus('Loading… ' + Math.floor(100 * received / size) + '%');
+    var done = 0;
+    async function load(names) {
+        var parts = names.map(function (name) { return fetch(name + '?v=' + version); }), next = 0, reader = null;
+        parts.forEach(function (part) { part.catch(function () {}); });
+        var packed = new ReadableStream({ pull: async function (out) {
+            for (;;) {
+                if (!reader) {
+                    if (next === parts.length) return out.close();
+                    var response = await parts[next++];
+                    if (!response.ok) throw new Error(names[next - 1] + ' HTTP ' + response.status);
+                    reader = response.body.getReader();
+                }
+                var chunk = await reader.read();
+                if (!chunk.done) {
+                    done += chunk.value.byteLength;
+                    Module.setStatus('Loading (' + done + '/' + total + ')');
+                    return out.enqueue(chunk.value);
+                }
+                reader = null;
             }
-            if (offset !== end) throw new Error('Incomplete ' + file);
-        }));
-        Module.getPreloadedPackage = (name, expected) => {
-            if (name !== 'quench-demo.data' || expected !== size) throw new Error('Unexpected package ' + name);
-            const buffer = bytes.buffer;
-            bytes = null;
-            return buffer;
+        } });
+        return new Response(packed.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+    }
+    Module.setStatus('Loading (0/' + total + ')');
+    try {
+        var files = await Promise.all([load(code), pack.length ? load(pack) : null]);
+        if (files[1]) Module.getPreloadedPackage = function () { return files[1]; };
+        Module.instantiateWasm = function (imports, receive) {
+            WebAssembly.instantiate(files[0], imports).then(function (result) {
+                receive(result.instance, result.module);
+            }).catch(Module.onAbort);
+            return {};
         };
-        Module.locateFile = (name, prefix) => prefix + name + (name.endsWith('.wasm') ? '?v=' + version : '');
-        const script = document.createElement('script');
-        script.src = 'quench-demo.js?v=' + version;
-        script.onerror = () => Module.onAbort('Could not load the demo script.');
+        var script = document.createElement('script');
+        script.src = program + '?v=' + version;
+        script.onerror = function () { Module.quenchStopped('download', program); };
         document.body.appendChild(script);
     } catch (error) {
         console.error(error);
-        Module.onAbort(error.message);
+        Module.quenchStopped('download', error.message);
     }
-})(...[[["quench-demo.data.0-972378fd787c230f",0,83886080],["quench-demo.data.1-4813277ededbe8dc",83886080,78126102]],162012182,"0400377"])</script></body></html>
+})(["quench-demo.code"], ["quench-demo.pack.0", "quench-demo.pack.1"], 140685211, "cf1d26b77281", "quench-demo.js");
+</script></body></html>
