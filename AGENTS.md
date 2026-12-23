@@ -6,7 +6,11 @@ people who want to make games: what the engine does and where it runs; verificat
 
 ## Project overview
 
-**Current release (2026-12-23) · [0.35.0](docs/releases/v0.35.0.md).** `IndirectLight::Gather` lights the frame from a
+**Current release (2026-12-23) · [0.35.1](docs/releases/v0.35.1.md).** The light of
+`IndirectLight::Gather` holds still from frame to frame, and a relocated probe settles in a narrow gap.
+Released without the checks at the maintainer's request.
+
+**Previous release (2026-12-23) · [0.35.0](docs/releases/v0.35.0.md).** `IndirectLight::Gather` lights the frame from a
 probe on every 8 x 8 pixels, traced into the ray tracing structures with the probe grid behind them. The
 clouds have marched cirrus and altocumulus, twilight and a bright air over the sea. New for games:
 `RenderSettings::sunGlare` and `eyeAdaptation`, `MaterialDesc::clearCoat`, `waterLight` and `softness` (spray fades
@@ -17,7 +21,7 @@ hull rides a wave instead of running through it). Native Metal on the Mac shades
 tiles of 16 x 16. Released without the checks at the maintainer's request: the last full run was on `a57f811`, five
 fixes came after it. The notes list what ran where.
 
-**Previous release (2026-12-21) · [0.34.0](docs/releases/v0.34.0.md).** Set
+**Earlier release (2026-12-21) · [0.34.0](docs/releases/v0.34.0.md).** Set
 `RenderSettings::waterReflectionFilter` to filter the scene image on the open sea.
 Screen and ray hits share the same direction. Short waves still modulate Fresnel.
 
