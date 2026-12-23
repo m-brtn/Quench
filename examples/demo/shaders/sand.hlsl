@@ -670,7 +670,8 @@ QuenchSurface sand(QuenchSurfaceInput i) {
     const float retreat = strand*smoothstep(-0.12,0.025,h)*(1.0-smoothstep(0.047,0.19,h+0.065*stain));
     albedo *= 1.0-0.28*retreat;
     float roughness = lerp(s.roughness, 0.5, damp);
-    const float along = exp(-pow((h - tide - 0.02) / 0.016, 2.0));
+    const float above = (h - tide - 0.02) / 0.016; // squared by hand: Direct3D's pow has no answer below 0
+    const float along = exp(-above * above);
     const float wrack = along * smoothstep(0.62, 0.8, valueNoise(xz * 31.0 + 4.0)) *
                         smoothstep(0.35, 0.65, valueNoise(xz * 1.7 + 31.0)) * sandShows(0.07, w);
     albedo = lerp(albedo, float3(0.1, 0.08, 0.05), 0.35 * wrack);

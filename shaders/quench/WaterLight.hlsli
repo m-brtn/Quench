@@ -53,7 +53,7 @@ float quenchWaterLightShare(float3 N, float3 L) {
     const float3 way = quenchWaterLightWay(L);
     const float facing = saturate(dot(N, float3(way.x, -way.y, way.z)));
     const float side = saturate(0.8 - N.y) * saturate(1.0 - 0.6 * dot(N.xz, L.xz) * rsqrt(max(dot(L.xz, L.xz), 1e-4)));
-    const float mirror = 0.05 + 0.98 * pow(1.0 - way.y, 5.0);
+    const float mirror = 0.05 + 0.98 * pow(saturate(1.0 - way.y), 5.0);
     return QUENCH_WATER_LIGHT_GAIN * max(facing, 0.55 * side) * mirror * smoothstep(0.03, 0.16, L.y);
 }
 
