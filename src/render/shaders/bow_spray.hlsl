@@ -24,22 +24,34 @@ float envelope(float v) {
 }
 // From a boat (0), whose hull throws fans of drops, to a ship (1), by the length of the flight (m).
 float ofShip(float flight) { return smoothstep(5.2, 6.6, flight); }
-void liftSheet(inout QuenchVertexIn v, InstanceData instance) {
-    const float ship = ofShip(instance.custom.w);
-    const float2 p = parcel(v.uv, instance.custom);
+// The transverse arc (sprayArc in BowSpray.cpp) with its crests. Thin tongues of water trail them and fall back into
+// the wake.
+float3 lifted(float2 uv, float4 custom, float ship) {
+    const float2 p = parcel(uv, custom);
     const float pulse = crest(p * lerp((float2)1.0, float2(1.6, 2.4), ship)) - 0.5;
     const float rim = valueNoise(p * float2(6.0, 28.0)) - 0.5;
-    const float spread = v.uv.x * lerp(0.52 * pulse + 0.29 * rim, 0.34 * pulse + 0.12 * rim, ship);
-    v.position.x += spread;
-    // Thin tongues of water trail the crest and fall back into the wake.
-    v.position.z += kSweep * v.uv.x - spread * 0.52;
-    v.position.y = min(0.0, v.position.y) + max(0.0, v.position.y) *
-                   envelope(v.uv.y) * lerp(0.84 + pulse * 0.95 + rim * 0.50, 0.96 + pulse * 0.70 + rim * 0.20, ship);
-    // Its size along the flight and along the hull (m), for a pattern of the same scale on every hull, and how high the
-    // place flies (1: as high as the middle of a crest).
+    const float spread = uv.x * lerp(0.52 * pulse + 0.10 * rim, 0.34 * pulse + 0.12 * rim, ship);
+    const float height = 3.73 * uv.x * (1.0 - uv.x) - 0.07 - 0.56 * uv.x * uv.x;
+    const float raised =
+        envelope(uv.y) * lerp(0.84 + pulse * 0.90 + rim * 0.14, 0.96 + pulse * 0.70 + rim * 0.20, ship);
+    return float3(0.52 * uv.y + (1.94 - 0.72 * uv.y) * uv.x + spread, min(0.0, height) + max(0.0, height) * raised,
+                  3.65 * uv.y + (2.6 + 0.75 * uv.y) * uv.x + kSweep * uv.x - 0.52 * spread);
+}
+void liftSheet(inout QuenchVertexIn v, InstanceData instance) {
+    const float ship = ofShip(instance.custom.w);
+    v.position = lifted(v.uv, instance.custom, ship);
+    // Its size along the flight and along the hull (m), for a pattern of the same scale on every hull, how high the
+    // place flies (1: as high as the middle of a crest), and how squarely it is seen (0: from its edge).
+    const float2 step = 0.5 / float2(40.0, 64.0); // half a cell of makeSheet's mesh
+    const float3 u = lifted(v.uv + float2(step.x, 0.0), instance.custom, ship) -
+                     lifted(v.uv - float2(step.x, 0.0), instance.custom, ship);
+    const float3 w = lifted(v.uv + float2(0.0, step.y), instance.custom, ship) -
+                     lifted(v.uv - float2(0.0, step.y), instance.custom, ship);
+    const float3 across = mul(instance.normalMatrix, float4(cross(u, w), 0.0)).xyz;
+    const float3 toEye = quenchFrame.cameraPos.xyz - mul(instance.model, float4(v.position, 1.0)).xyz;
     const float3x3 axes = (float3x3)instance.model;
     v.color = float4(instance.custom.w, 3.65 * length(float3(axes[0][2], axes[1][2], axes[2][2])),
-                     1.28 * v.position.y, 1.0);
+                     1.28 * v.position.y, dot(across, toEye) / max(length(across) * length(toEye), 1e-6));
 }
 
 #if defined(QUENCH_STAGE_FRAGMENT)
@@ -90,16 +102,18 @@ QuenchSurface spraySheet(QuenchSurfaceInput i) {
 
     // How many drops lie one behind the other. Seen edge on the cloud has no rim: it frays there as over its crests.
     const float streak = valueNoise(float2(flown.x, q.y) * lerp(float2(1.3, 9.0), float2(1.5, 3.4), ship) + 7.0);
-    const float edge = abs(dot(normalize(cross(ddx(i.world), ddy(i.world))), i.view));
+    const float edge = abs(i.color.w);
     const float crown = smoothstep(0.70, 1.45, i.color.z + 0.35 * (streak - 0.5));
     const float deep = lerp(3.6, 10.0, ship) * pow(left, 1.5) * (0.45 + 1.1 * streak) * smoothstep(0.04, 0.55, edge) *
                        (1.0 - 0.85 * crown);
     const float3 share = 1.0 - exp(-deep * float3(0.42, 0.32, 0.26));
     const float2 drift = flown * float2(0.6, 1.0);
-    // It melts into the water it falls back to, a sheet of drops over some decimetres, a ship's dense roller sooner.
     s.opacity = 1.0 - (1.0 - share.x) * (1.0 - sprayDrops(drift + 5.0, 27.0, share.y, footprint)) *
                           (1.0 - sprayDrops(drift + 31.0, 71.0, share.z, footprint));
-    s.opacity *= quenchClearance(i, lerp(0.09 * i.color.x, 0.15, ship));
+    // Its folds show no outline, and it melts into the water it falls back to: a sheet of drops over some decimetres, a
+    // ship's dense roller sooner.
+    s.opacity *= smoothstep(0.06, lerp(0.75, 0.40, ship), edge) *
+                 quenchClearance(i, lerp(0.09 * i.color.x, 0.15, ship));
 
     // Soft heaps in it.
     const float3 large = waterHeaps(q * lerp(3.1, 1.7, ship) + 3.0);

@@ -687,7 +687,7 @@ Both were drawn after photographs of [boats at speed](https://unsplash.com/s/pho
 and of [large yachts](https://unsplash.com/s/photos/superyacht-bow-wave).
 The sky lights the sheet as it lights the foam on the sea, so the one runs into the other without
 a step in brightness. Where the sheet falls back into a wave it fades out over some decimetres
-([soft edges](render.md#soft-edges)).
+([soft edges](render.md#soft-edges)), and so do its folds where they are seen from the side.
 
 Call `BowSpray::addSurface(renderer)` once per renderer and pass the resulting surface
 to `spray.create(scene, surface)` once per hull. Check both results. A null surface
