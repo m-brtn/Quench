@@ -149,8 +149,9 @@ checks that do not depend on the backend: the asserts below, live resource count
   handle return `Result` errors: creation, an unsupported format, usage or sample count, submission.
 - **Reversed depth by default**: `DepthState::compare` is `GreaterOrEqual` and `DepthTarget::clearDepth` is 0.
 - **`gpu::Caps`**: backend, driver, device name, shader format, and the differences found so far: `gpuTiming` (Metal
-  only: on SDL GPU `SdlGpuTimingMetal.m` reads SDL's internal fence, as TrailForge does; the native backend reads the
-  command buffer's GPU times), `gpuPassTiming` (native Metal backend only, see "GPU timestamps per pass"),
+  and Direct3D 12: on SDL GPU's Metal driver `SdlGpuTimingMetal.m` reads SDL's internal fence, as TrailForge does; the
+  native backend reads the command buffer's GPU times; on Direct3D 12 the MSVC build writes timestamps),
+  `gpuPassTiming` (native Metal backend and Direct3D 12, see "GPU timestamps per pass"),
   `rayTracing`, `spatialUpscaling`, `temporalUpscaling` and `denoisedUpscaling` (native Metal backend only, see
   "Ray tracing"),
   `depthClamp` (not in the iOS Simulator, where
@@ -281,7 +282,8 @@ run in Chromium on the Mac only ([Platforms](platforms.md#web-webassembly)).
 ### GPU timestamps per pass
 
 `Caps::gpuPassTiming` (native Metal backend where the device samples timestamps at stage boundaries, which is how
-Apple GPUs sample them; SDL GPU reports false). `CommandBuffer::beginTiming(name)` / `endTiming()` around passes,
+Apple GPUs sample them, and SDL GPU's Direct3D 12 driver in the MSVC build; its other drivers report false).
+`CommandBuffer::beginTiming(name)` / `endTiming()` around passes,
 outside passes, nesting allowed; after `submitWithFence` (or with `completionFence`, taken before someone else
 submits the command buffer), `Device::gpuTimings(fence)` returns per range its GPU busy
 time, its start and end within the command buffer and its nesting depth (`gpu::GpuTiming`). The backend attaches a
@@ -297,6 +299,10 @@ the frame. The timestamp period is measured once against the CPU clock (1.0000 n
 before and one after them copy a texel (of the input, then of the output, so Metal orders them around MetalFX's
 work) and take the range's start and end timestamps at their own start (after the temporal scaler an end-of-encoder
 sample was not written; an empty encoder is dropped with its samples).
+
+On Direct3D 12 (`WindowsRayQueries.cpp`) every command buffer writes a timestamp at its start and end and at both ends
+of each range, into a pooled query heap of 256, and copies them to a readback buffer that is read once the fence has
+signalled. A range's time there is simply its last timestamp less its first.
 
 Off unless read (stage 9, second half): `Device::setPassTiming(bool)`; a command buffer acquired while it is off
 records no ranges. Timing costs CPU time in every timed command buffer, measured 0.08 to 0.14 ms per frame in the demo

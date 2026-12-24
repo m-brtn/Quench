@@ -33,7 +33,7 @@ perf: hello: 600 frames; frame ms avg 16.667 p10 16.243 p50 16.657 p95 17.248 p9
   now)`, [below](#thermal-state)). A region with a reaction measures the reduced frame, not the game's settings;
   the demo's `benchmark.json` has `thermal_reaction_start`, `_end` and `_max` per section (`off` when it was off).
 
-On the native Metal backend (`--gpu-backend metal`, since stage 9) a second line follows with the GPU time per pass
+On the native Metal backend (`--gpu-backend metal`, since stage 9) and on Direct3D 12 a second line follows with the GPU time per pass
 ([below](#gpu-time-per-pass)).
 
 Run it in Release, with vsync (the default), at a fixed render size, in a window on the screen on the Mac:
@@ -103,8 +103,8 @@ engine, chooses it (the frame thread is the main thread, user-interactive).
 
 ## GPU time per pass
 
-With `gpu::Caps::gpuPassTiming` (the native Metal backend; SDL GPU has no timestamp queries, so it reports false and
-logs nothing of this) the frame's command buffer is timed per range of passes ([Architecture](architecture.md#gpu-timestamps-per-pass)):
+With `gpu::Caps::gpuPassTiming` (the native Metal backend and, in the MSVC build, SDL GPU's Direct3D 12 driver; the
+other SDL GPU drivers have no timestamps here, report false and log nothing of this) the frame's command buffer is timed per range of passes ([Architecture](architecture.md#gpu-timestamps-per-pass)):
 the app's `game` (around `Game::render`), `ui` and `blit`, and inside `game` the renderer's `upload` (its per-frame
 buffers), `accel` (acceleration structure builds, refits and compactions; inside it `blas`, the bottom levels, and
 `tlas`, the top level), `prepass` (the depth prepass for the
@@ -257,7 +257,8 @@ What a capture has:
   time per frame is its busy time in the perf lines (the ray tracing section at 1920 x 1080: `raytrace` 4.781 ms
   per frame in the capture, 4.804 ms p50 in the perf line). Where passes overlap (an Apple GPU starts a pass's
   vertex stage while the previous one shades) a range has several zones per frame. The GPU timeline begins at the
-  timestamps' calibration, about 1 s after the start. SDL GPU has no timestamp queries: only the plot there.
+  timestamps' calibration, about 1 s after the start. On SDL GPU there is only the plot, also on
+  Direct3D 12, whose ranges are in the perf lines.
 - **Jobs** (threads `jobs.worker N`): a zone per job, named where the job has a name (`JobSystem::run(name, ...)`,
   `parallelFor(name, ...)`; others are `job`): `assets.load`, `audio.stream_open`, `audio.stream_fill`,
   `animation.characters`, `navigation.tile`, `navigation.prepare`, `physics.jobs` (Jolt's jobs).

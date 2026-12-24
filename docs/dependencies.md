@@ -542,7 +542,8 @@ Already pinned and kept: Dear ImGui (diagnostics). miniaudio was pinned with sta
   `raiseWorkerThreadPriority()` there. `WaitforTask` runs other tasks while it waits, so a wait on the frame thread
   helps instead of blocking. Built from its one source file (`src/TaskScheduler.cpp`) with three task priorities.
 - **SDL GPU**: no ray tracing, no GPU timestamps, no native handles (see
-  [Architecture](architecture.md#graphics-layer)). Checked in the 3.4.18 source: device creation needs SDL's video
+  [Architecture](architecture.md#graphics-layer); the MSVC build adds the first two to the driver's own sources,
+  [Windows ray queries](windows-ray-queries.md)). Checked in the 3.4.18 source: device creation needs SDL's video
   subsystem for every driver; parameter checks (mipmap generation, texture format support) run only in its debug
   mode; the Vulkan backend requests `depthClamp` but not `depthBiasClamp`, so the bias clamp is zeroed there; the
   `SDL_GPU_DRIVER` hint overrides the driver name a program asks for.
