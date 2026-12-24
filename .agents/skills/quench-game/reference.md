@@ -844,6 +844,10 @@ m_sea.stir = 0.0f;           // ripples of decimetres that pumps and eddies keep
   is available. Check `renderer.effects().waterRayReflections`, `renderer.stats().waterReflectionsTraced`
   and the GPU range `water_reflections`. Misses and distant water use screen space and the sky.
   Budget for two RGBA16F targets and the ray scene. This choice is independent of ray-traced sunlight.
+- **Traced sun and leaves**. With `SunShadows::RayTraced` what faces away from the sun gets no light, so leaves with
+  `QUENCH_SURFACE_BACKLIGHT` stay dark against it. Set `RenderSettings::backlightRange` (metres from the eye, 0 by
+  default) as far as leaves are drawn as leaves. Pictures of trees that turn to the camera define
+  `QUENCH_SURFACE_TRACED_SUN` before `quench/Surface.hlsli` and return their own shade.
 - **Sun shadows on waves**. Set `RenderSettings::sunShadows = SunShadows::RayTraced` and keep
   `shadowCascades` above zero. The sea and bounded water receive traced sunlight at the displaced surface
   when ray queries are active. Check `renderer.stats().waterSunTraced` and the GPU range `water_sun_rays`.

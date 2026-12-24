@@ -237,9 +237,10 @@ struct SunMask {
 };
 
 // Which pixels rt_shadow_fs traces (a 1 in the depth), before it in the same pass; the others get their value here.
-// The sky and what faces away from the sun need no ray (but a leaf near the eye does: rt.local.w). With rt.local.z the light is soft and has a history: where
-// that was the same all around a pixel, in full sun or deep in a shadow, one block of 2 x 2 in four is enough to
-// notice a change, and the rest have no sample in this frame (alpha 0: rt_temporal_fs takes their history).
+// The sky and what faces away from the sun need no ray (but a leaf near the eye does: rt.local.w). With rt.local.z the
+// light is soft and has a history: where that was the same all around a pixel, in full sun or deep in a shadow, one
+// block of 2 x 2 in four is enough to notice a change, and the rest have no sample in this frame (alpha 0:
+// rt_temporal_fs takes their history).
 SunMask rt_sun_mask_fs(FullscreenOut vin) {
     SunMask o;
     o.light = float4(1.0, 1.0, 1.0, 1.0);
