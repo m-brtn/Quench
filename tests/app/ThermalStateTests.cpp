@@ -19,8 +19,8 @@ QUENCH_TEST(thermal_state_names) {
     CHECK(std::strcmp(thermalStateName(ThermalState::Fair), "fair") == 0, "fair");
     CHECK(std::strcmp(thermalStateName(ThermalState::Serious), "serious") == 0, "serious");
     CHECK(std::strcmp(thermalStateName(ThermalState::Critical), "critical") == 0, "critical");
-    CHECK(ThermalState::Unknown < ThermalState::Nominal && ThermalState::Serious < ThermalState::Critical,
-          "ordered by heat, unknown lowest (a perf region's highest state)");
+    static_assert(ThermalState::Unknown < ThermalState::Nominal && ThermalState::Serious < ThermalState::Critical,
+                  "ordered by heat, unknown lowest (a perf region's highest state)");
 }
 
 // Apple platforms have a query (NSProcessInfo); elsewhere the state is unknown.
