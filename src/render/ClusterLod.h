@@ -33,6 +33,7 @@ struct CompactVertex {
 static_assert(sizeof(CompactVertex) == 44);
 std::vector<CompactVertex> packVertices(std::span<const Vertex> vertices);
 
+// Without nodes it is a mesh with no hierarchy, whose vertices are packed all the same.
 struct ClusterTree {
     std::vector<CompactVertex> compact;
     std::size_t stride() const { return compact.empty() ? sizeof(Vertex) : sizeof(CompactVertex); }

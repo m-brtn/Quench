@@ -645,6 +645,98 @@ QUENCH_TEST(scene_assets_model_states) {
     fs::setBackend(nullptr);
 }
 
+// A scene with compact vertices packs a model's rigid parts while they load, with or without a cluster tree, and the
+// picture stays. A part with a value outside the compact range or with blend shapes keeps its full vertices.
+QUENCH_TEST(scene_assets_compact_models) {
+    QUENCH_GPU_DEVICE(device);
+    if (!Scene(device, true).compactVertices()) QUENCH_SKIP("no compact vertices on this device");
+    useDir(device, "scene_assets_compact_models");
+    const MeshData ball = sphereMesh(0.5f, 24, 16);
+    const auto write = [&](const char* path, float brightest, bool morphed) {
+        assets::ModelMesh mesh;
+        mesh.name = "ball";
+        for (const Vertex& v : ball.vertices)
+            mesh.vertices.push_back({v.position + glm::vec3(0.0f, 0.5f, 0.0f), v.normal, v.uv,
+                                     glm::vec4(v.uv.x * brightest, v.uv.y, 0.3f, 1.0f), v.tangent});
+        mesh.indices = ball.indices;
+        mesh.lods.push_back({0, std::uint32_t(ball.indices.size()), 0.0f});
+        mesh.boundsMin = glm::vec3(-0.5f, 0.0f, -0.5f);
+        mesh.boundsMax = glm::vec3(0.5f, 1.0f, 0.5f);
+        if (morphed) {
+            assets::ModelMorphTarget t{.name = "slide", .weight = 0.0f};
+            t.offsets.assign(mesh.vertices.size(), assets::ModelMorphVertex{.position = glm::vec3(1, 0, 0)});
+            mesh.morphTargets.push_back(std::move(t));
+        }
+        assets::ModelData model;
+        model.boundsMin = mesh.boundsMin;
+        model.boundsMax = mesh.boundsMax;
+        model.meshes.push_back(std::move(mesh));
+        model.materials.push_back({.name = "paint", .roughness = 0.6f, .metallic = 0.0f});
+        Result<std::vector<std::uint8_t>> file = assets::writeModel(model);
+        REQUIRE(file, "writeModel: %s", file.error().c_str());
+        writeFile(path, *file);
+    };
+    write("models/rigid.qmodel", 1.0f, false);
+    write("models/bright.qmodel", 1e6f, false);
+    write("models/morphed.qmodel", 1.0f, true);
+    const std::size_t vertices = ball.vertices.size();
+    {
+        struct Run {
+            std::uint64_t bytes = 0;
+            Frame frame;
+        };
+        const auto run = [&](Run& out, const char* path, bool compact, bool clusters) {
+            Result<Renderer> renderer = Renderer::create(device, plainSettings());
+            REQUIRE(renderer, "%s", renderer.error().c_str());
+            Result<gpu::Texture> target = device.createTexture({.format = gpu::TextureFormat::Rgba8Unorm,
+                                                                .usage = gpu::TextureUsage::ColorTarget,
+                                                                .width = kSize,
+                                                                .height = kSize,
+                                                                .name = "scene assets target"});
+            REQUIRE(target, "%s", target.error().c_str());
+            Fixture f{device, std::move(*renderer), Scene(device, compact), std::move(*target)};
+            f.scene.addLight(
+                {.type = LightType::Directional, .color = glm::vec3(3.0f), .direction = {0.3f, -1.0f, -0.4f}});
+            JobSystem jobs(JobSystemDesc{.workerThreads = 1});
+            assets::AssetManager manager(jobs);
+            SceneAssets sceneAssets(f.scene, manager, {.clusterAllRigidModels = clusters});
+            const ModelInstanceId id =
+                sceneAssets.addModel(sceneAssets.loadModel(path), glm::scale(glm::mat4(1.0f), glm::vec3(2.5f)));
+            REQUIRE(settle(manager, sceneAssets), "the load did not finish");
+            REQUIRE(sceneAssets.model(id).ready(), "%s: %s", path, sceneAssets.model(id)->error().c_str());
+            for (const auto& type : manager.stats().types)
+                if (type.name == "model") out.bytes = type.memory.gpu;
+            out.frame = f.render();
+        };
+        for (bool clusters : {false, true}) {
+            Run full, compact;
+            run(full, "models/rigid.qmodel", false, clusters);
+            run(compact, "models/rigid.qmodel", true, clusters);
+            REQUIRE(full.frame.pixels.size() == kSize * kSize && compact.frame.pixels.size() == kSize * kSize,
+                    "both frames");
+            CHECK(full.bytes == compact.bytes + vertices * (64 - 44), "%zu vertices: %llu bytes, compact %llu",
+                  vertices, (unsigned long long)full.bytes, (unsigned long long)compact.bytes);
+            int largest = 0, lit = 0;
+            for (int y = 0; y < int(kSize); ++y)
+                for (int x = 0; x < int(kSize); ++x) {
+                    const Rgba8 a = full.frame.at({x, y}), b = compact.frame.at({x, y});
+                    largest = std::max({largest, std::abs(a.r - b.r), std::abs(a.g - b.g), std::abs(a.b - b.b)});
+                    lit += std::max({a.r, a.g, a.b}) - std::min({a.r, a.g, a.b}) > 30 ? 1 : 0;
+                }
+            CHECK(largest <= 1 && lit > 100, "the same picture: largest difference %d over %d coloured pixels", largest,
+                  lit);
+        }
+        for (const char* path : {"models/bright.qmodel", "models/morphed.qmodel"}) {
+            Run full, compact;
+            run(full, path, false, false);
+            run(compact, path, true, false);
+            CHECK(full.bytes > 0 && full.bytes == compact.bytes, "%s keeps its vertices: %llu and %llu bytes", path,
+                  (unsigned long long)full.bytes, (unsigned long long)compact.bytes);
+        }
+    }
+    fs::setBackend(nullptr);
+}
+
 namespace {
 
 // A cooked model of two boxes (half extents 0.5, base at y = 0), green at x -2 and red at x 2. The green one's blend

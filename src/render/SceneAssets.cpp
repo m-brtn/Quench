@@ -223,9 +223,17 @@ Result<void> ModelAsset::decode(fs::Bytes bytes) {
                 pending.morphDefaults.push_back(target.weight);
             }
         }
-        if (adaptive && mesh.skin < 0 && mesh.morphTargets.empty() &&
-            pending.materials[mesh.material].alphaMode == assets::AlphaMode::Opaque)
-            out.clusters = detail::buildClusterLod(out.vertices, out.indices, m_owner.scene().compactVertices());
+        const bool rigid = mesh.skin < 0 && mesh.morphTargets.empty();
+        const bool compact = m_owner.scene().compactVertices();
+        if (adaptive && rigid && pending.materials[mesh.material].alphaMode == assets::AlphaMode::Opaque)
+            out.clusters = detail::buildClusterLod(out.vertices, out.indices, compact);
+        // Without a hierarchy: a tree with no nodes carries the packed vertices.
+        if (compact && rigid && !out.clusters)
+            if (auto packed = detail::packVertices(out.vertices); !packed.empty()) {
+                out.clusters = std::make_shared<detail::ClusterTree>();
+                out.clusters->compact = std::move(packed);
+                out.clusters->indices = out.indices;
+            }
         pending.meshes.push_back(std::move(out));
     }
     if (pending.meshes.empty()) return Error{"the model's level of detail has no triangles"};

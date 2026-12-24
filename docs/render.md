@@ -188,8 +188,8 @@ transitions, not unique files or active instances.
 
 For smaller resident vertex buffers use `Scene scene(device, true)` and check
 `Scene::compactVertices()`. The opt-in is available with native Metal indexed command lists.
-It covers rigid meshes uploaded directly and the prepared cluster trees in MeshStream and
-SceneAssets. Positions and UVs keep their float precision. Normal and tangent components
+It covers rigid meshes uploaded directly, the rigid parts of SceneAssets models (packed on the loading job)
+and the prepared cluster trees in MeshStream. Positions and UVs keep their float precision. Normal and tangent components
 use signed normalized 16-bit values and linear colours use half floats. This uses 44 bytes
 per vertex instead of 64. Meshes with out-of-range data or deformation keep the original
 layout. Leave the option off for custom shaders that require full precision in those attributes.

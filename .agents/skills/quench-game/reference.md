@@ -241,7 +241,7 @@ when disabled. Compare close silhouettes and distant foliage with blur on and of
   `MeshStream::Child` bounds and file IDs. Count `splits`, `refinements` and published file `sourceBytes`.
   Compression preserves positions and reduces attribute precision on disk. For compact uploads use
   `Scene scene(device, true)` and check `Scene::compactVertices()`. On native Metal indexed lists, rigid
-  direct meshes and prepared cluster trees can use a 44-byte stride with float positions and UVs,
+  direct meshes, rigid model parts and prepared cluster trees can use a 44-byte stride with float positions and UVs,
   SNORM16 directions and half-float colours. Deformed or out-of-range data keep the full stride.
   Account for the uploaded stride and separate CPU staging. A branch swap can reuse a completed
   request mask for unchanged placements. Scene changes and camera cuts invalidate older results.
