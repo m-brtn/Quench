@@ -488,14 +488,14 @@ void MeshStream::update() {
     }
     if (waiting && waiting->distance < 0) makeRoom(*waiting);
     if (m_stats.deferred && m_stats.pending >= m_settings.maxPending) {
-        const auto waiting = std::ranges::find_if(m_queue, [&](Id i) {
+        const auto next = std::ranges::find_if(m_queue, [&](Id i) {
             const auto& e = m_entries[i];
             return !e.result && e.meshes.empty() && !e.failed;
         });
-        if (waiting != m_queue.end()) {
+        if (next != m_queue.end()) {
             for (auto i = m_queue.rbegin(); i != m_queue.rend(); ++i) {
                 auto& e = m_entries[*i];
-                if (e.distance <= m_entries[*waiting].distance) break;
+                if (e.distance <= m_entries[*next].distance) break;
                 if (!e.result || !e.job.done()) continue;
                 e.result.reset();
                 e.job = {};

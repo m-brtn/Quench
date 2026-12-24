@@ -851,8 +851,8 @@ struct RendererImpl {
     bool skyCubeTried = false;
     SunGlare sunGlare;
     bool sunGlareTried = false;
-    EyeAdaptation eye;
-    bool eyeTried = false;
+    EyeAdaptation adaptation;
+    bool adaptationTried = false;
     // The scene's particles and trails (RenderSettings::particles), made when a scene first has some.
     ParticleRenderer particles;
     bool particlesTried = false;
@@ -2634,9 +2634,9 @@ void RendererImpl::selectClusterLod(gpu::CommandBuffer& commands, SceneImpl& sce
                     return;
                 }
             }
-            const float depth = glm::dot(center - eye, forward) - radius;
-            if (node.left && (!node.count || depth <= nearPlane ||
-                              node.error * b.lodScale > settings.clusterLodErrorPixels * depth)) {
+            const float ahead = glm::dot(center - eye, forward) - radius;
+            if (node.left && (!node.count || ahead <= nearPlane ||
+                              node.error * b.lodScale > settings.clusterLodErrorPixels * ahead)) {
                 self(self, node.left);
                 self(self, node.right);
                 return;
@@ -5999,13 +5999,13 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     }
     // The eye in the dark: a factor for the exposure, from the picture before bloom.
     const bool adapts = settings.eyeAdaptation > 0.0f;
-    if (adapts && !eye.ready() && !eyeTried) {
-        eyeTried = true;
-        eye.init(*device, pipelineCount); // logged when it fails
+    if (adapts && !adaptation.ready() && !adaptationTried) {
+        adaptationTried = true;
+        adaptation.init(*device, pipelineCount); // logged when it fails
     }
     const bool adapted =
-        adapts && eye.look(commands, image, fu.options.x, settings.eyeAdaptation, view.time, cut, linearClamp);
-    if (!adapted) eye.drop();
+        adapts && adaptation.look(commands, image, fu.options.x, settings.eyeAdaptation, view.time, cut, linearClamp);
+    if (!adapted) adaptation.drop();
 
     // ---- 6. Tone mapping (and FXAA) into the target, then the overlay passes
     const TextureFormat outFormat = target.desc.format;
@@ -6036,7 +6036,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         const gpu::TextureSamplerBinding bindings[] = {
             {image, linearClamp},
             {bloomOn ? gpu::TextureRef(bloom[0]) : gpu::TextureRef(white), linearClamp},
-            {adapted ? gpu::TextureRef(eye.gain()) : gpu::TextureRef(white), linearClamp}};
+            {adapted ? gpu::TextureRef(adaptation.gain()) : gpu::TextureRef(white), linearClamp}};
         const auto drawTone = [&](gpu::RenderPass& pass) {
             pass.bindPipeline(*tonemap);
             pass.bindSamplers(kFragment, 0, bindings);
@@ -6098,15 +6098,15 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             for (auto& root : scene.pageRoots) {
                 root.priority = 0;
                 if (!root.visible) continue;
-                const float depth = glm::dot(root.center - cameraPos, cameraFwd) - root.radius;
+                const float ahead = glm::dot(root.center - cameraPos, cameraFwd) - root.radius;
                 const float error = root.error * pagePixels;
                 // Keep a selected child through small changes of view. Zero tolerance requests full detail.
                 const float tolerance = settings.clusterLodErrorPixels * (root.detailed ? .9f : 1.f);
-                if (depth > view.nearPlane && error <= tolerance * depth) continue;
+                if (ahead > view.nearPlane && error <= tolerance * ahead) continue;
                 if (!sphereVisible(cutPlanes, root.center, root.radius) || occlusion.hidden(root.center, root.radius) ||
                     (settings.clusterCulling && lodDepth.hidden(root.center, root.radius)))
                     continue;
-                root.priority = error / std::max(view.nearPlane, depth);
+                root.priority = error / std::max(view.nearPlane, ahead);
                 root.demand->priority = std::max(root.demand->priority, root.priority);
             }
         }

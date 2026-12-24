@@ -842,15 +842,15 @@ void PoolFloats::update(const weather::Weather& weather, float dt) {
                 // deck (so it tips over onto the deck, as the vinyl would sag over the edge).
                 const Edge edge = poolEdge({centre.x, centre.z});
                 if (std::abs(edge.inside) < kStepReach && glm::dot(vec2(d.x, d.z), edge.out) > 0.0f) {
-                    vec3 rise = vec3(0.0f, 1.0f, 0.0f) - n * n.y; // up along its face
-                    const float slope = glm::length(rise);
+                    vec3 climb = vec3(0.0f, 1.0f, 0.0f) - n * n.y; // up along its face
+                    const float slope = glm::length(climb);
                     if (slope > 0.2f) {
-                        rise /= slope;
+                        climb /= slope;
                         const float reachUp =
-                            std::abs(glm::dot(rise, toGlm(turn * JPH::Vec3::sAxisX()))) * f.halfExtent.x +
-                            std::abs(glm::dot(rise, toGlm(turn * JPH::Vec3::sAxisZ()))) * f.halfExtent.y;
+                            std::abs(glm::dot(climb, toGlm(turn * JPH::Vec3::sAxisX()))) * f.halfExtent.x +
+                            std::abs(glm::dot(climb, toGlm(turn * JPH::Vec3::sAxisZ()))) * f.halfExtent.y;
                         const float over = std::clamp(-centre.y / slope, -reachUp, reachUp);
-                        at = centre + rise * (0.5f * (over + reachUp));
+                        at = centre + climb * (0.5f * (over + reachUp));
                     }
                 }
                 bodies.AddForce(f.body, jolt(force), JPH::RVec3(jolt(at)));

@@ -640,7 +640,7 @@ struct Tree {
         return std::clamp(
             .03f + .60f * std::pow(std::max(p.y, 0.0f) / height, 1.3f) + .14f * std::min(1.0f, r / spread), 0.0f, .88f);
     }
-    float radiusFor(float clumps) const { return twig * std::pow(clumps, 1 / 2.2f); }
+    float radiusFor(float count) const { return twig * std::pow(count, 1 / 2.2f); }
 
     void wood(const std::array<vec3, 4>& curve, float from, float to, float lobes = 0, float flare = 0) {
         float length = 0;
@@ -2090,8 +2090,8 @@ Flowering agapanthus(std::uint32_t seed, int stalks) {
                     const float a0 = spin + float(e) * 2 * kPi / 6, half = detail == 0 ? .6f * kPi / 6 : kPi;
                     const int cols = detail == 0 ? 2 : 7, rows = detail == 0 ? 3 : 2;
                     const auto first = static_cast<std::uint32_t>(bloom.vertices.size());
-                    for (int r = 0; r < rows; ++r) {
-                        const float a = float(r) / float(rows - 1);
+                    for (int ring = 0; ring < rows; ++ring) {
+                        const float a = float(ring) / float(rows - 1);
                         const float narrow = detail == 0 ? 1.0f - .3f * a * a : 1.0f;
                         for (int c = 0; c < cols; ++c) {
                             const float ang =
@@ -2101,13 +2101,13 @@ Flowering agapanthus(std::uint32_t seed, int stalks) {
                                    code);
                         }
                     }
-                    for (int r = 0; r + 1 < rows; ++r)
+                    for (int ring = 0; ring + 1 < rows; ++ring)
                         for (int c = 0; c + 1 < cols; ++c) {
                             const auto id = [&](int rr, int cc) {
                                 return first + static_cast<std::uint32_t>(rr * cols + cc);
                             };
-                            face(bloom, id(r, c), id(r + 1, c), id(r + 1, c + 1));
-                            face(bloom, id(r, c), id(r + 1, c + 1), id(r, c + 1));
+                            face(bloom, id(ring, c), id(ring + 1, c), id(ring + 1, c + 1));
+                            face(bloom, id(ring, c), id(ring + 1, c + 1), id(ring, c + 1));
                         }
                 }
             }
@@ -2748,10 +2748,10 @@ quench::Result<void> Vegetation::create(quench::render::Renderer& renderer, quen
     }
     // A lower tier of sea grape fills the front of the garden and the gaps between the trees. Its lowest leaves
     // reach almost to the soil; the depths keep a broken, overlapping edge in the rain haze.
-    for (int attempt = 0, planted = 0; attempt < 2000 && planted < 78; ++attempt) {
+    for (int attempt = 0, added = 0; attempt < 2000 && added < 78; ++attempt) {
         const vec3 p = outward(planting.between(0, 2 * kPi)) * planting.between(31.5f, 40.0f) - 2.25f * kUp;
         if (!outsideBuildings(p) || !clear(shrubStands, p, 1.7f) || !clear(stands, p, 1.1f)) continue;
-        if (plantBroadleaf(grapes, p, planting.between(.85f, 1.3f), true)) shrubStands.push_back(p), ++planted;
+        if (plantBroadleaf(grapes, p, planting.between(.85f, 1.3f), true)) shrubStands.push_back(p), ++added;
     }
 
     // The hedges: each run of court::kHedgeRuns in modules of kHedgeModule (stretched a little along the run so that
@@ -2856,8 +2856,8 @@ quench::Result<void> Vegetation::create(quench::render::Renderer& renderer, quen
         const court::HedgeRun& south = court::kHedgeRuns[11];
         // An arc from one run's end to the other's that stands 1.3 m behind the well's middle, in the planter's
         // curve: its centre 1.03 m in from the well's toward the deck, its radius 2.33 m, 21 degrees a chord.
-        const vec2 well = court::kPlanters[8].bastionCentre;
-        const vec2 centre(well.x - 1.03f, well.y);
+        const vec2 bed = court::kPlanters[8].bastionCentre;
+        const vec2 centre(bed.x - 1.03f, bed.y);
         std::array<vec2, 5> points;
         for (std::size_t k = 0; k < points.size(); ++k) {
             const float a = glm::radians(-42.0f + 21.0f * float(k));
@@ -3042,14 +3042,14 @@ quench::Result<void> Vegetation::create(quench::render::Renderer& renderer, quen
             shrub(at(6.95f, -13.75f), .9f, kRed);
             shrub(at(8.70f, -14.45f), .85f, kWhite);
         }
-        const vec2 palms(9.3f, -12.8f), mast(side < 0 ? 8.85f : 7.62f, side < 0 ? -14.25f : -14.45f);
+        const vec2 trunks(9.3f, -12.8f), mast(side < 0 ? 8.85f : 7.62f, side < 0 ? -14.25f : -14.45f);
         for (int row = 0; row < 3; ++row) {
             const float z = -11.65f - .62f * float(row);
             for (int k = 0; k < 6; ++k) {
                 const float x = 7.0f + .68f * float(k) + (row % 2 == 1 ? .34f : 0.0f);
                 if (x > 10.5f) continue;
                 const vec2 p(x, z);
-                if (side > 0 && glm::distance(p, palms) < 1.05f) continue;
+                if (side > 0 && glm::distance(p, trunks) < 1.05f) continue;
                 if (glm::distance(p, mast) < .6f) continue;
                 if (side < 0 && glm::distance(p, vec2(9.45f, -13.45f)) < .55f) continue;
                 // White in a patch toward the steps' side, blue elsewhere.
@@ -3066,7 +3066,7 @@ quench::Result<void> Vegetation::create(quench::render::Renderer& renderer, quen
         for (float z = -11.35f; z > -14.95f; z -= .34f)
             for (float x = 6.75f + (static_cast<int>(-z / .34f) % 2 == 0 ? .0f : .24f); x < 10.65f; x += .48f) {
                 const vec2 p(x, z);
-                if (side > 0 && glm::distance(p, palms) < .95f) continue;
+                if (side > 0 && glm::distance(p, trunks) < .95f) continue;
                 if (glm::distance(p, mast) < .35f) continue;
                 const vec3 root = at(x, z, .05f);
                 if (std::any_of(placed.begin(), placed.end(),
@@ -3250,23 +3250,23 @@ quench::Result<void> Vegetation::create(quench::render::Renderer& renderer, quen
     }
     // The trees: mature ones, whose crowns show over the court's hedges, then young ones in the gaps between them.
     for (const bool mature : {true, false}) {
-        for (int attempt = 0, planted = 0; attempt < 6000 && planted < (mature ? 18 : 6); ++attempt) {
+        for (int attempt = 0, added = 0; attempt < 6000 && added < (mature ? 18 : 6); ++attempt) {
             const vec3 p = candidate();
             const float size = mature ? infill.between(.95f, 1.36f) : infill.between(.62f, .8f);
             if (!free(p, 1.0f, 5.5f) || !clear(stands, p, 2.2f + 2.4f * size) || !clear(palmStands, p, 2.6f)) continue;
-            if (plantInfill(kindAt(p), p, size)) stands.push_back(p), ++planted, ++trees;
+            if (plantInfill(kindAt(p), p, size)) stands.push_back(p), ++added, ++trees;
         }
     }
     // The sea grapes: grown ones, then small ones in what is left open within a few metres of a wall.
     for (const bool grown : {true, false}) {
-        for (int attempt = 0, planted = 0; attempt < 8000 && planted < (grown ? 40 : 14); ++attempt) {
+        for (int attempt = 0, added = 0; attempt < 8000 && added < (grown ? 40 : 14); ++attempt) {
             const vec3 p = candidate();
             if (!free(p, .9f, 3.0f) || !clear(shrubStands, p, grown ? 1.7f : 1.25f) || !clear(stands, p, 1.1f) ||
                 !clear(palmStands, p, 1.3f))
                 continue;
             if (!grown && nearestWall({p.x, p.z}).distance > 3.2f) continue;
             const float size = grown ? infill.between(.85f, 1.3f) : infill.between(.5f, .8f);
-            if (plantInfill(grapes, p, size)) shrubStands.push_back(p), ++planted, ++bushes;
+            if (plantInfill(grapes, p, size)) shrubStands.push_back(p), ++added, ++bushes;
         }
     }
     std::uint64_t added = 0;

@@ -1584,27 +1584,27 @@ quench::Result<void> addBarFit(Scene& scene, Renderer&, const FinishTextures& ti
         if (!texture) return quench::Error{texture.error()};
         const MaterialId slate =
             scene.addMaterial({.roughness = 0.93f, .textures = {*texture}, .name = "Chalk board", .wetness = 0.2f});
-        constexpr float w = 0.62f, h = 0.86f, frame = 0.045f;
+        constexpr float w = 0.62f, h = 0.86f, border = 0.045f;
         const mat4 at = pose({-7.873f + 0.016f, 2.06f, -19.56f}, 0.5f * kPi);
         b.place(b.mesh(board(w, h, 0.012f), "Chalk board"), slate, at);
         MeshData rim;
         const auto piece = [&](vec3 a, vec3 c, float width) {
             add(rim, kit::beam(a, c, width, 0.03f), kit::spanFrame(a, c), kTeak * 0.8f);
         };
-        piece({-0.5f * w - 0.5f * frame, -0.5f * h - frame, 0.006f},
-              {-0.5f * w - 0.5f * frame, 0.5f * h + frame, 0.006f}, frame);
-        piece({0.5f * w + 0.5f * frame, -0.5f * h - frame, 0.006f}, {0.5f * w + 0.5f * frame, 0.5f * h + frame, 0.006f},
-              frame);
-        piece({-0.5f * w, 0.5f * h + 0.5f * frame, 0.006f}, {0.5f * w, 0.5f * h + 0.5f * frame, 0.006f}, frame);
-        piece({-0.5f * w, -0.5f * h - 0.5f * frame, 0.006f}, {0.5f * w, -0.5f * h - 0.5f * frame, 0.006f}, frame);
+        piece({-0.5f * w - 0.5f * border, -0.5f * h - border, 0.006f},
+              {-0.5f * w - 0.5f * border, 0.5f * h + border, 0.006f}, border);
+        piece({0.5f * w + 0.5f * border, -0.5f * h - border, 0.006f},
+              {0.5f * w + 0.5f * border, 0.5f * h + border, 0.006f}, border);
+        piece({-0.5f * w, 0.5f * h + 0.5f * border, 0.006f}, {0.5f * w, 0.5f * h + 0.5f * border, 0.006f}, border);
+        piece({-0.5f * w, -0.5f * h - 0.5f * border, 0.006f}, {0.5f * w, -0.5f * h - 0.5f * border, 0.006f}, border);
         b.place(b.mesh(rim, "Chalk board frame"), teak, at);
         MeshData brackets;
         kit::RodStock stock(24);
         for (float x : {-0.22f, 0.22f}) {
-            kit::rod(brackets, stock, mat4(1), {x, 0.5f * h + frame - 0.01f, -0.018f},
-                     {x, 0.5f * h + frame - 0.01f, 0.024f}, 0.007f, kBronze);
-            kit::rod(brackets, stock, mat4(1), {x, 0.5f * h + frame - 0.035f, 0.022f},
-                     {x, 0.5f * h + frame + 0.006f, 0.022f}, 0.006f, kBronze);
+            kit::rod(brackets, stock, mat4(1), {x, 0.5f * h + border - 0.01f, -0.018f},
+                     {x, 0.5f * h + border - 0.01f, 0.024f}, 0.007f, kBronze);
+            kit::rod(brackets, stock, mat4(1), {x, 0.5f * h + border - 0.035f, 0.022f},
+                     {x, 0.5f * h + border + 0.006f, 0.022f}, 0.006f, kBronze);
         }
         b.place(b.mesh(brackets, "Chalk board brackets"), bronze, at);
     }

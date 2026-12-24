@@ -96,7 +96,8 @@ TextureAsset::TextureAsset(SceneAssets& owner, std::string_view path)
     : m_owner(owner), m_texture(owner.m_scene.addEmptyTexture()), m_wantedSkip(owner.textureSkip(path)),
       m_minSize(owner.m_settings.textureMinSize), m_support(owner.m_support) {
     const TextureFitSettings& fit = owner.m_settings.textureFit;
-    if (fit.levels > 0 && !(fit.rule && fit.rule(path).by == TextureFitRule::By::Whole)) m_fit = {fit.levels, fit.minSize, 0.0f};
+    if (fit.levels > 0 && !(fit.rule && fit.rule(path).by == TextureFitRule::By::Whole))
+        m_fit = {fit.levels, fit.minSize, 0.0f};
     owner.m_impl->textures.push_back(this);
 }
 
@@ -544,7 +545,8 @@ void SceneAssets::fitTextures(const TextureView& view) {
         if (!known) {
             // Its size follows from the pixels once the file is read. By distance the levels do not depend on it.
             const float pixels = always || byDistance ? 0.0f : seen.ahead * rule.stretch * fit.margin;
-            const std::uint32_t levels = always || byDistance ? spareLevels(spare(1.0f, false), fit.levels) : fit.levels;
+            const std::uint32_t levels =
+                always || byDistance ? spareLevels(spare(1.0f, false), fit.levels) : fit.levels;
             texture->fit({levels, fit.minSize, pixels});
             continue;
         }
