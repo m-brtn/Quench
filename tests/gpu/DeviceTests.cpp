@@ -58,8 +58,10 @@ QUENCH_TEST(caps) {
     CHECK(caps.backend != Backend::Default, "the device reports the default backend");
     CHECK(caps.computeShaders, "no compute shaders");
     if (caps.backend == Backend::SdlGpu) CHECK(!caps.etc2Textures, "ETC2 on SDL GPU");
-    // SDL GPU has no timestamps inside a command buffer; Apple silicon Macs sample them at pass boundaries.
-    if (caps.backend == Backend::SdlGpu) CHECK(!caps.gpuPassTiming, "SDL GPU with pass timing");
+    // SDL GPU has no timestamps inside a command buffer: the engine writes its own on Direct3D 12, in builds with ray
+    // queries. Apple silicon Macs sample them at pass boundaries.
+    if (caps.backend == Backend::SdlGpu && caps.driver != "direct3d12")
+        CHECK(!caps.gpuPassTiming, "SDL GPU with pass timing");
     if (caps.backend == Backend::Metal && QUENCH_PLATFORM_MACOS) CHECK(caps.gpuPassTiming, "no pass timing");
     if (caps.driver == "metal") {
         CHECK(caps.shaderFormat == (QUENCH_TEST_METALLIB ? ShaderFormat::Metallib : ShaderFormat::Msl), "shaders %s",

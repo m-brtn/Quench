@@ -10,6 +10,7 @@
 #include <quench/gpu/Device.h>
 
 #include <cstdint>
+#include <initializer_list>
 #include <optional>
 #include <vector>
 
@@ -23,6 +24,10 @@ struct Rgba8 {
 
 // Level 0 of an Rgba8Unorm texture, row by row from the top.
 std::vector<Rgba8> readRgba8(gpu::Device& device, const gpu::Texture& texture);
+
+// Images of one width side by side, eight times as large, in <name>.bmp of the folder QUENCH_TEST_IMAGES names; nothing
+// without that variable. For a comparison that fails on a machine nobody has at hand.
+void saveImages(const char* name, std::initializer_list<const std::vector<Rgba8>*> images, std::uint32_t width);
 
 // Every channel within tolerance.
 bool near(Rgba8 a, Rgba8 b, int tolerance = 1);

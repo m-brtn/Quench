@@ -339,12 +339,14 @@ FetchContent_Declare(SDL3
     # of a non-square texture). Vulkan: no defragmentation while another command buffer is open (it moved resources
     # that one had bound). Direct3D 12 and Vulkan: no search through everything a command buffer uses at each bind.
     # Direct3D 12: descriptor heaps that are changed before they overflow, with every table set again.
+    # Vulkan: blocks of uniforms of up to 16 KiB, where the driver binds 4.
     PATCH_COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_LIST_DIR}/patches/SdlIosSimulator.cmake
           COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_LIST_DIR}/patches/SdlVulkan3d.cmake
           COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_LIST_DIR}/patches/SdlLevelSize.cmake
           COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_LIST_DIR}/patches/SdlVulkanDefrag.cmake
           COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_LIST_DIR}/patches/SdlTracking.cmake
           COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_LIST_DIR}/patches/SdlDescriptorHeaps.cmake
+          COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_LIST_DIR}/patches/SdlVulkanUniforms.cmake
     SYSTEM
     EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(SDL3)

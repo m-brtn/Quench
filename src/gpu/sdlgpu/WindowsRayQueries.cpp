@@ -46,6 +46,7 @@ struct SdlGpuDevice::DxrTiming {
         std::string name;
         UINT first = 0, last = 0;
         std::uint32_t depth = 0;
+        bool used = false; // a pass ran in it
     };
     ComPtr<ID3D12QueryHeap> heap;
     ComPtr<ID3D12Resource> results;
@@ -503,6 +504,15 @@ void SdlGpuDevice::endTiming(void* cmd) {
     if (range != DxrTiming::kStamps) t.ranges[range].last = t.stamp(cmd);
 }
 
+void SdlGpuDevice::noteWork(void* cmd) {
+    if (!caps.gpuPassTiming) return;
+    std::lock_guard lock(dxrMutex);
+    const auto it = openTimings.find(cmd);
+    if (it == openTimings.end()) return;
+    for (const std::size_t range : it->second->open)
+        if (range != DxrTiming::kStamps) it->second->ranges[range].used = true;
+}
+
 std::shared_ptr<SdlGpuDevice::DxrTiming> SdlGpuDevice::resolveTiming(void* cmd) {
     std::shared_ptr<DxrTiming> timing;
     {
@@ -572,7 +582,9 @@ std::optional<double> SdlGpuDevice::gpuMilliseconds(void* fence) const {
     const auto it = fenceTimings.find(fence);
     if (it == fenceTimings.end()) return std::nullopt;
     const std::vector<double> ms = stampsOf(*it->second, timerFrequency);
-    return ms.empty() ? std::nullopt : std::optional(ms.back());
+    if (ms.empty()) return std::nullopt;
+    // Both stamps of a small command buffer can be the same (seen on an NVIDIA L4): it ran, so at least one tick.
+    return std::max(ms.back(), 1000.0 / double(timerFrequency));
 }
 
 std::vector<GpuTiming> SdlGpuDevice::gpuTimings(void* fence) const {
@@ -582,12 +594,14 @@ std::vector<GpuTiming> SdlGpuDevice::gpuTimings(void* fence) const {
     const std::vector<double> ms = stampsOf(*it->second, timerFrequency);
     std::vector<GpuTiming> out;
     if (ms.empty()) return out;
-    for (const DxrTiming::Range& r : it->second->ranges)
+    for (const DxrTiming::Range& r : it->second->ranges) {
+        if (!r.used) continue;
         out.push_back({.name = r.name,
                        .milliseconds = ms[r.last] - ms[r.first],
                        .startMilliseconds = ms[r.first],
                        .endMilliseconds = ms[r.last],
                        .depth = r.depth});
+    }
     return out;
 }
 } // namespace quench::gpu::detail

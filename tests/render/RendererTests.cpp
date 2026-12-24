@@ -6375,6 +6375,7 @@ QUENCH_TEST(renderer_denoised_upscaling) {
                 denoised ? "denoising upscaler" : "temporal upscaler and the engine's denoiser", d.mean,
                 d.over16 * 100.0, f.mean);
     CHECK(d.mean < 4.0 && d.over16 < 0.12, "mean %.2f, %.2f%% over 16", d.mean, d.over16 * 100.0);
+    if (d.mean >= 4.0 || d.over16 >= 0.12) test::saveImages("denoised_upscaling", {&reference, &upscaled}, kSize);
     CHECK(f.mean < 1.0, "steady: %.2f from frame to frame", f.mean);
     if (!denoised) QUENCH_SKIP("no denoising upscaler on this device");
 

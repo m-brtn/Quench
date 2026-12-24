@@ -71,12 +71,14 @@ void* SdlGpuDevice::beginRenderPass(void* commands, std::span<const ColorTarget>
     SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(nativeCommands(commands), infos.data(),
                                                      std::uint32_t(colors.size()), depth ? &depthInfo : nullptr);
     if (!pass) log::error("gpu", "SDL_BeginGPURenderPass: {}", SDL_GetError());
+    noteWork(commands);
     return pass;
 }
 
 void* SdlGpuDevice::beginCopyPass(void* commands) {
     SDL_GPUCopyPass* pass = SDL_BeginGPUCopyPass(nativeCommands(commands));
     if (!pass) log::error("gpu", "SDL_BeginGPUCopyPass: {}", SDL_GetError());
+    noteWork(commands);
     return pass;
 }
 
@@ -89,6 +91,7 @@ void* SdlGpuDevice::beginComputePass(void* commands, std::span<const StorageBuff
     SDL_GPUComputePass* pass =
         SDL_BeginGPUComputePass(nativeCommands(commands), nullptr, 0, bindings.data(), std::uint32_t(writes.size()));
     if (!pass) log::error("gpu", "SDL_BeginGPUComputePass: {}", SDL_GetError());
+    noteWork(commands);
     return pass;
 }
 
@@ -128,6 +131,7 @@ void SdlGpuDevice::forgetCommandBuffer(void* commands) {
 }
 
 void SdlGpuDevice::generateMipmaps(void* commands, const TextureRef& texture) {
+    noteWork(commands);
     const TextureDesc& desc = texture.desc;
     // SDL's Vulkan driver halves both sides per level without stopping at 1 (SDL 3.4.18), so the last levels of a
     // non-square texture would be blits to an empty region: the levels are blitted here, each side at least 1.
@@ -161,6 +165,7 @@ void SdlGpuDevice::generateMipmaps(void* commands, const TextureRef& texture) {
 }
 
 void SdlGpuDevice::blit(void* commands, const BlitDesc& blit) {
+    noteWork(commands);
     const SDL_GPUTextureRegion src = sdl::toSdlRegion(blit.source);
     const SDL_GPUTextureRegion dst = sdl::toSdlRegion(blit.destination);
     SDL_GPUBlitInfo info{};

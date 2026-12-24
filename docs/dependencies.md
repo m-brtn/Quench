@@ -54,7 +54,10 @@ stamps a resource with the number of the last command buffer that listed it. `Sd
 day, is for Direct3D 12: SDL looks for room in its shader visible heaps for one descriptor before it writes a table of
 up to 16, so that the last table runs past the end of the heap of 2048 samplers, and after a change of heaps it leaves
 the tables set before in the heap that is gone. The patch makes room for a whole draw, sets every table again after a
-change and uses a table of samplers again when a command buffer has written the same one before. The engine also stopped submitting the rain's cover
+change and uses a table of samplers again when a command buffer has written the same one before.
+`SdlVulkanUniforms.cmake` lets a shader on Vulkan read blocks of uniforms of up to 16 KiB: SDL binds the first 4 KiB of
+each, and an NVIDIA card reads zeros past them. The list of lights is 10.3 KiB, so no lamp lit anything there; MoltenVK
+reads on and hid it. The engine also stopped submitting the rain's cover
 readback in a command buffer of its own while the frame's is open (`CommandBuffer::completionFence`). A web build
 needs no patch for its canvas: SDL's Emscripten driver measures the canvas at 1 x 1 to learn whether the page sizes
 it, and under a page zoom (Safari at 115%) that measures a little under 1, a 0 x 0 window; the app gives the canvas

@@ -30,7 +30,10 @@ public:
     Result<void*> createAccelerationStructure(const AccelerationStructureDesc&) override;
     void releaseStructure(void*) noexcept;
     std::uint64_t accelerationStructureBytes(void*) const override;
-    void* beginAccelerationStructurePass(void* commands) override { return commands; }
+    void* beginAccelerationStructurePass(void* commands) override {
+        noteWork(commands);
+        return commands;
+    }
     void buildBottomLevel(void*, void*, const RayGeometry&, bool) override;
     void buildTopLevel(void*, void*, std::span<const RayInstance>, bool) override;
     void queryCompactedSize(void*, void*) override;
@@ -88,11 +91,13 @@ public:
     void submittedTiming(const std::shared_ptr<DxrTiming>&, void* fence); // after it; fence: null without one
     void dropTiming(void* commands);                                      // cancelled
     void releaseTiming(void* fence);
-    void clearTimings(); // the GPU idle
+    void clearTimings();           // the GPU idle
+    void noteWork(void* commands); // the open ranges hold a pass
     void beginTiming(void* commands, const char* name) override;
     void endTiming(void* commands) override;
     std::vector<GpuTiming> gpuTimings(void* fence) const override;
 #else
+    void noteWork(void*) {}
     void beginTiming(void*, const char*) override {}
     void endTiming(void*) override {}
     std::vector<GpuTiming> gpuTimings(void*) const override { return {}; }
