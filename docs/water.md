@@ -338,7 +338,8 @@ bands of bright sky, a twelfth of the screen wide each. Where the march
 finds nothing, the sky cube's reflection stays. A bank whose foot on the screen lies behind something near (the wing
 of a seaplane, a rail) is looked for up the image: the first place that shows something farther than the point where
 the march lost sight of its ray stands in for it, unless the sky comes first. Where the near thing covers the whole
-spread of the waves' tilts, the search goes on up to its edge. Both searches end at the same 6 km: until 2026-12-24
+spread of the waves' tilts, the search goes on up to its edge. A strip of the far bank that shows right over the edge
+is found by halving, also for a ray that passed through a hill unseen and came out into the sky. Both searches end at the same 6 km: until 2026-12-24
 only the march had an end, and mountains 2 km off were mirrored under the wing of an aircraft and nowhere else. (Until 2026-12-23 the sky's light stood
 there: a bright patch of sea under a wing, before a wood.) `RenderStats::waterReflectionSteps` is 0 when it is off, and in a
 frame in which no opaque instance in view reaches over the water's level (nothing to mirror; not while the camera is
