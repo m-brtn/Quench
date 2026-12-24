@@ -35,7 +35,8 @@ struct QUENCH_ALIGN16 RayTracingUniforms {
     float4 denoise;
     // x: channels of the local lights' ray-traced shadows in use (LocalLight::cone.y = channel + 1, and the lamps'
     // images' LightUniforms::lampLow.w), y: 1 when they are hard and written without denoising, z: above 0 where the
-    // sun's rays leave out pixels that have a history (rt_sun_mask_fs): the depth tolerance of that, w: unused
+    // sun's rays leave out pixels that have a history (rt_sun_mask_fs): the depth tolerance of that, w: how far
+    // from the eye (m) what faces away from the sun is traced too, from its far side (RenderSettings::backlightRange)
     float4 local;
 };
 

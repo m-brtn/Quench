@@ -1173,7 +1173,10 @@ has looked at them on the iPhone
   is `1 - occlusionStrength * mean(1 - distance / radius)`. A cut-out hit below its cutoff is passed through; a
   translucent one multiplies the light by its transmittance as the transmittance map does
   (`quenchTransmittanceOf`, each instance once per ray); translucent instances are not in the occlusion rays. The
-  result is an `Rgba8Unorm` mask: rgb the sun's transmittance, alpha the occlusion.
+  result is an `Rgba8Unorm` mask: rgb the sun's transmittance, alpha the occlusion. What faces away from the sun
+  gets none of its light. Leaves that let light through (`QUENCH_SURFACE_BACKLIGHT`) then stay dark against the sun,
+  where shadow maps light them: with `RenderSettings::backlightRange` (m from the eye, 0 by default) such pixels are
+  traced too, from their far side. It costs their rays: set it as far as the leaves are drawn as leaves.
 - **Rays only where the light can have changed.** With a soft sun, the temporal denoiser and no occlusion rays or
   traced local shadows beside it, `rt_sun_mask_fs` goes first. The sky and what faces away from the sun get their
   value without a ray. A pixel whose filtered history is the same all around it, within 7 pixels, traces in one block

@@ -5025,7 +5025,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                       std::clamp(settings.occlusionStrength, 0.0f, 1.0f), 0.0f),
             glm::vec4(cone > 0.0f && settings.shadowRays > 0 ? float(kRayDenoiseShadowRadius) : 0.0f,
                       kRayDenoiseTolerance, rayOcclusion ? float(kRayDenoiseOcclusionRadius) : 0.0f, 0.0f),
-            glm::vec4(float(localShadows), hardLocalShadows ? 1.0f : 0.0f, 0.0f, 0.0f)};
+            glm::vec4(float(localShadows), hardLocalShadows ? 1.0f : 0.0f, 0.0f, std::max(settings.backlightRange, 0.0f))};
         if (rayShadows) waterShadowRays = ru.shadow;
         const RayFiltering filtering = effects.upscaling == Upscaling::TemporalDenoised ? RayFiltering::Raw
                                        : rayTemporal                                    ? RayFiltering::Temporal

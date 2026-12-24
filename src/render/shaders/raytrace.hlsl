@@ -193,10 +193,12 @@ float4 traceSunAndOcclusion(float2 position, float3 P, float3 N, float3 origin) 
     const float rotation = sunRotation(position);
     float4 result = float4(1.0, 1.0, 1.0, 1.0);
     if (rt.shadow.x > 0.0 && quenchFrame.sunDir.w > 0.0) {
-        if (dot(N, quenchFrame.sunDir.xyz) <= -0.05)
-            result.rgb = float3(0.0, 0.0, 0.0); // facing away: unlit anyway
-        else
+        if (dot(N, quenchFrame.sunDir.xyz) > -0.05)
             result.rgb = traceSun(origin, rotation);
+        else if (quenchViewDepth(P) < rt.local.w)
+            result.rgb = traceSun(2.0 * P - origin, rotation); // the light on the far side of a leaf
+        else
+            result.rgb = float3(0.0, 0.0, 0.0); // facing away: unlit anyway
     }
 
     const uint aoRays = uint(rt.occlusion.x);
@@ -235,7 +237,7 @@ struct SunMask {
 };
 
 // Which pixels rt_shadow_fs traces (a 1 in the depth), before it in the same pass; the others get their value here.
-// The sky and what faces away from the sun need no ray. With rt.local.z the light is soft and has a history: where
+// The sky and what faces away from the sun need no ray (but a leaf near the eye does: rt.local.w). With rt.local.z the light is soft and has a history: where
 // that was the same all around a pixel, in full sun or deep in a shadow, one block of 2 x 2 in four is enough to
 // notice a change, and the rest have no sample in this frame (alpha 0: rt_temporal_fs takes their history).
 SunMask rt_sun_mask_fs(FullscreenOut vin) {
@@ -251,7 +253,7 @@ SunMask rt_sun_mask_fs(FullscreenOut vin) {
     }
     if (quenchFrame.sunDir.w <= 0.0) return o;
     const float3 P = rtWorldAt(vin.position.xy, d);
-    if (dot(rtDepthNormal(depthTex, p, P), quenchFrame.sunDir.xyz) <= -0.05) {
+    if (dot(rtDepthNormal(depthTex, p, P), quenchFrame.sunDir.xyz) <= -0.05 && quenchViewDepth(P) >= rt.local.w) {
         o.light = float4(0.0, 0.0, 0.0, 1.0);
         return o;
     }

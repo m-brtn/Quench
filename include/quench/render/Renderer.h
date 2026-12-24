@@ -229,6 +229,9 @@ struct RenderSettings {
     // the disc's size as a multiple of Environment::sunAngularRadius (0: hard shadows).
     int shadowRays = 2;
     float shadowSoftness = 1.0f;
+    // m from the eye: up to here ray-traced shadows also trace what faces away from the sun, from its far side, for
+    // leaves and cloth that let light through (QUENCH_SURFACE_BACKLIGHT). 0: it gets no sunlight, as a wall does.
+    float backlightRange = 0.0f;
     AmbientOcclusion ambientOcclusion = AmbientOcclusion::None;
     int occlusionRays = 2;        // 1..8 per pixel (ScreenSpace: slices per pixel, each with 4 steps to either side)
     float occlusionRadius = 1.0f; // m
