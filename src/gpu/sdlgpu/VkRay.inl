@@ -33,6 +33,8 @@ static VkAccelerationStructureBuildGeometryInfoKHR quenchVkInputs(bool top, bool
     build.type = top ? VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR : VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
     build.flags = dynamic ? VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR
                           : VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT_KHR;
+    // Rigid meshes are built once and the scene's level is met by every ray. Skinned poses keep the default balance.
+    if (top || !dynamic) build.flags |= VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
     build.geometryCount = 1;
     build.pGeometries = geometry;
     return build;

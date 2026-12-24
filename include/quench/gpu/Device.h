@@ -57,10 +57,10 @@ struct Caps {
     std::string driver;                // "metal", "vulkan", "direct3d12", "webgpu"
     std::string deviceName;            // as reported by the driver; may be empty
     ShaderFormat shaderFormat = ShaderFormat::Spirv;
-    bool gpuTiming = false;      // Device::gpuMilliseconds (Metal only)
-    bool gpuPassTiming = false;  // Device::gpuTimings: GPU time per timed range of passes (native Metal backend only)
-    bool depthClamp = false;     // RasterizerState::depthClip = false works (not in the iOS Simulator)
-    bool depthBiasClamp = false; // RasterizerState::depthBiasClamp works (not on SDL's Vulkan backend)
+    bool gpuTiming = false;           // Device::gpuMilliseconds (Metal, Direct3D 12)
+    bool gpuPassTiming = false;       // Device::gpuTimings: per timed range of passes (native Metal, Direct3D 12)
+    bool depthClamp = false;          // RasterizerState::depthClip = false works (not in the iOS Simulator)
+    bool depthBiasClamp = false;      // RasterizerState::depthBiasClamp works (not on SDL's Vulkan backend)
     bool indexedCommandLists = false; // GPU-encoded lists with base-instance addressing
     bool indirectDraw = false;        // RenderPass::draw*Indirect (not in the iOS Simulator)
     // Compute pipelines and passes (both backends on every device they run on; a backend without them, as WebGL

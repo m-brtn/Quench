@@ -28,6 +28,13 @@ SDL_GPUTransferBuffer* nativeTransfer(void* native) { return static_cast<SDL_GPU
 void* SdlGpuDevice::acquireCommandBuffer() {
     SDL_GPUCommandBuffer* native = SDL_AcquireGPUCommandBuffer(m_device);
     if (!native) log::error("gpu", "SDL_AcquireGPUCommandBuffer: {}", SDL_GetError());
+#if defined(QUENCH_WIN_RAY_QUERIES)
+    if (native && caps.rayTracing) {
+        std::lock_guard lock(dxrMutex);
+        recordings[native] = ++lastRecording;
+    }
+    if (native && caps.gpuTiming) startTiming(native);
+#endif
     return native;
 }
 
@@ -200,11 +207,13 @@ Result<void> SdlGpuDevice::submit(void* commands) {
     forgetCommandBuffer(commands);
 #if defined(QUENCH_WIN_RAY_QUERIES)
     auto batch = takeBatch(commands);
+    auto timing = resolveTiming(commands);
 #endif
     if (!SDL_SubmitGPUCommandBuffer(nativeCommands(commands)))
         return Error{std::string("SDL_SubmitGPUCommandBuffer: ") + SDL_GetError()};
 #if defined(QUENCH_WIN_RAY_QUERIES)
     finishBatch(batch);
+    submittedTiming(timing, nullptr);
 #endif
     return {};
 }
@@ -213,11 +222,13 @@ Result<void*> SdlGpuDevice::submitWithFence(void* commands) {
     forgetCommandBuffer(commands);
 #if defined(QUENCH_WIN_RAY_QUERIES)
     auto batch = takeBatch(commands);
+    auto timing = resolveTiming(commands);
 #endif
     SDL_GPUFence* fence = SDL_SubmitGPUCommandBufferAndAcquireFence(nativeCommands(commands));
     if (!fence) return Error{std::string("SDL_SubmitGPUCommandBufferAndAcquireFence: ") + SDL_GetError()};
 #if defined(QUENCH_WIN_RAY_QUERIES)
     finishBatch(batch);
+    submittedTiming(timing, fence);
 #endif
     return static_cast<void*>(fence);
 }
@@ -226,6 +237,7 @@ void SdlGpuDevice::cancel(void* commands) {
     forgetCommandBuffer(commands);
 #if defined(QUENCH_WIN_RAY_QUERIES)
     takeBatch(commands);
+    dropTiming(commands);
 #endif
     SDL_CancelGPUCommandBuffer(nativeCommands(commands));
 }

@@ -195,6 +195,9 @@ Result<std::unique_ptr<DeviceImpl>> createSdlGpuDevice(const DeviceDesc& desc) {
     const bool vulkan = caps.driver == "vulkan";
     caps.gpuTiming = QUENCH_PLATFORM_APPLE && metal;
     caps.gpuPassTiming = false;
+#if defined(QUENCH_WIN_RAY_QUERIES)
+    if (caps.driver == "direct3d12") caps.gpuTiming = caps.gpuPassTiming = impl->initTiming();
+#endif
     // The SDL patch for the iOS Simulator skips setDepthClipMode (cmake/patches/SdlIosSimulator.cmake).
     caps.depthClamp = !(metal && QUENCH_PLATFORM_IOS_SIMULATOR);
     // SDL's Vulkan backend does not enable the depthBiasClamp device feature.
@@ -207,6 +210,10 @@ Result<std::unique_ptr<DeviceImpl>> createSdlGpuDevice(const DeviceDesc& desc) {
 }
 
 SdlGpuDevice::~SdlGpuDevice() {
+#if defined(QUENCH_WIN_RAY_QUERIES)
+    SDL_WaitForGPUIdle(m_device);
+    clearTimings();
+#endif
     SDL_DestroyGPUDevice(m_device);
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
 }
@@ -242,6 +249,9 @@ void SdlGpuDevice::release(Kind kind, void* native) noexcept {
         // it, is reset by its next submission, and the command buffer (with the textures and buffers it holds) can
         // stay in flight for good. Waiting on a signalled fence does not block and runs that cleanup pass first.
         SDL_GPUFence* fence = static_cast<SDL_GPUFence*>(native);
+#if defined(QUENCH_WIN_RAY_QUERIES)
+        releaseTiming(native);
+#endif
         if (SDL_QueryGPUFence(d, fence)) SDL_WaitForGPUFences(d, true, &fence, 1);
         SDL_ReleaseGPUFence(d, fence);
         break;
@@ -508,9 +518,11 @@ void SdlGpuDevice::wait(void* fence) const {
         log::error("gpu", "SDL_WaitForGPUFences: {}", SDL_GetError());
 }
 
+#if !defined(QUENCH_WIN_RAY_QUERIES)
 std::optional<double> SdlGpuDevice::gpuMilliseconds(void* fence) const {
     return metalFenceMilliseconds(static_cast<SDL_GPUFence*>(fence));
 }
+#endif
 
 } // namespace detail
 } // namespace quench::gpu

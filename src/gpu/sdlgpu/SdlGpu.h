@@ -37,8 +37,16 @@ public:
     void copyAndCompact(void*, void*, void*) override;
     std::optional<std::uint32_t> compactedSize(void*) const override;
     struct DxrBatch;
-    std::mutex dxrMutex;
+    struct DxrTiming;
+    mutable std::mutex dxrMutex;
     std::unordered_map<void*, std::shared_ptr<DxrBatch>> dxrBatches;
+    // SDL hands the same command buffers out again: a number for each time one is recorded.
+    std::unordered_map<void*, std::uint64_t> recordings;
+    std::uint64_t lastRecording = 0;
+    std::uint64_t recording(void* commands);
+    std::uint64_t timerFrequency = 0; // of the queue's timestamps (1/s); 0: none
+    std::unordered_map<void*, std::shared_ptr<DxrTiming>> openTimings, fenceTimings; // by command buffer, fence
+    std::vector<std::shared_ptr<DxrTiming>> freeTimings;
     std::shared_ptr<DxrBatch> takeBatch(void*);
     void finishBatch(const std::shared_ptr<DxrBatch>&);
     void bindAccelerationStructure(void*, ShaderStage, std::uint32_t, void*) override;
@@ -72,8 +80,23 @@ public:
     void pushDebugGroup(void* commands, const char* name) override;
     void popDebugGroup(void* commands) override;
     void insertDebugLabel(void* commands, const char* text) override;
+#if defined(QUENCH_WIN_RAY_QUERIES)
+    // Timestamps on Direct3D 12 (Caps::gpuTiming, gpuPassTiming): WindowsRayQueries.cpp.
+    bool initTiming();
+    void startTiming(void* commands);
+    std::shared_ptr<DxrTiming> resolveTiming(void* commands);             // before the submission
+    void submittedTiming(const std::shared_ptr<DxrTiming>&, void* fence); // after it; fence: null without one
+    void dropTiming(void* commands);                                      // cancelled
+    void releaseTiming(void* fence);
+    void clearTimings(); // the GPU idle
+    void beginTiming(void* commands, const char* name) override;
+    void endTiming(void* commands) override;
+    std::vector<GpuTiming> gpuTimings(void* fence) const override;
+#else
     void beginTiming(void*, const char*) override {}
     void endTiming(void*) override {}
+    std::vector<GpuTiming> gpuTimings(void*) const override { return {}; }
+#endif
     Result<void> submit(void* commands) override;
     Result<void*> submitWithFence(void* commands) override;
     void cancel(void* commands) override;
@@ -124,7 +147,6 @@ public:
     bool isSignaled(void* fence) const override;
     void wait(void* fence) const override;
     std::optional<double> gpuMilliseconds(void* fence) const override;
-    std::vector<GpuTiming> gpuTimings(void*) const override { return {}; }
 
 private:
     Result<SDL_GPUShader*> createShader(const ShaderBlob& blob);

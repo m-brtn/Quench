@@ -4,8 +4,13 @@
 
 #include <SDL3/SDL_hints.h>
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
 #include <d3d12.h>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
 #include <wrl/client.h>
 
 extern "C" {
@@ -34,6 +39,28 @@ struct SdlGpuDevice::DxrBatch {
     ComPtr<ID3D12Fence> fence;
 };
 
+// The timestamps of one command buffer: its start, its end and those of its ranges.
+struct SdlGpuDevice::DxrTiming {
+    static constexpr UINT kStamps = 256;
+    struct Range {
+        std::string name;
+        UINT first = 0, last = 0;
+        std::uint32_t depth = 0;
+    };
+    ComPtr<ID3D12QueryHeap> heap;
+    ComPtr<ID3D12Resource> results;
+    ComPtr<ID3D12Fence> done; // reaches value once the GPU has written the results
+    UINT64 value = 0;
+    std::vector<Range> ranges;
+    std::vector<std::size_t> open; // kStamps: a range that found no stamps left
+    UINT count = 0;
+
+    UINT stamp(void* cmd) {
+        quenchDxrCommands(cmd)->EndQuery(heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, count);
+        return count++;
+    }
+};
+
 namespace {
 using Inputs = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS;
 using Geometry = D3D12_RAYTRACING_GEOMETRY_DESC;
@@ -51,6 +78,7 @@ struct Structure {
     bool dynamic = false;
     std::vector<SDL_GPUBuffer*> children;
     std::vector<SDL_GPUBuffer*> uniqueChildren;
+    std::uint64_t tracked = 0; // the recording (SdlGpuDevice::recording) whose resource list holds uniqueChildren
 };
 
 ComPtr<ID3D12GraphicsCommandList4> list(void* cmd) {
@@ -65,6 +93,8 @@ Inputs inputs(bool dynamic, UINT count, Geometry* geometry = nullptr) {
                        : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
     in.Flags = dynamic ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE
                        : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_COMPACTION;
+    // Rigid meshes are built once and the scene's level is met by every ray. Skinned poses keep the default balance.
+    if (!dynamic || !geometry) in.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
     in.NumDescs = count;
     in.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
     in.pGeometryDescs = geometry;
@@ -117,6 +147,11 @@ void build(SDL_GPUDevice* device, void* cmd, Structure& target, Inputs in, bool 
     SDL_ReleaseGPUBuffer(device, scratch);
 }
 } // namespace
+
+std::uint64_t SdlGpuDevice::recording(void* cmd) {
+    std::lock_guard lock(dxrMutex);
+    return recordings[cmd];
+}
 
 bool SdlGpuDevice::supportsVkRay() const { return quenchVkSupported(m_device); }
 
@@ -263,6 +298,7 @@ void SdlGpuDevice::buildTopLevel(void* cmd, void* native, std::span<const RayIns
     }
     if (caps.driver == "vulkan") {
         for (auto* child : s.uniqueChildren) quenchVkTrack(cmd, child);
+        s.tracked = recording(cmd);
         auto* temp = workspace(m_device, s.scratch);
         if (temp) {
             quenchVkBuild(cmd, s.buffer, temp, s.dynamic, refit, in.NumDescs, upload, 0, 0, 0, nullptr, 0);
@@ -274,6 +310,7 @@ void SdlGpuDevice::buildTopLevel(void* cmd, void* native, std::span<const RayIns
         return;
     }
     for (auto* child : s.uniqueChildren) quenchDxrUse(cmd, child);
+    s.tracked = recording(cmd);
     in.InstanceDescs = quenchDxrUse(cmd, upload)->GetGPUVirtualAddress();
     build(m_device, cmd, s, in, refit);
     SDL_ReleaseGPUTransferBuffer(m_device, upload);
@@ -282,15 +319,22 @@ void SdlGpuDevice::buildTopLevel(void* cmd, void* native, std::span<const RayIns
 void SdlGpuDevice::bindAccelerationStructure(void* pass, ShaderStage stage, std::uint32_t slot, void* native) {
     auto& s = *static_cast<Structure*>(native);
     Uint32 count = 0;
+    // Once per command buffer: SDL searches its whole list for every resource, and a frame has many traced passes.
+    const auto track = [&](void* commands, auto use) {
+        const std::uint64_t now = recording(commands);
+        if (now != 0 && s.tracked == now) return;
+        for (auto* child : s.uniqueChildren) use(commands, child);
+        s.tracked = now;
+    };
     if (caps.driver == "vulkan") {
         if (stage != ShaderStage::Fragment || slot != 0) return;
         void* commands = quenchVkPass(pass, &count);
-        for (auto* child : s.uniqueChildren) quenchVkTrack(commands, child);
+        track(commands, quenchVkTrack);
         if (count) SDL_BindGPUFragmentStorageBuffers(static_cast<SDL_GPURenderPass*>(pass), count - 1, &s.buffer, 1);
         return;
     }
     void* cmd = quenchDxrPass(pass, int(stage), &count);
-    for (auto* child : s.uniqueChildren) quenchDxrUse(cmd, child);
+    track(cmd, quenchDxrUse);
     // Quench places the single scene after the stage's read-only buffers.
     if (!count || slot != 0) return;
     if (stage == ShaderStage::Fragment)
@@ -381,5 +425,165 @@ void SdlGpuDevice::copyAndCompact(void* cmd, void* source, void* destination) {
     commands->CopyRaytracingAccelerationStructure(dst.address, src.address,
                                                   D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT);
     barrier(commands.Get());
+}
+
+// ------------------------------------------------------------------ timestamps (Direct3D 12)
+
+bool SdlGpuDevice::initTiming() {
+    UINT64 frequency = 0;
+    if (FAILED(quenchDxrQueue(m_device)->GetTimestampFrequency(&frequency))) return false;
+    timerFrequency = frequency;
+    return frequency != 0;
+}
+
+void SdlGpuDevice::startTiming(void* cmd) {
+    std::shared_ptr<DxrTiming> timing;
+    {
+        std::lock_guard lock(dxrMutex);
+        const auto idle =
+            std::ranges::find_if(freeTimings, [](const auto& t) { return t->done->GetCompletedValue() >= t->value; });
+        if (idle != freeTimings.end()) {
+            timing = std::move(*idle);
+            freeTimings.erase(idle);
+        }
+    }
+    if (!timing) {
+        timing = std::make_shared<DxrTiming>();
+        ID3D12Device* device = quenchDxrDevice(m_device);
+        D3D12_QUERY_HEAP_DESC heap{};
+        heap.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+        heap.Count = DxrTiming::kStamps;
+        D3D12_HEAP_PROPERTIES readback{};
+        readback.Type = D3D12_HEAP_TYPE_READBACK;
+        readback.CreationNodeMask = readback.VisibleNodeMask = 1;
+        D3D12_RESOURCE_DESC buffer{};
+        buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        buffer.Width = DxrTiming::kStamps * sizeof(UINT64);
+        buffer.Height = buffer.SampleDesc.Count = 1;
+        buffer.DepthOrArraySize = buffer.MipLevels = 1;
+        buffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        if (FAILED(device->CreateQueryHeap(&heap, IID_PPV_ARGS(&timing->heap))) ||
+            FAILED(device->CreateCommittedResource(&readback, D3D12_HEAP_FLAG_NONE, &buffer,
+                                                   D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                                   IID_PPV_ARGS(&timing->results))) ||
+            FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&timing->done))))
+            return; // this command buffer goes untimed
+    }
+    timing->ranges.clear();
+    timing->open.clear();
+    timing->count = 0;
+    timing->stamp(cmd);
+    std::lock_guard lock(dxrMutex);
+    openTimings[cmd] = std::move(timing);
+}
+
+void SdlGpuDevice::beginTiming(void* cmd, const char* name) {
+    std::lock_guard lock(dxrMutex);
+    const auto it = openTimings.find(cmd);
+    if (it == openTimings.end()) return;
+    DxrTiming& t = *it->second;
+    // Room for the ends of this range and the open ones, and for the command buffer's own.
+    if (t.count + t.open.size() + 3 > DxrTiming::kStamps) return t.open.push_back(DxrTiming::kStamps);
+    t.ranges.push_back({.name = name, .depth = std::uint32_t(t.open.size())});
+    t.open.push_back(t.ranges.size() - 1);
+    t.ranges.back().first = t.stamp(cmd);
+}
+
+void SdlGpuDevice::endTiming(void* cmd) {
+    std::lock_guard lock(dxrMutex);
+    const auto it = openTimings.find(cmd);
+    if (it == openTimings.end() || it->second->open.empty()) return;
+    DxrTiming& t = *it->second;
+    const std::size_t range = t.open.back();
+    t.open.pop_back();
+    if (range != DxrTiming::kStamps) t.ranges[range].last = t.stamp(cmd);
+}
+
+std::shared_ptr<SdlGpuDevice::DxrTiming> SdlGpuDevice::resolveTiming(void* cmd) {
+    std::shared_ptr<DxrTiming> timing;
+    {
+        std::lock_guard lock(dxrMutex);
+        auto entry = openTimings.extract(cmd);
+        if (entry.empty()) return {};
+        timing = std::move(entry.mapped());
+    }
+    const UINT end = timing->stamp(cmd);
+    for (const std::size_t range : timing->open)
+        if (range != DxrTiming::kStamps) timing->ranges[range].last = end;
+    quenchDxrCommands(cmd)->ResolveQueryData(timing->heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, timing->count,
+                                             timing->results.Get(), 0);
+    return timing;
+}
+
+void SdlGpuDevice::submittedTiming(const std::shared_ptr<DxrTiming>& timing, void* fence) {
+    if (!timing) return;
+    if (FAILED(quenchDxrQueue(m_device)->Signal(timing->done.Get(), ++timing->value))) return;
+    std::lock_guard lock(dxrMutex);
+    if (fence)
+        fenceTimings[fence] = timing;
+    else
+        freeTimings.push_back(timing);
+}
+
+void SdlGpuDevice::dropTiming(void* cmd) {
+    std::lock_guard lock(dxrMutex);
+    auto entry = openTimings.extract(cmd);
+    if (!entry.empty()) freeTimings.push_back(std::move(entry.mapped()));
+}
+
+void SdlGpuDevice::releaseTiming(void* fence) {
+    std::lock_guard lock(dxrMutex);
+    auto entry = fenceTimings.extract(fence);
+    if (!entry.empty()) freeTimings.push_back(std::move(entry.mapped()));
+}
+
+void SdlGpuDevice::clearTimings() {
+    std::lock_guard lock(dxrMutex);
+    openTimings.clear();
+    fenceTimings.clear();
+    freeTimings.clear();
+}
+
+namespace {
+// The timestamps of a command buffer whose SDL fence has signalled, in milliseconds from the first one. The fence of
+// the results follows it on the queue at once, so the wait is one for microseconds.
+std::vector<double> stampsOf(const SdlGpuDevice::DxrTiming& t, std::uint64_t frequency) {
+    if (t.done->GetCompletedValue() < t.value && FAILED(t.done->SetEventOnCompletion(t.value, nullptr))) return {};
+    const D3D12_RANGE written{0, t.count * sizeof(UINT64)};
+    void* data = nullptr;
+    if (FAILED(t.results->Map(0, &written, &data))) return {};
+    std::vector<UINT64> ticks(t.count);
+    std::memcpy(ticks.data(), data, written.End);
+    const D3D12_RANGE none{};
+    t.results->Unmap(0, &none);
+    std::vector<double> ms;
+    for (const UINT64 tick : ticks)
+        ms.push_back(tick > ticks.front() ? 1000.0 * double(tick - ticks.front()) / double(frequency) : 0.0);
+    return ms;
+}
+} // namespace
+
+std::optional<double> SdlGpuDevice::gpuMilliseconds(void* fence) const {
+    std::lock_guard lock(dxrMutex);
+    const auto it = fenceTimings.find(fence);
+    if (it == fenceTimings.end()) return std::nullopt;
+    const std::vector<double> ms = stampsOf(*it->second, timerFrequency);
+    return ms.empty() ? std::nullopt : std::optional(ms.back());
+}
+
+std::vector<GpuTiming> SdlGpuDevice::gpuTimings(void* fence) const {
+    std::lock_guard lock(dxrMutex);
+    const auto it = fenceTimings.find(fence);
+    if (it == fenceTimings.end()) return {};
+    const std::vector<double> ms = stampsOf(*it->second, timerFrequency);
+    std::vector<GpuTiming> out;
+    if (ms.empty()) return out;
+    for (const DxrTiming::Range& r : it->second->ranges)
+        out.push_back({.name = r.name,
+                       .milliseconds = ms[r.last] - ms[r.first],
+                       .startMilliseconds = ms[r.first],
+                       .endMilliseconds = ms[r.last],
+                       .depth = r.depth});
+    return out;
 }
 } // namespace quench::gpu::detail
