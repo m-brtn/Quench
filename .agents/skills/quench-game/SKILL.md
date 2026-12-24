@@ -117,8 +117,9 @@ Link what the game uses beside `quench_add_game()`:
   (`Renderer::addSurface`, `docs/render.md`, "Surface shaders"; in ray hits too with `quench_add_ray_hits()` and
   `SurfaceDesc::rayHitShaders`, [reference.md](reference.md), "Own surface shading") and game passes
   (`Renderer::addPass`). Define `QUENCH_SURFACE_BACKLIGHT` for direct light through leaves or
-  `QUENCH_SURFACE_SUN_FILTER` to filter cascaded visibility on a receiver before including
-  `quench/Surface.hlsli` (see `docs/render.md`, "Surface shaders").
+  `QUENCH_SURFACE_SUN_FILTER` to filter cascaded visibility on a receiver
+  (`QUENCH_SURFACE_TRACED_SUN`: what rays let through) before including `quench/Surface.hlsli` (see
+  `docs/render.md`, "Surface shaders").
 - **Experimental resident cluster LOD.** On checkouts with `RenderSettings::clusterLodErrorPixels`, try
   1.5 pixels for large rigid opaque meshes opted in at load time. Compare CPU selection with
   `gpuClusterLod` when available. `MeshStream::Part::clusterLod` enables background preparation.

@@ -473,6 +473,12 @@ float3 quenchLampHighlight(QuenchSurface s, float3 V, float3 toLamp, float radiu
 float QUENCH_SURFACE_SUN_FILTER(QuenchSurfaceInput i, float visibility);
 #endif
 
+#ifdef QUENCH_SURFACE_TRACED_SUN
+// The same for the sunlight that rays let through. They start at the depth of the image and give none to what faces
+// away from the sun there: a picture of a tree that turns to the camera decides for itself how it is lit.
+float3 QUENCH_SURFACE_TRACED_SUN(QuenchSurfaceInput i, float3 visibility);
+#endif
+
 #ifdef QUENCH_SURFACE_ENVIRONMENT
 // A local environment returns incoming specular radiance and its weight. Adjust the low-frequency
 // diffuse field in place. Local occlusion, screen hits and traced reflection confidence still apply.
@@ -538,6 +544,9 @@ float3 quenchShadeLayers(QuenchSurface s, QuenchSurfaceInput i, out float3 glaze
         sun *= quenchCloudShadow(quenchCloudShadowMap, quenchCloudShadowSampler, i.world);
     }
     [branch] if (quenchFrame.sunDir.w > 0.0 && (rayTraced & 1u) != 0u) {
+#ifdef QUENCH_SURFACE_TRACED_SUN
+        rayMask.rgb = saturate(QUENCH_SURFACE_TRACED_SUN(i, rayMask.rgb));
+#endif
         color += quenchDirectLight(s, V, quenchFrame.sunDir.xyz, sun * rayMask.rgb);
         [branch] if (coated) glaze += quenchCoatLight(s, V, quenchFrame.sunDir.xyz, sun * rayMask.rgb);
         shadow = luminance(rayMask.rgb);

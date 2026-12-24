@@ -1880,6 +1880,11 @@ scene.addMaterial({.surface = checker, .params = {...}});
   and returns a replacement clamped to 0..1, before the translucent shadow tint. It runs only in the
   forward shadow-map path. The Water section uses it on submerged sand. Guard the function with
   `#if defined(QUENCH_STAGE_FRAGMENT) && !QUENCH_SURFACE_HIT` if it reads the shadow map.
+- Define `QUENCH_SURFACE_TRACED_SUN` before that include to name a function
+  `float3 f(QuenchSurfaceInput i, float3 visibility)`, the same for ray-traced sun shadows. The rays start at the
+  depth of the image, along its slope, and what faces away from the sun there gets none of its light. A picture of a
+  tree that turns to the camera faces away from the sun in every view against the light, whatever its leaves do:
+  such a surface returns its own shade instead.
 - `QUENCH_SURFACE_VERTEX` names `void f(inout QuenchVertexIn v, InstanceData instance)`, run before the transform
   (wind, procedural motion). Build `surface_shadow_vs:vertex` too and pass it as `SurfaceDesc::shadowVertexShader`, so
   the shadows move with it. The ray tracing structures hold the mesh as it is, not as the function draws it, and the
