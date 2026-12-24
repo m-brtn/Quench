@@ -156,8 +156,12 @@ std::uint64_t SdlGpuDevice::recording(void* cmd) {
 bool SdlGpuDevice::supportsVkRay() const { return quenchVkSupported(m_device); }
 
 bool SdlGpuDevice::supportsDxr() const {
-    if (!SDL_GetHintBoolean("QUENCH_DXR", false)) return false;
     ID3D12Device* device = quenchDxrDevice(m_device);
+    // On by default where the adapter has memory of its own; QUENCH_DXR=0 or 1 decides on any adapter.
+    D3D12_FEATURE_DATA_ARCHITECTURE memory{};
+    const bool discrete =
+        SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE, &memory, sizeof(memory))) && !memory.UMA;
+    if (!SDL_GetHintBoolean("QUENCH_DXR", discrete)) return false;
     D3D12_FEATURE_DATA_D3D12_OPTIONS5 options{};
     D3D12_FEATURE_DATA_SHADER_MODEL model{D3D_SHADER_MODEL_6_5};
     ComPtr<ID3D12Device5> dxr;

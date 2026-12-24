@@ -31,7 +31,7 @@ vk_replace("    renderer->vkDestroyBuffer(" [=[
     }
     renderer->vkDestroyBuffer(]=])
 vk_replace("extensionCount + features->additionalDeviceExtensionCount);" "extensionCount + features->additionalDeviceExtensionCount + 3);")
-vk_replace("appInfo.apiVersion = features->usesCustomVulkanOptions" [=[appInfo.apiVersion = SDL_GetHintBoolean("QUENCH_VKRT", false) ? VK_API_VERSION_1_2 : features->usesCustomVulkanOptions]=])
+vk_replace("appInfo.apiVersion = features->usesCustomVulkanOptions" [=[appInfo.apiVersion = SDL_GetHintBoolean("QUENCH_VKRT", true) && vkGetInstanceProcAddr(VK_NULL_HANDLE, "vkEnumerateInstanceVersion") ? VK_API_VERSION_1_2 : features->usesCustomVulkanOptions]=])
 file(READ "${vk_hooks}/VkFeatures.inl" features)
 vk_replace("    vulkanResult = renderer->vkCreateDevice(" "${features}
     vulkanResult = renderer->vkCreateDevice(")

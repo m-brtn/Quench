@@ -79,8 +79,11 @@ const char* upscalingName(render::Upscaling mode) {
 
 const char* rayTracingWhyNot(const gpu::Caps& caps) {
 #if defined(_WIN32)
-    if (caps.driver == "direct3d12") return "DXR 1.1 unavailable or disabled. Set QUENCH_DXR=1 before launch.";
-    if (caps.driver == "vulkan") return "Vulkan ray queries unavailable or disabled. Set QUENCH_VKRT=1 before launch.";
+    if (caps.driver == "direct3d12")
+        return "No DXR 1.1 here, or turned off by QUENCH_DXR=0 (QUENCH_DXR=1 asks for it on an integrated GPU).";
+    if (caps.driver == "vulkan")
+        return "No Vulkan ray queries here, or turned off by QUENCH_VKRT=0 (QUENCH_VKRT=1 asks for them on an "
+               "integrated GPU).";
 #endif
     if (caps.backend == gpu::Backend::SdlGpu)
         return caps.driver == "vulkan" ? "SDL GPU (here Vulkan through MoltenVK) has no acceleration structures or "

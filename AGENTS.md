@@ -1310,7 +1310,9 @@ cmake/                 Dependencies (runtime pins), ShaderToolchain (shader comp
                        aligned to 8 bytes with 64-bit references; TracyPpqsort: Tracy's changes to PPQSort;
                        SdlVulkan3d: SDL GPU's 3D textures 2D-array compatible only as color targets, for MoltenVK;
                        SdlLevelSize: SDL GPU's shader blit and render passes with levels at least 1 x 1;
-                       SdlVulkanDefrag: no Vulkan defragmentation while another command buffer is open)
+                       SdlVulkanDefrag: no Vulkan defragmentation while another command buffer is open;
+                       SdlTracking: Direct3D 12 and Vulkan without a search through a command buffer's resources;
+                       SdlDescriptorHeaps: Direct3D 12 changes its descriptor heaps before they overflow)
 include/quench/        public headers per module: core/, physics/, assets/, audio/, animation/, navigation/,
                        weather/, particles/, water/, net/, assistant/, gpu/, app/, render/
 src/                   sources and internal headers per module (src/core/Platform.h: QUENCH_PLATFORM_*;

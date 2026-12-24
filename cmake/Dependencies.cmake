@@ -337,11 +337,14 @@ FetchContent_Declare(SDL3
     # textures are 2D-array compatible only as color targets (MoltenVK's portability subset has no 2D views of 3D
     # images). The shader blit (Direct3D 12's mipmaps) and render passes: a level at least 1 x 1 (the last levels
     # of a non-square texture). Vulkan: no defragmentation while another command buffer is open (it moved resources
-    # that one had bound).
+    # that one had bound). Direct3D 12 and Vulkan: no search through everything a command buffer uses at each bind.
+    # Direct3D 12: descriptor heaps that are changed before they overflow, with every table set again.
     PATCH_COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_LIST_DIR}/patches/SdlIosSimulator.cmake
           COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_LIST_DIR}/patches/SdlVulkan3d.cmake
           COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_LIST_DIR}/patches/SdlLevelSize.cmake
           COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_LIST_DIR}/patches/SdlVulkanDefrag.cmake
+          COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_LIST_DIR}/patches/SdlTracking.cmake
+          COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_LIST_DIR}/patches/SdlDescriptorHeaps.cmake
     SYSTEM
     EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(SDL3)

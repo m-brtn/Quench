@@ -1,11 +1,14 @@
-// Optional on the selected physical device. Keep SDL's feature chain intact on fallback.
+// Optional on the selected physical device. Keep SDL's feature chain intact on fallback. On by default on a discrete
+// GPU; QUENCH_VKRT=0 or 1 decides on any device.
 VkPhysicalDeviceAccelerationStructureFeaturesKHR structures = {
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
 VkPhysicalDeviceRayQueryFeaturesKHR queries = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
 VkPhysicalDeviceBufferDeviceAddressFeatures addresses = {
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES};
 renderer->rayQueries = false;
-if (SDL_GetHintBoolean("QUENCH_VKRT", false) && !features->usesCustomVulkanOptions &&
+if (SDL_GetHintBoolean("QUENCH_VKRT", renderer->physicalDeviceProperties.properties.deviceType ==
+                                          VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) &&
+    !features->usesCustomVulkanOptions &&
     renderer->physicalDeviceProperties.properties.apiVersion >= VK_API_VERSION_1_2) {
     const char* names[] = {VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME, VK_KHR_RAY_QUERY_EXTENSION_NAME,
                            VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME};

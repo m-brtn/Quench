@@ -47,7 +47,14 @@ already bound; that command buffer then samples the old image, left in `TRANSFER
 the open command buffers and defragments only when no other one is open: the demo's batch on Vulkan through MoltenVK
 failed in 3 of 16 parallel runs before it and in none of 24 after it. Reported to SDL as
 [libsdl-org/SDL#16685](https://github.com/libsdl-org/SDL/issues/16685) (an issue, not a pull request: SDL takes no
-AI-generated code); the patch goes when a release fixes it. The engine also stopped submitting the rain's cover
+AI-generated code); the patch goes when a release fixes it. Since 2026-12-24 the engine also carries
+`SdlTracking.cmake`: SDL GPU's Direct3D 12 and Vulkan drivers search the whole list of what a command buffer uses at
+every bind, which costs milliseconds of a frame with a large scene, more where rays list every mesh of it; the patch
+stamps a resource with the number of the last command buffer that listed it. `SdlDescriptorHeaps.cmake`, of the same
+day, is for Direct3D 12: SDL looks for room in its shader visible heaps for one descriptor before it writes a table of
+up to 16, so that the last table runs past the end of the heap of 2048 samplers, and after a change of heaps it leaves
+the tables set before in the heap that is gone. The patch makes room for a whole draw, sets every table again after a
+change and uses a table of samplers again when a command buffer has written the same one before. The engine also stopped submitting the rain's cover
 readback in a command buffer of its own while the frame's is open (`CommandBuffer::completionFence`). A web build
 needs no patch for its canvas: SDL's Emscripten driver measures the canvas at 1 x 1 to learn whether the page sizes
 it, and under a page zoom (Safari at 115%) that measures a little under 1, a 0 x 0 window; the app gives the canvas
