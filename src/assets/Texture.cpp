@@ -61,12 +61,6 @@ void pad(std::vector<std::uint8_t>& b, std::size_t align) {
     while (b.size() % align != 0) b.push_back(0);
 }
 
-const PixelFormatInfo* findVkFormat(std::uint32_t vkFormat) {
-    for (const PixelFormatInfo& info : kFormats)
-        if (info.vkFormat == vkFormat) return &info;
-    return nullptr;
-}
-
 PixelFormat formatOf(const PixelFormatInfo& info) { return PixelFormat(&info - kFormats.data()); }
 
 // The basic data format descriptor block of `format`: one sample per channel for RGBA8, one 128-bit sample for BC7
@@ -116,6 +110,12 @@ void writeDfd(std::vector<std::uint8_t>& b, PixelFormat format) {
 }
 
 } // namespace
+
+const PixelFormatInfo* detail::ktx2::findVkFormat(std::uint32_t vkFormat) {
+    for (const PixelFormatInfo& info : kFormats)
+        if (info.vkFormat == vkFormat) return &info;
+    return nullptr;
+}
 
 const PixelFormatInfo& pixelFormatInfo(PixelFormat format) { return kFormats[std::size_t(format)]; }
 

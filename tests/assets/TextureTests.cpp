@@ -102,6 +102,37 @@ QUENCH_TEST(ktx2_round_trip) {
     }
 }
 
+QUENCH_TEST(texture_skip_levels) {
+    const TextureSource sheet{4096, 1024, 13, true};
+    CHECK(sheet.skipLevels(0) == 0 && sheet.skipLevels(1) == 1 && sheet.skipLevels(2) == 2, "as asked");
+    CHECK(sheet.skipLevels(2, 2048) == 1, "the longer side stays at least 2048: %u", sheet.skipLevels(2, 2048));
+    CHECK(sheet.skipLevels(99) == 8, "blocks keep multiples of 4: %u", sheet.skipLevels(99));
+    CHECK((TextureSource{256, 256, 9, true}.skipLevels(2, 512)) == 0, "smaller than the bound: whole");
+    CHECK((TextureSource{256, 108, 9, true}.skipLevels(2)) == 0, "54 is no multiple of 4");
+    CHECK((TextureSource{256, 108, 9, false}.skipLevels(2)) == 2, "plain texels take any size");
+    CHECK((TextureSource{64, 64, 1, true}.skipLevels(2)) == 0, "the only level stays");
+    CHECK((TextureSource{16, 16, 0xFFFFFFFFu, false}.skipLevels(0xFFFFFFFFu)) == 4, "a corrupt level count");
+    CHECK(TextureSource{}.skipLevels(3) == 0, "no texture");
+
+    const TextureSupport bc7{.bc7 = true};
+    const std::vector<std::uint8_t> file = writeKtx2(gradient(PixelFormat::Bc7Srgb, 64, 32, 7)).value();
+    const Result<PreparedTexture> half = prepareTexture(file, bc7, 1);
+    REQUIRE(half.ok(), "half: %s", half.error().c_str());
+    CHECK(half->image.width == 32 && half->image.height == 16 && half->image.mipLevels == 6 &&
+              half->skippedLevels == 1 && half->source.width == 64 && half->source.height == 32 &&
+              half->source.mipLevels == 7 && half->source.blocks,
+          "half of 64 x 32: %u x %u, %u levels", half->image.width, half->image.height, half->image.mipLevels);
+    const Result<PreparedTexture> bounded = prepareTexture(file, bc7, 2, 32);
+    REQUIRE(bounded.ok(), "bounded: %s", bounded.error().c_str());
+    CHECK(bounded->image.width == 32 && bounded->skippedLevels == 1, "bounded: %u", bounded->image.width);
+    const Result<PreparedTexture> basis = prepareTexture(test::basisColorUastc(), bc7, 1);
+    const Result<PreparedTexture> whole = prepareTexture(test::basisColorUastc(), bc7);
+    REQUIRE(basis.ok() && whole.ok(), "Basis Universal");
+    CHECK(basis->skippedLevels == 1 && basis->image.width * 2 == whole->image.width &&
+              basis->source.width == whole->image.width && basis->image.format == whole->image.format,
+          "Basis Universal at half: %u of %u", basis->image.width, whole->image.width);
+}
+
 QUENCH_TEST(ktx2_rejects_corrupt) {
     const TextureImage image = gradient(PixelFormat::Bc7Srgb, 16, 16, 5);
     const std::vector<std::uint8_t> file = writeKtx2(image).value();

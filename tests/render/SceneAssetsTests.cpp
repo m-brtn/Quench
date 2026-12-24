@@ -392,6 +392,117 @@ QUENCH_TEST(scene_assets_texture_states) {
 
 // Basis Universal files: transcoded on the loading job to what the device samples, and again on a reload (hot reload
 // and the asset overlay replace a file the same way).
+// The sizes of loaded textures change under the same handles, whatever is still loading then.
+QUENCH_TEST(scene_assets_texture_sizes) {
+    QUENCH_GPU_DEVICE(device);
+    useDir(device, "scene_assets_texture_sizes");
+    // Green at full size, red from the second level on: what is resident shows in the frame.
+    assets::TextureImage image;
+    image.format = assets::PixelFormat::Rgba8Srgb;
+    image.width = image.height = 64;
+    for (std::uint32_t side = 64; side > 0; side /= 2) {
+        const std::array<std::uint8_t, 4> texel =
+            side == 64 ? std::array<std::uint8_t, 4>{20, 200, 20, 255} : std::array<std::uint8_t, 4>{200, 20, 20, 255};
+        ++image.mipLevels;
+        for (std::uint32_t i = 0; i < side * side; ++i) image.data.insert(image.data.end(), texel.begin(), texel.end());
+    }
+    Result<std::vector<std::uint8_t>> file = assets::writeKtx2(image);
+    REQUIRE(file, "writeKtx2: %s", file.error().c_str());
+    writeFile("tex/ground.ktx2", *file);
+    writeFile("tex/letters.ktx2", solidKtx2(20, 20, 200, 64));
+    writeFile("tex/small.ktx2", solidKtx2(20, 20, 200, 16));
+    {
+        Result<Renderer> renderer = Renderer::create(device, plainSettings());
+        REQUIRE(renderer, "%s", renderer.error().c_str());
+        Result<gpu::Texture> target = device.createTexture({.format = gpu::TextureFormat::Rgba8Unorm,
+                                                            .usage = gpu::TextureUsage::ColorTarget,
+                                                            .width = kSize,
+                                                            .height = kSize,
+                                                            .name = "scene assets target"});
+        REQUIRE(target, "%s", target.error().c_str());
+        Fixture f{device, std::move(*renderer), Scene(device), std::move(*target)};
+        f.scene.addLight({.type = LightType::Directional, .color = glm::vec3(3.0f), .direction = {0.0f, -1.0f, -0.2f}});
+        JobSystem jobs;
+        assets::AssetManager manager(jobs);
+        SceneAssets sceneAssets(f.scene, manager, {.textureMinSize = 16, .textureSkipLimit = [](std::string_view path) {
+                                                       return path == "tex/letters.ktx2" ? 1u : 99u;
+                                                   }});
+        const auto ground = sceneAssets.loadTexture("tex/ground.ktx2");
+        const auto letters = sceneAssets.loadTexture("tex/letters.ktx2");
+        const auto small = sceneAssets.loadTexture("tex/small.ktx2");
+        const TextureId handle = ground->texture();
+        const MeshData plane = planeMesh({4.0f, 4.0f});
+        const Result<MeshId> mesh = f.scene.addMesh(plane.desc("ground"));
+        REQUIRE(mesh, "%s", mesh.error().c_str());
+        MaterialDesc desc{.roughness = 1.0f};
+        desc.textures[0] = handle;
+        f.scene.addInstance({.mesh = *mesh, .material = f.scene.addMaterial(desc)});
+        const auto centre = [&] { return f.render().at({int(kSize) / 2, int(kSize) / 2}); };
+        // 64 texels over about 4 m, seen in 64 pixels of about 9 m: the second level, unless the view comes close.
+        f.view.view = glm::lookAt(glm::vec3(0, 1.0f, 0), glm::vec3(0), glm::vec3(0, 0, -1));
+
+        REQUIRE(settle(manager, sceneAssets), "the textures did not load");
+        CHECK(ground->width() == 64 && ground->skippedLevels() == 0 && ground->source().width == 64, "whole at first");
+        CHECK(green(centre()), "the largest level shows");
+        const std::uint64_t whole = ground->memory().gpu;
+
+        sceneAssets.changeTextureSkipLevels(1);
+        CHECK(sceneAssets.texturesChanging() == 2, "the small one stays: %u changing", sceneAssets.texturesChanging());
+        CHECK(ground.ready() && ground->width() == 64 && green(centre()), "the old pixels stay meanwhile");
+        REQUIRE(settle(manager, sceneAssets) && sceneAssets.texturesChanging() == 0, "half size did not settle");
+        CHECK(ground->width() == 32 && ground->mipLevels() == 6 && ground->skippedLevels() == 1, "half: %u",
+              ground->width());
+        CHECK(ground->texture() == handle && ground->memory().gpu < whole / 3 && red(centre()),
+              "same handle, less memory, the second level shows");
+        CHECK(small->width() == 16 && small->version() == 1, "below the bound: never read again");
+
+        // The latest call counts, also when it comes while a reload runs.
+        const std::uint32_t version = ground->version();
+        sceneAssets.changeTextureSkipLevels(2);
+        manager.update(); // the jobs start
+        sceneAssets.changeTextureSkipLevels(0);
+        sceneAssets.changeTextureSkipLevels(2);
+        sceneAssets.changeTextureSkipLevels(0);
+        REQUIRE(settle(manager, sceneAssets) && sceneAssets.texturesChanging() == 0, "the last size did not settle");
+        CHECK(ground->width() == 64 && letters->width() == 64 && green(centre()), "back to whole: %u, %u",
+              ground->width(), letters->width());
+        CHECK(ground->version() <= version + 2, "requests in between are not carried out one by one");
+        sceneAssets.changeTextureSkipLevels(2);
+        REQUIRE(settle(manager, sceneAssets), "quarter size did not settle");
+        CHECK(ground->width() == 16 && letters->width() == 32, "the limit of the lettering: %u, %u", ground->width(),
+              letters->width());
+
+        // A failed reload keeps the pixels and is not tried again until the next change.
+        writeFile("tex/ground.ktx2", std::array<std::uint8_t, 4>{1, 2, 3, 4});
+        sceneAssets.changeTextureSkipLevels(0);
+        REQUIRE(settle(manager, sceneAssets) && sceneAssets.texturesChanging() == 0, "a failure did not settle");
+        CHECK(ground.ready() && ground->width() == 16 && red(centre()), "the resident pixels stay");
+        const std::uint64_t loads = manager.stats().loadsStarted;
+        for (int i = 0; i < 5; ++i) {
+            manager.update();
+            sceneAssets.update();
+        }
+        CHECK(manager.idle() && manager.stats().loadsStarted == loads, "tried again after a failure");
+        writeFile("tex/ground.ktx2", *file);
+        sceneAssets.changeTextureSkipLevels(1);
+        REQUIRE(settle(manager, sceneAssets), "the repaired file did not settle");
+        CHECK(ground->width() == 32, "the next change reads the repaired file: %u", ground->width());
+
+        // Before a first load, and for what is loaded later.
+        writeFile("tex/late.ktx2", *file);
+        const auto late = sceneAssets.loadTexture("tex/late.ktx2");
+        sceneAssets.changeTextureSkipLevels(2);
+        REQUIRE(settle(manager, sceneAssets) && sceneAssets.texturesChanging() == 0, "the late texture did not settle");
+        CHECK(late->width() == 16 && late->version() == 1, "one read at the latest size: %u, version %u", late->width(),
+              late->version());
+        sceneAssets.setTextureSkipLevels(0);
+        for (int i = 0; i < 3; ++i) sceneAssets.update();
+        CHECK(manager.idle() && ground->width() == 16, "setTextureSkipLevels leaves loaded textures alone");
+        sceneAssets.changeTextureSkipLevels(1); // left running for the destructor
+    }
+    fs::setBackend(nullptr);
+}
+
 QUENCH_TEST(scene_assets_basis_textures) {
     QUENCH_GPU_DEVICE(device);
     useDir(device, "scene_assets_basis_textures");

@@ -163,21 +163,41 @@ Result<TextureImage> transcodeBasis(std::span<const std::uint8_t> file, PixelFor
     return image;
 }
 
+std::uint32_t TextureSource::skipLevels(std::uint32_t wanted, std::uint32_t minSize) const {
+    std::uint32_t skip = std::min({wanted, std::max(mipLevels, 1u) - 1, 31u}); // 31: a corrupt header's level count
+    const auto usable = [&](std::uint32_t levels) {
+        if (std::max(width, height) >> levels < std::max(minSize, 1u)) return false;
+        return !blocks ||
+               ((width >> levels) % 4 == 0 && (height >> levels) % 4 == 0 && std::min(width, height) >> levels);
+    };
+    while (skip > 0 && !usable(skip)) --skip;
+    return skip;
+}
+
 Result<PreparedTexture> prepareTexture(std::span<const std::uint8_t> file, const TextureSupport& support,
-                                       std::uint32_t skipLevels) {
+                                       std::uint32_t skipLevels, std::uint32_t minSize) {
     PreparedTexture prepared;
     if (isBasisKtx2(file)) {
         Result<BasisInfo> info = readBasisInfo(file);
         if (!info) return Error{info.error()};
         const PixelFormat target = basisTarget(*info, support);
-        Result<TextureImage> image = transcodeBasis(file, target, skipLevels);
+        prepared.source = {info->width, info->height, info->mipLevels, pixelFormatInfo(target).blockSize > 1};
+        prepared.skippedLevels = prepared.source.skipLevels(skipLevels, minSize);
+        Result<TextureImage> image = transcodeBasis(file, target, prepared.skippedLevels);
         if (!image) return Error{image.error()};
         prepared.image = std::move(*image);
         prepared.basis = info->codec;
         prepared.decodedOnCpu = pixelFormatInfo(target).blockSize == 1;
         return prepared;
     }
-    Result<TextureImage> image = readKtx2(file, skipLevels);
+    // Only the sizes in the header: readKtx2 checks the file and says what is wrong with it.
+    if (file.size() >= kHeaderBytes) {
+        const PixelFormatInfo* info = findVkFormat(get32(file.data() + 12));
+        prepared.source = {get32(file.data() + 20), get32(file.data() + 24), std::max(get32(file.data() + 40), 1u),
+                           info && info->blockSize > 1};
+        prepared.skippedLevels = prepared.source.skipLevels(skipLevels, minSize);
+    }
+    Result<TextureImage> image = readKtx2(file, prepared.skippedLevels);
     if (!image) return Error{image.error()};
     const PixelFormat format = image->format;
     if ((format == PixelFormat::Bc7 || format == PixelFormat::Bc7Srgb) && !support.bc7) {

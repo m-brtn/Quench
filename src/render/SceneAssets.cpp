@@ -63,18 +63,27 @@ struct SceneAssets::Impl {
     MaterialId loadingMaterial;
     MaterialId failedMaterial;
     std::vector<std::byte> checker = checkerPixels();
+    std::vector<TextureAsset*> textures; // every cached one
+    std::uint32_t texturesChanging = 0;
+    std::uint32_t texturesReplaced = 0; // by the change of size that is going on, for its log line
     assets::AssetRef<ModelAsset> none;
 };
 
 // ------------------------------------------------------------------ textures
 
-TextureAsset::TextureAsset(SceneAssets& owner)
-    : m_owner(owner), m_texture(owner.m_scene.addEmptyTexture()), m_skipLevels(owner.m_settings.textureSkipLevels),
-      m_support(owner.m_support) {}
+TextureAsset::TextureAsset(SceneAssets& owner, std::string_view path)
+    : m_owner(owner), m_texture(owner.m_scene.addEmptyTexture()), m_wantedSkip(owner.textureSkip(path)),
+      m_minSize(owner.m_settings.textureMinSize), m_support(owner.m_support) {
+    owner.m_impl->textures.push_back(this);
+}
+
+TextureAsset::~TextureAsset() { std::erase(m_owner.m_impl->textures, this); }
+
+void TextureAsset::begin() { m_jobSkip = m_wantedSkip; }
 
 Result<void> TextureAsset::decode(fs::Bytes bytes) {
     const auto start = std::chrono::steady_clock::now();
-    Result<assets::PreparedTexture> prepared = assets::prepareTexture(bytes, m_support, m_skipLevels);
+    Result<assets::PreparedTexture> prepared = assets::prepareTexture(bytes, m_support, m_jobSkip, m_minSize);
     if (!prepared) return Error{prepared.error()};
     m_pending = std::move(*prepared);
     m_pendingMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
@@ -92,6 +101,8 @@ Result<void> TextureAsset::finish() {
     m_width = image.width;
     m_height = image.height;
     m_mipLevels = image.mipLevels;
+    m_source = prepared.source;
+    m_skippedLevels = prepared.skippedLevels;
     m_format = image.format;
     m_gpuBytes = image.data.size();
     m_decodedOnCpu = prepared.decodedOnCpu;
@@ -347,7 +358,8 @@ SceneAssets::SceneAssets(Scene& scene, assets::AssetManager& manager, const Scen
                                                 .roughness = 0.6f,
                                                 .name = "missing"});
     manager.registerType<TextureAsset>(
-        "texture", [this](std::string_view) { return std::unique_ptr<TextureAsset>(new TextureAsset(*this)); },
+        "texture",
+        [this](std::string_view path) { return std::unique_ptr<TextureAsset>(new TextureAsset(*this, path)); },
         settings.textureBudget);
     manager.registerType<ModelAsset>(
         "model", [this](std::string_view) { return std::unique_ptr<ModelAsset>(new ModelAsset(*this)); },
@@ -381,6 +393,64 @@ assets::AssetRef<TextureAsset> SceneAssets::loadTexture(std::string_view path, f
 
 assets::AssetRef<ModelAsset> SceneAssets::loadModel(std::string_view path, float priority) {
     return m_manager.load<ModelAsset>(path, priority);
+}
+
+std::uint32_t SceneAssets::textureSkip(std::string_view path) const {
+    const std::uint32_t levels = m_settings.textureSkipLevels;
+    return levels > 0 && m_settings.textureSkipLimit ? std::min(levels, m_settings.textureSkipLimit(path)) : levels;
+}
+
+void SceneAssets::changeTextureSkipLevels(std::uint32_t levels) {
+    m_settings.textureSkipLevels = levels;
+    for (TextureAsset* texture : m_impl->textures) {
+        const std::uint32_t wanted = textureSkip(texture->path());
+        if (wanted == texture->m_wantedSkip) continue;
+        texture->m_wantedSkip = wanted;
+        texture->m_changing = true;
+        texture->m_asked = false;
+    }
+    updateTextureSizes();
+}
+
+std::uint32_t SceneAssets::texturesChanging() const { return m_impl->texturesChanging; }
+
+void SceneAssets::updateTextureSizes() {
+    const std::uint32_t before = m_impl->texturesChanging;
+    std::uint32_t changing = 0;
+    // Decoded pixels wait in memory for their upload: only a few textures are asked for at a time.
+    const auto atOnce = std::uint32_t(std::max(m_manager.settings().maxLoadsInFlight, 1));
+    std::uint32_t reloading = 0;
+    for (const TextureAsset* texture : m_impl->textures) reloading += texture->reloading() ? 1u : 0u;
+    for (TextureAsset* texture : m_impl->textures) {
+        if (!texture->m_changing) continue;
+        // A load or reload under way: it uses the latest request if its job has not started, else this waits for it.
+        if (texture->state() == assets::AssetState::Loading || texture->reloading()) {
+            ++changing;
+            continue;
+        }
+        const bool resident =
+            texture->m_skippedLevels == texture->m_source.skipLevels(texture->m_wantedSkip, texture->m_minSize);
+        const bool failed = texture->state() == assets::AssetState::Failed ||
+                            (texture->m_asked && texture->m_jobSkip == texture->m_wantedSkip);
+        if (resident || failed) {
+            if (texture->m_asked && resident) ++m_impl->texturesReplaced;
+            texture->m_changing = false;
+            continue;
+        }
+        ++changing;
+        if (reloading >= atOnce) continue;
+        texture->m_asked = true;
+        m_manager.reload(texture->id(), true);
+        ++reloading;
+    }
+    m_impl->texturesChanging = changing;
+    if (before > 0 && changing == 0) {
+        std::uint64_t bytes = 0;
+        for (const TextureAsset* texture : m_impl->textures) bytes += texture->m_gpuBytes;
+        log::info("assets", "texture sizes changed: {} largest levels left out, {} textures replaced, {} hold {} MiB",
+                  m_settings.textureSkipLevels, m_impl->texturesReplaced, m_impl->textures.size(), bytes >> 20);
+        m_impl->texturesReplaced = 0;
+    }
 }
 
 namespace {
@@ -500,6 +570,7 @@ void SceneAssets::retire(MeshId mesh, MaterialId material) {
 }
 
 void SceneAssets::update() {
+    if (m_impl->texturesChanging > 0) updateTextureSizes();
     for (std::uint32_t i = 0; i < m_impl->placed.capacity(); ++i) {
         Impl::Placed* placed = m_impl->placed.slot(i);
         if (!placed) continue;

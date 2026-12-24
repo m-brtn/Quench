@@ -2,6 +2,8 @@
 
 // The KTX 2.0 header layout shared by Texture.cpp (plain files) and Basis.cpp (Basis Universal files).
 
+#include <quench/assets/Texture.h>
+
 #include <cstddef>
 #include <cstdint>
 
@@ -19,5 +21,8 @@ inline std::uint32_t get32(const std::uint8_t* p) {
 inline std::uint64_t get64(const std::uint8_t* p) {
     return std::uint64_t(get32(p)) | std::uint64_t(get32(p + 4)) << 32;
 }
+
+// The plain format a header names (Texture.cpp); null when it is not supported.
+const PixelFormatInfo* findVkFormat(std::uint32_t vkFormat);
 
 } // namespace quench::assets::detail::ktx2

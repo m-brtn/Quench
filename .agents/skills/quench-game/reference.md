@@ -421,6 +421,14 @@ share one level. Keep the highest detail needed by any placement and use hystere
 distance thresholds. While `m_crate->reloading()`, the old model stays visible and new requests
 return false. See `docs/assets.md`.
 
+For a texture quality setting call `m_sceneAssets->changeTextureSkipLevels(levels)` in the running game: 0 is
+full size, each level halves the sides. Loaded textures are read again in the background under the same handles;
+`texturesChanging()` counts the ones left. Set `SceneAssetsSettings::textureMinSize` (512, for example) so that small
+maps stay whole, and `textureSkipLimit` to let instruments and lettering give up fewer levels. `setTextureSkipLevels`
+changes later loads only. A texture's `source()` (`assets::TextureSource`: the file's `width`, `height`, `mipLevels`,
+`blocks` for a block format, `skipLevels()` for how many levels can go) and `skippedLevels()` tell what is resident.
+See `docs/assets.md`.
+
 Textures for the game's own materials: the handle is valid at once (white until loaded), so the material can be
 added in `init`. Keep the references as members, released before `SceneAssets` like the models.
 

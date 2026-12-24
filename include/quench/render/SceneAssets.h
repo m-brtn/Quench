@@ -48,11 +48,17 @@ public:
     std::optional<assets::BasisCodec> basisCodec() const { return m_basis; }
     // How long reading the file took on its job (with BC7 decoding or Basis Universal transcoding), in milliseconds.
     double decodeMilliseconds() const { return m_decodeMs; }
+    // The file's own size and levels, and how many of its largest levels the resident pixels leave out.
+    const assets::TextureSource& source() const { return m_source; }
+    std::uint32_t skippedLevels() const { return m_skippedLevels; }
+
+    ~TextureAsset() override;
 
 private:
     friend class SceneAssets;
-    explicit TextureAsset(SceneAssets& owner);
+    TextureAsset(SceneAssets& owner, std::string_view path);
 
+    void begin() override;
     Result<void> decode(fs::Bytes bytes) override;
     std::uint64_t uploadBytes() const override;
     Result<void> finish() override;
@@ -62,12 +68,17 @@ private:
 
     SceneAssets& m_owner;
     TextureId m_texture;
-    // Fixed at creation: decode() runs on a job.
-    std::uint32_t m_skipLevels = 0;
+    std::uint32_t m_wantedSkip = 0; // the latest request
+    std::uint32_t m_jobSkip = 0;    // begin()'s copy: decode() runs on a job
+    std::uint32_t m_minSize = 0;    // like m_support fixed at creation
+    bool m_changing = false;        // a change of m_wantedSkip is not dealt with yet
+    bool m_asked = false;           // the manager was asked to reload for it
     assets::TextureSupport m_support;
     std::optional<assets::PreparedTexture> m_pending; // decoded on a job, uploaded by finish()
     double m_pendingMs = 0.0;
     std::uint32_t m_width = 0, m_height = 0, m_mipLevels = 0;
+    assets::TextureSource m_source;
+    std::uint32_t m_skippedLevels = 0;
     assets::PixelFormat m_format = assets::PixelFormat::Rgba8;
     std::uint64_t m_gpuBytes = 0;
     bool m_decodedOnCpu = false;
@@ -163,6 +174,10 @@ struct SceneAssetsSettings {
     // model path and desc.name are borrowed for the duration of the call.
     // Bind a surface without replacing the model's textures or PBR values.
     std::function<void(std::string_view, MaterialDesc&)> configureMaterial{};
+    std::uint32_t textureMinSize = 0; // leaving levels out never takes a longer side below this (0: no bound)
+    // Main thread. The most levels the texture of a path may leave out, whatever textureSkipLevels says: for lettering
+    // and instruments that must stay readable. Asked when a texture is first loaded and when the levels change.
+    std::function<std::uint32_t(std::string_view)> textureSkipLimit{};
 };
 
 class SceneAssets {
@@ -205,6 +220,13 @@ public:
     const SceneAssetsSettings& settings() const { return m_settings; }
     // For textures and models loaded from now on.
     void setTextureSkipLevels(std::uint32_t levels) { m_settings.textureSkipLevels = levels; }
+    // The same for the textures that are loaded too, a quality setting in a running game: every texture whose size
+    // changes is read again in the background and replaced under the same handles within the manager's upload budget;
+    // until then it shows its old pixels, and keeps them when reading fails (no second try until the next change).
+    // The latest call counts, whatever is still loading. Needs update() every frame.
+    void changeTextureSkipLevels(std::uint32_t levels);
+    // Textures that changeTextureSkipLevels() has not brought to their new size yet.
+    std::uint32_t texturesChanging() const;
     void setModelLod(std::uint32_t lod) { m_settings.modelLod = lod; }
     // The device samples BC7 (otherwise cooked BC7 textures are decoded to RGBA8 on load).
     bool bcTextures() const { return m_support.bc7; }
@@ -219,6 +241,8 @@ private:
     struct Impl;
 
     void retire(MeshId mesh, MaterialId material);
+    std::uint32_t textureSkip(std::string_view path) const;
+    void updateTextureSizes();
 
     Scene& m_scene;
     assets::AssetManager& m_manager;

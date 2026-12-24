@@ -178,7 +178,7 @@ void AssetManager::setPriority(AssetId id, float priority) {
     if (auto it = m_impl->assets.find(id); it != m_impl->assets.end()) it->second->m_priority = priority;
 }
 
-void AssetManager::reload(AssetId id) {
+void AssetManager::reload(AssetId id, bool quiet) {
     auto it = m_impl->assets.find(id);
     if (it == m_impl->assets.end()) return;
     Asset* asset = it->second.get();
@@ -189,6 +189,7 @@ void AssetManager::reload(AssetId id) {
         asset->m_reloadPending = true;
     else
         asset->m_state = AssetState::Loading; // a failed load tries again; its placeholder stays meanwhile
+    asset->m_quietReload = quiet;
     asset->m_notBefore = m_impl->now();
     m_impl->queued.push_back(asset);
 }
@@ -280,7 +281,10 @@ void AssetManager::update() {
             asset->m_version++;
             if (reloading) {
                 s.reloads++;
-                log::info("assets", "reloaded {} '{}'", type, asset->m_path);
+                if (asset->m_quietReload)
+                    log::debug("assets", "reloaded {} '{}'", type, asset->m_path);
+                else
+                    log::info("assets", "reloaded {} '{}'", type, asset->m_path);
             } else {
                 s.loadsFinished++;
             }
@@ -321,6 +325,7 @@ void AssetManager::update() {
         asset->m_modified = fs::assetModifiedTime(asset->m_path).value_or(-1);
         asset->m_jobRunning = true;
         asset->m_decodeError.clear();
+        asset->begin();
         s.running.push_back(asset);
         s.loadsStarted++;
         asset->m_job = m_jobs.run(

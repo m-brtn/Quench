@@ -67,6 +67,9 @@ public:
 protected:
     Asset() = default;
 
+    // On the main thread, right before the job of a load or reload starts: take a copy of whatever decode() uses and
+    // the main thread may change meanwhile.
+    virtual void begin() {}
     // On a job thread: decode the file's bytes and keep the result for finish(). Touches only the asset's own pending
     // data (a reload decodes while the main thread uses the resident data).
     virtual Result<void> decode(fs::Bytes bytes) = 0;
@@ -102,6 +105,7 @@ private:
     std::int64_t m_modified = -1; // file modification time at the last load (-1: unknown)
     bool m_jobRunning = false;
     bool m_reloadPending = false;
+    bool m_quietReload = false;
     std::string m_decodeError; // written by the job, read after it is done
     Job m_job;
 };
@@ -219,8 +223,9 @@ public:
     // Reorders queued loads and uploads.
     void setPriority(AssetId id, float priority);
     // Loads the file again and swaps the new data in under the same ID; the old data stays until then (and if the
-    // reload fails).
-    void reload(AssetId id);
+    // reload fails). Nothing happens while the asset loads or reloads already. `quiet` logs success at the debug
+    // level: for reloads by the dozen that the caller sums up itself.
+    void reload(AssetId id, bool quiet = false);
     void setBudget(std::string_view typeName, AssetMemory budget);
     // Drops every unreferenced asset now.
     void evictUnreferenced();

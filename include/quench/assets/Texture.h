@@ -105,15 +105,30 @@ PixelFormat basisTarget(const BasisInfo& info, const TextureSupport& support);
 Result<TextureImage> transcodeBasis(std::span<const std::uint8_t> file, PixelFormat target,
                                     std::uint32_t skipLevels = 0);
 
+// What a texture file holds, whatever part of it is loaded.
+struct TextureSource {
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint32_t mipLevels = 0;
+    bool blocks = false; // stored in, or transcoded to, a block format
+
+    // How many of the largest levels can be left out when `wanted` are asked for: the smallest level always stays, the
+    // longer side stays at least `minSize` (0: no bound), and a block format keeps sides that are multiples of 4
+    // (Metal's rule for level 0).
+    std::uint32_t skipLevels(std::uint32_t wanted, std::uint32_t minSize = 0) const;
+};
+
 // A KTX2 file made ready for a device with `support`: a plain file as readKtx2 reads it, BC7 decoded to RGBA8 where
 // the device cannot sample BC7 (ASTC 4x4 there is an error: the runtime has no ASTC decoder); a Basis Universal file
-// transcoded to basisTarget().
+// transcoded to basisTarget(). TextureSource::skipLevels(skipLevels, minSize) of the largest levels are left out.
 struct PreparedTexture {
     TextureImage image;
+    TextureSource source;            // the file's own size, before any level was left out
+    std::uint32_t skippedLevels = 0; // of its largest levels, not in `image`
     std::optional<BasisCodec> basis; // the file's codec when it was a Basis Universal file
     bool decodedOnCpu = false;       // RGBA8 that the file did not hold: a block format the device cannot sample
 };
 Result<PreparedTexture> prepareTexture(std::span<const std::uint8_t> file, const TextureSupport& support,
-                                       std::uint32_t skipLevels = 0);
+                                       std::uint32_t skipLevels = 0, std::uint32_t minSize = 0);
 
 } // namespace quench::assets

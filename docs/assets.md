@@ -69,13 +69,14 @@ quench::render::ModelInstanceId placed = sceneAssets.addModel(crate, transform);
 - **Reload**: `reload(id)` reads the file again and swaps the new data in under the same ID and handles; the old data
   stays until then, and also if the reload fails. With hot reload on (`--hot-reload`,
   `AssetManagerSettings::hotReload`) the manager polls the modification time of every loaded file twice a second and
-  reloads what changed. On a device, see [Hot reload on a device](#hot-reload-on-a-device).
+  reloads what changed. `reload(id, true)` logs success at the debug level only, for reloads by the dozen. On a
+  device, see [Hot reload on a device](#hot-reload-on-a-device).
 - **Simulated latency** (`--asset-latency S`, `setSimulatedLatency`): every load waits S seconds before it starts, to
   see and test the placeholders.
 - **Stats**: `stats()` gives counts (loading, ready, failed, queued, decoding, waiting for upload), totals (loads,
   reloads, evictions) and per type the cached count, memory and budget; `forEach` lists the assets.
 - **A new asset type** derives from `Asset` (`decode` on a job, `uploadBytes`, `finish` and `unload` on the main
-  thread, `residentMemory`) and is registered with `registerType<T>(name, factory, budget)`. Sounds are one
+  thread, `residentMemory`; optionally `begin` on the main thread right before the job, to copy settings it uses) and is registered with `registerType<T>(name, factory, budget)`. Sounds are one
   (`audio::SoundAsset`, type `"sound"`, registered by `audio::AudioSystem`: decoded to float PCM on the load job, CPU
   memory only, budget `AudioSettings::soundBudget`; [Audio](audio.md#sounds)), and stage 8 skeletons, clip sets and
   animation graphs (`animation::SkeletonAsset`, `ClipSetAsset`, `GraphAsset`, types `"skeleton"`, `"animation"`,
@@ -125,7 +126,17 @@ original files or delete the app.
   device samples ([Basis Universal](#basis-universal)): `basisCodec()` names its codec, `format()` the result,
   `decodeMilliseconds()` how long the job's read, decode or transcode took; `SceneAssets::textureSupport()` gives
   the formats `gpu::Caps` allow, and one log line per `SceneAssets` says what each codec becomes on the device.
-  `SceneAssetsSettings::textureSkipLevels` leaves out the largest mip levels.
+  `SceneAssetsSettings::textureSkipLevels` leaves out the largest mip levels: one level is a quarter of the memory.
+  `textureMinSize` keeps the longer side at a size below which there is little to save, and `textureSkipLimit` says
+  per path how many levels a texture may give up (instruments and lettering stay legible that way). A block format
+  keeps sides that are multiples of 4. `source()` has the file's own size, `skippedLevels()` what is left out of it.
+- **A texture setting in a running game**: `SceneAssets::changeTextureSkipLevels(levels)` also changes the textures
+  that are loaded (`setTextureSkipLevels` is for later loads only). Each texture whose size really changes is read
+  again on a job and replaced under the same `TextureId` within the manager's upload budget, at most
+  `maxLoadsInFlight` at a time; it shows its old pixels until then, and keeps them when the file cannot be read
+  (one warning, no second try until the next change). The latest call counts, also for loads under way.
+  `texturesChanging()` counts what is left, and one line sums up a change. It needs `SceneAssets::update()` every
+  frame. The whole file is read whatever its resident size, so loading from disk does not get faster.
 - `ModelAsset`: a `.qmodel` file: one scene mesh and material per part, its textures loaded as `TextureAsset`s.
   `SceneAssetsSettings::configureMaterial` optionally receives the model path and a mutable
   `MaterialDesc&` after the loader fills in its textures and material values. This runs on
