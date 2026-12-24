@@ -3,6 +3,7 @@
 
 #include "Test.h"
 #include "render/Effects.h"
+#include "render/RayTracing.h"
 #include "render/SlotMap.h"
 
 #include <quench/render/Cascades.h>
@@ -453,4 +454,29 @@ QUENCH_TEST(daylight_follows_the_sun) {
     const glm::vec3 d = skyDirection(30.0f, 90.0f);
     CHECK(std::abs(d.y - 0.5f) < 1e-5f && d.x > 0.0f && std::abs(d.z) < 1e-5f, "direction %f %f %f", double(d.x),
           double(d.y), double(d.z));
+}
+
+// The tables of the rays: doubled while small, then little more than they hold, and never past the driver's limit.
+QUENCH_TEST(ray_table_sizes) {
+    using render::detail::rayTableSize;
+    constexpr std::uint32_t MiB = 1u << 20, step = 16 * MiB, limit = UINT32_MAX - 255u;
+    CHECK(rayTableSize(0, 0, step, limit) == 256, "a placeholder: %u", rayTableSize(0, 0, step, limit));
+    CHECK(rayTableSize(256, 5000, step, limit) == 8192, "doubled: %u", rayTableSize(256, 5000, step, limit));
+    CHECK(rayTableSize(0, 342 * MiB, step, limit) == 352 * MiB, "the next step: %u",
+          rayTableSize(0, 342 * MiB, step, limit));
+    CHECK(rayTableSize(304 * MiB, 305 * MiB, step, limit) == 352 * MiB, "an eighth over the last one: %u",
+          rayTableSize(304 * MiB, 305 * MiB, step, limit));
+    CHECK(rayTableSize(3000 * MiB, 4000 * MiB, step, limit) == 4000 * MiB, "near the end of the range: %u",
+          rayTableSize(3000 * MiB, 4000 * MiB, step, limit));
+    CHECK(rayTableSize(0, limit - 3, step, limit) == limit, "not past it: %u", rayTableSize(0, limit - 3, step, limit));
+    CHECK(rayTableSize(0, limit + 1, step, limit) == 0, "over it");
+    std::uint32_t size = 0, tables = 0;
+    for (std::uint32_t bytes = 0; bytes <= 400 * MiB; bytes += MiB / 2) {
+        if (size > 0 && bytes <= size) continue;
+        size = rayTableSize(size, bytes, step, limit);
+        ++tables;
+        CHECK(size >= bytes, "%u bytes do not fit into %u", bytes, size);
+        CHECK(bytes < 128 * MiB || size <= bytes + bytes / 8 + step, "%u bytes take %u", bytes, size);
+    }
+    CHECK(tables < 40, "a table that grows by 0.5 MiB to 400 MiB is made %u times", tables);
 }

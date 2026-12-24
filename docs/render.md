@@ -274,6 +274,13 @@ intended view. Extra draws, buffer traffic and CPU tests can cost more than the 
   farther is drawn as before. Native lists with temporal Hi-Z and the cluster visibility buffer keep their own depth.
   A prepass is not added for this alone: over the whole view, measured from the air, from the shore and in a wood, it
   cost about as much as it saved.
+- **The rays' data on the GPU.** Ray tracing holds a second copy of every mesh it can hit, the acceleration
+  structures and the hit textures: hundreds of MiB in a large scene (`RenderStats::rayMemoryBytes`, also in frames
+  without rays). When no frame has wanted rays for `RenderSettings::rayHoldFrames` (default 600), all of it is freed.
+  The next frame that traces builds everything at once, which shows as a hitch, so set 0 (keep) in a game whose views
+  switch the rays off and on by themselves. A frame with `raysIdle` counts as one that wants rays. The bottom levels
+  belong to the scene and go only when no renderer that draws the scene traces it. The copies of the meshes grow in
+  steps of 16 MiB (64 MiB on SDL GPU) with up to an eighth to spare. They do not shrink while rays are in use.
 - **A range for the rays.** Set both `indirectRange` and `reflectionRange` and the prepass draws only what lies
   within the longer one, the tracing passes cover only that part of the screen, and a frame without a surface in
   reach traces nothing (`RenderStats::raysIdle`): a map seen from high above pays for no ray. Beyond the reach of its

@@ -138,11 +138,7 @@ bool RayTracing::init(gpu::Device& device, std::uint32_t& pipelines, const RaySa
         log::error("render", "ray tracing pipelines failed (logged); shadow maps");
         return false;
     }
-    // Bound when no instance needs them.
-    if (!ensureBuffer(m_vertices, m_vertexBytes, 256, "render ray vertices") ||
-        !ensureBuffer(m_indices, m_indexBytes, 256, "render ray indices") ||
-        !ensureBuffer(m_instanceTable, m_instanceBytes, 256, "render ray instances"))
-        return false;
+    if (!ensurePlaceholders()) return false;
     m_available = true;
 
     if (!shaders::render_raylight.find("rt_reflect_fs")) {
@@ -275,16 +271,15 @@ bool RayTracing::ensureSurfacePipelines() {
 bool RayTracing::ensureBuffer(gpu::Buffer& buffer, std::uint32_t& capacity, std::uint32_t bytes, const char* name) {
     if (buffer && capacity >= bytes) return true;
     // Rounding the Saltmarsh vertex table to 1 GiB made both Windows drivers return zeroes on reads.
-    // Grow large buffers in 64 MiB steps and keep the descriptor below that boundary.
-    constexpr std::uint32_t step = 64u << 20;
-    constexpr std::uint32_t limit = (1u << 30) - 256u;
+    // Grow large buffers in 64 MiB steps there and keep the descriptor below that boundary.
     const bool sdl = m_device->caps().backend == gpu::Backend::SdlGpu;
-    if (sdl && bytes > limit) {
+    const std::uint32_t step = sdl ? 64u << 20 : 16u << 20;
+    const std::uint32_t limit = sdl ? (1u << 30) - 256u : UINT32_MAX - 255u;
+    const std::uint32_t size = rayTableSize(capacity, bytes, step, limit);
+    if (size == 0) {
         log::error("render", "{} needs {} bytes, exceeding the ray table limit of {}", name, bytes, limit);
         return false;
     }
-    const std::uint32_t size =
-        sdl && bytes > step ? std::min(limit, (bytes + step - 1) & ~(step - 1)) : grown(capacity, bytes, 256);
     Result<gpu::Buffer> b =
         m_device->createBuffer({.usage = gpu::BufferUsage::GraphicsStorageRead | gpu::BufferUsage::ComputeStorageRead,
                                 .size = size,
@@ -296,6 +291,57 @@ bool RayTracing::ensureBuffer(gpu::Buffer& buffer, std::uint32_t& capacity, std:
     buffer = std::move(*b);
     capacity = size;
     return true;
+}
+
+void SceneImpl::releaseRayStructures() {
+    for (std::uint32_t i = 0; i < meshes.capacity(); ++i) {
+        MeshEntry* mesh = meshes.slot(i);
+        if (!mesh) continue;
+        mesh->rayStructure = {};
+        mesh->rayCompaction = MeshEntry::Compaction::None;
+        mesh->solid = {};
+    }
+    for (std::uint32_t i = 0; i < instances.capacity(); ++i) {
+        InstanceEntry* instance = instances.slot(i);
+        if (!instance) continue;
+        instance->rayStructure = {};
+        instance->rayRefits = 0;
+    }
+    rayStructures = false;
+    raylessFrames = 0;
+    ++rayReleases;
+}
+
+// Bound when no instance needs the tables.
+bool RayTracing::ensurePlaceholders() {
+    return ensureBuffer(m_vertices, m_vertexBytes, 256, "render ray vertices") &&
+           ensureBuffer(m_indices, m_indexBytes, 256, "render ray indices") &&
+           ensureBuffer(m_instanceTable, m_instanceBytes, 256, "render ray instances");
+}
+
+void RayTracing::releaseData() {
+    m_top = {};
+    m_topBottoms.clear();
+    m_topRefits = 0;
+    m_structureBytes = 0;
+    m_instances.clear();
+    m_data.clear();
+    m_solidPlaces.clear();
+    m_solidTriangles = {};
+    m_tableMeshes.clear();
+    m_tableScene = 0;
+    m_tableAll = false;
+    m_alphaTextures.clear();
+    for (HitArray* array : {&m_hitColor, &m_hitLinear}) {
+        array->texture = {};
+        array->layers.clear();
+    }
+    m_transfer = {};
+    m_vertices = {};
+    m_indices = {};
+    m_instanceTable = {};
+    m_transferBytes = m_vertexBytes = m_indexBytes = m_instanceBytes = 0;
+    if (m_available && !ensurePlaceholders()) m_available = false; // logged
 }
 
 bool RayTracing::createTarget(gpu::Texture& out, TextureFormat format, std::uint32_t width, std::uint32_t height,
@@ -963,7 +1009,7 @@ bool RayTracing::build(gpu::CommandBuffer& commands, const SceneImpl& scene, std
     }
     // The same bottom levels in the same order (instances that only moved): a refit, and a build now and then, as
     // a refitted top level grows worse the farther its instances move.
-    const bool refit = !replaced && m_topRefits < kTopRefitsPerBuild &&
+    const bool refit = !replaced && m_topRefits < kTopRefitsPerBuild && m_topReleases == scene.rayReleases &&
                        std::ranges::equal(m_instances, m_topBottoms, {}, &gpu::RayInstance::bottomLevel);
     commands.beginTiming("tlas");
     gpu::AccelerationStructurePass pass = commands.beginAccelerationStructurePass();
@@ -979,6 +1025,7 @@ bool RayTracing::build(gpu::CommandBuffer& commands, const SceneImpl& scene, std
         m_topBottoms.clear();
         for (const gpu::RayInstance& i : m_instances) m_topBottoms.push_back(i.bottomLevel);
         m_topRefits = 0;
+        m_topReleases = scene.rayReleases;
         std::vector<const gpu::AccelerationStructure*> distinct = m_topBottoms;
         std::ranges::sort(distinct);
         const auto [last, end] = std::ranges::unique(distinct);
@@ -1011,7 +1058,6 @@ bool RayTracing::build(gpu::CommandBuffer& commands, const SceneImpl& scene, std
         gpu::CopyPass copy = commands.beginCopyPass();
         copy.upload(m_transfer, 0, m_instanceTable, 0, bytes, true);
     }
-    stats.memoryBytes = memoryBytes();
     return true;
 }
 

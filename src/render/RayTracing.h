@@ -25,6 +25,23 @@
 
 namespace quench::render::detail {
 
+// The size of a table that has to hold `bytes` and does not (capacity: its size so far): doubled while it is small,
+// then in steps with an eighth to spare over the last one, so that a scene that streams its meshes in does not make
+// a new table every frame. 0: over the limit.
+constexpr std::uint32_t rayTableSize(std::uint32_t capacity, std::uint32_t bytes, std::uint32_t step,
+                                     std::uint32_t limit) {
+    if (bytes > limit) return 0;
+    std::uint64_t size = capacity > 256u ? capacity : 256u;
+    if (bytes <= step) {
+        while (size < bytes) size *= 2;
+    } else {
+        const std::uint64_t spare = std::uint64_t(capacity) + capacity / 8u;
+        size = spare > bytes ? spare : bytes;
+        size = (size + step - 1) / step * step;
+    }
+    return size < limit ? std::uint32_t(size) : limit;
+}
+
 // An instance in the top level this frame.
 struct RayCaster {
     std::uint32_t slot = 0; // instance slot
@@ -55,7 +72,6 @@ struct RayTracingStats {
     std::uint32_t compactions = 0;
     std::uint64_t compactedBytes = 0; // saved by this frame's compactions
     bool topRefit = false;
-    std::uint64_t memoryBytes = 0;
     std::uint32_t hitTextures = 0;
     std::uint32_t surfaceHits = 0; // instances whose hits run their surface's function
     std::uint32_t solidLeaves = 0; // cut-out instances that the rays of the diffuse light meet as solid triangles
@@ -154,6 +170,9 @@ public:
     }
     // A frame that traces nothing for now: what the last one left is no history for the next that does.
     void rest() { m_recreated = true; }
+    // Frees what build() made, apart from the bottom levels, which are the scene's (SceneImpl::releaseRayStructures).
+    // The next build() makes it again.
+    void releaseData();
     const gpu::Texture& depth() const { return m_depth[std::size_t(m_depthIndex)]; }
     const gpu::Texture& previousDepth() const { return m_depth[std::size_t(m_depthIndex ^ 1)]; }
     const gpu::Texture& gbufferNormal() const { return m_gbufferNormal; }
@@ -273,6 +292,7 @@ private:
     };
 
     bool ensureBuffer(gpu::Buffer& buffer, std::uint32_t& capacity, std::uint32_t bytes, const char* name);
+    bool ensurePlaceholders();
     bool updateTables(gpu::CommandBuffer& commands, std::uint64_t scene, std::span<const RayCaster> casters, bool all);
     // The solid leaves of this frame's cut-out meshes that have none yet, as many as a frame has time for.
     void makeSolid(gpu::CommandBuffer& commands, const SceneImpl& scene, std::span<const RayCaster> casters);
@@ -359,6 +379,7 @@ private:
     std::vector<gpu::RayInstance> m_instances;
     std::vector<const gpu::AccelerationStructure*> m_topBottoms; // per instance, of the top level's last build
     std::uint32_t m_topRefits = 0;                               // since that build
+    std::uint32_t m_topReleases = 0;                             // SceneImpl::rayReleases at that build
     std::uint64_t m_structureBytes = 0;                          // the acceleration structures in use
     // This frame's new solid leaves: the triangles and where each mesh has its own, for the build that follows.
     struct SolidPlace {

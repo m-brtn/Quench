@@ -228,6 +228,12 @@ struct SceneImpl {
     gpu::Device* device = nullptr;
     // Unique per scene in the process: handles of two scenes can be equal, caches keyed by them need it too.
     std::uint64_t serial = 0;
+    // Ray tracing: whether entries may hold bottom levels, the frames any renderer drew since one last wanted rays, and
+    // how often the bottom levels were all freed (a top level from before that has to be built again).
+    bool rayStructures = false;
+    std::uint32_t raylessFrames = 0;
+    std::uint32_t rayReleases = 0;
+    void releaseRayStructures();
     std::vector<Occluder> occluders;
     SlotMap<MeshId, MeshEntry> meshes;
     SlotMap<TextureId, TextureEntry> textures;

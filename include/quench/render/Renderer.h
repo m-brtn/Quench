@@ -258,6 +258,11 @@ struct RenderSettings {
     // mirror the sky, over the outer fifth both. 0: everywhere. With indirectRange a frame without a surface in reach
     // of either traces nothing (RenderStats::raysIdle): a map seen from high above pays for neither.
     float reflectionRange = 0.0f;
+    // Frames after the last one that wanted traced rays until their data on the GPU is freed: the acceleration
+    // structures, the copies of the meshes that hits read and the hit textures (RenderStats::rayMemoryBytes; hundreds
+    // of MiB in a large scene). The next frame that traces builds everything again at once, a hitch of its own. A
+    // frame with RenderStats::raysIdle still wants rays. 0: keep the data.
+    std::uint32_t rayHoldFrames = 600;
     IndirectLight indirectLight = IndirectLight::Sky;
     // Radius of the diffuse screen gather in meters (0.1..10). Off-screen and distant light comes from
     // the sky or probes. Smaller radii emphasize contact rather than color bleeding across a room.
@@ -643,7 +648,7 @@ struct RenderStats {
     std::uint32_t rayCompactions = 0; // bottom levels compacted this frame
     bool rayTopRefit = false;         // the top level was refitted this frame (same instances), not built
     // GPU memory of the ray tracing data: acceleration structures, the vertex and index tables, the hit texture
-    // arrays and the probe atlases (not the targets).
+    // arrays and the probe atlases (not the targets). Also in a frame that traces nothing: what is still held.
     std::uint64_t rayMemoryBytes = 0;
     std::uint32_t hitTextures = 0; // material textures in the hit texture arrays
     // Instances in the top level whose hits run their surface's function (SurfaceDesc::rayHit) this frame.

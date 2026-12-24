@@ -870,6 +870,8 @@ struct RendererImpl {
 
     // Temporal state
     std::uint64_t frameIndex = 0;
+    bool rayData = false;            // rayTracing may hold what its build() makes
+    std::uint32_t raylessFrames = 0; // since the last frame that wanted rays
     // Frames since the last cut: the jitter, the shaders' noise and the probe rays follow it, so a frame depends only
     // on the frames since the cut, not on how many came before (in scripted runs, waits for loads in real time).
     std::uint64_t sequenceIndex = 0;
@@ -4025,7 +4027,22 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     const bool hitData = rayReflections || probes || pathTracing || rayWater || rayMirror;
     const bool denoisedUpscale = effects.upscaling == Upscaling::TemporalDenoised;
     const bool gbuffer = rayReflections || rayIndirect || rayGather || denoisedUpscale || screenReflections;
-    if (!rayTraced && !stats.raysIdle) rayTracing.releaseTargets();
+    if (rayTraced || stats.raysIdle) {
+        raylessFrames = scene.raylessFrames = 0;
+        rayData = rayData || rayTraced;
+        scene.rayStructures = scene.rayStructures || rayTraced;
+    } else {
+        rayTracing.releaseTargets();
+        // The data stays for a while: a view that switches the rays off for a moment does not pay for a new build.
+        const std::uint32_t hold = settings.rayHoldFrames;
+        if (hold > 0 && rayData && ++raylessFrames >= hold) {
+            rayTracing.releaseData();
+            rayData = false;
+        }
+        // The scene's part goes when no other renderer traces it either.
+        if (hold > 0 && scene.rayStructures && ++scene.raylessFrames >= hold) scene.releaseRayStructures();
+    }
+    stats.rayMemoryBytes = rayTracing.memoryBytes(); // what the last frames left
     // The screen-space effects read the ray tracing prepass's depth and G-buffer, or those of a prepass of their own.
     const bool sceneHiZ = !settings.clusterVisibilityBuffer && settings.gpuDrivenClusters && settings.gpuClusterLod &&
                           settings.clusterLodErrorPixels > 0 && settings.clusterLodHiZ && settings.clusterCulling &&
@@ -4635,7 +4652,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         stats.rayRefits = rs.refits;
         stats.rayCompactions = rs.compactions;
         stats.rayTopRefit = rs.topRefit;
-        stats.rayMemoryBytes = rs.memoryBytes;
+        stats.rayMemoryBytes = rayTracing.memoryBytes();
         stats.hitTextures = rs.hitTextures;
         stats.rayHitSurfaces = rs.surfaceHits;
     }

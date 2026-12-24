@@ -6071,6 +6071,94 @@ QUENCH_TEST(renderer_ray_tracing_refit_and_compaction) {
           sum(at(after, shadow)), sum(at(settled, shadow)));
 }
 
+// The rays' data is freed when no frame wants rays for RenderSettings::rayHoldFrames, and made again by the next one.
+QUENCH_TEST(renderer_ray_data_is_freed) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings traced = shadowSettings();
+    traced.sunShadows = SunShadows::RayTraced;
+    traced.reflections = Reflections::RayTraced; // for the hit textures and every mesh's triangles; nothing is glossy
+    traced.shadowSoftness = 0.0f;
+    traced.rayDenoiser = RayDenoiser::Spatial;
+    traced.rayHoldFrames = 3;
+    Result<Renderer> renderer = Renderer::create(device, traced);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    if (!rayTracingActive(device, *renderer)) QUENCH_SKIP("no ray tracing: shadow maps");
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    const std::vector<Rgba8> orange(16, Rgba8{230, 140, 40, 255});
+    const Result<TextureId> paint =
+        scene.addTexture({.width = 4, .height = 4, .pixels = std::as_bytes(std::span(orange)), .mipmaps = false});
+    REQUIRE(paint, "%s", paint.error().c_str());
+    const MaterialId grey = scene.addMaterial({.baseColor = glm::vec4(0.6f, 0.6f, 0.6f, 1.0f), .roughness = 0.9f});
+    const MaterialId painted = scene.addMaterial({.roughness = 0.9f, .textures = {*paint}});
+    scene.addInstance({.mesh = addMesh(scene, planeMesh(glm::vec2(10.0f))), .material = grey});
+    scene.addInstance({.mesh = addMesh(scene, boxMesh(glm::vec3(0.5f))),
+                       .material = painted,
+                       .transform = glm::translate(glm::mat4(1.0f), {-1.5f, 1.0f, 0})});
+    addSun(scene, kSunDown);
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    RenderSettings plain = traced;
+    plain.sunShadows = SunShadows::ShadowMaps;
+    plain.reflections = Reflections::Sky;
+    const auto frames = [&](Renderer& r, const RenderSettings& s, int count) {
+        r.setSettings(s);
+        std::vector<Rgba8> pixels;
+        for (int i = 0; i < count; ++i) pixels = renderOnce(device, r, scene, kTopView, *target);
+        return pixels;
+    };
+
+    const std::vector<Rgba8> before = frames(*renderer, traced, 4);
+    const std::uint64_t held = renderer->stats().rayMemoryBytes;
+    CHECK(held > 100000 && renderer->stats().hitTextures == 1, "%llu bytes, %u hit textures",
+          static_cast<unsigned long long>(held), renderer->stats().hitTextures);
+    // A short break costs nothing.
+    frames(*renderer, plain, 2);
+    CHECK(renderer->stats().rayMemoryBytes > held / 2, "kept for two frames: %llu bytes",
+          static_cast<unsigned long long>(renderer->stats().rayMemoryBytes));
+    frames(*renderer, traced, 1);
+    CHECK(renderer->stats().rayBuilds == 0, "nothing built after a short break: %u", renderer->stats().rayBuilds);
+    // A longer one frees everything.
+    frames(*renderer, plain, 3);
+    CHECK(renderer->stats().rayMemoryBytes < 4096, "freed in the third frame: %llu of %llu bytes",
+          static_cast<unsigned long long>(renderer->stats().rayMemoryBytes), static_cast<unsigned long long>(held));
+    frames(*renderer, plain, 5);
+    frames(*renderer, traced, 1);
+    CHECK(renderer->stats().rayBuilds == 2 && !renderer->stats().rayTopRefit, "built again: %u bottom levels",
+          renderer->stats().rayBuilds);
+    const std::vector<Rgba8> after = frames(*renderer, traced, 3);
+    CHECK(renderer->stats().rayMemoryBytes == held && renderer->stats().hitTextures == 1, "%llu bytes as before (%llu)",
+          static_cast<unsigned long long>(renderer->stats().rayMemoryBytes), static_cast<unsigned long long>(held));
+    const ImageDiff d = compare(before, after);
+    CHECK(d.mean < 0.05 && d.over16 == 0.0, "the same picture: mean %.3f, %.2f%% over 16", d.mean, d.over16 * 100.0);
+    // A hold that ends while the rays are off already.
+    plain.rayHoldFrames = 0;
+    frames(*renderer, plain, 8);
+    CHECK(renderer->stats().rayMemoryBytes > held / 2, "0 keeps the data");
+    plain.rayHoldFrames = 3;
+    frames(*renderer, plain, 3);
+    CHECK(renderer->stats().rayMemoryBytes < 4096, "freed once a hold is set");
+
+    // The bottom levels belong to the scene: another renderer that traces it keeps them.
+    Result<Renderer> second = Renderer::create(device, traced);
+    REQUIRE(second, "%s", second.error().c_str());
+    frames(*renderer, traced, 3);
+    renderer->setSettings(plain);
+    for (int i = 0; i < 6; ++i) {
+        renderOnce(device, *second, scene, kTopView, *target);
+        CHECK(second->stats().rayBuilds == 0, "frame %d of the other renderer built %u", i, second->stats().rayBuilds);
+        renderOnce(device, *renderer, scene, kTopView, *target);
+    }
+    CHECK(renderer->stats().rayMemoryBytes < 4096, "this renderer's own data is freed");
+    // Freed for both and built again by the first: the second has a top level from before that.
+    second->setSettings(plain);
+    for (int i = 0; i < 3; ++i) renderOnce(device, *renderer, scene, kTopView, *target);
+    frames(*renderer, traced, 3);
+    const std::vector<Rgba8> other = frames(*second, traced, 1);
+    CHECK(!second->stats().rayTopRefit, "a top level over freed bottom levels is built again");
+    CHECK(compare(before, other).over16 == 0.0, "and traces the same picture");
+}
+
 // What the rays cannot or need not meet stays out of the top level: instances squashed into a plane, a line or a point
 // (a refit with one can lose its neighbours) and, without the path tracer, see-through surfaces that cast no shadow.
 QUENCH_TEST(renderer_ray_tracing_leaves_out) {
