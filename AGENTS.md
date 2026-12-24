@@ -6,11 +6,16 @@ people who want to make games: what the engine does and where it runs; verificat
 
 ## Project overview
 
-**Current release (2026-12-23) · [0.35.1](docs/releases/v0.35.1.md).** The light of
+**Current release (2026-12-24) · [0.36.0](docs/releases/v0.36.0.md).** Textures by distance:
+`SceneAssetsSettings::textureFit` with `SceneAssets::fitTextures()` every frame. Also new for games:
+`changeTextureSkipLevels`, `RenderSettings::rayHoldFrames`, `App::setLoading` and `WEB_PAGE` in `quench_add_game()`.
+Cooked models use compact vertices. Released without the checks at the maintainer's request; the notes list what ran where.
+
+**Previous release (2026-12-23) · [0.35.1](docs/releases/v0.35.1.md).** The light of
 `IndirectLight::Gather` holds still from frame to frame, and a relocated probe settles in a narrow gap.
 Released without the checks at the maintainer's request.
 
-**Previous release (2026-12-23) · [0.35.0](docs/releases/v0.35.0.md).** `IndirectLight::Gather` lights the frame from a
+**Earlier release (2026-12-23) · [0.35.0](docs/releases/v0.35.0.md).** `IndirectLight::Gather` lights the frame from a
 probe on every 8 x 8 pixels, traced into the ray tracing structures with the probe grid behind them. The
 clouds have marched cirrus and altocumulus, twilight and a bright air over the sea. New for games:
 `RenderSettings::sunGlare` and `eyeAdaptation`, `MaterialDesc::clearCoat`, `waterLight` and `softness` (spray fades
