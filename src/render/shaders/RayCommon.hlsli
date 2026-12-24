@@ -25,8 +25,11 @@ float3 rtDepthNormal(Texture2D<float> depthTex, int2 p, float3 P) {
     const float3 L = P - rtWorldAt(float2(pl) + 0.5, depthTex.Load(int3(pl, 0)));
     const float3 D = rtWorldAt(float2(pd) + 0.5, depthTex.Load(int3(pd, 0))) - P;
     const float3 U = P - rtWorldAt(float2(pu) + 0.5, depthTex.Load(int3(pu, 0)));
-    const float3 dx = dot(R, R) < dot(L, L) ? R : L;
-    const float3 dy = dot(D, D) < dot(U, U) ? D : U;
+    // At the border one neighbour is the pixel itself: a difference of nothing, which is not the smaller one.
+    const bool right = pr.x != p.x && (pl.x == p.x || dot(R, R) < dot(L, L));
+    const bool down = pd.y != p.y && (pu.y == p.y || dot(D, D) < dot(U, U));
+    const float3 dx = right ? R : L;
+    const float3 dy = down ? D : U;
     float3 N = normalize(cross(dy, dx));
     if (dot(N, quenchFrame.cameraPos.xyz - P) < 0.0) N = -N;
     return N;

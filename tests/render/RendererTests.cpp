@@ -6375,6 +6375,14 @@ QUENCH_TEST(renderer_denoised_upscaling) {
                 denoised ? "denoising upscaler" : "temporal upscaler and the engine's denoiser", d.mean,
                 d.over16 * 100.0, f.mean);
     CHECK(d.mean < 4.0 && d.over16 < 0.12, "mean %.2f, %.2f%% over 16", d.mean, d.over16 * 100.0);
+    // The ground fills the view: its border, where a pixel has no neighbour on one side, is as bright as the rest.
+    constexpr int kLast = int(kSize) - 1;
+    for (const std::vector<Rgba8>* image : {&reference, &upscaled})
+        for (const glm::ivec2 p : {glm::ivec2(0, 0), glm::ivec2(kLast, 0), glm::ivec2(0, kLast), glm::ivec2(kLast),
+                                   glm::ivec2(8, 0), glm::ivec2(8, kLast), glm::ivec2(0, 8), glm::ivec2(kLast, 8)})
+            CHECK(std::abs(sum(at(*image, p)) - sum(at(*image, {8, 8}))) < 24, "%s at %d, %d: %d, %d inside",
+                  image == &reference ? "full size" : "half size", p.x, p.y, sum(at(*image, p)),
+                  sum(at(*image, {8, 8})));
     if (d.mean >= 4.0 || d.over16 >= 0.12) test::saveImages("denoised_upscaling", {&reference, &upscaled}, kSize);
     CHECK(f.mean < 1.0, "steady: %.2f from frame to frame", f.mean);
     if (!denoised) QUENCH_SKIP("no denoising upscaler on this device");
