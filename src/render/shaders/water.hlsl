@@ -1528,11 +1528,13 @@ bool waterLampAt(float3 through, float seen) {
     return false;
 }
 
-// A shore a few hundred metres off is wide and deep: five long steps find it where the fine ones end. Without them its
-// image ended on a line across the water, a dark pool of trees before the beach.
-static const int kWaterFarSteps = 5;
+// A shore a few hundred metres off is wide and deep, a mountain behind a bay some kilometres off: long steps find them
+// where the fine ones end. Without them a shore's image ended on a line across the water, a dark pool of trees before
+// the beach. What stands farther than kWaterFarthest is mirrored nowhere, also not where something near hides it.
+static const int kWaterFarSteps = 8;
 static const float kWaterFarGrowth = 1.8;
-static const float kWaterFarthest = 900.0;
+static const float kWaterFineReach = 900.0;
+static const float kWaterFarthest = 6000.0;
 
 // A shore runs on past the sides of the image. Still water mirrors a place in its own column, and only the waves' tilt
 // takes a ray over the side: there it meets the outermost column. Without that a dark hill's image ended in two upright
@@ -1563,7 +1565,7 @@ float4 waterReflectScene(float3 P, float3 R, int steps, float dither, float cone
     const float4 delta = mul(quenchFrame.viewProj, float4(R, 0.0));
     const float start = quenchViewDepth(P);
     const float advance = dot(R, quenchFrame.cameraFwd.xyz);
-    const float reach = clamp(2.0 * start + 30.0, 30.0, kWaterFarthest);
+    const float reach = clamp(2.0 * start + 30.0, 30.0, kWaterFineReach);
     // No new hit above the highest opaque object. Keep the original spacing and the first sample
     // above that bound to bracket the last possible intersection. The ray from below points down.
     int end = steps;
@@ -1664,18 +1666,22 @@ static const float kWaterImageSpread = 0.62;
 // What stands behind something nearer that hides its foot: a shore under the wing of an aircraft, over the rail of a
 // boat. The ray went out of sight `lost` m deep in the view. Up the spread of the reflected directions (tangents over
 // the horizon from `low` to `high`), the first place where the image shows something farther than that stands there,
-// unless the sky comes first. A place far along a direction shows where the direction itself does in the image. rgb:
-// its light, a: how much of it counts, `met`: how far along the lowest ray it stands (m).
-float4 waterReflectOver(float3 P, float3 ahead, float low, float high, float lost, inout float met) {
+// unless the sky comes first. Where the near thing hides all of the spread, the search goes on up to its edge: what
+// shows there reaches down behind it (`above`). A place far along a direction shows where the direction itself does in
+// the image. rgb: its light, a: how much of it counts, `met`: how far along the lowest ray it stands (m).
+static const float kWaterOverTilts[6] = {0.02, 0.045, 0.08, 0.13, 0.20, 0.30};
+float4 waterReflectOver(float3 P, float3 ahead, float low, float high, float lost, inout float met, out bool above) {
+    above = false;
     const float4 level = mul(quenchFrame.viewProj, float4(ahead, 0.0));
     const float4 up = mul(quenchFrame.viewProj, float4(0.0, 1.0, 0.0, 0.0));
     const float start = quenchViewDepth(P);
     const float along = dot(ahead, quenchFrame.cameraFwd.xyz);
     const int kPlaces = 8;
     [branch] if (along <= 0.05) return float4(0.0, 0.0, 0.0, 0.0);
-    [loop] for (int k = 1; k <= kPlaces; ++k) {
+    [loop] for (int k = 1; k <= kPlaces + 6; ++k) {
         const float s = float(k) / float(kPlaces);
-        const float4 clip = level + up * lerp(low, high, s * s);
+        const float tilt = k <= kPlaces ? lerp(low, high, s * s) : high + kWaterOverTilts[k - kPlaces - 1];
+        const float4 clip = level + up * tilt;
         [branch] if (clip.w <= 0.0) break;
         const float2 at = float2(0.5 + 0.5 * clip.x / clip.w, 0.5 - 0.5 * clip.y / clip.w);
         [branch] if (waterOffImage(at)) break;
@@ -1683,6 +1689,8 @@ float4 waterReflectOver(float3 P, float3 ahead, float low, float high, float los
         const float depth = waterBehindDepth(seen);
         [branch] if (depth > 2e4) break;
         [branch] if (depth <= max(lost, start)) continue;
+        [branch] if (depth - start > along * kWaterFarthest) break;
+        above = k > kPlaces;
         met = (depth - start) / along * sqrt(1.0 + low * low);
         return float4(behindTex.SampleLevel(behindSampler, seen, 0.0).rgb, waterShownAt(at, depth));
     }
@@ -1701,16 +1709,17 @@ float4 waterReflectBank(float3 P, float3 R, int steps, float dither, float loose
     const float high = rise + 1.35 * loose;
     const float3 ahead = float3(R.x / flat, 0.0, R.z / flat);
     float lost;
+    bool above = false; // found over something near that hides the whole spread
     float4 first = waterReflectScene(P, normalize(ahead + float3(0.0, low, 0.0)), steps, dither, 0.0, met, lost);
-    [branch] if (first.a <= 0.0 && lost > 0.0) first = waterReflectOver(P, ahead, low, high, lost, met);
+    [branch] if (first.a <= 0.0 && lost > 0.0) first = waterReflectOver(P, ahead, low, high, lost, met, above);
     [branch] if (first.a <= 0.0 || loose * met < 0.01) return first;
     const float away = met * rsqrt(1.0 + low * low);
     const float4 base = mul(quenchFrame.viewProj, float4(P + ahead * away, 1.0));
     const float4 up = mul(quenchFrame.viewProj, float4(0.0, away, 0.0, 0.0));
     const float expected = base.w;
-    float3 light = float3(0.0, 0.0, 0.0), over = float3(0.0, 0.0, 0.0);
+    float3 light = float3(0.0, 0.0, 0.0), over = above ? first.rgb : float3(0.0, 0.0, 0.0);
     float hit = 0.0, all = 0.0;
-    bool stands = false;
+    bool stands = above;
     const int kPlaces = 7;
     [loop] for (int k = kPlaces - 1; k >= 0; --k) {
         const float s = (float(k) + 0.2 + 0.6 * dither) / float(kPlaces);

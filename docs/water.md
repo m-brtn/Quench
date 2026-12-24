@@ -326,9 +326,9 @@ know it.
 At `Medium` and `High` (`RenderSettings::waterReflections`, on by default) the water mirrors what stands over it, not
 only the sky: from each pixel a march along the reflected direction through the depth of what was drawn before the
 water (12 steps at `Medium`, 24 at `High`, growing with the distance, up to twice the pixel's distance plus 30 m, up to
-five long steps after them, each 1.8 times as far out as the last and 900 m at most, then five halvings to the place
+eight long steps after them, each 1.8 times as far out as the last and 6 km at most, then five halvings to the place
 where the ray goes behind something), and the copy of the image there in place of the sky's reflection. The long steps
-are for shores, which are wide and deep. Until 2026-12-22 the march ended without them, and with it the image of an
+are for shores and mountains, which are wide and deep (five steps and 900 m until 2026-12-24). Until 2026-12-22 the march ended without them, and with it the image of an
 island 200 m away: on a line across the water, a dark pool of trees before the beach and plain sky in front of it. This screen-space march shows only what the image shows: nothing off the screen, nothing hidden behind something
 else, no water in the water (it is drawn after the copy), fading out toward the screen's edges. At the left and the
 right edge that holds for what stands within some 40 m only. A shore farther off runs on past the side of the screen:
@@ -337,7 +337,9 @@ the screen's width away). Until 2026-12-24 it faded there too, and before a dark
 bands of bright sky, a twelfth of the screen wide each. Where the march
 finds nothing, the sky cube's reflection stays. A bank whose foot on the screen lies behind something near (the wing
 of a seaplane, a rail) is looked for up the image: the first place that shows something farther than the point where
-the march lost sight of its ray stands in for it, unless the sky comes first. (Until 2026-12-23 the sky's light stood
+the march lost sight of its ray stands in for it, unless the sky comes first. Where the near thing covers the whole
+spread of the waves' tilts, the search goes on up to its edge. Both searches end at the same 6 km: until 2026-12-24
+only the march had an end, and mountains 2 km off were mirrored under the wing of an aircraft and nowhere else. (Until 2026-12-23 the sky's light stood
 there: a bright patch of sea under a wing, before a wood.) `RenderStats::waterReflectionSteps` is 0 when it is off, and in a
 frame in which no opaque instance in view reaches over the water's level (nothing to mirror; not while the camera is
 at or under the surface, where the march also draws the mirror under the water). A pixel whose reflectance is under
