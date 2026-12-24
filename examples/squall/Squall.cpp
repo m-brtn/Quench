@@ -347,7 +347,7 @@ public:
         if (name == "rt_reflections") return m_renderer->effects().reflections == render::Reflections::RayTraced;
         if (name == "ray_instances") return stats.rayInstances;
         if (name == "updated_probes") return stats.probes;
-        if (name == "shot") return m_shot + 1;
+        if (name == "shot") return double(m_shot + 1);
         if (name == "eye_x") return m_eye.x;
         if (name == "eye_y") return m_eye.y;
         if (name == "eye_z") return m_eye.z;

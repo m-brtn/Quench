@@ -1912,7 +1912,7 @@ Flowering hibiscus(std::uint32_t seed, bool potted) {
     else
         plant.dome(30, plant.middle, plant.extent, {.16f, .23f}, .10f);
     plant.foliage = [potted](Tree& t, const Clump& clump, vec3 heading) {
-        hibiscusTwigs(t, clump, heading, static_cast<int>(t.random.between(potted ? 5 : 4, potted ? 6.99f : 5.99f)),
+        hibiscusTwigs(t, clump, heading, static_cast<int>(t.random.between(potted ? 5.f : 4.f, potted ? 6.99f : 5.99f)),
                       potted ? vec2(.09f, .125f) : vec2(.10f, .14f));
     };
     plant.grow({0, -.1f, 0}, kUp, plant.all(), 0, static_cast<int>(random.between(3, 5.99f)));

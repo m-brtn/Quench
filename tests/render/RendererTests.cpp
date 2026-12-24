@@ -993,7 +993,7 @@ QUENCH_TEST(renderer_cluster_lod) {
         settings.clusterLodHiZ = true;
         renderer->setSettings(settings);
         auto hidden = renderOnce(device, *renderer, panels, view, *target);
-        const unsigned culled = renderer->stats().clusterLodHiZCulled;
+        const auto culled = unsigned(renderer->stats().clusterLodHiZCulled);
         CHECK(at(hidden, {32, 32}).r < 100 && at(hidden, {20, 32}).r > 100 && culled > n * n && culled < n * n * 2,
               "the depth hierarchy combines the panels, red %d, beside them %d, culled %u", int(at(hidden, {32, 32}).r),
               int(at(hidden, {20, 32}).r), culled);
