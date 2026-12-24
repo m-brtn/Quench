@@ -137,6 +137,22 @@ original files or delete the app.
   (one warning, no second try until the next change). The latest call counts, also for loads under way.
   `texturesChanging()` counts what is left, and one line sums up a change. It needs `SceneAssets::update()` every
   frame. The whole file is read whatever its resident size, so loading from disk does not get faster.
+- **Textures by distance** (`SceneAssetsSettings::textureFit`, off until `levels` is set): each texture is only as large
+  as the view needs. Call `SceneAssets::fitTextures(TextureView{eye, fovY, height, seconds})` every frame after
+  `update()`. Five times a second it takes the nearest user of every texture among the scene's instances, in any
+  direction and hidden or not, how densely the mesh lays its texture and the height of the picture, and leaves out up
+  to `levels` of the largest mip levels.
+  - A texture is asked for with `margin` texels per pixel, so that it is there before it is needed, and `lead` seconds of
+    the camera's way ahead. It is given up half as far again behind the bound, so a drift does not load it repeatedly.
+  - A first load reads a texture at the size that the view needs, or with all `levels` left out while nothing shows it.
+    A model that appears close to the camera is therefore coarse for a moment. `textureFit().tooCoarse` counts such
+    textures: wait for 0 behind a loading screen.
+  - `rule` says per path what a size follows. A surface shader that lays a texture by position or cuts cards out of a
+    sheet needs `TextureFitRule::By::Distance` (whole within `wholeWithin` metres); one that lays it longer than the mesh
+    does needs `stretch`. `By::Whole` keeps it at full size.
+  - Only materials of instances count. A texture that a game's own pass samples needs `By::Whole`.
+  - Together with `textureSkipLevels` the smaller size counts. `changeTextureFit(levels)` changes it in a running game.
+  - A check costs CPU time on the main thread: 0.3 to 0.9 ms in Cruiser's home lagoon on the M4 Pro.
 - `ModelAsset`: a `.qmodel` file: one scene mesh and material per part, its textures loaded as `TextureAsset`s.
   `SceneAssetsSettings::configureMaterial` optionally receives the model path and a mutable
   `MaterialDesc&` after the loader fills in its textures and material values. This runs on

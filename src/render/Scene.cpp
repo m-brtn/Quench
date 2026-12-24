@@ -52,6 +52,30 @@ bool Scene::compactVertices() const { return m_impl->compactVertices; }
 
 gpu::Device& Scene::device() const { return *m_impl->device; }
 
+namespace {
+// Texture coordinates per metre where the mesh stretches its texture most: a tenth of the area lies below. A large mesh
+// is judged by some thousand of its triangles.
+float uvPerMetre(const MeshDesc& desc) {
+    std::array<float, 64> bins{}; // half octaves from 2^-16
+    float total = 0;
+    const std::size_t step = 3 * (desc.indices.size() / (3 * 8192) + 1);
+    for (std::size_t i = 0; i + 2 < desc.indices.size(); i += step) {
+        const Vertex &a = desc.vertices[desc.indices[i]], &b = desc.vertices[desc.indices[i + 1]],
+                     &c = desc.vertices[desc.indices[i + 2]];
+        const float area = glm::length(glm::cross(b.position - a.position, c.position - a.position));
+        const glm::vec2 u = b.uv - a.uv, v = c.uv - a.uv;
+        const float uv = std::abs(u.x * v.y - u.y * v.x);
+        if (!(area > 1e-10f) || !(uv > 1e-12f)) continue;
+        bins[std::size_t(std::clamp(std::log2(uv / area) + 32.0f, 0.0f, 63.0f))] += area;
+        total += area;
+    }
+    float below = 0;
+    for (std::size_t i = 0; i < bins.size() && total > 0; ++i)
+        if ((below += bins[i]) >= 0.1f * total) return std::exp2((float(i) - 32.0f) * 0.5f);
+    return 0;
+}
+} // namespace
+
 Result<MeshId> Scene::addMesh(const MeshDesc& desc) { return addMeshImpl(desc, nullptr, compactVertices()); }
 
 Result<MeshId> Scene::addMeshImpl(const MeshDesc& desc, detail::ClusterTree* prepared, bool pack) {
@@ -96,6 +120,7 @@ Result<MeshId> Scene::addMeshImpl(const MeshDesc& desc, detail::ClusterTree* pre
     }
     mesh.center = (lo + hi) * 0.5f;
     mesh.halfExtent = (hi - lo) * 0.5f;
+    mesh.uvPerMetre = uvPerMetre(desc);
     for (const Vertex& v : desc.vertices) mesh.radius = std::max(mesh.radius, glm::length(v.position - mesh.center));
 
     // Joints of zero weight are moved to joint 0, so the shader reads only valid matrices.

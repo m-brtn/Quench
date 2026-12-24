@@ -176,13 +176,19 @@ std::uint32_t TextureSource::skipLevels(std::uint32_t wanted, std::uint32_t minS
 
 Result<PreparedTexture> prepareTexture(std::span<const std::uint8_t> file, const TextureSupport& support,
                                        std::uint32_t skipLevels, std::uint32_t minSize) {
+    return prepareTexture(file, support,
+                          [=](const TextureSource& source) { return source.skipLevels(skipLevels, minSize); });
+}
+
+Result<PreparedTexture> prepareTexture(std::span<const std::uint8_t> file, const TextureSupport& support,
+                                       const std::function<std::uint32_t(const TextureSource&)>& skip) {
     PreparedTexture prepared;
     if (isBasisKtx2(file)) {
         Result<BasisInfo> info = readBasisInfo(file);
         if (!info) return Error{info.error()};
         const PixelFormat target = basisTarget(*info, support);
         prepared.source = {info->width, info->height, info->mipLevels, pixelFormatInfo(target).blockSize > 1};
-        prepared.skippedLevels = prepared.source.skipLevels(skipLevels, minSize);
+        prepared.skippedLevels = prepared.source.skipLevels(skip(prepared.source));
         Result<TextureImage> image = transcodeBasis(file, target, prepared.skippedLevels);
         if (!image) return Error{image.error()};
         prepared.image = std::move(*image);
@@ -195,7 +201,7 @@ Result<PreparedTexture> prepareTexture(std::span<const std::uint8_t> file, const
         const PixelFormatInfo* info = findVkFormat(get32(file.data() + 12));
         prepared.source = {get32(file.data() + 20), get32(file.data() + 24), std::max(get32(file.data() + 40), 1u),
                            info && info->blockSize > 1};
-        prepared.skippedLevels = prepared.source.skipLevels(skipLevels, minSize);
+        prepared.skippedLevels = prepared.source.skipLevels(skip(prepared.source));
     }
     Result<TextureImage> image = readKtx2(file, prepared.skippedLevels);
     if (!image) return Error{image.error()};

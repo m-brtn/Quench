@@ -432,6 +432,21 @@ changes later loads only. A texture's `source()` (`assets::TextureSource`: the f
 `blocks` for a block format, `skipLevels()` for how many levels can go) and `skippedLevels()` tell what is resident.
 See `docs/assets.md`.
 
+In a large scene keep each texture only as large as the view needs. Set `levels` in
+`SceneAssetsSettings::textureFit` (`render::TextureFitSettings`; 3 is a good start, 0 is off) and call this every frame
+after `m_sceneAssets->update()`:
+
+```cpp
+m_sceneAssets->fitTextures({.eye = eye, .fovY = fovY, .height = renderHeight, .seconds = float(frameDt)}); // TextureView
+```
+
+Its `rule` returns a `render::TextureFitRule` per path: `By::Distance` for textures that a surface shader lays by position
+or cuts out of a sheet, `By::Whole` for those that only a pass of the game samples, `stretch` for those that a shader lays
+longer than the mesh does. Compare close views with `changeTextureFit(0)` (everything whole) before shipping: a
+missing rule shows as a blurred texture. `textureFit()` (`render::TextureFitStats`) has the memory and `tooCoarse`, the
+textures whose next size is still on its way. For files read without `SceneAssets`, `assets::prepareTexture` also takes a
+function that chooses the levels to leave out from the file's size.
+
 Textures for the game's own materials: the handle is valid at once (white until loaded), so the material can be
 added in `init`. Keep the references as members, released before `SceneAssets` like the models.
 

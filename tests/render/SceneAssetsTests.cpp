@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -386,6 +387,151 @@ QUENCH_TEST(scene_assets_texture_states) {
                   "ASTC texture without ASTC sampling: %s", stateName(textures[3].state()));
         std::printf("ASTC %s: %d %d %d\n", sceneAssets.astcTextures() ? "sampled" : "not supported", a.r, a.g, a.b);
         textures.clear();
+    }
+    fs::setBackend(nullptr);
+}
+
+// Textures by distance: the size each texture has follows from what shows it, from the first load on.
+QUENCH_TEST(scene_assets_texture_fit) {
+    QUENCH_GPU_DEVICE(device);
+    useDir(device, "scene_assets_texture_fit");
+    for (const char* name : {"mapped", "laid", "whole", "early", "unused", "stretched"})
+        writeFile("tex/" + std::string(name) + ".ktx2", solidKtx2(20, 200, 20, 256));
+    {
+        Scene scene(device);
+        JobSystem jobs;
+        assets::AssetManager manager(jobs);
+        SceneAssetsSettings settings;
+        using Rule = TextureFitRule;
+        settings.textureFit = {.levels = 3, .minSize = 16, .rule = [](std::string_view path) {
+                                   if (path == "tex/laid.ktx2") return Rule{Rule::By::Distance};
+                                   if (path == "tex/whole.ktx2") return Rule{Rule::By::Whole};
+                                   return Rule{.stretch = path == "tex/stretched.ktx2" ? 4.0f : 1.0f};
+                               }};
+        SceneAssets sceneAssets(scene, manager, settings);
+        // One unit of the texture over 1 m, a corner of 10 cm at the origin.
+        const std::array<Vertex, 3> corners{Vertex{.position = {0, 0, 0}, .uv = {0, 0}},
+                                            Vertex{.position = {0.1f, 0, 0}, .uv = {0.1f, 0}},
+                                            Vertex{.position = {0, 0.1f, 0}, .uv = {0, 0.1f}}};
+        const std::array<std::uint32_t, 3> order{0, 1, 2};
+        const Result<MeshId> mesh = scene.addMesh({.vertices = corners, .indices = order, .name = "corner"});
+        REQUIRE(mesh, "%s", mesh.error().c_str());
+        const auto show = [&](TextureId texture) {
+            MaterialDesc desc;
+            desc.textures[0] = texture;
+            // Hidden: it counts all the same.
+            scene.addInstance({.mesh = *mesh, .material = scene.addMaterial(desc), .visible = false});
+        };
+        // 100 pixels for 1 m seen from 1 m away, and at least 2 texels for each: whole up to 1.56 m, a half up to
+        // 3.1 m, a quarter up to 6.2 m. On the way out each of them stays half as far again.
+        TextureView view{.fovY = 2.0f * std::atan(0.5f), .height = 100, .seconds = 1.0f};
+        const auto look = [&](float distance, float seconds = 1.0f) {
+            view.eye = {0.025f, 0.025f, distance};
+            view.seconds = seconds;
+            sceneAssets.fitTextures(view);
+        };
+        // At `distance` after a very long time: no way ahead.
+        const auto rest = [&](float distance) {
+            look(distance, 1e6f);
+            const bool settled = settle(manager, sceneAssets);
+            look(distance);
+            return settled && sceneAssets.texturesChanging() == 0;
+        };
+
+        // Known before the file is read: one load, at the size that this view needs.
+        const auto early = sceneAssets.loadTexture("tex/early.ktx2");
+        show(early->texture());
+        look(2.0f);
+        REQUIRE(rest(2.0f), "the first texture did not settle");
+        CHECK(early->width() == 128 && early->version() == 1, "read once at its size: %u, version %u", early->width(),
+              early->version());
+        const auto stretched = sceneAssets.loadTexture("tex/stretched.ktx2");
+        show(stretched->texture());
+        REQUIRE(rest(10.0f), "10 m did not settle");
+        CHECK(early->width() == 32 && stretched->width() == 128, "laid four times as long: %u, %u", early->width(),
+              stretched->width());
+
+        // Not known: the smallest size, larger once something shows it.
+        const auto mapped = sceneAssets.loadTexture("tex/mapped.ktx2");
+        const auto laid = sceneAssets.loadTexture("tex/laid.ktx2");
+        const auto whole = sceneAssets.loadTexture("tex/whole.ktx2");
+        const auto unused = sceneAssets.loadTexture("tex/unused.ktx2");
+        REQUIRE(settle(manager, sceneAssets), "the textures did not load");
+        CHECK(mapped->width() == 32 && unused->width() == 32 && whole->width() == 256, "at first: %u, %u, %u",
+              mapped->width(), unused->width(), whole->width());
+        show(mapped->texture());
+        show(laid->texture());
+        show(whole->texture());
+        look(0.5f);
+        CHECK(sceneAssets.textureFit().tooCoarse > 0, "a blurred texture is counted");
+        REQUIRE(rest(0.5f), "close up did not settle");
+        CHECK(mapped->width() == 256 && laid->width() == 256 && unused->width() == 32, "close up: %u, %u, %u",
+              mapped->width(), laid->width(), unused->width());
+        CHECK(sceneAssets.textureFit().tooCoarse == 0 && sceneAssets.textureFit().textures == 6 &&
+                  sceneAssets.textureFit().smaller == 1 &&
+                  sceneAssets.textureFit().bytes < sceneAssets.textureFit().wholeBytes,
+              "the numbers: %u too coarse, %u smaller of %u", sceneAssets.textureFit().tooCoarse,
+              sceneAssets.textureFit().smaller, sceneAssets.textureFit().textures);
+
+        // Away: by the mesh within metres, by distance alone from 24 m and 48 m on, and one never.
+        REQUIRE(rest(20.0f), "20 m did not settle");
+        CHECK(mapped->width() == 32 && laid->width() == 256 && whole->width() == 256, "20 m: %u, %u, %u",
+              mapped->width(), laid->width(), whole->width());
+        REQUIRE(rest(80.0f), "80 m did not settle");
+        CHECK(laid->width() == 64 && whole->width() == 256, "80 m: %u, %u", laid->width(), whole->width());
+
+        // A drift about a bound, from either side: the texture stays as it is.
+        REQUIRE(rest(2.0f), "2 m did not settle");
+        CHECK(mapped->width() == 128, "2 m from far away: %u", mapped->width());
+        std::uint32_t version = mapped->version();
+        REQUIRE(rest(2.2f) && rest(1.9f) && rest(2.2f), "the drift did not settle");
+        CHECK(mapped->version() == version, "loaded again while drifting");
+        REQUIRE(rest(1.0f), "1 m did not settle");
+        CHECK(mapped->width() == 256, "1 m: %u", mapped->width());
+        version = mapped->version();
+        REQUIRE(rest(2.2f) && rest(1.9f) && rest(2.2f), "the drift did not settle");
+        CHECK(mapped->version() == version && mapped->width() == 256, "given up while drifting: %u", mapped->width());
+        REQUIRE(rest(5.0f), "5 m did not settle");
+        CHECK(mapped->width() == 64, "5 m: %u", mapped->width());
+
+        // At 5.5 m/s it is whole while the camera is still 6.5 m off; a cut over a kilometre looks no way ahead.
+        REQUIRE(rest(12.0f), "12 m did not settle");
+        CHECK(mapped->width() == 32, "12 m: %u", mapped->width());
+        look(6.5f);
+        REQUIRE(settle(manager, sceneAssets), "the approach did not settle");
+        CHECK(mapped->width() == 256, "a second ahead: %u", mapped->width());
+        look(2000.0f);
+        look(20.0f);
+        REQUIRE(settle(manager, sceneAssets), "the cut did not settle");
+        CHECK(mapped->width() == 32, "after a cut: %u", mapped->width());
+
+        // Between two checks nothing is looked at.
+        look(20.0f);
+        look(0.5f, 0.1f);
+        CHECK(sceneAssets.texturesChanging() == 0, "checked before its time");
+        look(0.5f, 0.15f);
+        CHECK(sceneAssets.texturesChanging() > 0, "not checked in time");
+
+        // Together with a size for all textures: the smaller one counts. Off: everything whole again.
+        sceneAssets.changeTextureSkipLevels(1);
+        REQUIRE(rest(0.5f), "half size did not settle");
+        CHECK(mapped->width() == 128 && whole->width() == 128 && unused->width() == 32, "half size: %u, %u, %u",
+              mapped->width(), whole->width(), unused->width());
+        sceneAssets.changeTextureSkipLevels(0);
+        sceneAssets.changeTextureFit(0);
+        REQUIRE(rest(60.0f), "off did not settle");
+        CHECK(mapped->width() == 256 && laid->width() == 256 && unused->width() == 256, "off: %u, %u, %u",
+              mapped->width(), laid->width(), unused->width());
+
+        // A file that went bad keeps its pixels and is not read again at every check.
+        sceneAssets.changeTextureFit(3);
+        writeFile("tex/mapped.ktx2", std::array<std::uint8_t, 4>{1, 2, 3, 4});
+        REQUIRE(rest(20.0f), "the bad file did not settle");
+        CHECK(mapped.ready() && mapped->width() == 256, "the resident pixels stay: %u", mapped->width());
+        const std::uint64_t loads = manager.stats().loadsStarted;
+        REQUIRE(rest(20.0f) && rest(20.0f), "nothing to do did not settle");
+        CHECK(manager.stats().loadsStarted == loads, "read again after a failure");
+        look(0.5f); // left running for the destructor
     }
     fs::setBackend(nullptr);
 }

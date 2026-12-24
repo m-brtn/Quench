@@ -48,6 +48,7 @@ struct MeshEntry {
     std::uint32_t indexCount = 0;
     glm::vec3 center{0.0f}; // bounding sphere in object space (skinned: of the bind pose)
     float radius = 0.0f;
+    float uvPerMetre = 0.0f;    // of its most stretched tenth by area, 0: unknown
     glm::vec3 halfExtent{0.0f}; // of the box around `center` that holds the vertices
     std::uint32_t users = 0;    // instances
     std::uint32_t vertexCount = 0;

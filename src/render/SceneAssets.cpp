@@ -1,6 +1,7 @@
 #include <quench/render/SceneAssets.h>
 
 #include "ClusterLod.h"
+#include "SceneImpl.h"
 #include "SlotMap.h"
 
 #include <quench/assets/Model.h>
@@ -13,7 +14,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <format>
+#include <optional>
+#include <utility>
 
 namespace quench::render {
 
@@ -66,24 +70,53 @@ struct SceneAssets::Impl {
     std::vector<TextureAsset*> textures; // every cached one
     std::uint32_t texturesChanging = 0;
     std::uint32_t texturesReplaced = 0; // by the change of size that is going on, for its log line
+    bool sizesAsked = false;            // by changeTextureSkipLevels(): worth that line
+    // fitTextures()
+    TextureFitStats fit;
+    float fitWait = 0.0f, fitSince = 0.0f; // s to the next check, since the last one
+    std::optional<glm::vec3> fitEye;       // at the last check
+    struct Seen {
+        float pixels, ahead, distance; // the most that one unit of its coordinates covers, now and soon; the nearest
+        bool unmapped;
+    };
+    std::vector<Seen> seen; // per texture of the scene, kept for its memory
     assets::AssetRef<ModelAsset> none;
 };
 
 // ------------------------------------------------------------------ textures
 
+namespace {
+// How often a side can be halved that is `times` as long as needed, at most `most` times.
+std::uint32_t spareLevels(float times, std::uint32_t most) {
+    return times > 1.0f ? std::uint32_t(std::min(std::log2(times), float(most))) : 0u;
+}
+} // namespace
+
 TextureAsset::TextureAsset(SceneAssets& owner, std::string_view path)
     : m_owner(owner), m_texture(owner.m_scene.addEmptyTexture()), m_wantedSkip(owner.textureSkip(path)),
       m_minSize(owner.m_settings.textureMinSize), m_support(owner.m_support) {
+    const TextureFitSettings& fit = owner.m_settings.textureFit;
+    if (fit.levels > 0 && !(fit.rule && fit.rule(path).by == TextureFitRule::By::Whole)) m_fit = {fit.levels, fit.minSize, 0.0f};
     owner.m_impl->textures.push_back(this);
 }
 
 TextureAsset::~TextureAsset() { std::erase(m_owner.m_impl->textures, this); }
 
-void TextureAsset::begin() { m_jobSkip = m_wantedSkip; }
+std::uint32_t TextureAsset::skipFor(const assets::TextureSource& source, std::uint32_t wanted, const Fit& fit) const {
+    std::uint32_t levels = fit.levels;
+    if (fit.pixels > 0.0f) levels = spareLevels(float(std::max(source.width, source.height)) / fit.pixels, fit.levels);
+    return std::max(source.skipLevels(wanted, m_minSize), source.skipLevels(levels, fit.minSize));
+}
+
+void TextureAsset::begin() {
+    m_jobSkip = m_wantedSkip;
+    m_jobFit = m_fit;
+}
 
 Result<void> TextureAsset::decode(fs::Bytes bytes) {
     const auto start = std::chrono::steady_clock::now();
-    Result<assets::PreparedTexture> prepared = assets::prepareTexture(bytes, m_support, m_jobSkip, m_minSize);
+    Result<assets::PreparedTexture> prepared = assets::prepareTexture(
+        bytes, m_support, [this](const assets::TextureSource& source) { return skipFor(source, m_jobSkip, m_jobFit); });
     if (!prepared) return Error{prepared.error()};
     m_pending = std::move(*prepared);
     m_pendingMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
@@ -101,6 +134,7 @@ Result<void> TextureAsset::finish() {
     m_width = image.width;
     m_height = image.height;
     m_mipLevels = image.mipLevels;
+    if (!m_source.width) m_owner.m_impl->fitWait = 0.0f; // a new texture: the next fitTextures() looks at it
     m_source = prepared.source;
     m_skippedLevels = prepared.skippedLevels;
     m_format = image.format;
@@ -410,6 +444,7 @@ std::uint32_t SceneAssets::textureSkip(std::string_view path) const {
 
 void SceneAssets::changeTextureSkipLevels(std::uint32_t levels) {
     m_settings.textureSkipLevels = levels;
+    m_impl->sizesAsked = true;
     for (TextureAsset* texture : m_impl->textures) {
         const std::uint32_t wanted = textureSkip(texture->path());
         if (wanted == texture->m_wantedSkip) continue;
@@ -418,6 +453,119 @@ void SceneAssets::changeTextureSkipLevels(std::uint32_t levels) {
         texture->m_asked = false;
     }
     updateTextureSizes();
+}
+
+const TextureFitStats& SceneAssets::textureFit() const { return m_impl->fit; }
+
+void SceneAssets::changeTextureFit(std::uint32_t levels) {
+    if (levels == m_settings.textureFit.levels) return;
+    m_settings.textureFit.levels = levels;
+    m_impl->fitWait = 0.0f;
+    if (levels > 0) return; // the next fitTextures() finds the sizes
+    m_impl->fit = {};
+    for (TextureAsset* texture : m_impl->textures) texture->fit({});
+    updateTextureSizes();
+}
+
+void TextureAsset::fit(const Fit& fit) {
+    if (fit == m_fit) return;
+    m_fit = fit;
+    // One that is loading takes the latest request when its job starts, or is looked at again when it is there.
+    if (m_source.width && target() == m_skippedLevels && !reloading()) return;
+    m_changing = true;
+    m_asked = false;
+}
+
+void SceneAssets::fitTextures(const TextureView& view) {
+    const TextureFitSettings& fit = m_settings.textureFit;
+    if (fit.levels == 0) return;
+    Impl& impl = *m_impl;
+    impl.fitWait -= view.seconds;
+    impl.fitSince += view.seconds;
+    if (impl.fitWait > 0.0f) return;
+    const auto start = std::chrono::steady_clock::now();
+    // How much closer the camera may be when a texture asked for now has arrived. A cut to another place is no motion.
+    constexpr float kFastest = 340.0f; // m/s
+    const float moved = impl.fitEye ? glm::distance(view.eye, *impl.fitEye) : 0.0f;
+    const float speed = moved / std::max(impl.fitSince, 1e-3f);
+    const float lead = speed < kFastest ? speed * fit.lead : 0.0f;
+    impl.fitEye = view.eye;
+    impl.fitWait = fit.interval;
+    impl.fitSince = 0.0f;
+
+    // Every instance counts, in any direction and hidden or not: the camera turns faster than a texture loads.
+    const detail::SceneImpl& scene = *m_scene.m_impl;
+    const float pixelsAtOne = 0.5f * float(std::max(view.height, 1u)) / std::tan(0.5f * std::max(view.fovY, 1e-3f));
+    impl.seen.assign(scene.textures.capacity(), {0.0f, 0.0f, 1e9f, false});
+    for (std::uint32_t i = 0; i < scene.instances.capacity(); ++i) {
+        const detail::InstanceEntry* instance = scene.instances.slot(i);
+        if (!instance) continue;
+        const detail::MeshEntry* mesh = scene.meshes.get(instance->desc.mesh);
+        const detail::MaterialEntry* material = scene.materials.get(instance->desc.material);
+        if (!mesh || !material) continue;
+        if (std::ranges::none_of(material->desc.textures, [&](TextureId id) { return scene.textures.get(id); }))
+            continue;
+        const glm::mat4& m = instance->desc.transform;
+        const float scale = std::max({glm::length(m[0]), glm::length(m[1]), glm::length(m[2]), 1e-6f});
+        const float reach = scale * std::max(mesh->radius, instance->radius);
+        float distance = glm::distance(view.eye, glm::vec3(m * glm::vec4(mesh->center, 1.0f))) - reach;
+        if (distance < 2.0f * reach && !mesh->jointCount) { // large things are close at one end only: their box
+            const glm::vec3 p = glm::vec3(glm::inverse(m) * glm::vec4(view.eye, 1.0f)) - mesh->center;
+            distance = scale * glm::length(p - glm::clamp(p, -mesh->halfExtent, mesh->halfExtent));
+        }
+        const float unit = pixelsAtOne * scale / std::max(mesh->uvPerMetre, 1e-9f);
+        const float pixels = unit / std::max(distance, 0.3f), ahead = unit / std::max(distance - lead, 0.3f);
+        for (const TextureId id : material->desc.textures) {
+            if (!scene.textures.get(id)) continue;
+            Impl::Seen& seen = impl.seen[id.index];
+            seen.pixels = std::max(seen.pixels, pixels);
+            seen.ahead = std::max(seen.ahead, ahead);
+            seen.distance = std::min(seen.distance, distance);
+            seen.unmapped |= !(mesh->uvPerMetre > 0.0f);
+        }
+    }
+
+    TextureFitStats stats;
+    for (TextureAsset* texture : impl.textures) {
+        if (!m_scene.contains(texture->m_texture)) continue;
+        const TextureFitRule rule = fit.rule ? fit.rule(texture->path()) : TextureFitRule{};
+        const Impl::Seen& seen = impl.seen[texture->m_texture.index];
+        const bool known = texture->m_source.width > 0;
+        const float size = float(std::max(texture->m_source.width, texture->m_source.height));
+        const bool always = rule.by == TextureFitRule::By::Whole;
+        const bool byDistance = seen.unmapped || rule.by == TextureFitRule::By::Distance;
+        // How many times larger than needed the whole texture is, with and without the way ahead.
+        const auto spare = [&](float margin, bool now) {
+            if (always) return 0.0f;
+            if (byDistance)
+                return 2.0f * std::max(seen.distance - (now ? 0.0f : lead), 0.0f) * margin / fit.wholeWithin;
+            return size * margin / std::max((now ? seen.pixels : seen.ahead) * rule.stretch * fit.margin, 1e-3f);
+        };
+        if (!known) {
+            // Its size follows from the pixels once the file is read. By distance the levels do not depend on it.
+            const float pixels = always || byDistance ? 0.0f : seen.ahead * rule.stretch * fit.margin;
+            const std::uint32_t levels = always || byDistance ? spareLevels(spare(1.0f, false), fit.levels) : fit.levels;
+            texture->fit({levels, fit.minSize, pixels});
+            continue;
+        }
+        // Between the two bounds a texture stays as it is: a slow drift to and fro does not load it again and again.
+        const std::uint32_t was = texture->m_fit.pixels > 0.0f ? texture->m_skippedLevels : texture->m_fit.levels;
+        const std::uint32_t levels = std::clamp(was, spareLevels(spare(1.0f / 1.5f, false), fit.levels),
+                                                spareLevels(spare(1.0f, false), fit.levels));
+        texture->fit({levels, fit.minSize, 0.0f});
+        if (texture->state() != assets::AssetState::Ready) continue;
+        ++stats.textures;
+        stats.smaller += texture->m_skippedLevels > 0;
+        stats.bytes += texture->m_gpuBytes;
+        stats.wholeBytes += texture->m_gpuBytes << (2 * texture->m_skippedLevels);
+        const std::uint32_t needed =
+            texture->skipFor(texture->m_source, texture->m_wantedSkip,
+                             {spareLevels(spare(fit.margin, true), fit.levels), fit.minSize, 0.0f});
+        stats.tooCoarse += texture->m_skippedLevels > needed;
+    }
+    updateTextureSizes();
+    stats.cpuMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
+    impl.fit = stats;
 }
 
 std::uint32_t SceneAssets::texturesChanging() const { return m_impl->texturesChanging; }
@@ -429,6 +577,9 @@ void SceneAssets::updateTextureSizes() {
     const auto atOnce = std::uint32_t(std::max(m_manager.settings().maxLoadsInFlight, 1));
     std::uint32_t reloading = 0;
     for (const TextureAsset* texture : m_impl->textures) reloading += texture->reloading() ? 1u : 0u;
+    // What is too coarse goes before what only gives memory back.
+    std::ranges::stable_partition(
+        m_impl->textures, [](const TextureAsset* t) { return t->m_changing && t->target() < t->m_skippedLevels; });
     for (TextureAsset* texture : m_impl->textures) {
         if (!texture->m_changing) continue;
         // A load or reload under way: it uses the latest request if its job has not started, else this waits for it.
@@ -436,10 +587,10 @@ void SceneAssets::updateTextureSizes() {
             ++changing;
             continue;
         }
-        const bool resident =
-            texture->m_skippedLevels == texture->m_source.skipLevels(texture->m_wantedSkip, texture->m_minSize);
-        const bool failed = texture->state() == assets::AssetState::Failed ||
-                            (texture->m_asked && texture->m_jobSkip == texture->m_wantedSkip);
+        const bool resident = texture->m_skippedLevels == texture->target();
+        const bool failed =
+            texture->state() == assets::AssetState::Failed ||
+            (texture->m_asked && texture->m_jobSkip == texture->m_wantedSkip && texture->m_jobFit == texture->m_fit);
         if (resident || failed) {
             if (texture->m_asked && resident) ++m_impl->texturesReplaced;
             texture->m_changing = false;
@@ -452,13 +603,14 @@ void SceneAssets::updateTextureSizes() {
         ++reloading;
     }
     m_impl->texturesChanging = changing;
-    if (before > 0 && changing == 0) {
+    if (before == 0 || changing > 0) return;
+    if (std::exchange(m_impl->sizesAsked, false)) {
         std::uint64_t bytes = 0;
         for (const TextureAsset* texture : m_impl->textures) bytes += texture->m_gpuBytes;
         log::info("assets", "texture sizes changed: {} largest levels left out, {} textures replaced, {} hold {} MiB",
                   m_settings.textureSkipLevels, m_impl->texturesReplaced, m_impl->textures.size(), bytes >> 20);
-        m_impl->texturesReplaced = 0;
     }
+    m_impl->texturesReplaced = 0;
 }
 
 namespace {
@@ -602,6 +754,7 @@ void SceneAssets::update() {
                 placed->instanceJoints.push_back(0);
             }
         } else {
+            m_impl->fitWait = 0.0f; // the next fitTextures() finds what it shows
             for (const ModelAsset::Part& part : model.parts()) {
                 const bool known = part.skin >= 0 && std::size_t(part.skin) < placed->skinnings.size();
                 const InstanceId id = m_scene.addInstance(

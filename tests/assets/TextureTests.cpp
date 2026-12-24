@@ -125,6 +125,15 @@ QUENCH_TEST(texture_skip_levels) {
     const Result<PreparedTexture> bounded = prepareTexture(file, bc7, 2, 32);
     REQUIRE(bounded.ok(), "bounded: %s", bounded.error().c_str());
     CHECK(bounded->image.width == 32 && bounded->skippedLevels == 1, "bounded: %u", bounded->image.width);
+    TextureSource seen;
+    const Result<PreparedTexture> chosen = prepareTexture(file, bc7, [&seen](const TextureSource& source) {
+        seen = source;
+        return 99u;
+    });
+    REQUIRE(chosen.ok(), "chosen: %s", chosen.error().c_str());
+    CHECK(seen.width == 64 && seen.height == 32 && seen.mipLevels == 7 && seen.blocks, "chosen from the file's size");
+    CHECK(chosen->skippedLevels == 3 && chosen->image.width == 8, "never more than the file can: %u",
+          chosen->skippedLevels);
     const Result<PreparedTexture> basis = prepareTexture(test::basisColorUastc(), bc7, 1);
     const Result<PreparedTexture> whole = prepareTexture(test::basisColorUastc(), bc7);
     REQUIRE(basis.ok() && whole.ok(), "Basis Universal");

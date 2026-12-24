@@ -503,6 +503,7 @@ public:
 private:
     friend class Renderer;
     friend class ModelAsset;
+    friend class SceneAssets;
     friend class MeshStream;
     Result<MeshId> addMeshImpl(const MeshDesc& desc, detail::ClusterTree* prepared, bool pack = false);
     std::unique_ptr<detail::SceneImpl> m_impl;

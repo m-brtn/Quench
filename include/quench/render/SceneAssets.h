@@ -69,10 +69,21 @@ private:
     SceneAssets& m_owner;
     TextureId m_texture;
     std::uint32_t m_wantedSkip = 0; // the latest request
-    std::uint32_t m_jobSkip = 0;    // begin()'s copy: decode() runs on a job
-    std::uint32_t m_minSize = 0;    // like m_support fixed at creation
-    bool m_changing = false;        // a change of m_wantedSkip is not dealt with yet
-    bool m_asked = false;           // the manager was asked to reload for it
+    // What fitTextures() asked for: levels to leave out of a loaded texture. The size of one that is still to be loaded
+    // is not known: the pixels that its longer side has to have.
+    struct Fit {
+        std::uint32_t levels = 0, minSize = 0;
+        float pixels = 0.0f;
+        bool operator==(const Fit&) const = default;
+    } m_fit;
+    std::uint32_t skipFor(const assets::TextureSource& source, std::uint32_t wanted, const Fit& fit) const;
+    void fit(const Fit& fit);
+    std::uint32_t target() const { return skipFor(m_source, m_wantedSkip, m_fit); }
+    std::uint32_t m_jobSkip = 0; // begin()'s copies: decode() runs on a job
+    Fit m_jobFit;
+    std::uint32_t m_minSize = 0; // like m_support fixed at creation
+    bool m_changing = false;     // a change of m_wantedSkip is not dealt with yet
+    bool m_asked = false;        // the manager was asked to reload for it
     assets::TextureSupport m_support;
     std::optional<assets::PreparedTexture> m_pending; // decoded on a job, uploaded by finish()
     double m_pendingMs = 0.0;
@@ -163,6 +174,46 @@ private:
     std::uint64_t m_gpuBytes = 0, m_clusterBytes = 0;
 };
 
+// What says how large a texture has to be (TextureFitSettings::rule).
+struct TextureFitRule {
+    enum class By : std::uint8_t {
+        Mesh,     // the texture coordinates of the meshes that show it (by distance for a mesh without any)
+        Distance, // the distance alone: a surface shader lays it by other coordinates, for example by position
+        Whole,    // always at full size
+    } by = By::Mesh;
+    float stretch = 1.0f; // By::Mesh: how many times longer a surface shader lays it than the mesh does
+};
+
+// Textures by distance: a texture that is only seen from far away gives up its largest mip levels.
+struct TextureFitSettings {
+    std::uint32_t levels = 0;    // the most of the largest mip levels that go (3: a 64th of the memory); 0: off
+    std::uint32_t minSize = 128; // the longer side stays at least this
+    float margin = 2.0f;         // texels kept per pixel that the view shows, so that a new size is never seen
+    float wholeWithin = 24.0f;   // m; by Distance: whole up to here, half the size up to twice as far and so on
+    float lead = 1.0f;           // s of the camera's way that are looked ahead
+    float interval = 0.2f;       // s between two checks
+    // Main thread, at every check for each texture. Unset: all of them by the meshes.
+    std::function<TextureFitRule(std::string_view)> rule{};
+};
+
+// Where fitTextures() looks from.
+struct TextureView {
+    glm::vec3 eye{0.0f};
+    float fovY = 1.0f;           // radians
+    std::uint32_t height = 1080; // pixels that the scene is rendered with, before upscaling
+    float seconds = 0.0f;        // since the last call
+};
+
+// The last check of fitTextures().
+struct TextureFitStats {
+    std::uint32_t textures = 0;   // loaded
+    std::uint32_t smaller = 0;    // of them with levels left out
+    std::uint32_t tooCoarse = 0;  // of them with less than one texel per pixel now: their next size is on its way
+    std::uint64_t bytes = 0;      // on the GPU
+    std::uint64_t wholeBytes = 0; // with every level
+    float cpuMs = 0.0f;
+};
+
 struct SceneAssetsSettings {
     std::uint32_t textureSkipLevels = 0; // largest mip levels left out of the upload (lower quality, less memory)
     std::uint32_t modelLod = 0;          // level of detail of cooked models to upload (their last one if fewer)
@@ -178,6 +229,9 @@ struct SceneAssetsSettings {
     // Main thread. The most levels the texture of a path may leave out, whatever textureSkipLevels says: for lettering
     // and instruments that must stay readable. Asked when a texture is first loaded and when the levels change.
     std::function<std::uint32_t(std::string_view)> textureSkipLimit{};
+    // Beside textureSkipLevels: the smaller of the two sizes counts. Needs fitTextures() every frame: a texture that
+    // no view has asked for yet is loaded with all these levels left out.
+    TextureFitSettings textureFit{};
 };
 
 class SceneAssets {
@@ -225,7 +279,14 @@ public:
     // until then it shows its old pixels, and keeps them when reading fails (no second try until the next change).
     // The latest call counts, whatever is still loading. Needs update() every frame.
     void changeTextureSkipLevels(std::uint32_t levels);
-    // Textures that changeTextureSkipLevels() has not brought to their new size yet.
+    // Textures only as large as the view needs (docs/assets.md, "Textures by distance"), with
+    // SceneAssetsSettings::textureFit. Once per frame of the scene's one view, after update() and once the camera
+    // stands. A frame that finds nothing to do costs next to nothing; a check walks over the scene's instances.
+    void fitTextures(const TextureView& view);
+    const TextureFitStats& textureFit() const;
+    // TextureFitSettings::levels in a running game: 0 brings every texture back whole, in the background.
+    void changeTextureFit(std::uint32_t levels);
+    // Textures that changeTextureSkipLevels() or fitTextures() has not brought to their new size yet.
     std::uint32_t texturesChanging() const;
     void setModelLod(std::uint32_t lod) { m_settings.modelLod = lod; }
     // The device samples BC7 (otherwise cooked BC7 textures are decoded to RGBA8 on load).

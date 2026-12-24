@@ -3,6 +3,7 @@
 #include <quench/core/Result.h>
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -130,5 +131,9 @@ struct PreparedTexture {
 };
 Result<PreparedTexture> prepareTexture(std::span<const std::uint8_t> file, const TextureSupport& support,
                                        std::uint32_t skipLevels = 0, std::uint32_t minSize = 0);
+// The same with the levels to leave out chosen from the size that the file has: `skip` is called once, on the calling
+// thread, and returns what TextureSource::skipLevels() gives (or 0).
+Result<PreparedTexture> prepareTexture(std::span<const std::uint8_t> file, const TextureSupport& support,
+                                       const std::function<std::uint32_t(const TextureSource&)>& skip);
 
 } // namespace quench::assets
