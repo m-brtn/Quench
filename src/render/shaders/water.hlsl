@@ -1534,6 +1534,22 @@ static const int kWaterFarSteps = 5;
 static const float kWaterFarGrowth = 1.8;
 static const float kWaterFarthest = 900.0;
 
+// A shore runs on past the sides of the image. Still water mirrors a place in its own column, and only the waves' tilt
+// takes a ray over the side: there it meets the outermost column. Without that a dark hill's image ended in two upright
+// bands of bright sky. What is near and stands at the side (a rail, a mooring post) still fades out before it.
+static const float kWaterBeside = 0.3;
+bool waterOffImage(float2 at) { return at.y < 0.0 || at.y > 1.0 || abs(at.x - 0.5) > 0.5 + kWaterBeside; }
+float2 waterOnImage(float2 at) {
+    const float texel = 0.5 * quenchFrame.screen.z;
+    return float2(clamp(at.x, texel, 1.0 - texel), at.y);
+}
+// How much of the image counts at a place, `depth` m deep in the view.
+float waterShownAt(float2 at, float depth) {
+    const float side = min(at.x, 1.0 - at.x);
+    const float far = smoothstep(25.0, 60.0, depth);
+    return saturate(min(at.y, 1.0 - at.y) * 12.0) * lerp(saturate(side * 12.0), saturate((side + kWaterBeside) * 8.0), far);
+}
+
 // cone: spread of a filtered hit in pixels at unit ray length / view depth. Zero under the surface.
 // lost: where the march ended behind something nearer (a wing across the far waterline), how deep in the view the ray
 // was when the image last showed it (m), so that the caller can look for what stands behind that; 0 where the image
@@ -1568,9 +1584,9 @@ float4 waterReflectScene(float3 P, float3 R, int steps, float dither, float cone
         const float4 clip = base + delta * t;
         [branch] if (clip.w <= 0.0) break;
         const float2 at = float2(0.5 + 0.5 * clip.x / clip.w, 0.5 - 0.5 * clip.y / clip.w);
-        [branch] if (any(at < 0.0) || any(at > 1.0)) break;
+        [branch] if (waterOffImage(at)) break;
         const float depth = start + advance * t;
-        const float behind = depth - waterBehindDepth(at);
+        const float behind = depth - waterBehindDepth(waterOnImage(at));
         [branch] if (behind > 0.0) {
             // How far the ray went into the depth in this step bounds how far behind a surface it can be if it went
             // through that surface in this step; farther behind, it passes behind something in front of it.
@@ -1587,7 +1603,7 @@ float4 waterReflectScene(float3 P, float3 R, int steps, float dither, float cone
                 const float mid = 0.5 * (lo + hi);
                 const float4 mc = base + delta * mid;
                 const float2 mu = float2(0.5 + 0.5 * mc.x / mc.w, 0.5 - 0.5 * mc.y / mc.w);
-                const float past = start + advance * mid - waterBehindDepth(mu);
+                const float past = start + advance * mid - waterBehindDepth(waterOnImage(mu));
                 // A ray that comes out from behind something nearer met nothing there: the hit lies after it.
                 if (past > 0.0 && (lost <= 0.0 || past < through)) {
                     hi = mid;
@@ -1597,13 +1613,13 @@ float4 waterReflectScene(float3 P, float3 R, int steps, float dither, float cone
                 }
             }
             const float3 H = P + R * hi;
+            const float shown = waterShownAt(hu, start + advance * hi);
+            hu = waterOnImage(hu);
             [branch] if (waterLampAt(H, waterBehindDepth(hu))) {
                 before = t;
                 continue;
             }
             lost = 0.0;
-            const float2 rim = min(hu, 1.0 - hu);
-            const float shown = saturate(min(rim.x, rim.y) * 12.0);
             met = hi;
             // Keep a footprint on the image of the far bank. A single bilinear tap can pick one leaf or a
             // gap to the sky even when a whole tree is in the reflected lobe. Keep contact at the waterline
@@ -1662,13 +1678,13 @@ float4 waterReflectOver(float3 P, float3 ahead, float low, float high, float los
         const float4 clip = level + up * lerp(low, high, s * s);
         [branch] if (clip.w <= 0.0) break;
         const float2 at = float2(0.5 + 0.5 * clip.x / clip.w, 0.5 - 0.5 * clip.y / clip.w);
-        [branch] if (any(at < 0.0) || any(at > 1.0)) break;
-        const float depth = waterBehindDepth(at);
+        [branch] if (waterOffImage(at)) break;
+        const float2 seen = waterOnImage(at);
+        const float depth = waterBehindDepth(seen);
         [branch] if (depth > 2e4) break;
         [branch] if (depth <= max(lost, start)) continue;
-        const float2 rim = min(at, 1.0 - at);
         met = (depth - start) / along * sqrt(1.0 + low * low);
-        return float4(behindTex.SampleLevel(behindSampler, at, 0.0).rgb, saturate(min(rim.x, rim.y) * 12.0));
+        return float4(behindTex.SampleLevel(behindSampler, seen, 0.0).rgb, waterShownAt(at, depth));
     }
     return float4(0.0, 0.0, 0.0, 0.0);
 }
@@ -1702,9 +1718,9 @@ float4 waterReflectBank(float3 P, float3 R, int steps, float dither, float loose
         const float off = (tilt - rise) / max(loose, 1e-4);
         const float w = exp(-0.5 * off * off);
         const float4 clip = base + up * tilt;
-        const float2 at = float2(0.5 + 0.5 * clip.x / clip.w, 0.5 - 0.5 * clip.y / clip.w);
-        const bool inside = at.x >= 0.0 && at.y >= 0.0 && at.x <= 1.0 && at.y <= 1.0;
-        const float depth = inside ? waterBehindDepth(at) : 1e9;
+        const float2 place = float2(0.5 + 0.5 * clip.x / clip.w, 0.5 - 0.5 * clip.y / clip.w);
+        const float2 at = waterOnImage(place);
+        const float depth = waterOffImage(place) ? 1e9 : waterBehindDepth(at);
         [branch] if (depth < 0.6 * expected - 2.0) {
             // Something nearer hides this place. What the image shows over it reaches down here too, as it stands on
             // the water. With only the sky over it nothing is known of the place, and it does not count.

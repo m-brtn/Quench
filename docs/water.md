@@ -330,7 +330,11 @@ five long steps after them, each 1.8 times as far out as the last and 900 m at m
 where the ray goes behind something), and the copy of the image there in place of the sky's reflection. The long steps
 are for shores, which are wide and deep. Until 2026-12-22 the march ended without them, and with it the image of an
 island 200 m away: on a line across the water, a dark pool of trees before the beach and plain sky in front of it. This screen-space march shows only what the image shows: nothing off the screen, nothing hidden behind something
-else, no water in the water (it is drawn after the copy), fading out toward the screen's edges. Where the march
+else, no water in the water (it is drawn after the copy), fading out toward the screen's edges. At the left and the
+right edge that holds for what stands within some 40 m only. A shore farther off runs on past the side of the screen:
+a ray that the tilt of a wave takes over the side meets the outermost column of the image (`kWaterBeside`: up to 0.3 of
+the screen's width away). Until 2026-12-24 it faded there too, and before a dark hill the water ended in two upright
+bands of bright sky, a twelfth of the screen wide each. Where the march
 finds nothing, the sky cube's reflection stays. A bank whose foot on the screen lies behind something near (the wing
 of a seaplane, a rail) is looked for up the image: the first place that shows something farther than the point where
 the march lost sight of its ray stands in for it, unless the sky comes first. (Until 2026-12-23 the sky's light stood
