@@ -170,19 +170,30 @@ struct FramePipeline : gpu::GraphicsPipeline {
     };
     mutable std::unique_ptr<Pending> pending;
     mutable gpu::GraphicsPipeline compact;
-    const gpu::GraphicsPipeline* forMesh(const MeshEntry& mesh, gpu::Device& device, std::uint32_t& count) const {
-        if (!mesh.compact) return this;
-        if (pending) {
-            auto recipe = std::move(pending);
-            auto variant = device.createPipeline(recipe->desc);
-            if (!variant) {
-                log::error("render", "pipeline '{}': {}", recipe->name, variant.error());
+    // The same without writing depth, for a pass that starts from the depth of all it draws. A GPU tests the depth
+    // before it shades a fragment that can be discarded only where that fragment writes none.
+    mutable std::unique_ptr<Pending> keptPending;
+    mutable gpu::GraphicsPipeline kept;
+    static const gpu::GraphicsPipeline* made(std::unique_ptr<Pending>& from, gpu::GraphicsPipeline& variant,
+                                             gpu::Device& device, std::uint32_t& count) {
+        if (from) {
+            auto recipe = std::move(from);
+            auto created = device.createPipeline(recipe->desc);
+            if (!created) {
+                log::error("render", "pipeline '{}': {}", recipe->name, created.error());
                 return nullptr;
             }
-            compact = std::move(*variant);
+            variant = std::move(*created);
             ++count;
         }
-        return compact ? &compact : nullptr;
+        return variant ? &variant : nullptr;
+    }
+    const gpu::GraphicsPipeline* forMesh(const MeshEntry& mesh, gpu::Device& device, std::uint32_t& count) const {
+        return mesh.compact ? made(pending, compact, device, count) : this;
+    }
+    const gpu::GraphicsPipeline* forKeptDepth(gpu::Device& device, std::uint32_t& count) const {
+        const auto* variant = made(keptPending, kept, device, count);
+        return variant ? variant : this;
     }
 };
 constexpr gpu::VertexBufferLayout kCompactLayout{.slot = 0, .stride = sizeof(CompactVertex)};
@@ -1425,6 +1436,24 @@ const FramePipeline* RendererImpl::surfacePipeline(SurfaceEntry& surface, std::u
         log::error("render", "pipeline '{}': {}", name, p.error());
         surface.failed[variant] = true;
         return nullptr;
+    }
+    // The GPUs with native lists find what is seen by tile, before they shade.
+    if (blend == BlendMode::Opaque && !device->caps().indexedCommandLists) {
+        p->keptPending = std::make_unique<FramePipeline::Pending>();
+        auto& recipe = *p->keptPending;
+        recipe.name = name + " on kept depth";
+        recipe.targets = {color};
+        recipe.desc = {
+            .vertexShader = surface.vertex,
+            .fragmentShader = fragment,
+            .vertexBuffers = {&kVertexLayout, 1},
+            .vertexAttributes = kVertexAttributes,
+            .rasterizer = {.cull = doubleSided ? gpu::CullMode::None : gpu::CullMode::Back},
+            .depth = {.test = true, .write = false},
+            .colorTargets = recipe.targets,
+            .depthFormat = depthFormat,
+            .name = recipe.name,
+        };
     }
     surface.pipelines[variant] = std::move(*p);
     return &surface.pipelines[variant];
@@ -4766,7 +4795,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     // cascade: the shadow map layer the batches are drawn into; -1: the camera's passes. prepass: the batches'
     // depth pipelines (the ray tracing prepass). localMap: a local light's shadow map (projected as cascade 0).
     enum class SunDepth { None, All, Static, Dynamic };
-    bool nearApart = false; // the camera's passes leave out what is near until OpaquePart::Near
+    bool nearApart = false;    // the camera's passes leave out what is near until OpaquePart::Near
+    bool allDepthKept = false; // the camera's passes start from the depth of every opaque surface
     // Native lists may be split between two looks, so what they draw stays with the rest.
     const auto isNear = [](const Batch& b) { return b.near && !b.lodGpu; };
     const auto drawBatches = [&](gpu::RenderPass& pass, const std::vector<Batch>& batches, int cascade,
@@ -4784,7 +4814,9 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 continue;
             const auto* variant = prepass ? b.depth : b.pipeline;
             if (!variant) continue;
-            const auto* batchPipeline = variant->forMesh(*b.mesh, *device, pipelineCount);
+            const auto* batchPipeline = allDepthKept && !prepass && !shadowPass && b.depth
+                                            ? variant->forKeptDepth(*device, pipelineCount)
+                                            : variant->forMesh(*b.mesh, *device, pipelineCount);
             if (!batchPipeline) continue;
             if ((sunDepth == SunDepth::Static && !b.fixedShadow) || (sunDepth == SunDepth::Dynamic && b.fixedShadow))
                 continue;
@@ -5522,6 +5554,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 copy.copy(gpu::TextureRegion{.texture = *sceneZ}, gpu::TextureRegion{.texture = depth}, true);
                 copy.end();
                 loadDepth = stats.depthReused = true;
+                allDepthKept = !nearDepth && !device->caps().indexedCommandLists;
             }
         }
         // What a cut-out thins or a vertex shader moves. A kept depth leaves it out as well: tracking rigid
