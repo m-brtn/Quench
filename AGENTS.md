@@ -6,12 +6,16 @@ people who want to make games: what the engine does and where it runs; verificat
 
 ## Project overview
 
-**Current release (2026-12-24) · [0.38.0](docs/releases/v0.38.0.md).** Ray tracing on Windows is on by default on
+**Current release (2026-12-24) · [0.38.1](docs/releases/v0.38.1.md).** Ray-traced reflections and the soft shadows of
+local lights no longer flicker in a still scene, and `RenderSettings::reflectionRoughness` no longer changes the noise
+of smoother surfaces. Released without the full checks at the maintainer's request; the notes list what ran where.
+
+**Previous release (2026-12-24) · [0.38.0](docs/releases/v0.38.0.md).** Ray tracing on Windows is on by default on
 discrete graphics cards (`QUENCH_DXR=0`, `QUENCH_VKRT=0`: off). Direct3D 12 no longer crashes with it, reports GPU time
 per pass, and hidden leaves are not shaded where the main pass starts from the prepass's depth. Measured on an NVIDIA
 L4. The notes list what ran where.
 
-**Previous release (2026-12-24) · [0.37.0](docs/releases/v0.37.0.md).** The sea mirrors mountains kilometres away, up to
+**Earlier release (2026-12-24) · [0.37.0](docs/releases/v0.37.0.md).** The sea mirrors mountains kilometres away, up to
 the sides of the screen, and with `RenderSettings::waterNearReach` also what an aircraft or a boat hides. New for games
 with ray-traced sun shadows: `RenderSettings::backlightRange` and `QUENCH_SURFACE_TRACED_SUN`. Released without the
 checks at the maintainer's request; the notes list what ran where.
