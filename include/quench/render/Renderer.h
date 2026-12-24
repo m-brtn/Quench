@@ -386,6 +386,11 @@ struct RenderSettings {
     // On the open sea, filter the reflected scene over short waves. Applies to screen and ray hits.
     // Sky, sun, refraction and bounded water keep their own normals.
     bool waterReflectionFilter = false;
+    // What stands near the camera hides the shores behind it from the image that the open sea mirrors: the wing of an
+    // aircraft, a boat. With this over 0 the solid things that lie wholly within so many metres of the camera are drawn
+    // last, and the sea keeps a second image from before them for what they hide (with waterReflectionFilter;
+    // docs/water.md, "The scene's reflection"). RenderStats::waterNearInstances counts them.
+    float waterNearReach = 0.0f;
     // What a water with an end shows of its floor: the frame's image, or what rays bent at its level meet (on a
     // device that traces rays; docs/water.md, "The floor by rays"). RenderStats::waterFloorTraced says which.
     WaterRefraction waterRefraction = WaterRefraction::Screen;
@@ -744,6 +749,8 @@ struct RenderStats {
     std::uint32_t waterWakes = 0;
     std::uint32_t waterWakeSteps = 0;
     bool waterWakeMap = false;
+    // What the sea sees behind (RenderSettings::waterNearReach; 0: one image).
+    std::uint32_t waterNearInstances = 0;
     bool waterUnder = false; // the lens could reach the water, so the underwater pass ran
 };
 

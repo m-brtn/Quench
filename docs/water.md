@@ -338,8 +338,7 @@ bands of bright sky, a twelfth of the screen wide each. Where the march
 finds nothing, the sky cube's reflection stays. A bank whose foot on the screen lies behind something near (the wing
 of a seaplane, a rail) is looked for up the image: the first place that shows something farther than the point where
 the march lost sight of its ray stands in for it, unless the sky comes first. Where the near thing covers the whole
-spread of the waves' tilts, the search goes on up to its edge. A strip of the far bank that shows right over the edge
-is found by halving, also for a ray that passed through a hill unseen and came out into the sky. Both searches end at the same 6 km: until 2026-12-24
+spread of the waves' tilts, the search goes on up to its edge. Both searches end at the same 6 km: until 2026-12-24
 only the march had an end, and mountains 2 km off were mirrored under the wing of an aircraft and nowhere else. (Until 2026-12-23 the sky's light stood
 there: a bright patch of sea under a wing, before a wood.) `RenderStats::waterReflectionSteps` is 0 when it is off, and in a
 frame in which no opaque instance in view reaches over the water's level (nothing to mirror; not while the camera is
@@ -363,6 +362,21 @@ scene ray keeps more of the short slopes near the camera. The slope left out of 
 contribution towards the sky, particularly along the view direction and away from contact with the
 water. The same weight applies to a screen hit and a traced hit. This keeps fine ripples visible
 across a broad hull image without marching a second ray.
+
+What is near the camera hides the shore behind it from the image, so the sea has nothing to mirror there: a wing
+changed the water under it, and so can a mast, a cabin or a pile. The search up the image above can only guess. With
+`RenderSettings::waterNearReach` over 0 (metres, 0 by default) the open sea keeps a second image and depth. The solid
+instances that lie wholly within that distance of the camera are drawn last: the sea copies the frame before them and
+once more after them. The march reads both. It meets the near thing in the first image, so a hull keeps its own
+reflection, and where the ray passes behind that thing it goes on in the second. It needs `waterReflectionFilter`,
+`Medium` or `High` and a camera over the level. Instances with `waterBed`, plants, transparent surfaces and what
+native lists draw (cluster pages) are never taken as near. `RenderStats::waterNearInstances` counts what was, 0 when
+the frame has one image.
+
+The second image costs two more full-size copies, and the main pass no longer starts from the depth of the ray tracing
+prepass. In Cruiser at 2560 x 1440 with a render scale of 50% the frame took 0.2 to 0.4 ms more (p50, native Metal on
+an M4 Pro, offscreen, 2026-12-24). Two limits: it still shows only what is on the screen, and geometry that occlusion
+culling dropped because the near thing covers it is missing from the second image too.
 
 The filtered screen march starts with a small variation fixed to the water's rest coordinates. It projects
 the ray origin and direction once and can finish above the highest visible opaque bound with a metre to

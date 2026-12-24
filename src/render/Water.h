@@ -70,8 +70,9 @@ public:
     SlopeMap copySlopes(gpu::CommandBuffer& commands, float level);
     // Outside passes, after the opaque surfaces and the sky: the copies of the image and the depth the surface shows
     // behind it. False when they could not be made (logged).
+    // withoutNear: the second pair, taken before what is near the camera is drawn (Draw::behindNear).
     bool copyBehind(gpu::CommandBuffer& commands, const gpu::Texture& hdr, const gpu::Texture& depth,
-                    const gpu::Sampler& pointClamp);
+                    const gpu::Sampler& pointClamp, bool withoutNear = false);
 
     struct Draw {
         glm::vec3 camera{0.0f};
@@ -86,6 +87,7 @@ public:
         const gpu::Sampler* pointClamp = nullptr;
         int reflectionSteps = 0;      // of the scene's reflection (0: the sky's only)
         float reflectionHeight = 0.f; // top of the reflected scene above sea level (m), 0 without filtering
+        bool behindNear = false;      // this frame has copies without what is near the camera
         bool refractToFloor = false;  // a water with an end: the bent line of sight followed to its floor
         // RayTracing::waterFloor() of this frame, for a water with an end (null: the frame's image only).
         gpu::TextureRef tracedFloor;
@@ -226,6 +228,7 @@ private:
     int m_modes = 0;
 
     gpu::Texture m_behind, m_behindDepth;
+    gpu::Texture m_far, m_farDepth; // without what is near the camera (RenderSettings::waterNearReach)
 
     // The bed map: the layers the surface reads, the depth target they are drawn through, and what each layer holds.
     struct BedLayer {

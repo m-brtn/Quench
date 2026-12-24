@@ -86,6 +86,7 @@ struct QUENCH_ALIGN16 WaterDrawUniforms {
     // is its triangles' front face, z: -1 to write reflection rays, 1 to read their hits,
     // w: top of the filtered scene above sea level (m), 0 in a basin or without filtering
     float4 under;
+    float4 mirror; // x: 1 when the sea has a second image, without what is near the camera
     // A water with an end: xy: its rectangle's centre (world xz), zw: its half extents (m; 0: a sea without end)
     float4 bounds;
     // Its basin (water::Basin): x: its lee (m; negative: no basin), yz: the wind's direction over it (unit, world

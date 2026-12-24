@@ -837,6 +837,9 @@ m_sea.stir = 0.0f;           // ripples of decimetres that pumps and eddies keep
   Set `RenderSettings::waterReflectionFilter` to true on the open sea to filter the scene ray by
   distance and wave scale. Short waves still modulate reflectance. The setting defaults to false,
   applies to both screen and traced hits and leaves Low and bounded water unchanged.
+  With it, set `RenderSettings::waterNearReach` (metres, 0 by default) where an aircraft, a mast or a cabin stands
+  between the camera and a shore: the sea then also mirrors what those hide. Take a distance that holds the player's
+  craft whole (Cruiser: 80). Check `renderer.stats().waterNearInstances`, and measure the frame.
   Set `RenderSettings::waterRayReflections` as well for nearby geometry outside the view when ray lighting
   is available. Check `renderer.effects().waterRayReflections`, `renderer.stats().waterReflectionsTraced`
   and the GPU range `water_reflections`. Misses and distant water use screen space and the sky.

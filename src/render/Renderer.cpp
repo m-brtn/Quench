@@ -284,8 +284,9 @@ struct PassEntry {
 };
 
 // What a pass over the opaque batches draws of them. With a second look (revealDriven) every native list holds what
-// is left of its batches, cut-outs whole.
-enum class OpaquePart { Solids, Plants, Revealed };
+// is left of its batches, cut-outs whole. What is near the camera comes last where the sea keeps an image without it
+// (RenderSettings::waterNearReach).
+enum class OpaquePart { Solids, Plants, Revealed, Near };
 
 // Plants and cut-outs of this many triangles get a pass of their own after the solids. A tile-based GPU shades a
 // pass once all of its geometry is binned, so the plants' vertex work overlaps the solids' shading. Below it the
@@ -310,6 +311,7 @@ struct Batch {
     std::size_t lodFirst = 0, lodCount = 0;
     bool adaptive = false, lodGpu = false;
     bool plant = false; // drawn after the solids in a pass of its own (see kPlantPassTriangles)
+    bool near = false;  // drawn after the sea's second image (RenderSettings::waterNearReach)
     MeshId meshId{};
     float lodScale = 0;
 };
@@ -351,6 +353,7 @@ struct Item {
     const FramePipeline* depth = nullptr; // the ray tracing prepass; null: not drawn there
     bool depthMaterial = false;
     MeshId proxy{};
+    bool near = false; // Batch::near
 };
 
 // Objects whose radius is a smaller share of their distance are not worth a place in the top level of rays that only
@@ -3404,7 +3407,8 @@ void RendererImpl::buildBatches(const SceneImpl& scene, std::vector<Item>& items
                    : skinnedVerticesOf(item.slot);
         Batch* last = batches.empty() ? nullptr : &batches.back();
         if (!last || last->pipeline != item.pipeline || last->mesh != mesh || last->material != material ||
-            skinnedVb.buffer || last->vertices.buffer || last->fixedShadow != fixed || last->depth != item.depth)
+            skinnedVb.buffer || last->vertices.buffer || last->fixedShadow != fixed || last->depth != item.depth ||
+            last->near != item.near)
             last = &batches.emplace_back(Batch{item.pipeline,
                                                mesh,
                                                material,
@@ -3417,6 +3421,7 @@ void RendererImpl::buildBatches(const SceneImpl& scene, std::vector<Item>& items
                                                shared,
                                                fixed});
         last->meshId = item.proxy ? item.proxy : inst.desc.mesh;
+        last->near = item.near;
         last->count++;
         instanceData.push_back({inst.desc.transform, normalMatrices[item.slot], inst.desc.color, inst.desc.custom});
     }
@@ -4176,6 +4181,12 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         const float reach = inst.radius * maxScale(inst.desc.transform);
         return most * pixels * 64.0f > std::max(item.distance - reach, view.nearPlane);
     };
+    // The sea's second image leaves out what lies wholly within this distance of the camera (m; 0: no second image).
+    const float waterNear = scene.water && !scene.water->bounded() && settings.waterReflections &&
+                                    settings.waterReflectionFilter && waterMode >= Water::Medium &&
+                                    cameraPos.y > scene.water->level
+                                ? settings.waterNearReach
+                                : 0.0f;
     float sceneTop = -1e30f; // the highest point of the opaque surfaces in view, by their bounding spheres (m)
     for (std::uint32_t i = 0; i < slots; ++i) {
         InstanceEntry* inst = scene.instances.slot(i);
@@ -4296,6 +4307,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                                                {center, radius},
                                                m.surface,
                                                m.doubleSided});
+                    // Not the ground, and no plants: the foliage of a wood is worth its early depth test.
+                    item.near = item.distance + radius <= waterNear && !inst->desc.waterBed && rank == 0;
                     opaque.push_back(item);
                 } else {
                     // The nearest pane of each pixel gets a mirror ray (RayTracing::tracePanes).
@@ -4501,6 +4514,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     std::sort(opaque.begin(), opaque.end(), [](const Item& a, const Item& b) {
         return std::tuple(a.key, a.depth == nullptr, a.distance) < std::tuple(b.key, b.depth == nullptr, b.distance);
     });
+    if (waterNear > 0.0f) std::ranges::stable_partition(opaque, [](const Item& item) { return !item.near; });
     std::sort(transparent.begin(), transparent.end(),
               [](const Item& a, const Item& b) { return a.distance > b.distance; });
     deformSurfaces(scene, commands, fu);
@@ -4752,6 +4766,9 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     // cascade: the shadow map layer the batches are drawn into; -1: the camera's passes. prepass: the batches'
     // depth pipelines (the ray tracing prepass). localMap: a local light's shadow map (projected as cascade 0).
     enum class SunDepth { None, All, Static, Dynamic };
+    bool nearApart = false; // the camera's passes leave out what is near until OpaquePart::Near
+    // Native lists may be split between two looks, so what they draw stays with the rest.
+    const auto isNear = [](const Batch& b) { return b.near && !b.lodGpu; };
     const auto drawBatches = [&](gpu::RenderPass& pass, const std::vector<Batch>& batches, int cascade,
                                  std::uint32_t& counter, bool prepass = false, bool localMap = false,
                                  SunDepth sunDepth = SunDepth::None, OpaquePart part = OpaquePart::Solids) {
@@ -4761,7 +4778,10 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         const MeshEntry* mesh = nullptr;
         for (const Batch& b : batches) {
             const bool again = revealed && b.lodGpu;
-            if (part == OpaquePart::Revealed ? !again : b.plant != (part == OpaquePart::Plants) || again) continue;
+            if (nearApart && isNear(b) != (part == OpaquePart::Near)) continue;
+            if (part != OpaquePart::Near &&
+                (part == OpaquePart::Revealed ? !again : b.plant != (part == OpaquePart::Plants) || again))
+                continue;
             const auto* variant = prepass ? b.depth : b.pipeline;
             if (!variant) continue;
             const auto* batchPipeline = variant->forMesh(*b.mesh, *device, pipelineCount);
@@ -5025,7 +5045,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                       std::clamp(settings.occlusionStrength, 0.0f, 1.0f), 0.0f),
             glm::vec4(cone > 0.0f && settings.shadowRays > 0 ? float(kRayDenoiseShadowRadius) : 0.0f,
                       kRayDenoiseTolerance, rayOcclusion ? float(kRayDenoiseOcclusionRadius) : 0.0f, 0.0f),
-            glm::vec4(float(localShadows), hardLocalShadows ? 1.0f : 0.0f, 0.0f, std::max(settings.backlightRange, 0.0f))};
+            glm::vec4(float(localShadows), hardLocalShadows ? 1.0f : 0.0f, 0.0f,
+                      std::max(settings.backlightRange, 0.0f))};
         if (rayShadows) waterShadowRays = ru.shadow;
         const RayFiltering filtering = effects.upscaling == Upscaling::TemporalDenoised ? RayFiltering::Raw
                                        : rayTemporal                                    ? RayFiltering::Temporal
@@ -5490,8 +5511,13 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 if (loadDepth) stats.clusterVisibilityBytes = std::uint32_t(ownerBytes());
             }
         }
+        if (waterDrawn && waterReflectionSteps > 0)
+            for (const Batch& b : opaqueBatches)
+                if (isNear(b)) stats.waterNearInstances += b.count;
+        nearApart = stats.waterNearInstances > 0;
         // The prepass holds the depth of what this pass draws, cut out alike: with it only what is seen gets shaded.
-        if (sceneZ && sceneZ != &depth && prepassExact && !loadDepth && !stats.clusterDepthTemporal) {
+        // It holds what is near too, which would leave holes in the sea's second image.
+        if (sceneZ && sceneZ != &depth && prepassExact && !loadDepth && !stats.clusterDepthTemporal && !nearApart) {
             if (auto copy = commands.beginCopyPass()) {
                 copy.copy(gpu::TextureRegion{.texture = *sceneZ}, gpu::TextureRegion{.texture = depth}, true);
                 copy.end();
@@ -5642,6 +5668,12 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 // clouds over the scene, the transparent surfaces, TAA, the particles, sees the water).
                 if (pass) pass.end();
                 commands.beginTiming("water");
+                const bool behindNear = nearApart && water.copyBehind(commands, hdr, depth, pointClamp, true);
+                if (nearApart && reopen(true)) {
+                    bindFrame(true);
+                    drawPart(OpaquePart::Near);
+                    pass.end();
+                }
                 if (water.copyBehind(commands, hdr, depth, pointClamp) &&
                     water.draw(
                         commands, hdr, depth, keepDepth || cloudsOver || more, *scene.water,
@@ -5658,6 +5690,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                          .reflectionHeight = settings.waterReflectionFilter && (mirrored || rayMirror)
                                                  ? std::max(0.f, sceneTop - scene.water->level) + 1.f
                                                  : 0.f,
+                         .behindNear = behindNear,
                          .refractToFloor = waterMode != Water::Low,
                          .tracedFloor = waterFloorTraced ? gpu::TextureRef(rayTracing.waterFloor()) : gpu::TextureRef{},
                          .caustics = waterCaustics ? 1.0f : 0.0f,

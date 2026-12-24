@@ -267,6 +267,8 @@ void WaterRenderer::release() {
     m_lightFailed = false;
     m_behind = {};
     m_behindDepth = {};
+    m_far = {};
+    m_farDepth = {};
     m_bed = {};
     m_bedDepth = {};
     m_bedLayers = {};
@@ -694,11 +696,13 @@ void WaterRenderer::mapForRays(gpu::CommandBuffer& commands, const water::WaterD
 }
 
 bool WaterRenderer::copyBehind(gpu::CommandBuffer& commands, const gpu::Texture& hdr, const gpu::Texture& depth,
-                               const gpu::Sampler& pointClamp) {
+                               const gpu::Sampler& pointClamp, bool withoutNear) {
     const std::uint32_t w = hdr.desc().width, h = hdr.desc().height;
-    if (!m_behind || m_behind.desc().width != w || m_behind.desc().height != h) {
-        m_behind = {};
-        m_behindDepth = {};
+    gpu::Texture& image = withoutNear ? m_far : m_behind;
+    gpu::Texture& distance = withoutNear ? m_farDepth : m_behindDepth;
+    if (!image || image.desc().width != w || image.desc().height != h) {
+        image = {};
+        distance = {};
         const TextureUsage usage = TextureUsage::ColorTarget | TextureUsage::Sampled;
         Result<gpu::Texture> color = m_device->createTexture(
             {.format = m_hdrFormat, .usage = usage, .width = w, .height = h, .name = "render water behind"});
@@ -709,11 +713,11 @@ bool WaterRenderer::copyBehind(gpu::CommandBuffer& commands, const gpu::Texture&
                        color ? far.error() : color.error());
             return false;
         }
-        m_behind = std::move(*color);
-        m_behindDepth = std::move(*far);
+        image = std::move(*color);
+        distance = std::move(*far);
     }
-    const gpu::ColorTarget targets[] = {{.texture = m_behind, .load = gpu::LoadOp::DontCare, .cycle = true},
-                                        {.texture = m_behindDepth, .load = gpu::LoadOp::DontCare, .cycle = true}};
+    const gpu::ColorTarget targets[] = {{.texture = image, .load = gpu::LoadOp::DontCare, .cycle = true},
+                                        {.texture = distance, .load = gpu::LoadOp::DontCare, .cycle = true}};
     gpu::RenderPass pass = commands.beginRenderPass(targets);
     if (!pass) return false;
     const gpu::TextureSamplerBinding sources[] = {{hdr, pointClamp}, {depth, pointClamp}};
@@ -1072,6 +1076,7 @@ bool WaterRenderer::draw(gpu::CommandBuffer& commands, const gpu::Texture& hdr, 
     // height is bounded so that the lifted mesh stays near the level).
     wd.waves.w = washReach();
     wd.under.w = desc.bounded() ? 0.f : draw.reflectionHeight;
+    wd.mirror.x = draw.behindNear ? 1.f : 0.f;
     wd.effects = glm::vec4(float(std::max(draw.reflectionSteps, 0)), std::max(draw.caustics, 0.0f),
                            draw.rain ? 1.0f : 0.0f, draw.gusts ? 1.0f : 0.0f);
     const bool wakes = wd.wake.z > 0.0f;
@@ -1182,25 +1187,26 @@ bool WaterRenderer::draw(gpu::CommandBuffer& commands, const gpu::Texture& hdr, 
         }
         commands.endTiming();
     }
-    gpu::TextureSamplerBinding textures[] = {
-        {m_derivatives, m_wavesSampler},
-        {m_extra[m_extraIndex], m_wavesSampler},
-        {m_behind, *draw.linearClamp},
-        {m_behindDepth, *draw.pointClamp},
-        draw.shadowMap,
-        draw.weatherMaps,
-        draw.skyCube,
-        bedBinding,
-        wakeBinding,
-        {visibility, *draw.pointClamp},
-        {m_behind, *draw.pointClamp}, // reflection placeholder
-        // A water with an end only (water_bounded_fs).
-        {tracedFloor ? draw.tracedFloor : gpu::TextureRef(m_behind), m_floorSampler}};
+    gpu::TextureSamplerBinding textures[] = {{m_derivatives, m_wavesSampler},
+                                             {m_extra[m_extraIndex], m_wavesSampler},
+                                             {m_behind, *draw.linearClamp},
+                                             {m_behindDepth, *draw.pointClamp},
+                                             draw.shadowMap,
+                                             draw.weatherMaps,
+                                             draw.skyCube,
+                                             bedBinding,
+                                             wakeBinding,
+                                             {visibility, *draw.pointClamp},
+                                             {m_behind, *draw.pointClamp}, // reflection placeholder
+                                             // A sea's images without what is near the camera.
+                                             {draw.behindNear ? m_far : m_behind, *draw.linearClamp},
+                                             {draw.behindNear ? m_farDepth : m_behindDepth, *draw.pointClamp}};
+    if (desc.bounded()) textures[11] = {tracedFloor ? draw.tracedFloor : gpu::TextureRef(m_behind), m_floorSampler};
     const auto bindSurface = [&](gpu::RenderPass& surface) {
         surface.bindPipeline(desc.bounded()        ? m_boundedPipeline
                              : wd.hullCentre.w > 0 ? m_hullPipeline
                                                    : m_drawPipeline);
-        surface.bindSamplers(kFragment, 0, std::span(textures).first(desc.bounded() ? 12 : 11));
+        surface.bindSamplers(kFragment, 0, std::span(textures).first(desc.bounded() ? 12 : 13));
         surface.pushUniforms(kFragment, 2, *draw.lights);
     };
     // Use the surface shader itself so the rays see the same FFT, rain and wake slopes as the colour pass.
