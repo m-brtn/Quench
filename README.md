@@ -6,7 +6,7 @@
 
 <p align="center">
   A game engine designed for making games entirely with AI coding agents.<br>
-  Version 0.37.0 · macOS, iOS and Windows · MIT
+  Version 0.38.0 · macOS, iOS and Windows · MIT
 </p>
 
 <p align="center">
@@ -114,8 +114,8 @@ flower-lined paths, discover old ruins and glide above the clouds, with animated
 - **Testing:** scripted scenarios, runs without a window, screenshot comparison, frame time and memory measurements.
 - **Profiling:** Tracy zones on the CPU and the GPU for the engine and your game, recorded from a scripted run into
   a table of where the frame's time goes.
-- **Platforms:** macOS and iOS, where a game can lower its frame rate and resolution as the phone heats up; an early
-  Windows build on Direct3D 12, not yet tried on a Windows PC; an experimental browser build on WebGPU
+- **Platforms:** macOS and iOS, where a game can lower its frame rate and resolution as the phone heats up; Windows
+  on Direct3D 12 and Vulkan with ray tracing on NVIDIA cards, tried on a rented machine; an experimental browser build on WebGPU
   ([the demo on the web](https://m-brtn.github.io/Quench/)), tried in Chrome and Safari on a Mac only; Linux and
   Android are planned.
 

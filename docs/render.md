@@ -272,6 +272,10 @@ intended view. Extra draws, buffer traffic and CPU tests can cost more than the 
   surface in the prepass has to be the standard one or bring its `surface_gbuffer_fs`
   (`SurfaceDesc::gbufferShader`). A prepass that ends at `indirectRange` or `reflectionRange` works too: what lies
   farther is drawn as before. Native lists with temporal Hi-Z and the cluster visibility buffer keep their own depth.
+  Where that prepass holds every opaque surface and the device has no native lists, the main pass draws without
+  writing depth: a GPU tests the depth before it shades a cut-out only when the cut-out writes none. In a wood on an
+  NVIDIA L4 with Direct3D 12 that took the main pass from 9.8 to 3.3 ms
+  ([Performance](performance.md#ray-tracing-on-windows)).
   A prepass is not added for this alone: over the whole view, measured from the air, from the shore and in a wood, it
   cost about as much as it saved.
 - **The rays' data on the GPU.** Ray tracing holds a second copy of every mesh it can hit, the acceleration

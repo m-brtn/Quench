@@ -723,6 +723,9 @@ on their fallbacks).
   from the Direct3D 12 debug layer. Fixed on the way: SDL GPU's blit overwriting the engine's fragment uniforms, mip
   levels of size 0 in SDL GPU (`SdlLevelSize.cmake`), the demo's random numbers in MSVC's argument order.
 - [ ] On the user's PC: the demo on Direct3D 12 and on Vulkan, looked at by the user, with its frame rates.
+- [x] Ray queries through SDL GPU's own drivers, on by default on discrete cards, measured with Cruiser: Saltbay on a
+  rented NVIDIA L4 (2026-12-24, [Windows ray queries](windows-ray-queries.md)). Parts 2 and 3 are open: what native
+  backends would still add is to be measured against it.
 
 Part 2: a native Vulkan backend with ray queries (next, the user's order).
 

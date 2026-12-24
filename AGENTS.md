@@ -6,12 +6,17 @@ people who want to make games: what the engine does and where it runs; verificat
 
 ## Project overview
 
-**Current release (2026-12-24) · [0.37.0](docs/releases/v0.37.0.md).** The sea mirrors mountains kilometres away, up to
+**Current release (2026-12-24) · [0.38.0](docs/releases/v0.38.0.md).** Ray tracing on Windows is on by default on
+discrete graphics cards (`QUENCH_DXR=0`, `QUENCH_VKRT=0`: off). Direct3D 12 no longer crashes with it, reports GPU time
+per pass, and hidden leaves are not shaded where the main pass starts from the prepass's depth. Measured on an NVIDIA
+L4. The notes list what ran where.
+
+**Previous release (2026-12-24) · [0.37.0](docs/releases/v0.37.0.md).** The sea mirrors mountains kilometres away, up to
 the sides of the screen, and with `RenderSettings::waterNearReach` also what an aircraft or a boat hides. New for games
 with ray-traced sun shadows: `RenderSettings::backlightRange` and `QUENCH_SURFACE_TRACED_SUN`. Released without the
 checks at the maintainer's request; the notes list what ran where.
 
-**Previous release (2026-12-24) · [0.36.0](docs/releases/v0.36.0.md).** Textures by distance:
+**Earlier release (2026-12-24) · [0.36.0](docs/releases/v0.36.0.md).** Textures by distance:
 `SceneAssetsSettings::textureFit` with `SceneAssets::fitTextures()` every frame. Also new for games:
 `changeTextureSkipLevels`, `RenderSettings::rayHoldFrames`, `App::setLoading` and `WEB_PAGE` in `quench_add_game()`.
 Cooked models use compact vertices. Released without the checks at the maintainer's request; the notes list what ran where.
@@ -1312,7 +1317,8 @@ cmake/                 Dependencies (runtime pins), ShaderToolchain (shader comp
                        SdlLevelSize: SDL GPU's shader blit and render passes with levels at least 1 x 1;
                        SdlVulkanDefrag: no Vulkan defragmentation while another command buffer is open;
                        SdlTracking: Direct3D 12 and Vulkan without a search through a command buffer's resources;
-                       SdlDescriptorHeaps: Direct3D 12 changes its descriptor heaps before they overflow)
+                       SdlDescriptorHeaps: Direct3D 12 changes its descriptor heaps before they overflow;
+                       SdlVulkanUniforms: Vulkan binds blocks of uniforms of up to 16 KiB, not of 4)
 include/quench/        public headers per module: core/, physics/, assets/, audio/, animation/, navigation/,
                        weather/, particles/, water/, net/, assistant/, gpu/, app/, render/
 src/                   sources and internal headers per module (src/core/Platform.h: QUENCH_PLATFORM_*;

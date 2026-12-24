@@ -413,6 +413,42 @@ The same game as a web page in headless Chrome 157 on the Mac, offscreen at the 
 0.49 ms a frame at the defaults and 0.45 ms at the low detail (no GPU time there). So the WebAssembly side
 (one thread, no SIMD, Asyncify) is not what limits this game.
 
+### Ray tracing on Windows
+
+2026-12-24, an NVIDIA L4 (a data-centre card of the RTX 40 generation, driver 596.86, Windows Server 2025, 8 virtual
+CPUs), MSVC Release. Cruiser: Saltbay in four views of its great bay, offscreen at 1920 x 1080, the game's top
+settings, everything traced (`scenarios/bench/rtx_full.txt` in its repository, 4 s per view). SDL GPU's Direct3D 12
+driver, the GPU's busy time p50 of a range in ms, before and after the main pass stopped writing the depth it had
+taken from the prepass:
+
+| Range | Helm | Beach | Wood | Air |
+|---|---|---|---|---|
+| The frame (`game`), before | 13.44 | 11.26 | 18.87 | 11.80 |
+| The frame (`game`), after | 13.60 | 10.94 | 12.29 | 9.90 |
+| `hdr`, before | 7.60 | 5.09 | 9.76 | 6.34 |
+| `hdr`, after | 7.66 | 4.71 | 3.28 | 4.45 |
+| `water` (in `hdr`) | 5.80 | 3.02 | 1.21 | 2.65 |
+| `raytrace` | 1.88 | 2.05 | 4.16 | 1.10 |
+| `prepass` | 0.98 | 1.42 | 1.82 | 1.42 |
+| `clouds` | 1.03 | 1.12 | 1.28 | 1.22 |
+| `water_reflections` | 1.27 | 0.63 | 0.70 | 0.82 |
+
+Frame p50 and CPU p50 in the same views, Direct3D 12 then Vulkan. "First" is the engine as it compiled there at first
+(`ac70690`), "last" has the changes to SDL's drivers (a resource is noted once per command buffer instead of searched for
+at every bind, [Dependencies](dependencies.md)) and the kept depth (`b49c326`):
+
+| | Helm | Beach | Wood | Air |
+|---|---|---|---|---|
+| Frame, first | 15.27, 15.58 | 14.32, 12.44 | 21.21, 14.96 | 13.80, 14.59 |
+| Frame, last | 13.72, 15.60 | 11.02, 12.05 | 12.46, 12.81 | 9.97, 12.69 |
+| CPU, first | 14.02, 11.93 | 13.70, 11.92 | 16.79, 14.51 | 9.25, 9.15 |
+| CPU, last | 5.62, 4.52 | 5.02, 5.18 | 5.99, 6.03 | 3.94, 4.20 |
+
+Without any rays (the "raster" views of `scenarios/bench/rtx.txt`, first engine) the wood took 26.34 and 29.44 ms: its
+shadow maps cost more than the rays that replace them.
+
+One run each, in one session on the same machine.
+
 ### Clouds
 
 The clouds of 2026-12-22 cost about twice as much at the same settings: `docs/weather.md`, "Cost", has both in one

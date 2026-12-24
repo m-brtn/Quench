@@ -398,8 +398,11 @@ step by compute, the CPU fallback and the draws are `quench_render`'s, chosen by
   Basic Render Driver (WARP, a software rasterizer), with the Direct3D 12 debug layer (no errors; warnings about
   clear values and comparison samplers). Captures on WARP against the Mac's Metal ones: within the golden image
   thresholds, except the panel width in `demo_ui` (the adapter's longer name) and the rain's splashes and ripples
-  (0.1 to 0.45% of the pixels: some land elsewhere). The demo, packaged, is the run's artifact. Not yet run on
-  real Windows hardware, on Vulkan on Windows, with ray tracing or with sound.
+  (0.1 to 0.45% of the pixels: some land elsewhere). The demo, packaged, is the run's artifact.
+- Windows on an NVIDIA card (2026-12-24): a rented machine with an L4 (driver 596.86, Windows Server 2025), driven
+  through a remote desktop. Cruiser: Saltbay with everything traced ran offscreen on Direct3D 12 and Vulkan. Ray
+  tracing is on by default there since that day ([Windows ray queries](windows-ray-queries.md)); the frame times are in
+  [Performance](performance.md#ray-tracing-on-windows).
 - What Windows found (2026-11-09): SDL GPU's shader blit, which its Direct3D 12 driver uses for blits and mipmaps,
   pushes uniforms of its own into fragment slot 0 (the SDL GPU backend pushes the engine's again after it); SDL
   GPU took a mip level's size as `size >> level`, 0 for the last levels of a non-square texture (the patch
