@@ -134,7 +134,7 @@ bool RayTracing::init(gpu::Device& device, std::uint32_t& pipelines, const RaySa
               "render ray trace local") ||
         !make(m_denoisePipeline, shaders::render_raytrace.find("rt_denoise_fs"), {&mask, 1}, "render ray denoise") ||
         !m_maskFilter.init(device, kMaskFormat, "ray mask", pipelines) ||
-        !m_localFilter.init(device, kMaskFormat, "ray local shadows", pipelines)) {
+        !m_localFilter.init(device, kMaskFormat, "ray local shadows", pipelines, true)) {
         log::error("render", "ray tracing pipelines failed (logged); shadow maps");
         return false;
     }
@@ -185,7 +185,7 @@ bool RayTracing::init(gpu::Device& device, std::uint32_t& pipelines, const RaySa
              "render gather mean") &&
         make(m_gatherResolvePipeline, shaders::render_gather.find("gather_resolve_fs"), {&light, 1},
              "render gather resolve") &&
-        m_reflectionFilter.init(device, kLightFormat, "ray reflections", pipelines) &&
+        m_reflectionFilter.init(device, kLightFormat, "ray reflections", pipelines, true) &&
         m_indirectFilter.init(device, kLightFormat, "ray indirect", pipelines, true);
     if (!m_lighting)
         log::error("render", "ray-traced lighting pipelines failed (logged); sky reflections and ambient light");

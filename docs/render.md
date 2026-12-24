@@ -1669,7 +1669,7 @@ light) are noisy at one or two rays per pixel. `RenderSettings::rayDenoiser`:
 - `Temporal` (the default; needs the motion vectors, else `Spatial`): per signal a history at the render size,
   reprojected with the motion vectors and dropped where the previous depth disagrees by more than 5 %, clamped to the
   mean plus or minus 1.25 to 2.5 standard deviations of the new 3 x 3 neighbourhood, blended with a history length
-  of up to 16 frames (shadows and occlusion), 24 (reflections, shorter on rough ones) or 32 (indirect light), then
+  of up to 16 frames (shadows and occlusion), 24 (reflections, shorter on smooth surfaces) or 32 (indirect light), then
   two a-trous passes (steps 1 and 2) weighted by the surface's plane (`TemporalFilter.cpp`, `raydenoise.hlsl`;
   after SVGF, Schied et al. 2017, without its variance estimate). Anti-lag: where the neighbourhood's mean is further
   from the history than its noise explains, the history is cut short, so a moved shadow is there in the next frame
@@ -1684,9 +1684,14 @@ light) are noisy at one or two rays per pixel. `RenderSettings::rayDenoiser`:
   no less than it, and takes a third a-trous pass (step 4). At one ray per pixel the 9 new samples around a pixel
   often agree by chance (all of them see the sky, or none does: a floor under a roof, the ground under a fence), and
   their spread alone collapsed then: the clamp and the anti-lag pulled the history to their mean, so the light never
-  settled (grain all the time, also in a still scene) and its mean came out darker. The other signals keep the
-  filter as it was: their own changes (a shadow edge that moves with the sun) widen a pixel's deviation too, and the
-  floor let a moving sun shadow trail more (measured in the demo; [Performance](performance.md#the-denoiser-in-a-still-scene)).
+  settled (grain all the time, also in a still scene) and its mean came out darker. The sun's shadow and the occlusion
+  keep the filter as it was: a shadow edge that moves with the sun widens a pixel's deviation too, and the floor let
+  it trail more (measured in the demo; [Performance](performance.md#the-denoiser-in-a-still-scene)).
+- The reflections and the local lights' soft shadows keep that deviation too (since 2026-12-24): they have one ray per
+  pixel as well, and rough walls and the lamps' penumbras flickered for the same reason. A reflection's history and
+  filter radius follow the roughness up to 0.5 (`rtMirrorWeight`). Until then they followed its share of
+  `reflectionRoughness`, so a higher cutoff made every surface noisier. Numbers:
+  [Performance](performance.md#reflections-and-lamp-shadows-in-a-still-scene).
 - `Spatial`: the stage 9 blurs for the sun and the occlusion (3 x 3 and 5 x 5, depth-aware) and the a-trous passes
   alone for the rest; TAA's history then averages the frames.
 - `Upscaling::TemporalDenoised` (below) skips both: MetalFX denoises the raw signals.
@@ -1697,7 +1702,10 @@ shadow about 7 pixels across reads 57 in the first frame after the move (settled
 anti-lag). `renderer_indirect_light_settles` (native backend): a floor under a black roof, lit only by the sky past
 its edges, reads 0.1752 with the temporal denoiser after 64 frames and changes 0.3 % from frame to frame; the spatial
 filter's mean over 64 frames is 0.1778. With the indirect light's filter as it was before 2026-11-07: 0.0244
-against 0.0987, 9.8 % from frame to frame.
+against 0.0987, 9.8 % from frame to frame. `renderer_rough_reflections_settle` and `renderer_lamp_shadows_settle`
+(native backend) check the same for a rough floor that mirrors a small bright panel and for a penumbra: 0.1305 and
+0.0934 with 1.8 and 1.6 % from frame to frame, the spatial filter's means 0.1258 and 0.0885. Before 2026-12-24: 0.0804
+and 0.0760 with 100.9 and 11.8 %.
 
 ### Path tracer
 

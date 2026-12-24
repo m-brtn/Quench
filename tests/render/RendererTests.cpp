@@ -6322,6 +6322,102 @@ QUENCH_TEST(renderer_indirect_light_settles) {
           double(spatial));
 }
 
+// How a traced signal rests in a still scene: over the ground between two points, the mean of 8 frames after 64, how
+// much a pixel changes from one frame to the next (both temporal), and the mean of 64 frames of the spatial filter.
+struct Rest {
+    float mean = 0.0f, change = 0.0f, spatial = 0.0f;
+};
+Rest restOf(gpu::Device& device, Renderer& renderer, RenderSettings settings, Scene& scene, const View& view,
+            const gpu::Texture& target, const glm::vec3& a, const glm::vec3& b) {
+    const glm::ivec2 p = pixelOf(view, a), q = pixelOf(view, b);
+    const glm::ivec2 from = glm::min(p, q), to = glm::max(p, q);
+    const auto read = [&](int frames) {
+        const std::vector<Rgba8> pixels = settle(device, renderer, scene, view, target, frames);
+        std::vector<float> values;
+        for (int y = from.y; y <= to.y; ++y)
+            for (int x = from.x; x <= to.x; ++x) values.push_back(sceneValue(at(pixels, {x, y})).g);
+        return values;
+    };
+    const auto mean = [](const std::vector<float>& values) {
+        float sum = 0.0f;
+        for (const float v : values) sum += v;
+        return sum / float(std::max<std::size_t>(values.size(), 1));
+    };
+    Rest rest;
+    settings.rayDenoiser = RayDenoiser::Temporal;
+    renderer.setSettings(settings);
+    std::vector<float> before = read(64);
+    for (int frame = 0; frame < 8; ++frame) {
+        const std::vector<float> now = read(1);
+        float change = 0.0f;
+        for (std::size_t i = 0; i < now.size(); ++i) change += std::abs(now[i] - before[i]);
+        rest.change += change / float(now.size()) / 8.0f;
+        rest.mean += mean(now) / 8.0f;
+        before = now;
+    }
+    settings.rayDenoiser = RayDenoiser::Spatial;
+    renderer.setSettings(settings);
+    for (int frame = 0; frame < 64; ++frame) rest.spatial += mean(read(1)) / 64.0f;
+    std::printf("  temporal %.4f, its change from frame to frame %.4f (%.1f%%); spatial over 64 frames %.4f\n",
+                double(rest.mean), double(rest.change), 100.0 * double(rest.change / rest.mean), double(rest.spatial));
+    return rest;
+}
+
+// One ray per pixel into a wide lobe that meets a small bright panel now and then: the reflection settles, with the
+// mean of many frames, and as well with a roughness cutoff of 1.
+QUENCH_TEST(renderer_rough_reflections_settle) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    settings.reflections = Reflections::RayTraced;
+    settings.reflectionRoughness = 1.0f;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    if (!lightingActive(device, *renderer, "ray-traced reflections: ")) QUENCH_SKIP("no ray tracing: sky reflections");
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    scene.addInstance({.mesh = addMesh(scene, planeMesh(glm::vec2(20.0f))),
+                       .material = scene.addMaterial({.baseColor = {0.5f, 0.5f, 0.5f, 1}, .roughness = 0.4f})});
+    scene.addInstance({.mesh = addMesh(scene, boxMesh({0.4f, 0.4f, 0.05f})),
+                       .material = scene.addMaterial({.baseColor = {0, 0, 0, 1}, .emissive = glm::vec3(20.0f)}),
+                       .transform = glm::translate(glm::mat4(1.0f), {0, 1.2f, -3.0f})});
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const View view = lookAt({0, 1.5f, 3.0f}, {0, 0, -0.5f});
+    const Rest r = restOf(device, *renderer, settings, scene, view, *target, {-0.8f, 0, -1.2f}, {0.8f, 0, 0.6f});
+    CHECK(r.spatial > 0.01f, "the panel shows in the floor: %.4f", double(r.spatial));
+    CHECK(r.change < 0.05f * r.mean, "it settles: %.4f from frame to frame of %.4f", double(r.change), double(r.mean));
+    CHECK(std::abs(r.mean / r.spatial - 1.0f) < 0.08f, "with the mean of many frames: %.4f vs %.4f", double(r.mean),
+          double(r.spatial));
+}
+
+// The same for the soft shadow of a local light, one ray per pixel: the deep penumbra, where few rays see the lamp.
+QUENCH_TEST(renderer_lamp_shadows_settle) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    settings.localLightShadows = 1;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    if (!lightingActive(device, *renderer, "ray-traced local light shadows: "))
+        QUENCH_SKIP("no ray tracing: unshadowed area lights");
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    const MaterialId grey = scene.addMaterial({.baseColor = glm::vec4(0.6f, 0.6f, 0.6f, 1.0f), .roughness = 0.9f});
+    scene.addInstance({.mesh = addMesh(scene, planeMesh(glm::vec2(10.0f))), .material = grey});
+    scene.addInstance({.mesh = addMesh(scene, boxMesh(glm::vec3(0.5f))),
+                       .material = grey,
+                       .transform = glm::translate(glm::mat4(1.0f), {0, 1.5f, 0})});
+    scene.addLight(
+        {.type = LightType::Rect, .intensity = 20.0f, .position = {0, 3.0f, 0}, .range = 12.0f, .size = {1.0f, 1.0f}});
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const View view = lookAt(glm::vec3(0, 4.0f, 6.0f), glm::vec3(0));
+    const Rest r = restOf(device, *renderer, settings, scene, view, *target, {0.8f, 0, -0.3f}, {1.2f, 0, 0.6f});
+    CHECK(r.spatial > 0.01f, "some of the lamp is seen: %.4f", double(r.spatial));
+    CHECK(r.change < 0.05f * r.mean, "it settles: %.4f from frame to frame of %.4f", double(r.change), double(r.mean));
+    CHECK(std::abs(r.mean / r.spatial - 1.0f) < 0.08f, "with the mean of many frames: %.4f vs %.4f", double(r.mean),
+          double(r.spatial));
+}
+
 // The MetalFX denoising upscaler (gpu::Caps::denoisedUpscaling): the raw one-ray shadows and occlusion at half size,
 // denoised and upscaled from the G-buffer, against eight rays at full size; without it the temporal upscaler and
 // the engine's denoiser.
@@ -6663,7 +6759,7 @@ QUENCH_TEST(renderer_area_light_shapes_follow_their_lights) {
 
 // Ray-traced area light shadows: a 1 m box under a 1 m square light shadows the ground below it fully (the umbra is
 // 1 m wide), the ground beside that partly (the penumbra of an area: about 40% of the light seen at 1.3 m from the
-// middle), the open ground not at all.
+// middle), the open ground not at all (from 2.5 m on; the filter spreads the penumbra a few pixels past that).
 QUENCH_TEST(renderer_ray_traced_area_light_shadows) {
     QUENCH_GPU_DEVICE(device);
     RenderSettings settings = plainSettings();
@@ -6685,7 +6781,7 @@ QUENCH_TEST(renderer_ray_traced_area_light_shadows) {
     REQUIRE(target, "%s", target.error().c_str());
     // From the side, so the light's shape and the box do not hide the measured ground.
     const View view = lookAt(glm::vec3(0, 4.0f, 6.0f), glm::vec3(0));
-    const glm::vec3 umbra(0, 0, 0), penumbra(1.3f, 0, 0), open(2.5f, 0, 0);
+    const glm::vec3 umbra(0, 0, 0), penumbra(1.3f, 0, 0), open(2.9f, 0, 0);
     const std::vector<Rgba8> traced = settle(device, *renderer, scene, view, *target, 24);
     REQUIRE(traced.size() == kSize * kSize, "%zu pixels", traced.size());
     settings.localLightShadows = 0;

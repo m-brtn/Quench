@@ -168,6 +168,14 @@ int2 rtPanePixel(int2 texel) {
 }
 #endif
 
+#if defined(QUENCH_ENTRY_rt_mirror_mask_fs) || defined(QUENCH_ENTRY_rt_reflect_fs)
+// How long a history and how wide a filter a reflection takes (its alpha): by how rough the surface is, up to 0.5. Not
+// by the roughness cutoff alone: with a high one the same surface would keep less of both and show its rays' grain.
+float rtMirrorWeight(float roughness, float cutoff) {
+    return clamp(roughness / min(cutoff, 0.5), 0.02, 1.0);
+}
+#endif
+
 #if defined(QUENCH_ENTRY_rt_mirror_mask_fs)
 
 // The pixels that get a mirror ray, drawn into the target of rt_reflect_fs before it: depth 1 lets it run there. Most
@@ -195,7 +203,7 @@ RtMirrorMask rt_mirror_mask_fs(FullscreenOut vin) {
         if (other.x >= d) return o;
     } else if (rtHit.path.z > 0.5 && other.a < 0.5 &&
                (((p.x >> 1) + (p.y >> 1) + int(quenchFrame.options.y)) & 1) != 0) {
-        o.light.a = -clamp(roughness / cutoff, 0.02, 1.0);
+        o.light.a = -rtMirrorWeight(roughness, cutoff);
         return o;
     }
     o.depth = 1.0;
@@ -275,7 +283,7 @@ void rtMirrorBeside(int2 p, int2 step, float d, float3 P, float3 N, float3 M, ou
 }
 
 // One ray per pixel in a direction of the GGX lobe of the G-buffer's normal and roughness, for surfaces below the
-// roughness cutoff: rgb the radiance it brings, a the roughness relative to the cutoff (0.02..1; 0: not traced). For the
+// roughness cutoff: rgb the radiance it brings, a its weight in the filter (rtMirrorWeight; 0: not traced). For the
 // panes of glass in front of the scene (RayHitUniforms::path.w) the depth and the normals are the panes', the ray the
 // mirror's and a the pane's view depth: the blended draws take it where they draw that pane.
 float4 rt_reflect_fs(FullscreenOut vin) : SV_Target0 {
@@ -349,7 +357,7 @@ float4 rt_reflect_fs(FullscreenOut vin) : SV_Target0 {
     } else {
         radiance = rtSkyAt(R, 0.6 * g.w);
     }
-    return float4(rtClampRadiance(radiance), pane ? quenchViewDepth(P) : clamp(g.w / cutoff, 0.02, 1.0));
+    return float4(rtClampRadiance(radiance), pane ? quenchViewDepth(P) : rtMirrorWeight(g.w, cutoff));
 }
 #endif
 

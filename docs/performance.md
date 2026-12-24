@@ -884,6 +884,36 @@ the display rate), 2.3 times the Mac's: by that ratio the change costs about 0.2
 defaults with per-pixel indirect light take about 13 ms (18 ms by the 3.1 times of everything at the device's
 size): not measured on the phone, and near the 16.7 ms of 60 Hz by the second estimate.
 
+### Reflections and lamp shadows in a still scene
+
+2026-12-24, the filters of the traced reflections and of the local lights' soft shadows before and after they got the
+indirect light's deviation floor ([Render](render.md#denoising)). The cause of a user report from the demo's Tunnel on
+the Mac: some surfaces flicker all the time with ray tracing. Apple M4 Pro, native backend, offscreen, 1600 x 900,
+Release, the user's settings: scale 0.49, MetalFX temporal, sun shadows with 2 rays, occlusion with 1, traced
+reflections up to roughness 1, per-pixel indirect light, 4 local shadows. Before: `e6eaa12`.
+
+**Noise**: the mean difference of two frames in a row over 8 frames, luma 0 to 255, nothing moving, edges included.
+
+| Region | Before | After | No ray tracing |
+|---|---|---|---|
+| Tunnel, the whole frame | 0.165 | 0.053 | 0.035 |
+| Tunnel, the penumbra on the upper left panel | 1.30 | 0.10 | |
+| Tunnel, the left wall | 0.361 | 0.071 | |
+| Ray tracing, the whole frame | 0.135 | 0.043 | 0.030 |
+
+How the cause was found, over the Tunnel's frame: without occlusion 0.166, without traced sun shadows 0.165, without
+traced reflections 0.088, without local shadows 0.109, with the reflections' cutoff at 0.5 0.102. A history of 64
+frames for the lamp shadows alone changed nothing (0.164): it was cut too often to grow.
+
+**In motion**: a frame against the same instant settled for 200 frames, mean / 99th percentile. The tunnel's lamps
+moving: 0.91 / 8.4 and 0.87 / 9.5 before, 0.89 / 8.5 and 0.82 / 9.3 after. With the drive too: 1.51 / 14.6 and
+1.61 / 14.8 before, 1.64 / 14.9 and 1.74 / 15.4 after. `scenarios/raytracing_noise_motion.txt`: 1.56 / 16.4 and
+1.57 / 16.4. After its sun jumps by 60 degrees the two stay within 0.04 / 0.6 of each other from 1 to 64 frames after.
+
+**Cost** (regions of 2.5 s, unpaced, three runs each, alternated, medians of the GPU's p50, ms): `denoise` 0.356 and
+0.366 in the Tunnel, 0.308 and 0.315 in Ray tracing; `reflections` 1.513 and 1.544, 0.555 and 0.568. The frame's
+difference is within the runs' spread (7.46 to 7.82 before, 7.59 to 7.87 after in the Tunnel). Not measured on a phone.
+
 ### The native default on the screen and on the iPhone 17
 
 2026-11-07 14:49-15:12, the code of `c42b2c5` (the native Metal backend as the default on Apple platforms), Release,
