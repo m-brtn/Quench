@@ -46,6 +46,10 @@ struct BoatDynamics {
         // Waterjet: shaft speed of an idling engine, as a share of full. Without demand the bucket then balances the
         // jet, so that the boat gathers no way and the nozzle still steers. Zero stops the pump.
         float idle = 0.f;
+        // Waterjet: the reverse bucket rides on the steering nozzle and turns with it. Going astern the stern then
+        // follows the helm, as with an outboard, and an idling jet steers only a boat that has way on. False: the
+        // bucket stays with the hull, and the bow follows the helm ahead, astern and in neutral.
+        bool gateSteers = false;
         float command = 0.f;           // independent signed demand [-1,1]
         float rpm = 0.f, bucket = 0.f; // normalised shaft speed on demand and reverse deployment
         float load = 0.f;              // signed axial thrust (N) on the last tick

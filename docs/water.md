@@ -907,9 +907,17 @@ well: a sea that stands still for a frame and then jumps throws light boats.
   or a propeller reports zero for both fields.
 - `Drive::idle` keeps a waterjet's pump turning without demand, as a share of
   full shaft speed (about .16 for an engine that idles at 1300 rpm). The bucket
-  then hangs where it cancels the thrust, and the nozzle still steers. At zero,
-  the default, a jet boat cannot steer with the throttle released.
+  then hangs where it cancels the thrust, and the nozzle still steers, at rest
+  only without `gateSteers`. At zero, the default, a jet boat cannot steer with the throttle released.
   `Drive::rpm` remains the shaft speed on demand.
+- `Drive::gateSteers` says that the reverse bucket rides on the steering nozzle
+  and turns with it. Astern the stern then follows the helm, as with an outboard
+  or a car, and at rest in neutral the helm does nothing. Without it, the
+  default, the bucket stays with the hull and the bow follows the helm ahead and
+  astern. Owners describe [Yamaha's boats as the first kind and Sea-Doo's as the
+  second](https://jetboaters.net/threads/reverse-steering-yamaha-vs-seadoo.36859/).
+- A planing hull pushes its flat transom through the water when it goes astern.
+  Its drag there is that of a plate of .6 of the beam times the draft, an estimate.
 - `Control::balance` shifts the weight relative to the buoyant support, in
   metres towards starboard. Use the crew's transverse displacement times
   their share of total mass. This changes the righting moment while the

@@ -11,6 +11,9 @@ namespace {
 
 constexpr float rho = Buoyancy::kWaterDensity;
 constexpr float kRestDamping = .1f; // 1/s of a hull that drifts or turns without way: the waves it sends out
+// Drag area of a planing hull's transom pushed ahead of it, over beam times draft: a flat plate (drag coefficient .9)
+// over the two thirds of that rectangle that a vee bottom fills. An estimate.
+constexpr float kTransomDrag = .6f;
 using V = glm::vec3;
 
 // Lift normal to the incident flow. Blend into the separated flat-plate
@@ -118,6 +121,8 @@ BoatDynamics::Loads BoatDynamics::step(float dt, const Motion& body, const Contr
                                  ? 1.f + 1.7f * plane * (1.f - plane)
                                  : 1.f + 4.f * (h.beam / h.length) * glm::smoothstep(.32f, .58f, froude);
                 float drag = .5f * rho * h.dragArea * std::abs(u.z) * wave / 6.f;
+                if (h.planingSpeed > 0.f && i == 2)
+                    drag += .5f * rho * kTransomDrag * h.beam * h.draft * std::max(0.f, -u.z) / 2.f;
                 // Off the plane each length of the hull is a bluff body across the flow (drag coefficient 1). On the
                 // plane the chines and the spray hold it.
                 const float across = kRestDamping * share + .5f * rho * h.draft * h.length / 6.f * std::abs(u.x);
@@ -207,7 +212,9 @@ BoatDynamics::Loads BoatDynamics::step(float dt, const Motion& body, const Contr
             drive.massFlow = flux;
             discharge = flux * exit * axis;
             discharge.z *= 1.f - 1.52f * drive.bucket;
-            discharge.x *= 1.f - .35f * drive.bucket;
+            // A gate on the nozzle sends the water back along the nozzle's own axis, so the side force turns round
+            // with the thrust. One on the hull only takes a part of it.
+            discharge.x *= 1.f - (drive.gateSteers ? 1.52f : .35f) * drive.bucket;
             capture.z = flux * inlet;
         } else {
             drive.exitSpeed = drive.massFlow = 0.f;

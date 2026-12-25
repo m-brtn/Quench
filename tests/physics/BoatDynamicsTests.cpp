@@ -207,3 +207,44 @@ QUENCH_TEST(physics_boat_idling_jet) {
     b.drives[0].command = -1;
     CHECK(b.step(1, {}, {}, {}, calm).force.z > 1000 && b.drives[0].bucket == 1, "astern");
 }
+
+QUENCH_TEST(physics_boat_steers_astern) {
+    BoatDynamics hull;
+    hull.drives.push_back({.type = BoatDynamics::Propulsion::Waterjet,
+                           .outlet = {0, -.2f, 2.5f},
+                           .intake = {0, -.3f, 1.6f},
+                           .helm = .39f,
+                           .jetSpeed = 21.f,
+                           .idle = .16f});
+    auto nozzle = hull;
+    nozzle.drives[0].gateSteers = true;
+    const auto turn = [](BoatDynamics& b, float command, float ahead) {
+        b.drives[0].command = command;
+        b.step(1, {.velocity = {0, 0, -ahead}}, {.helm = 1}, {}, calm);
+        return -b.step(1, {.velocity = {0, 0, -ahead}}, {.helm = 1}, {}, calm).torque.y; // to starboard
+    };
+    // Ahead the gate is up and both turn alike. Astern the bow follows the helm with a gate on the hull, the stern with
+    // one on the nozzle.
+    const float ahead = turn(hull, 1, 0), same = turn(nozzle, 1, 0);
+    CHECK(ahead > 1000 && std::abs(ahead - same) < 1, "ahead %.0f and %.0f N m", double(ahead), double(same));
+    const float bow = turn(hull, -1, 0), stern = turn(nozzle, -1, 0);
+    CHECK(bow > .4f * ahead && stern < -.4f * ahead, "astern %.0f and %.0f N m", double(bow), double(stern));
+    // In neutral a gate on the nozzle takes the side force away with the thrust, unless the boat has way on.
+    const float rest = turn(nozzle, 0, 0), way = turn(nozzle, 0, 3);
+    CHECK(turn(hull, 0, 0) > 100 && std::abs(rest) < 1 && way > 50, "neutral %.1f N m at rest, %.1f with way",
+          double(rest), double(way));
+}
+
+QUENCH_TEST(physics_boat_transom_holds_astern) {
+    BoatDynamics b;
+    b.hulls.push_back({.length = 5.4f, .beam = 2.2f, .draft = .34f, .dragArea = .008f, .planingSpeed = 9.f});
+    const auto drag = [&](float ahead) {
+        return b.step(tick, {.velocity = {0, 0, -ahead}}, {}, {}, calm).force.z; // against way ahead
+    };
+    const float ahead = drag(2), astern = -drag(-2), faster = -drag(-4);
+    CHECK(astern > 5 * ahead && astern > 800 && astern < 1200, "%.0f N ahead, %.0f astern", double(ahead),
+          double(astern));
+    CHECK(faster > 3.5f * astern, "twice the speed %.0f N", double(faster));
+    b.hulls[0].planingSpeed = 0; // a displacement hull has a stern that lets the water by
+    CHECK(-drag(-2) < .3f * astern, "displacement hull %.0f N", double(-drag(-2)));
+}
