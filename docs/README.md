@@ -76,6 +76,6 @@ in `images/`.
 | [Dependencies](dependencies.md) | Pinned libraries, planned libraries with licences and verified capabilities |
 | [Migration](migration.md) | Inventory of the engine code in TrailForge and Ashfall, how far the copies diverged, the procedure for moving code, progress per game |
 | [Roadmap](roadmap.md) | Stages from the skeleton to ray tracing and the finished demo, the weather stage (its four parts built), particles and trails, water (built except rivers, several waters and ray tracing), what is next, the requested features and their priorities |
-| [Releases](releases/) | Release notes per version, the latest [0.40.0](releases/v0.40.0.md) |
+| [Releases](releases/) | Release notes per version, the latest [0.41.0](releases/v0.41.0.md) |
 
 Coding agents: see [AGENTS.md](../AGENTS.md). The daily development log is in [devlog/](../devlog/).

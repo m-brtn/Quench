@@ -6,11 +6,16 @@ people who want to make games: what the engine does and where it runs; verificat
 
 ## Project overview
 
-**Current release (2026-12-25) · [0.40.0](docs/releases/v0.40.0.md).** New for games: `InstanceDesc::rayTraced = false`
+**Current release (2026-12-25) · [0.41.0](docs/releases/v0.41.0.md).** Boats on `BoatDynamics` turn at low speed: the
+hold of a hull afloat follows its way through the water. New for games: `BoatDynamics::Drive::idle` keeps a waterjet
+steering with the throttle released. Released without the full checks at the maintainer's request; the notes list what
+ran where.
+
+**Previous release (2026-12-25) · [0.40.0](docs/releases/v0.40.0.md).** New for games: `InstanceDesc::rayTraced = false`
 keeps an instance out of the ray tracing structures and their memory, for what rays cannot meet as it is drawn. Released
 without the full checks at the maintainer's request; the notes list what ran where.
 
-**Previous release (2026-12-25) · [0.39.0](docs/releases/v0.39.0.md).** New for games: `gpu::Device::setCompileRunner`
+**Earlier release (2026-12-25) · [0.39.0](docs/releases/v0.39.0.md).** New for games: `gpu::Device::setCompileRunner`
 hands every pipeline's compile to a function of the game, so that a loading screen can put it on a worker and keep
 moving. The notes list what ran where.
 
