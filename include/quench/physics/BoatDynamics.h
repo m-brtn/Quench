@@ -16,9 +16,11 @@ struct BoatDynamics {
     struct Hull {
         glm::vec3 centre{}; // centre of the design waterplane
         float length = 6.f, beam = 2.f, draft = .35f;
-        float dragArea = .04f;    // effective axial Cd A (m²)
-        float planingSpeed = 0.f; // m/s for full dynamic lift, zero for displacement
-        float share = 1.f;        // relative displacement
+        float dragArea = .04f; // effective axial Cd A (m²)
+        // m/s for full dynamic lift, zero for displacement. Below about a third of it, and at any speed without it, the
+        // hull resists drift and turning as a ship's does: in proportion to its way, and hardly at all at rest.
+        float planingSpeed = 0.f;
+        float share = 1.f; // relative displacement
     };
     struct Foil {
         glm::vec3 centre{};
@@ -41,9 +43,12 @@ struct BoatDynamics {
         float freeSpeed = 5.f;                  // propeller advance speed at zero thrust
         float helm = 0.f;                       // steering lock
         float diameter = .155f, jetSpeed = 0.f; // propeller or nozzle diameter, static exit speed
-        float command = 0.f;                    // independent signed demand [-1,1]
-        float rpm = 0.f, bucket = 0.f;          // normalised shaft speed and reverse deployment
-        float load = 0.f;                       // signed axial thrust (N) on the last tick
+        // Waterjet: shaft speed of an idling engine, as a share of full. Without demand the bucket then balances the
+        // jet, so that the boat gathers no way and the nozzle still steers. Zero stops the pump.
+        float idle = 0.f;
+        float command = 0.f;           // independent signed demand [-1,1]
+        float rpm = 0.f, bucket = 0.f; // normalised shaft speed on demand and reverse deployment
+        float load = 0.f;              // signed axial thrust (N) on the last tick
         // Before the reverse bucket and intake momentum. Distinguish a
         // working pump at zero net thrust from an idle or dry intake.
         float exitSpeed = 0.f, massFlow = 0.f; // waterjet, m/s and kg/s on the last tick

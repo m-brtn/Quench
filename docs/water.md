@@ -879,8 +879,19 @@ well: a sea that stands still for a frame and then jumps throws light boats.
   of the hull. A catamaran has two offset hulls, each sampling its own wave
   heights. A dry station loses both lift and drag. A positive `planingSpeed`
   enables speed-dependent lift. Use zero for a displacement hull.
+- Afloat, a hull resists a drift and a turn in proportion to its way through
+  the water, and hardly at all at rest, where only the drag of the flow across
+  it is left. So the size of a turn at a given helm changes little with speed.
+  A drift ahead also swings the bow further across the flow. From a third of
+  `planingSpeed` up to that speed this gives way to the hold of the chines,
+  which does not depend on the speed ahead. Leave the angular damping of the
+  physics body out of the yaw at low speed: a constant share a second is
+  several times what the water does to a slow boat.
 - A foil at a fixed angle resists leeway. A positive steering lock makes it
-  a rudder. Each sail sees the apparent wind at its moving centre of effort,
+  a rudder. A hull without any foil may wander at a crawl or keep turning after
+  the helm is centred, as jet boats do. A foil of a few hundredths of a square
+  metre or less under the stern stands for its strakes and ride plate and holds it.
+- Each sail sees the apparent wind at its moving centre of effort,
   including rotation of the hull. The lift and drag approximation loses drive
   head to wind. Automatic trim is limited by the sheets, with a dead band
   around a dead run. `canvas` scales area independently of the drives.
@@ -894,6 +905,11 @@ well: a sea that stands still for a frame and then jumps throws light boats.
   before the bucket diverts it. Use them for a nozzle jet, including the
   interval where the bucket brings net thrust close to zero. A dry intake
   or a propeller reports zero for both fields.
+- `Drive::idle` keeps a waterjet's pump turning without demand, as a share of
+  full shaft speed (about .16 for an engine that idles at 1300 rpm). The bucket
+  then hangs where it cancels the thrust, and the nozzle still steers. At zero,
+  the default, a jet boat cannot steer with the throttle released.
+  `Drive::rpm` remains the shaft speed on demand.
 - `Control::balance` shifts the weight relative to the buoyant support, in
   metres towards starboard. Use the crew's transverse displacement times
   their share of total mass. This changes the righting moment while the
@@ -906,6 +922,9 @@ The model uses approximate polars, uncoupled sails and sample-based hydrostatics
 It omits sail shadow, elastic cloth, cavitation curves, flooded compartments and
 the true submerged hull mesh. Games provide grounding, damage and capsize policy.
 The parameters need tuning for the intended hull and loading.
+The side loads of a hull afloat come from a regression over ships (Clarke, Gedling
+and Hine, 1983), which are longer for their beam than motorboats, and have not
+been compared with a measured boat.
 
 The [ORC VPP documentation](https://orc.org/uploads/files/Rules-Regulations/2026/ORC-VPP-Documentation-2026.pdf#page=37)
 informs the treatment of individual sails. The [dynamic sailboat model](https://tuprints.ulb.tu-darmstadt.de/8471/7/sailboat_model_irsc.pdf#page=4)

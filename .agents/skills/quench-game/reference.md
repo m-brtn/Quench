@@ -925,7 +925,10 @@ fast hull cuts the crests instead of climbing them. Apply the force and torque f
 `Loads` at the centre of mass before integration. Skip the regular
 buoyancy pass for that hull. The sails and auxiliary have separate controls.
 Use `Control::canvas` for area, `Control::sheetLimit` for maximum sheet angle
-and `Drive::command` for signed throttle. Where available, `Drive::exitSpeed` (m/s) and
+and `Drive::command` for signed throttle. Set `Drive::idle` (about .16) on a waterjet that should steer with the
+throttle released. A hull without a `Foil` can wander at low speed: give a jet boat a small fixed one under the stern.
+At low speed the hull resists a turn in proportion to its way, so keep a body's constant angular damping out of
+the yaw there. Where available, `Drive::exitSpeed` (m/s) and
 `Drive::massFlow` (kg/s) drive nozzle effects before the reverse bucket redirects the flow.
 Set `Control::balance` to the transverse
 weight shift in metres for crew hiking or leaning. Check both tacks, a dead run, zero

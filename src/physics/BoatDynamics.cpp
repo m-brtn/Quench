@@ -10,6 +10,7 @@ namespace quench {
 namespace {
 
 constexpr float rho = Buoyancy::kWaterDensity;
+constexpr float kRestDamping = .1f; // 1/s of a hull that drifts or turns without way: the waves it sends out
 using V = glm::vec3;
 
 // Lift normal to the incident flow. Blend into the separated flat-plate
@@ -24,6 +25,27 @@ V polar(V flow, float angle, float area, float density, bool sail) {
 }
 
 float wet(float depth) { return glm::smoothstep(0.f, .14f, depth); }
+
+// What a hull with way on does to a drift and a turn, in its own frame: a side force and a yawing moment. A hull is a
+// wing of very small aspect ratio, so both grow with its speed through the water and vanish at rest. Coefficients:
+// Clarke, Gedling and Hine, "The Application of Manoeuvring Criteria in Hull Design Using Linear Theory" (1983), a
+// regression over ships. A motorboat is wider for its length than those, so take it for the order of magnitude.
+struct SideLoad {
+    float force = 0.f;  // N to starboard
+    float moment = 0.f; // N m to starboard
+};
+SideLoad wayOn(const BoatDynamics::Hull& h, float displacement, float ahead, float drift, float turn) {
+    const float slender = h.beam / h.length, flat = h.beam / h.draft;
+    const float block = std::min(1.f, displacement / (rho * h.length * h.beam * h.draft));
+    const float scale = .5f * rho * glm::pi<float>() * h.draft * h.draft;
+    const float swing = turn * h.length, way = std::abs(ahead);
+    const float sway = 1.f + .4f * block * flat, swayByTurn = -.5f + 2.2f * slender - .08f * flat;
+    // The moment by drift turns the bow further into the turn (Munk). A fixed skeg or a lower unit holds it.
+    const float yawByDrift = .5f + 2.4f * h.draft / h.length;
+    const float yaw = std::max(.05f, .25f + .039f * flat - .56f * slender);
+    return {-scale * (sway * way * drift + swayByTurn * ahead * swing),
+            -scale * h.length * (yawByDrift * ahead * drift + yaw * way * swing)};
+}
 } // namespace
 
 BoatDynamics::Loads BoatDynamics::step(float dt, const Motion& body, const Control& controls, V wind,
@@ -63,6 +85,7 @@ BoatDynamics::Loads BoatDynamics::step(float dt, const Motion& body, const Contr
         const float run = glm::length(bow);
         bow = run > .2f * h.length ? bow / run : V(0);
         std::array<float, 3> slope{}, rise{};
+        float afloat = 0.f; // share of the hull in the water that does not plane
         for (std::size_t i = 0; i < 3; ++i) {
             const std::size_t fore = i == 0 ? 0 : i - 1, aft = i == 2 ? 2 : i + 1;
             const auto level = [&](std::size_t at) { return .5f * (water[0][at].height + water[1][at].height); };
@@ -95,9 +118,20 @@ BoatDynamics::Loads BoatDynamics::step(float dt, const Motion& body, const Contr
                                  ? 1.f + 1.7f * plane * (1.f - plane)
                                  : 1.f + 4.f * (h.beam / h.length) * glm::smoothstep(.32f, .58f, froude);
                 float drag = .5f * rho * h.dragArea * std::abs(u.z) * wave / 6.f;
-                V resistance(share * u.x * (1.9f + .85f * std::abs(u.x)), 0, (.055f * share + drag) * u.z);
+                // Off the plane each length of the hull is a bluff body across the flow (drag coefficient 1). On the
+                // plane the chines and the spray hold it.
+                const float across = kRestDamping * share + .5f * rho * h.draft * h.length / 6.f * std::abs(u.x);
+                const float side = glm::mix(across, share * (1.9f + .85f * std::abs(u.x)), plane);
+                afloat += contact * (1.f - plane) / 6.f;
+                V resistance(side * u.x, 0, (.055f * share + drag) * u.z);
                 apply(p - V(0, .35f * h.draft, 0), R * (resistance * contact));
             }
+        if (afloat > 0.f) {
+            const V u = flow(h.centre, waterAt(point(h.centre)).velocity);
+            const auto load = wayOn(h, 6.f * share, u.z, -u.x, -(local * body.angular).y);
+            apply(h.centre - V(0, .35f * h.draft, 0), R * V(afloat * load.force, 0, 0));
+            result.torque += R * V(0, -afloat * load.moment, 0);
+        }
     }
 
     const float helm = std::clamp(controls.helm, -1.f, 1.f);
@@ -137,7 +171,6 @@ BoatDynamics::Loads BoatDynamics::step(float dt, const Motion& body, const Contr
         bool jet = drive.type == Propulsion::Waterjet;
         float cmd = std::clamp(drive.command, -1.f, 1.f);
         drive.rpm += ((jet ? std::abs(cmd) : cmd) - drive.rpm) * (1.f - std::exp(-5.f * dt));
-        drive.bucket += std::clamp((jet && cmd < 0.f ? 1.f : 0.f) - drive.bucket, -3.f * dt, 3.f * dt);
         V p = jet ? drive.intake : drive.outlet;
         auto w = waterAt(point(p));
         float depth = w.height - point(p).y;
@@ -148,17 +181,27 @@ BoatDynamics::Loads BoatDynamics::step(float dt, const Motion& body, const Contr
         V axis(-std::sin(angle), 0, -std::cos(angle));
         V discharge{}, capture{};
         if (jet) {
+            // An idling impeller lets most of a fast stream pass it by: what it still moves steers a slow boat, not one
+            // that comes off the plane.
+            const float idle = std::max(0.f, drive.idle), turns = std::max(drive.rpm, idle);
+            const float work = idle > 0.f ? glm::smoothstep(idle, 2.f * idle, drive.rpm) : 1.f;
             // Shaft power scales with RPM cubed. Solve Ue (Ue² - Ui²) = Ustatic³
             // at fixed nozzle area. Intake momentum acts at the intake,
             // while the bucket redirects the discharge at the stern.
+            float head = drive.jetSpeed * turns;
             float inlet = std::max(0.f, ahead);
-            float head = drive.jetSpeed * drive.rpm;
+            inlet = glm::mix(std::min(inlet, head), inlet, work);
             float exit = std::hypot(inlet, head);
             if (exit > .001f)
                 for (int n = 0; n < 3; ++n)
                     exit -= (exit * (exit * exit - inlet * inlet) - head * head * head) /
                             (3.f * exit * exit - inlet * inlet);
-            float flux = glm::smoothstep(0.f, .2f, drive.rpm) * grip * rho * glm::quarter_pi<float>() * drive.diameter *
+            // The bucket is up ahead and down astern. In neutral it sends back just the momentum that the jet adds.
+            const float neutral = idle > 0.f && exit > .001f ? (1.f - inlet / exit) / 1.52f : 0.f;
+            const float demand = idle > 0.f ? glm::smoothstep(0.f, idle, std::abs(cmd)) : 1.f;
+            const float gate = glm::mix(neutral, cmd < 0.f ? 1.f : 0.f, demand);
+            drive.bucket += std::clamp(gate - drive.bucket, -3.f * dt, 3.f * dt);
+            float flux = glm::smoothstep(0.f, .2f, turns) * grip * rho * glm::quarter_pi<float>() * drive.diameter *
                          drive.diameter * exit;
             drive.exitSpeed = flux > 0.f ? exit : 0.f;
             drive.massFlow = flux;
