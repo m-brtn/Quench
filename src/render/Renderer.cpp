@@ -4372,7 +4372,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                               : hitData && m.blend != BlendMode::Additive;
         const bool met = !lightRays ||
                          (center.y + radius > rayFloor && radius > kSmallestMirrored * glm::length(center - cameraPos));
-        if (rayTraced && met && (caster || seen) &&
+        if (rayTraced && inst->desc.rayTraced && met && (caster || seen) &&
             (!nearGrid || glm::length(center - cameraPos) - radius <= nearReach)) {
             // Every caster is in the top level (and with hit shading every surface rays can see); skinned ones only
             // near the camera (they are posed for it).

@@ -60,6 +60,8 @@ renderer->render(scene, {.view = camera, .fovY = fov, .nearPlane = 0.1f, .time =
   outline) has to be one: as a caster it shadows what it surrounds wherever the shadow maps resolve the gap
   between them (test `renderer_instance_without_shadows`: a box inside a shell 5 cm larger gets 0.000 of the
   sun's light while the shell casts, 1.000 when it does not, with shadow maps and with traced shadows).
+  `InstanceDesc::rayTraced = false`, chosen when the instance is added, keeps it from the rays and their memory
+  ([below](#ray-traced-shadows-and-ambient-occlusion)).
 - **Lights**: the first directional light is the sun (cascaded shadows, the sun disc in the sky). Further directional,
   point, spot and area lights (rect, disk, tube; [Area lights](#area-lights)) light surfaces without shadows; per
   frame the 16 nearest to the camera are used, at most 8 of them area lights. A light with zero color or intensity
@@ -1155,7 +1157,11 @@ has looked at them on the iPhone
 - **Acceleration structures** (`src/render/RayTracing.cpp`, timed range `accel`): every instance that casts shadows is
   in the top level (instance mask 1: opaque and cut-out, 2: translucent). Not in it: an instance squashed into a
   plane, a line or a point (a scale of zero hides things so in many games), and, in frames without the path tracer,
-  a see-through one that casts no shadow. On an M4 Pro with macOS 27.2 a refit with a squashed instance lost the
+  a see-through one that casts no shadow. An instance with `InstanceDesc::rayTraced = false` is in no frame's top
+  level, and a mesh that only such instances use gets no bottom level, no copy in the hit tables and no hit textures.
+  It is for what rays cannot meet as it is drawn: far trees whose quads a vertex shader spreads out of points of the
+  mesh are points to the rays, yet cost the memory of all their triangles. Shadow maps still hold it, traced shadows
+  do not. On an M4 Pro with macOS 27.2 a refit with a squashed instance lost the
   whole branch around it for single frames, and with it the shadows and the occlusion of everything there
   (`devlog/2026-12-22.md`). The top level is created refittable and
   refitted while the same bottom levels come in the same order (only transforms changed); it is built again when an

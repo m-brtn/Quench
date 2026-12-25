@@ -6160,7 +6160,8 @@ QUENCH_TEST(renderer_ray_data_is_freed) {
 }
 
 // What the rays cannot or need not meet stays out of the top level: instances squashed into a plane, a line or a point
-// (a refit with one can lose its neighbours) and, without the path tracer, see-through surfaces that cast no shadow.
+// (a refit with one can lose its neighbours), without the path tracer see-through surfaces that cast no shadow, and
+// instances with InstanceDesc::rayTraced off, whose meshes take no memory for the rays.
 QUENCH_TEST(renderer_ray_tracing_leaves_out) {
     QUENCH_GPU_DEVICE(device);
     RenderSettings settings = shadowSettings();
@@ -6200,6 +6201,30 @@ QUENCH_TEST(renderer_ray_tracing_leaves_out) {
     scene.setTransform(plane, glm::scale(turned, {1.0f, 0.002f, 1.0f}));
     renderOnce(device, *renderer, scene, kTopView, *target);
     CHECK(renderer->stats().rayInstances == plain + 1, "a thin plate counts: %u", renderer->stats().rayInstances);
+
+    // A caster of a mesh of its own over the open ground, first kept from the rays, then the same one among them.
+    for (int i = 0; i < 4; ++i) renderOnce(device, *renderer, scene, kTopView, *target); // compacted by now
+    const std::uint64_t held = renderer->stats().rayMemoryBytes;
+    const std::uint32_t drawn = renderer->stats().instances;
+    InstanceDesc desc{.mesh = addMesh(scene, sphereMesh(0.5f, 64, 32)),
+                      .material = grey,
+                      .transform = at({0, 1.0f, 2.5f}),
+                      .rayTraced = false};
+    const InstanceId apart = scene.addInstance(desc);
+    renderOnce(device, *renderer, scene, kTopView, *target);
+    const RenderStats without = renderer->stats();
+    CHECK(without.rayInstances == plain + 1 && without.rayBuilds == 0 && without.rayMemoryBytes == held,
+          "kept from the rays: %u instances, %u builds, %llu bytes (%llu before)", without.rayInstances,
+          without.rayBuilds, static_cast<unsigned long long>(without.rayMemoryBytes),
+          static_cast<unsigned long long>(held));
+    CHECK(without.instances == drawn + 1, "drawn all the same: %u, %u before", without.instances, drawn);
+    scene.removeInstance(apart);
+    desc.rayTraced = true;
+    scene.addInstance(desc);
+    renderOnce(device, *renderer, scene, kTopView, *target);
+    CHECK(renderer->stats().rayInstances == plain + 2 && renderer->stats().rayMemoryBytes > held,
+          "among the rays: %u instances, %llu bytes", renderer->stats().rayInstances,
+          static_cast<unsigned long long>(renderer->stats().rayMemoryBytes));
 }
 
 // The indirect light's furnace: under a uniform sky of radiance 1 whose ambient values are 1 too, the probe grid and

@@ -150,7 +150,9 @@ private:
   `SurfaceEntries.hlsli`: a call that does only that.
 - **Ray data on the GPU.** `RenderSettings::rayHoldFrames` (600) frames after the last one that wanted rays their
   acceleration structures and tables are freed, and built again at once when rays return (a hitch). Set 0 where the
-  game's own views switch rays off and on. `RenderStats::rayMemoryBytes` is what is held.
+  game's own views switch rays off and on. `RenderStats::rayMemoryBytes` is what is held. Set
+  `InstanceDesc::rayTraced = false` for what rays cannot meet as it is drawn (quads that a vertex shader spreads out
+  of points): its mesh then takes no memory for them. It casts no traced shadow and shows in no traced reflection.
 - **Glossy paint and glass.** `MaterialDesc::clearCoat` (1 for lacquer or a pane), `clearCoatRoughness` (.03 to .1)
   and `clearCoatReflectance` (.04, a pane .08) add a reflecting layer over the material. A clear pane is an
   alpha-blended material of low opacity with a coat. A glTF's clear coat is cooked into the model.

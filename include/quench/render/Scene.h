@@ -201,6 +201,12 @@ struct InstanceDesc {
     // water's depth over it, where the waves fade and the surf's foam lies (docs/water.md, "Shores"). The highest
     // such surface at a place counts; one over the water (a pier, a boat) is not the water's bed.
     bool waterBed = false;
+    // false: rays never meet the instance, and its mesh takes no memory for them (acceleration structures, copies of
+    // its vertices and indices, hit textures) unless another instance of the mesh is in them. The rasterizer draws it
+    // as before, also into shadow maps. For what rays cannot meet as it is drawn, such as quads that a vertex shader
+    // spreads out of points of the mesh. Missing from ray-traced shadows, occlusion, light and reflections and from the
+    // path tracer's image.
+    bool rayTraced = true;
 };
 
 // A body that moves through the scene's water and leaves a wake (Scene::addWake; docs/water.md, "Wakes"): the part of
