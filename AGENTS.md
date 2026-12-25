@@ -1252,6 +1252,8 @@ Every agent doing work in the project keeps a devlog in `devlog/YYYY-MM-DD.md` (
 - Update the entry after each significant stage (build, fix, tests, new feature) and at the end of the work. Mark an
   unfinished stage as **IN PROGRESS**.
 - Work done inside a game is logged in that game's devlog; the engine devlog links to it in one line.
+- Do not write in plans or the devlog whether work is committed or pushed (user decision, 2026-12-25): commits happen
+  all the time, so such notes are out of date at once. Git has the answer.
 - Write briefly and factually.
 
 Example stage entry:
