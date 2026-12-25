@@ -6,11 +6,15 @@ people who want to make games: what the engine does and where it runs; verificat
 
 ## Project overview
 
-**Current release (2026-12-24) · [0.38.1](docs/releases/v0.38.1.md).** Ray-traced reflections and the soft shadows of
+**Current release (2026-12-25) · [0.39.0](docs/releases/v0.39.0.md).** New for games: `gpu::Device::setCompileRunner`
+hands every pipeline's compile to a function of the game, so that a loading screen can put it on a worker and keep
+moving. The notes list what ran where.
+
+**Previous release (2026-12-24) · [0.38.1](docs/releases/v0.38.1.md).** Ray-traced reflections and the soft shadows of
 local lights no longer flicker in a still scene, and `RenderSettings::reflectionRoughness` no longer changes the noise
 of smoother surfaces. Released without the full checks at the maintainer's request; the notes list what ran where.
 
-**Previous release (2026-12-24) · [0.38.0](docs/releases/v0.38.0.md).** Ray tracing on Windows is on by default on
+**Earlier release (2026-12-24) · [0.38.0](docs/releases/v0.38.0.md).** Ray tracing on Windows is on by default on
 discrete graphics cards (`QUENCH_DXR=0`, `QUENCH_VKRT=0`: off). Direct3D 12 no longer crashes with it, reports GPU time
 per pass, and hidden leaves are not shaded where the main pass starts from the prepass's depth. Measured on an NVIDIA
 L4. The notes list what ran where.
