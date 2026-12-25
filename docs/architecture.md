@@ -142,7 +142,11 @@ checks that do not depend on the backend: the asserts below, live resource count
   texture. The device counts live resources and asserts on destruction that none outlive it.
 - **Pipelines** are created from `ShaderBlob`s. The device picks the shader format once (metallib, MSL source, DXIL,
   SPIR-V, in this order among the formats the shader build embeds and the driver accepts) and creates and releases
-  the shader objects itself.
+  the shader objects itself. The driver's compile can take much of a cold start. `Device::setCompileRunner(runner)`
+  hands each one to a function of the game, on the thread that asked for the pipeline. It returns once the compile has
+  run, on any thread, and may draw frames meanwhile: a loading screen puts the compile on a job and keeps moving.
+  Pipelines that those frames create compile in place. An empty runner compiles in place, and so does a device with
+  shader hot reload. In a browser pipelines are built beside the program anyway.
 - **Errors**: misuse is a `QUENCH_ASSERT` (pipeline and pass must agree on formats and sample count, one pass open at
   a time, uniform blocks are multiples of 16 bytes, mipmap generation needs Sampled and ColorTarget usage, indirect
   draws need `Caps::indirectDraw`); SDL checks some of these only in its own debug mode. Failures the caller can

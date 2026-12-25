@@ -13,6 +13,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -124,6 +125,13 @@ public:
     // The shaders are created from the blobs for the device's shader format and released after the pipeline.
     Result<GraphicsPipeline> createPipeline(const GraphicsPipelineDesc& desc);
     Result<ComputePipeline> createComputePipeline(const ComputePipelineDesc& desc);
+    // Who runs the driver's compiles, which can take much of a cold start. `runner` gets each compile of createPipeline
+    // and createComputePipeline on the thread that asked for it and returns once the compile has run, on any thread:
+    // meanwhile it may draw frames (a loading screen). Pipelines created by those frames, on the runner's thread,
+    // compile in place. Not with shader hot reload. Empty: the asking thread compiles. Set it while no other thread
+    // creates pipelines: one that has begun may still call the old runner.
+    using CompileRunner = std::function<void(const std::function<void()>& compile)>;
+    void setCompileRunner(CompileRunner runner);
     // Caps::rayTracing; built in an AccelerationStructurePass.
     Result<AccelerationStructure> createAccelerationStructure(const AccelerationStructureDesc& desc);
     // The bytes a compacted copy of the bottom level needs (AccelerationStructurePass::queryCompactedSize), once the

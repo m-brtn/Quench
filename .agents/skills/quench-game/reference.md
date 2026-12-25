@@ -1480,6 +1480,19 @@ app.setLoading(true);                          // in init
 app.setLoading(!m_boat.ready());               // in render, until the first view is complete
 ```
 
+On other platforms a loading screen is the game's own. Pipelines can take much of a cold start there: put their
+compiles on a worker with a `gpu::Device::CompileRunner` and draw frames while they run (not with shader hot reload).
+
+```cpp
+device.setCompileRunner([&](const std::function<void()>& compile) { // on the thread that creates a pipeline
+    if (app.jobs().workerCount() == 0) return compile(); // nobody else would run it
+    const Job job = app.jobs().run("pipeline", compile, JobPriority::High);
+    while (!job.done()) drawLoadingFrame();    // the game's: a command buffer, a pass, its submit
+});
+// ... create the renderer and the surfaces, load the scene ...
+device.setCompileRunner({});                   // in place again
+```
+
 A page of the game's own (`WEB_PAGE web/page.html` in `quench_add_game()`) starts from a copy of the engine's
 `cmake/shell.web.html`. It needs a canvas with the id `canvas` and this at the end of its body:
 

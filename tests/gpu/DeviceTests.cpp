@@ -9,7 +9,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <optional>
+#include <thread>
 #include <vector>
 
 using namespace quench;
@@ -379,6 +381,61 @@ QUENCH_TEST(blit_nearest) {
             CHECK(test::near(out[y * 4 + x], expected, 0), "(%d, %d): %d %d %d", x, y, out[y * 4 + x].r,
                   out[y * 4 + x].g, out[y * 4 + x].b);
         }
+}
+
+// Device::setCompileRunner: every pipeline's compile goes through the runner, here to another thread while the asking
+// one draws frames with pipelines of its own, which compile in place.
+QUENCH_TEST(compile_runner) {
+    QUENCH_GPU_DEVICE(device);
+    const ColorTargetDesc color{.format = TextureFormat::Rgba8Unorm};
+    const GraphicsPipelineDesc desc{.vertexShader = shaders::render.find("fullscreen_vs"),
+                                    .fragmentShader = shaders::render.find("uniform_fs"),
+                                    .colorTargets = {&color, 1}};
+    Result<Texture> target = device.createTexture({.usage = TextureUsage::ColorTarget, .width = 4, .height = 4});
+    REQUIRE(target, "texture");
+    const auto draws = [&](const GraphicsPipeline& pipeline, Color c) {
+        CommandBuffer commands = device.acquireCommandBuffer();
+        {
+            RenderPass pass = commands.beginRenderPass(ColorTarget{.texture = *target});
+            pass.bindPipeline(pipeline);
+            pass.pushUniforms(ShaderStage::Fragment, 0, c);
+            pass.draw(3);
+        }
+        if (!commands.submit()) return false;
+        const std::vector<Rgba8> out = test::readRgba8(device, *target);
+        const auto byte = [](float v) { return std::uint8_t(v * 255.f + .5f); };
+        return out.size() == 16 && test::near(out[5], {byte(c.r), byte(c.g), byte(c.b), byte(c.a)});
+    };
+
+    const std::thread::id here = std::this_thread::get_id();
+    int asked = 0, elsewhere = 0, frames = 0;
+    device.setCompileRunner([&](const std::function<void()>& compile) {
+        ++asked;
+        std::thread::id where = here;
+        std::thread worker([&] {
+            where = std::this_thread::get_id();
+            compile();
+        });
+        Result<GraphicsPipeline> cover = device.createPipeline(desc);
+        if (cover && draws(*cover, {0, 0, 1, 1})) ++frames;
+        worker.join();
+        if (where != here) ++elsewhere;
+    });
+    Result<GraphicsPipeline> graphics = device.createPipeline(desc);
+    REQUIRE(graphics, "graphics: %s", graphics.error().c_str());
+    Result<ComputePipeline> compute = device.createComputePipeline({.shader = shaders::render.find("scale_cs")});
+    REQUIRE(compute, "compute: %s", compute.error().c_str());
+    CHECK(asked == 2 && elsewhere == 2 && frames == 2, "%d compiles, %d on a worker, %d frames meanwhile", asked,
+          elsewhere, frames);
+    CHECK(draws(*graphics, {1, 0, 0, 1}), "the pipeline compiled on a worker does not draw");
+
+    // A runner that never runs the compile makes an error, not a pipeline without a body.
+    device.setCompileRunner([](const std::function<void()>&) {});
+    CHECK(!device.createPipeline(desc), "a pipeline that nobody compiled");
+
+    device.setCompileRunner({});
+    Result<GraphicsPipeline> plain = device.createPipeline(desc);
+    CHECK(plain && asked == 2 && draws(*plain, {0, 1, 0, 1}), "in place again: %d compiles through the runner", asked);
 }
 
 QUENCH_TEST(gpu_timing) {

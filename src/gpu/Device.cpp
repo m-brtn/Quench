@@ -307,6 +307,11 @@ Result<ComputePipeline> Device::createComputePipeline(const ComputePipelineDesc&
     return adopt<ComputePipeline>(m_impl.get(), *native);
 }
 
+void Device::setCompileRunner(CompileRunner runner) {
+    const std::lock_guard lock(m_impl->pipelineMutex);
+    m_impl->compileRunner.swap(runner); // the old one goes after the lock
+}
+
 Result<AccelerationStructure> Device::createAccelerationStructure(const AccelerationStructureDesc& desc) {
     if (!m_impl->caps.rayTracing) return Error{std::format("no ray tracing on {}", m_impl->caps.deviceName)};
     QUENCH_ASSERT(desc.compactedSize == 0 || (desc.level == AccelerationStructureLevel::Bottom && !desc.allowRefit),

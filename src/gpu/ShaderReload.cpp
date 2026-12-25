@@ -191,9 +191,28 @@ Result<void*> createNative(DeviceImpl& device, const PipelineSlot& slot) {
     return device.createPipeline(desc);
 }
 
+namespace {
+thread_local bool g_inRunner = false; // this thread is inside a compile runner
+struct InRunner {
+    InRunner() { g_inRunner = true; }
+    ~InRunner() { g_inRunner = false; }
+};
+} // namespace
+
 Result<void*> addPipeline(DeviceImpl& device, std::unique_ptr<PipelineSlot> slot) {
-    const std::lock_guard lock(device.pipelineMutex);
-    Result<void*> native = createNative(device, *slot);
+    std::unique_lock lock(device.pipelineMutex);
+    Result<void*> native = Error{"the pipeline was not compiled"}; // by a runner that did not call
+    if (device.compileRunner && !device.shaderReload && !g_inRunner) {
+        // The runner may draw frames meanwhile, which create and release pipelines of their own. Those compile in
+        // place: through the runner each would draw another frame, without end.
+        const auto run = device.compileRunner;
+        lock.unlock();
+        const InRunner inside;
+        run([&] { native = createNative(device, *slot); });
+        lock.lock();
+    } else {
+        native = createNative(device, *slot);
+    }
     if (!native) return native;
     slot->native = *native;
     if (device.shaderReload) {

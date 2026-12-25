@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -72,6 +73,7 @@ struct DeviceImpl {
     std::mutex pipelineMutex;
     std::unordered_set<PipelineSlot*> pipelines;
     std::unique_ptr<ShaderReloader> shaderReload;
+    std::function<void(const std::function<void()>&)> compileRunner; // Device::setCompileRunner
 
     WindowEntry* find(SDL_Window* window) {
         for (WindowEntry& w : windows)

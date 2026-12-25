@@ -22,8 +22,8 @@
 
 namespace quench::gpu::detail {
 
-// The backend pipeline of a slot from its description, with the reloaded shaders where there are some
-// (pipelineMutex held).
+// The backend pipeline of a slot from its description, with the reloaded shaders where there are some. pipelineMutex
+// held, except under a compile runner: then without it, on any thread and beside others.
 Result<void*> createNative(DeviceImpl& device, const PipelineSlot& slot);
 // Creates the slot's backend pipeline and registers the slot, which is the resource's native handle.
 Result<void*> addPipeline(DeviceImpl& device, std::unique_ptr<PipelineSlot> slot);
