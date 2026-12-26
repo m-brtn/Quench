@@ -148,6 +148,11 @@ private:
   the light. With both set the prepass and the rays cover only what lies in reach, and `RenderStats::raysIdle`
   tells that nothing did. A surface function that discards by itself defines `QUENCH_SURFACE_CUT(i)` before
   `SurfaceEntries.hlsli`: a call that does only that.
+- **What sticks to a moving object** (drops, dirt, wear). Define `QUENCH_SURFACE_LOCAL` before
+  `quench/Surface.hlsli`: the surface function gets `i.local` and `i.localNormal` in the mesh's own frame, `mul(d, i.axes)`
+  turns a direction of it into the world. A pattern on `i.world` slides over the object. Keep the fields out of ray
+  hits with `#if !QUENCH_SURFACE_HIT`. A state per placed model (how wet it is) goes into `InstanceDesc::custom` with
+  `SceneAssets::setInstanceColor(instance, color, custom)`, `Scene::setInstanceColor` for the game's own instances.
 - **Ray data on the GPU.** `RenderSettings::rayHoldFrames` (600) frames after the last one that wanted rays their
   acceleration structures and tables are freed, and built again at once when rays return (a hitch). Set 0 where the
   game's own views switch rays off and on. `RenderStats::rayMemoryBytes` is what is held. Set

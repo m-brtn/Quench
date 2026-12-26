@@ -46,6 +46,8 @@ struct SceneAssets::Impl {
         glm::mat4 transform{1.0f};
         bool visible = true;
         bool castsShadows = true;
+        glm::vec4 color{1.0f};
+        glm::vec4 custom{0.0f};
         std::vector<InstanceId> instances;
         std::vector<int> instanceSkins;               // per instance: the part's skin (-1: rigid, placeholder)
         std::vector<std::uint32_t> instanceJoints;    // per instance: its mesh's joints
@@ -672,6 +674,16 @@ void SceneAssets::setCastsShadows(ModelInstanceId instance, bool castsShadows) {
     for (InstanceId id : placed->instances) m_scene.setCastsShadows(id, castsShadows);
 }
 
+void SceneAssets::setInstanceColor(ModelInstanceId instance, const glm::vec4& color, const glm::vec4& custom) {
+    Impl::Placed* placed = m_impl->placed.get(instance);
+    QUENCH_ASSERT(placed, "setInstanceColor: stale or null model instance");
+    if (!placed) return;
+    placed->color = color;
+    placed->custom = custom;
+    if (placed->placeholder) return;
+    for (InstanceId id : placed->instances) m_scene.setInstanceColor(id, color, custom);
+}
+
 void SceneAssets::setJointPalette(ModelInstanceId instance, int skin, std::span<const glm::mat4> palette,
                                   bool teleport) {
     Impl::Placed* placed = m_impl->placed.get(instance);
@@ -763,6 +775,8 @@ void SceneAssets::update() {
                     {.mesh = part.mesh,
                      .material = part.material,
                      .transform = placed->transform,
+                     .color = placed->color,
+                     .custom = placed->custom,
                      .visible = placed->visible,
                      .castsShadows = placed->castsShadows,
                      .skinning = known ? placed->skinnings[std::size_t(part.skin)] : Skinning::Linear});

@@ -451,6 +451,8 @@ if(NOT QUENCH_HEADLESS)
                 surface_transmittance_fs:fragment)
     quench_add_shaders(quench_render_tests NAME render_sway SOURCE render/shaders/sway.hlsl
         ENTRIES surface_vs:vertex surface_fs:fragment surface_shadow_vs:vertex surface_deform_cs:compute)
+    quench_add_shaders(quench_render_tests NAME render_local SOURCE render/shaders/local.hlsl
+        ENTRIES surface_vs:vertex surface_fs:fragment)
     quench_add_shaders(quench_render_tests NAME render_leaf SOURCE render/shaders/leaf.hlsl
         ENTRIES surface_vs:vertex surface_fs:fragment surface_gbuffer_fs:fragment)
     quench_add_ray_hits(quench_render_tests NAME render_test_hits

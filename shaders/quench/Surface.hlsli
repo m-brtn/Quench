@@ -21,6 +21,10 @@
 // the vertex in object space before the transform (wind, procedural animation); then also build the entry
 // surface_shadow_vs:vertex and pass it as SurfaceDesc::shadowVertexShader, so the shadows move with it.
 //
+// Optional: QUENCH_SURFACE_LOCAL, defined before this file is included, gives the function the point and the normal in
+// the mesh's own frame and that frame's axes (QuenchSurfaceInput::local, localNormal, axes), for what sticks to a moving
+// object: drops, dirt, wear. The world position is no finer than .25 mm two kilometres from the origin.
+//
 // Shadows of cut-out and translucent materials run the surface function too, in the cascades' passes: build
 // surface_shadow_fs:fragment and surface_transmittance_fs:fragment and pass them as SurfaceDesc::shadowFragmentShader
 // and transmittanceShader, so that their holes and opacity are the surface's own (without them the standard surface's
@@ -91,6 +95,12 @@ struct QuenchVaryings {
     float4 color : TEXCOORD3;   // vertex color times InstanceDesc::color
     float4 custom : TEXCOORD4;  // InstanceDesc::custom
     float4 tangent : TEXCOORD5; // world tangent, w: the bitangent's sign (mirroring transforms included)
+#if defined(QUENCH_SURFACE_LOCAL) && !QUENCH_SURFACE_HIT
+    float3 local : TEXCOORD6; // the vertex as drawn (skinned, moved by QUENCH_SURFACE_VERTEX), before the transform
+    nointerpolation float3 axisX : TEXCOORD7; // unit world directions of the mesh's axes
+    nointerpolation float3 axisY : TEXCOORD8;
+    nointerpolation float3 axisZ : TEXCOORD9;
+#endif
 };
 
 // What a surface function gets for a pixel.
@@ -104,6 +114,12 @@ struct QuenchSurfaceInput {
     float4 custom; // InstanceDesc::custom
     float2 pixel;  // render target position (pixels)
     bool front;
+#if defined(QUENCH_SURFACE_LOCAL) && !QUENCH_SURFACE_HIT
+    float3 local;       // position in the mesh's own frame, in its units
+    float3 localNormal; // the normal above in that frame
+    float3x3 axes;      // rows: unit world directions of its x, y and z. mul(d, axes): a direction from it to the world,
+                        // mul(axes, d): back, exact for transforms without shear
+#endif
 };
 
 // What a surface function returns; lit by quenchShade.

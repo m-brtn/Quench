@@ -47,6 +47,12 @@ QuenchVaryings surface_vs(QuenchVertexIn v, uint instance : SV_InstanceID) {
     const float3x3 basis = (float3x3)inst.model;
     const float mirrored = dot(cross(basis[0], basis[1]), basis[2]) < 0.0 ? -1.0 : 1.0;
     o.tangent = float4(mul(basis, v.tangent.xyz), (v.tangent.w < 0.0 ? -1.0 : 1.0) * mirrored);
+#ifdef QUENCH_SURFACE_LOCAL
+    o.local = v.position;
+    o.axisX = normalize(mul(basis, float3(1.0, 0.0, 0.0)));
+    o.axisY = normalize(mul(basis, float3(0.0, 1.0, 0.0)));
+    o.axisZ = normalize(mul(basis, float3(0.0, 0.0, 1.0)));
+#endif
     return o;
 }
 #endif
@@ -74,6 +80,11 @@ QuenchSurfaceInput quenchSurfaceInput(QuenchVaryings v, bool front, float3 view)
     i.custom = v.custom;
     i.pixel = v.position.xy;
     i.front = front;
+#ifdef QUENCH_SURFACE_LOCAL
+    i.local = v.local;
+    i.axes = float3x3(v.axisX, v.axisY, v.axisZ);
+    i.localNormal = normalize(mul(i.axes, i.normal));
+#endif
     return i;
 }
 #endif

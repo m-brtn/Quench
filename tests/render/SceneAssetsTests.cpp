@@ -766,7 +766,12 @@ QUENCH_TEST(scene_assets_model_states) {
             CHECK(gray(c), "%s while loading: %d %d %d", paths[i], c.r, c.g, c.b);
         }
 
+        // A colour set while the model loads is on its parts when they come, and can change later.
+        sceneAssets->setInstanceColor(placed[0], glm::vec4(14.0f, 0.07f, 1.0f, 1.0f));
         REQUIRE(settle(manager, *sceneAssets), "the loads did not finish");
+        const Rgba8 tinted = f.render().at(tops[0]);
+        CHECK(red(tinted), "the green box turned red: %d %d %d", tinted.r, tinted.g, tinted.b);
+        sceneAssets->setInstanceColor(placed[0], glm::vec4(1.0f));
         frame = f.render();
         const assets::AssetRef<ModelAsset>& box = sceneAssets->model(placed[0]);
         const assets::AssetRef<ModelAsset>& texturedBox = sceneAssets->model(placed[1]);

@@ -52,8 +52,9 @@ renderer->render(scene, {.view = camera, .fovY = fov, .nearPlane = 0.1f, .time =
   the material's emissive). The shadow mode (`ShadowMode`) is `Auto` by default: opaque materials cast solid shadows,
   alpha-blended ones translucent shadows, additive ones (light) none; `None`, `Solid` and `Translucent` override it.
   The alpha cutoff cuts the shadow too.
-- **Instances** carry a transform, a color, a `vec4` for the surface shader, visibility and shadow casting. The
-  previous transform is kept for motion vectors; `setTransform(..., teleport = true)` drops it (a respawn).
+- **Instances** carry a transform, a color, a `vec4` for the surface shader, visibility and shadow casting. The color
+  and the vector can change later (`Scene::setInstanceColor`, `SceneAssets::setInstanceColor` for the parts of a placed
+  model). The previous transform is kept for motion vectors; `setTransform(..., teleport = true)` drops it (a respawn).
   `InstanceDesc::castsShadows` can change later (`Scene::setCastsShadows`, and `SceneAssets::setCastsShadows` for
   the parts of a placed model, since 2026-11-10): an instance that casts none is in no shadow map, among no traced
   shadow or occlusion rays' geometry and no rain occluder. A shell around another instance (an inverted-hull
@@ -1918,6 +1919,12 @@ scene.addMaterial({.surface = checker, .params = {...}});
   than an opaque instance's. Test `renderer_rays_pass_the_back_of_a_moved_surface`. The demo's checker ground (`examples/demo/shaders/checker.hlsl`) and the test shader
   `tests/render/shaders/custom.hlsl` are examples; the demo's plants (`examples/demo/shaders/plants.hlsl`) sway in
   the weather's wind with `quenchWindSway` from `quench/Wind.hlsli` ([Wind and lightning](#wind-and-lightning)).
+- Define `QUENCH_SURFACE_LOCAL` before including `quench/Surface.hlsli` to get the pixel's place in the mesh's own frame:
+  `QuenchSurfaceInput::local` (the vertex as drawn, before the transform), `localNormal` (unit, turned toward the
+  viewer) and `axes` (`mul(d, i.axes)` turns a direction of that frame into the world, `mul(i.axes, d)` back). Use it for
+  what sticks to a moving object: drops, dirt, wear. A pattern on the world position would slide over the object, and
+  two kilometres from the origin it is no finer than 0.25 mm. It costs four more varyings, in this surface only. Ray
+  hits do not have the fields: keep their use out with `#if !QUENCH_SURFACE_HIT`. See `tests/render/shaders/local.hlsl`.
 - A surface used by cut-out or translucent materials also builds `surface_shadow_fs:fragment` and
   `surface_transmittance_fs:fragment` and passes them as `SurfaceDesc::shadowFragmentShader` and
   `transmittanceShader`, so its shadows have its own holes and opacity. Without them those shadows use the standard

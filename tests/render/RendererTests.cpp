@@ -11,6 +11,7 @@
 #include <quench/render/ToneMap.h>
 
 #include <render_leaf_shaders.h>
+#include <render_local_shaders.h>
 #include <render_sway_shaders.h>
 #include <render_test_hits_shaders.h>
 #include <render_test_shaders.h>
@@ -1885,6 +1886,37 @@ QUENCH_TEST(renderer_custom_surface_shader) {
     CHECK(c.g > 200 && c.r < 60 && c.b < 60, "the surface shader's emissive green: %d %d %d", c.r, c.g, c.b);
     const Rgba8 below = at(pixels, pixelOf(view, glm::vec3(0, 0.2f, 0.5f)));
     CHECK(below.g < 200 || below.b > 60, "nothing at the unlifted place: %d %d %d", below.r, below.g, below.b);
+}
+
+// QUENCH_SURFACE_LOCAL: what the function reads of the mesh's own frame stays with the mesh when it moves and turns,
+// two kilometres from the origin as well.
+QUENCH_TEST(renderer_surface_local_position) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings());
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Result<SurfaceId> surface = renderer->addSurface({.vertexShader = shaders::render_local.find("surface_vs"),
+                                                      .fragmentShader = shaders::render_local.find("surface_fs"),
+                                                      .name = "local"});
+    REQUIRE(surface, "%s", surface.error().c_str());
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    // The shader paints x > 0 red, y > 0 green, and blue where the face looks along +z of the mesh.
+    const auto look = [&](const glm::mat4& model, glm::vec3 point) {
+        Scene scene(device);
+        const MaterialId material = scene.addMaterial({.surface = *surface});
+        scene.addInstance({.mesh = addMesh(scene, boxMesh(glm::vec3(0.5f))), .material = material, .transform = model});
+        const glm::vec3 centre(model[3]);
+        const View view = lookAt(centre + glm::vec3(model * glm::vec4(0, 0, 4, 0)), centre);
+        return at(renderOnce(device, *renderer, scene, view, *target),
+                  pixelOf(view, glm::vec3(model * glm::vec4(point, 1))));
+    };
+    const glm::mat4 turned = glm::rotate(glm::translate(glm::mat4(1), glm::vec3(1500, 3, -2200)), 0.7f,
+                                         glm::normalize(glm::vec3(0.2f, 1, 0.1f)));
+    for (const glm::mat4& model : {glm::mat4(1), turned}) {
+        const Rgba8 both = look(model, {0.25f, 0.25f, 0.5f}), none = look(model, {-0.25f, -0.25f, 0.5f});
+        CHECK(both.r > 200 && both.g > 200 && both.b > 200, "right and up: %d %d %d", both.r, both.g, both.b);
+        CHECK(none.r < 60 && none.g < 60 && none.b > 200, "left and down: %d %d %d", none.r, none.g, none.b);
+    }
 }
 
 // Black scene, no lamps. Only local specular (red) and diffuse (blue) can reach the eye.
