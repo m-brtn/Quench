@@ -9,7 +9,8 @@ people who want to make games: what the engine does and where it runs; verificat
 **Current release (2026-12-27) · [0.43.0](docs/releases/v0.43.0.md).** The waves of a wake travel at the speed of their
 length, the hollow behind a transom closes as measured behind a model, and the track of foam stays for hundreds of
 metres. `WakeDesc::planing` takes effect by the speed over the hull's length. A game started in the terminal of another
-app on macOS takes the keyboard. Released without tests at the maintainer's request; the notes list what ran before.
+app on macOS raises its window, but does not always get the keyboard. Released without tests at the maintainer's request;
+the notes list what ran before.
 
 **Previous release (2026-12-26) · [0.42.0](docs/releases/v0.42.0.md).** Stern waves spread and cross as the wash
 settles into the water. Surface shaders can opt into mesh coordinates with `QUENCH_SURFACE_LOCAL`.
