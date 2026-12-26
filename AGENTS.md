@@ -1300,9 +1300,12 @@ LFS only when unavoidable and keep it small.
 
 ### Commits and pushing
 
-- Commit and push only when the user asks. Small, focused commits with a descriptive English message (imperative
-  subject line, body with what was verified).
-- Commit only after the gates above pass; mention the verified numbers in the devlog.
+- Commit and push finished work without being asked, once it is validated (user decision, 2026-12-26). Validated means
+  that the gates above for this kind of change passed. Mention the verified numbers in the devlog.
+- Keep no work on the disk alone: what is not finished or not validated yet goes to a branch of its own, not to `main`,
+  and its commit message says what is missing.
+- Small, focused commits with a descriptive English message (imperative subject line, body with what was verified).
+- Tags, releases and the web demo's deployment still wait for the user (see "Versioning and releases").
 - Do not commit build output, captures or local files (`build/`, `dist/`, `*.bmp`, `*.png` outside `tests/golden/`,
   `docs/images/` (a few small README screenshots) and asset folders, `imgui.ini`, `compile_commands.json`).
 - Never commit secrets (API keys live only in the environment).

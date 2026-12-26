@@ -50,4 +50,5 @@ Changes that can behave differently on a phone: run on the device, or ask the us
 - Keep a devlog in `devlog/YYYY-MM-DD.md` (template in `devlog/README.md`): verified results with numbers, separate
   from what was not verified.
 - Every asset needs a licence that allows its use, recorded in a `CREDITS.md` next to the files.
-- Commit and push only when the user asks; never commit `build/`, captures or secrets.
+- Commit and push finished work without being asked, once the gates passed. Unfinished work goes to a branch. Never
+  commit `build/`, captures or secrets.
