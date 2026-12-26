@@ -14,6 +14,7 @@
 #include "quench/WaterField.h"
 
 #include "WaterUniforms.h"
+#include "WakeOptics.hlsli"
 
 TextureCube<float4> rtSkyCube : QUENCH_TEXTURE(7); // the sky with its clouds, without the sun's disc
 SamplerState rtSkyCubeSampler : QUENCH_SAMPLER(7);
@@ -167,7 +168,7 @@ float3 rtSeaSeen(float3 P, float3 direction, float4 spread, int lights, out floa
     s.anisotropy = 0.0;
     s.anisotropyDirection = float3(1.0, 0.0, 0.0);
     s.light = 0;
-    float3 color = float3(0.0, 0.0, 0.0);
+    float3 color = float3(0.0, 0.0, 0.0), shine = color;
     const float3 sun = quenchFrame.sunDir.xyz;
     float3 lit = quenchFrame.skyAmbient.rgb;
     [branch] if (quenchFrame.sunDir.w > 0.0 && sun.y > 0.0) {
@@ -177,20 +178,17 @@ float3 rtSeaSeen(float3 P, float3 direction, float4 spread, int lights, out floa
         lit += E * ((0.25 + 0.75 * saturate(dot(n, sun))) / QUENCH_PI);
         const float3 H = normalize(sun + V);
         const float glint = ggxSpec(saturate(dot(n, H)), NdotV, saturate(dot(n, sun)), s.roughness) * saturate(dot(n, sun));
-        color += E * (s.albedo * (sun.y * 0.97 / QUENCH_PI) +
-                      glint * fresnelSchlick(((float3)(0.02)), saturate(dot(V, H))));
+        color += E * s.albedo * (sun.y * 0.97 / QUENCH_PI);
+        shine = E * glint * fresnelSchlick(((float3)(0.02)), saturate(dot(V, H)));
     }
     color += rtPunctualLights(s, V, false, lights);
     color += quenchFrame.skyAmbient.rgb * s.albedo;
-    color = lerp(color, mirrored, fresnel);
     // A wake: milky with fine bubbles, white where its foam lies (water_fs).
     const float3 near = rtSeaNear(P.xz, sqrt(shorter * longer));
-    [branch] if (near.y + near.z > 0.01) {
-        const float3 milk = 0.92 * exp(-rtHit.seaExtinction.rgb * lerp(2.8, 1.5, near.z)) * rtHit.seaFoam.rgb;
-        color = lerp(color, milk * lit, 0.68 * near.z);
-        color = lerp(color, 0.94 * rtHit.seaFoam.rgb * lit, near.y);
-    }
-    return color;
+    [branch] if (near.z > 0.01)
+        color = wakeScatter(color, rtHit.seaExtinction.rgb, rtHit.seaFoam.rgb * lit, near.z, V.y);
+    color = lerp(color + shine, mirrored, fresnel);
+    return lerp(color, 0.94 * rtHit.seaFoam.rgb * lit, near.y);
 }
 
 // The same for a ray `footprint` m wide.

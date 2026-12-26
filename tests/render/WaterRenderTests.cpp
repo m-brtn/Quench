@@ -1708,6 +1708,99 @@ QUENCH_TEST(renderer_water_opens_behind_a_transom) {
     CHECK(wet.red() < 20.0f && slow.red() < 20.0f, "the sea covers it elsewhere");
 }
 
+// A red plate just above a calm sea is a height gauge. Only a crest can cover it, even with foam disabled.
+// The two crests must continue to separate after their source is gone.
+QUENCH_TEST(renderer_stern_waves_travel_after_the_hull_leaves) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::Medium));
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    scene.addLight({.type = LightType::Directional,
+                    .color = glm::vec3(2.4f),
+                    .direction = glm::normalize(glm::vec3(0.05f, -1.0f, 0.05f))});
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 0.0f;
+    desc.look.absorption = glm::vec3(60.0f);
+    desc.look.foam = 0.0f;
+    scene.setWater(desc);
+    const MaterialId red = scene.addMaterial({.baseColor = glm::vec4(0.8f, 0.025f, 0.025f, 1.0f), .roughness = 1.0f});
+    const auto plate = scene.addMesh(boxMesh({8.0f, 0.01f, 20.0f}).desc());
+    REQUIRE(plate, "%s", plate.error().c_str());
+    scene.addInstance(
+        {.mesh = *plate, .material = red, .transform = glm::translate(glm::mat4(1), glm::vec3(0.0f, 0.04f, 0.0f))});
+    View view{.view = glm::lookAt(glm::vec3(0.0f, 16.0f, 0.0f), glm::vec3(0.0f), glm::vec3(0, 0, -1)),
+              .fovY = 0.7f,
+              .nearPlane = 0.1f,
+              .time = 1.0};
+    const auto still = renderOnce(device, *renderer, scene, view, *target);
+    const WakeId id =
+        scene.addWake({.halfLength = 3.0f, .halfWidth = 1.2f, .draft = 0.0f, .foam = 0.0f, .planing = 1.0f});
+    std::vector<Rgba8> fresh, released;
+    for (int i = 0; i <= 36; ++i) {
+        view.time += 1.0 / 30.0;
+        const float stern = 5.0f - 0.4f * float(36 - i);
+        scene.setWakeWithLoads(id, {stern + 3.0f, 0, 0}, {1, 0}, 12.0f, 0.0f, glm::vec2(1.0f));
+        scene.setWakeTransom(id, {.edge = {stern, 0.0f}, .halfWidth = 1.2f, .depth = 0.4f});
+        fresh = renderOnce(device, *renderer, scene, view, *target);
+    }
+    scene.removeWake(id);
+    for (int i = 0; i < 18; ++i) {
+        view.time += 1.0 / 30.0;
+        released = renderOnce(device, *renderer, scene, view, *target);
+    }
+    REQUIRE(still.size() == kSize * kSize && fresh.size() == still.size() && released.size() == still.size(),
+            "stern captures");
+    const int mid = int(kSize / 2);
+    const auto covered = [&](const std::vector<Rgba8>& image, int x, int off) {
+        return int(at(image, x, mid + off).r) + 60 < int(at(still, x, mid + off).r);
+    };
+    // Sample the inward pair at about 5, 7.5 and 10 m behind the moving transom.
+    // A single ridge down the centre or a V opening from the hull cannot pass.
+    const auto wet = [&](int station, int off) {
+        int count = 0;
+        for (int x = station - 3; x <= station + 3; ++x)
+            for (int y = off - 1; y <= off + 1; ++y)
+                if (covered(fresh, x, y)) ++count;
+        return count;
+    };
+    std::printf("  centre before, at and after meeting: %d %d %d of 21\n", wet(mid, 0), wet(mid - 20, 0),
+                wet(mid - 40, 0));
+    CHECK(wet(mid, 0) < 5 && wet(mid - 20, 0) > 16 && wet(mid - 40, 0) < 5, "a local peak as the sides meet");
+    for (int side : {-1, 1}) {
+        // The returning water runs in unevenly. Find the strongest patch within
+        // a half beam of its expected place, staying inside the outer shoulder.
+        const auto peak = [&](int station, int first, int last) {
+            int best = 0;
+            for (int y = first; y <= last; ++y) best = std::max(best, wet(station, side * y));
+            return best;
+        };
+        const int in = peak(mid, 4, 10), out = peak(mid - 40, 6, 13);
+        std::printf("  side %d, incoming and outgoing: %d %d of 21\n", side, in, out);
+        CHECK(in > 12 && out > 12, "an incoming and an outgoing crest");
+        // Track the leading edge of each outer wave across a two-metre strip.
+        // After release a second crest may have entered the strip behind it.
+        const auto front = [&](const std::vector<Rgba8>& image) {
+            int count = 0, sum = 0;
+            for (int x = mid - 8; x < mid + 8; ++x)
+                for (int off = mid - 3; off >= 12; --off) {
+                    if (covered(image, x, side * off)) {
+                        sum += off;
+                        ++count;
+                        break;
+                    }
+                }
+            return count > 12 ? float(sum) / float(count) : 0.0f;
+        };
+        const float a = front(fresh), b = front(released);
+        std::printf("  side %d, front %.1f then %.1f px off the track\n", side, double(a), double(b));
+        CHECK(a > 16.0f && a < 34.0f, "a crest outside the transom");
+        CHECK(b > a + 4.0f && b < a + 13.0f, "it travels outwards for another 0.6 s");
+    }
+}
+
 // A body that moves across still water leaves foam behind it and none ahead; at rest it leaves the water alone, and
 // there is no wake map without a moving body in reach or with the wakes off.
 QUENCH_TEST(renderer_water_keeps_a_wake_behind_a_body) {
@@ -1818,27 +1911,45 @@ QUENCH_TEST(renderer_water_keeps_a_wake_behind_a_body) {
     renderer->setSettings(plain);
     desc.look.whitecaps = 0.0f;
     scene.setWater(desc);
-    const auto trip = [&](float planing) {
+    const auto trip = [&](float planing, bool hits = false) {
         const auto id =
             scene.addWake({.halfLength = 2.4f, .halfWidth = 1.0f, .draft = 0.2f, .foam = 2.0f, .planing = planing});
         view.time += 2.0;
         std::vector<Rgba8> image;
         for (int frame = 0; frame <= 60; ++frame) {
             view.time += tick;
-            scene.setWake(id, {-10.0f + float(frame) * 0.25f, 0, 0}, {1, 0}, 7.5f);
+            const float x = -10.0f + float(frame) * 0.25f;
+            if (hits) {
+                // The port chine hits first, then the starboard one five metres on.
+                // Both have lifted clear by the last frame.
+                const glm::vec2 loads(std::abs(x + 4.5f) < 0.6f ? 1.3f : 0.0f, std::abs(x - 0.5f) < 0.6f ? 1.3f : 0.0f);
+                scene.setWakeWithLoads(id, {x, 0, 0}, {1, 0}, 7.5f, 0.0f, loads);
+            } else {
+                scene.setWake(id, {x, 0, 0}, {1, 0}, 7.5f);
+            }
             image = renderOnce(device, *renderer, scene, view, *target);
         }
         scene.removeWake(id);
         return image;
     };
-    const auto idle = trip(0), fast = trip(1);
-    REQUIRE(idle.size() == kSize * kSize && fast.size() == idle.size(), "wake captures");
+    const auto idle = trip(0), fast = trip(1), marks = trip(1, true);
+    REQUIRE(idle.size() == kSize * kSize && fast.size() == idle.size() && marks.size() == idle.size(), "wake captures");
     for (int side : {-1, 1}) {
         int added = 0;
         for (int x = column(-5); x < column(3); ++x)
             for (int y = 10; y < 23; ++y)
                 added += int(at(fast, x, middle + side * y).r) > int(at(idle, x, middle + side * y).r) + 20;
         CHECK(added > 20, "planing hull, side %d: %d extra pixels of foam", side, added);
+        const auto flecks = [&](float station) {
+            int white = 0;
+            for (int x = column(station - 1.75f); x <= column(station + 1.75f); ++x)
+                for (int y = 10; y <= 27; ++y)
+                    white += int(at(marks, x, middle + side * y).r) > int(at(still, x, middle + side * y).r) + 35;
+            return white;
+        };
+        const int first = flecks(-4.5f), second = flecks(0.5f);
+        std::printf("  side %d, first and second impact: %d %d flecks\n", side, first, second);
+        CHECK((side < 0 ? first - second : second - first) > 25, "each hit leaves a separate mark on its own side");
     }
 }
 
@@ -1939,6 +2050,116 @@ QUENCH_TEST(renderer_small_drives_leave_a_white_band) {
     std::printf("  columns with white water: %d of %d, %d with four times the air\n", thin, all, band);
     CHECK(band >= all * 9 / 10, "the band has no gaps: %d of %d columns", band, all);
     CHECK(thin < all * 8 / 10, "less air leaves some: %d of %d columns", thin, all);
+}
+
+// A fast boat turns and cuts power. Compare the old arc of the screw with the tangent at the
+// cut. Keep the unpowered hull in both runs to subtract the water it moves on its own.
+QUENCH_TEST(renderer_propeller_track_keeps_its_bend) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::Medium));
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    scene.addLight({.type = LightType::Directional,
+                    .color = glm::vec3(2.4f),
+                    .direction = glm::normalize(glm::vec3(0.6f, -0.7f, 0.6f))});
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 0.0f;
+    scene.setWater(desc);
+    const glm::vec3 aim(-9.0f, 0.0f, 4.0f);
+    View view{.view = glm::lookAt(aim + glm::vec3(0, 38, 0), aim, glm::vec3(0, 0, -1)),
+              .fovY = 0.7f,
+              .nearPlane = 0.1f,
+              .time = 1.0};
+    constexpr float speed = 14.0f, radius = 22.0f;
+    const auto shaft = [](float angle) { return radius * glm::vec2(std::sin(angle), 1.0f - std::cos(angle)); };
+    const auto run = [&](float thrust) {
+        const auto wake = scene.addWake({.halfLength = 4.5f, .halfWidth = 1.5f, .draft = 0.0f, .planing = 1.0f});
+        view.time += 5.0;
+        std::vector<Rgba8> image;
+        for (int step = -66; step <= 15; ++step) {
+            view.time += 1.0 / 30.0;
+            const float angle = speed * float(step) / (30.0f * radius);
+            const glm::vec2 ahead(std::cos(angle), std::sin(angle));
+            const glm::vec2 drive = shaft(angle), middle = drive + 4.5f * ahead;
+            scene.setWakeWithLoads(wake, {middle.x, 0, middle.y}, ahead, speed, 0.0f, glm::vec2(0),
+                                   {.port = drive,
+                                    .direction = -ahead,
+                                    .thrust = {step < 0 ? thrust : 0.0f, 0.0f},
+                                    .radius = 0.38f,
+                                    .lift = 0.0f});
+            image = renderOnce(device, *renderer, scene, view, *target);
+        }
+        scene.removeWake(wake);
+        return image;
+    };
+    const auto idle = run(0.0f), powered = run(0.55f);
+    const float pixels = float(kSize) / (76.0f * std::tan(0.35f));
+    const auto excess = [&](glm::vec2 at) {
+        const auto p = glm::ivec2(0.5f * float(kSize) + pixels * (at - glm::vec2(aim.x, aim.z)));
+        return meanAround(powered, p.x, p.y, 2).g - meanAround(idle, p.x, p.y, 2).g;
+    };
+    float arc = 0.0f, straight = 0.0f;
+    for (int k = 0; k < 15; ++k) {
+        const auto past = shaft(-0.49f - 0.04f * float(k));
+        arc += excess(past) / 15.0f;
+        straight += excess({past.x, 0.0f}) / 15.0f;
+    }
+    const float coast = excess(shaft(0.20f));
+    std::printf("  half a second after cutting power: +%.1f on the arc, %+.1f on the tangent, %+.1f coasting\n",
+                double(arc), double(straight), double(coast));
+    CHECK(arc > 18.0f && arc > straight + 15.0f, "the submerged air stays on the bend");
+    CHECK(std::abs(coast) < 6.0f, "no new jet after cutting power");
+}
+
+// Change a submerged plate from dark to red without advancing the water. Fresh pump wash must
+// scatter light over it but leave some of the contrast visible through its gaps.
+QUENCH_TEST(renderer_wash_lets_the_bed_show_through) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::Medium));
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    scene.addLight({.type = LightType::Directional,
+                    .color = glm::vec3(2.4f),
+                    .direction = glm::normalize(glm::vec3(0.6f, -0.7f, 0.6f))});
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 0.0f;
+    scene.setWater(desc);
+    const auto mesh = scene.addMesh(boxMesh({20.0f, 0.05f, 20.0f}).desc());
+    REQUIRE(mesh, "%s", mesh.error().c_str());
+    const InstanceId bed = scene.addInstance({.mesh = *mesh,
+                                              .material = scene.addMaterial({.roughness = 1.0f}),
+                                              .transform = glm::translate(glm::mat4(1), glm::vec3(0, -0.6f, 0))});
+    View view{.view = glm::lookAt(glm::vec3(0.0f, 14.0f, 0.0f), glm::vec3(0.0f), glm::vec3(0, 0, -1)),
+              .fovY = 0.7f,
+              .nearPlane = 0.1f,
+              .time = 1.0};
+    const auto read = [&](float red) {
+        scene.setInstanceColor(bed, {red, 0.02f, 0.02f, 1.0f});
+        const auto image = renderOnce(device, *renderer, scene, view, *target);
+        return meanAround(image, int(kSize / 2), int(kSize / 2), 3).r;
+    };
+    const float bare = read(0.01f), clear = read(1.0f) - bare;
+    const WakeId id = scene.addWake({.halfLength = 3.0f, .halfWidth = 1.2f, .draft = 0.0f, .planing = 1.0f});
+    for (int i = 0; i <= 30; ++i) {
+        view.time += 1.0 / 30.0;
+        const float x = 2.5f - 0.4f * float(30 - i);
+        scene.setWakeWithLoads(
+            id, {x + 3.0f, 0, 0}, {1, 0}, 12.0f, 0.0f, glm::vec2(0.0f),
+            {.port = {x, 0}, .direction = {-1, 0}, .thrust = {1, 0}, .radius = 0.38f, .lift = 0.0f, .foam = 2.6f});
+        renderOnce(device, *renderer, scene, view, *target);
+    }
+    const float pale = read(0.01f), through = read(1.0f) - pale;
+    std::printf("  plate contrast %.1f in clear water and %.1f in wash, wash adds %.1f over dark\n", double(clear),
+                double(through), double(pale - bare));
+    CHECK(clear > 60.0f, "a visible red plate");
+    CHECK(pale > bare + 30.0f, "the jet scatters light over the plate");
+    CHECK(through > 0.10f * clear && through < 0.85f * clear, "the foam is translucent");
 }
 
 // From two metres under still water, looking straight up with a wide lens: the sky stands in Snell's window, a disc
