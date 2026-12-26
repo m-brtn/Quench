@@ -1,12 +1,12 @@
 #ifndef QUENCH_WAKE_OPTICS_HLSLI
 #define QUENCH_WAKE_OPTICS_HLSLI
 
-// Foam gathers at a breaking crest, leaving a glossy trough beside it. The veil of air is
-// deeper and thins less. Both effects disappear with the relief while the old track drifts on.
+// Foam gathers a little at a breaking crest and thins in the trough beside it. Foam floats up and down with the
+// waves: more than a hint of this draws the troughs as dark ditches through the white water.
 float2 wakeConcentration(float elevation, float shown) {
     const float crest = smoothstep(0.04, 0.21, elevation);
     const float trough = smoothstep(0.03, 0.16, -elevation);
-    return 1.0 + shown * float2(0.58 * crest - 0.80 * trough, -0.58 * trough);
+    return 1.0 + shown * float2(0.35 * crest - 0.16 * trough, -0.10 * trough);
 }
 
 // Feather the same thin edge in the surface draw and the map for reflected views.

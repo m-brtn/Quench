@@ -214,9 +214,10 @@ struct InstanceDesc {
 struct WakeDesc {
     float halfLength = 2.0f; // m, along the heading
     float halfWidth = 0.8f;  // m
-    float draft = 0.25f;     // how deep it lies in the water (m): with its speed, the height of its waves
+    float draft = 0.25f;     // how deep the keel lies in the water (m): the water it moves, the height of its waves
     float foam = 1.0f;       // how much foam it churns up at speed (0: none)
-    // 0..1: spray swept off the chines of a fast hull and a spreading propeller wash. Scales in with speed.
+    // 0..1: spray swept off the chines of a fast hull and a spreading propeller wash. Scales in as the hull climbs out
+    // of the water: from a speed of 0.45 sqrt(9.81 x its length), whole at 1.
     float planing = 0.0f;
 };
 
@@ -237,7 +238,8 @@ struct WakePropellers {
 
 // The lower edge of a planing hull's transom (Scene::setWakeTransom). At speed the water leaves it and closes some
 // metres astern: a hollow with a clear sheet of water, veiled by the bubbles from the hull's bottom, and froth as fine
-// as sand around the wash of its drives.
+// as sand around the wash of its drives. The bottom is taken as a V: deepest in the middle, at the sea's level at the
+// ends of the edge.
 struct WakeTransom {
     glm::vec2 edge{0.0f};   // its middle (world xz, m)
     float halfWidth = 0.0f; // m
@@ -416,12 +418,14 @@ public:
     void clearWater();
     const water::WaterDesc* water() const; // null: none
     // Bodies share a 128 m square of waves and foam centred 32 m ahead of the camera by default.
-    // For one moving planing hull nearby, the centre shifts up to 18 m astern of the hull.
-    // No wake outside the square or with RenderSettings::waterWakes off.
+    // For one moving planing hull nearby, the centre shifts up to 32 m astern of the hull.
+    // A square of 768 m around it keeps their tracks: the foam and the pale water, without waves.
+    // No wakes with RenderSettings::waterWakes off.
     // A game moves a wake every frame to where its body is: the middle of the body's part in the water (y is not
     // used), its heading (world xz; normalized where used) and its speed through the water (m/s; the foam follows
     // it). The renderer takes the 16 nearest the camera. A body at rest (slower than 0.05 m/s) with no propeller
-    // thrust leaves the water alone. The map runs on for half a minute after the last source stops.
+    // thrust leaves the water alone. The waves run on for half a minute after the last source stops, the tracks for two
+    // and a half.
     WakeId addWake(const WakeDesc& desc);
     void setWake(WakeId wake, const glm::vec3& position, const glm::vec2& forward, float speed);
     // Scale a planing hull's bow wave from 0 (clear of the water) to 1 (full contact, as in setWake).

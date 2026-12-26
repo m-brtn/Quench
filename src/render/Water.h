@@ -142,15 +142,16 @@ public:
     // stand in the water (no beach for a wash to run up; its own waves rise and fall at the walls).
     float washReach() const;
 
-    // ---- the wake map
+    // ---- the wake map, and the trail map around it
     struct WakeStamp {
         glm::vec2 position{0.0f}; // world xz
         glm::vec2 forward{1.0f, 0.0f};
         float speed = 0.0f; // m/s through the water, along forward
         float halfLength = 1.0f, halfWidth = 0.5f;
-        float draft = 0.0f; // m
-        float foam = 0.0f;  // cover per second
-        float planing = 0.0f;
+        float draft = 0.0f;   // m
+        float foam = 0.0f;    // cover per second
+        float planing = 0.0f; // how far it is up on top of the water (0..1)
+        bool planes = false;  // a hull that can
         float bowContact = 1.0f;
         glm::vec2 chineLoads{1.0f};
         WakePropellers propellers{};
@@ -166,11 +167,17 @@ public:
     };
     // Outside passes: the wake map repositioned and stepped to the frame's time with the frame's bodies (at
     // most QUENCH_WATER_WAKES). Without bodies the map runs on until its waves have died down, then the surface
-    // leaves it out. False when its textures could not be made (logged once): no wakes.
+    // leaves it out, and later the trail map with the foam and the pale water of the tracks. False when its textures
+    // could not be made (logged once): no wakes.
     bool simulateWakes(gpu::CommandBuffer& commands, const WakeFrame& frame, std::span<const WakeStamp> stamps,
                        const gpu::Sampler& pointClamp, RenderStats& stats);
-    void releaseWakes();
-    bool wakeMap() const { return m_wakeLive; }
+    // Forgets every wake and its track.
+    void dropWakes() {
+        releaseWakes();
+        releaseTrail();
+        m_wakeQuiet = m_trailQuiet = 0.0;
+    }
+    bool wakeMap() const { return m_trailHistory; }
 
     // Frees the textures and buffers (the scene has no water, or the water is off).
     void release();
@@ -184,6 +191,11 @@ private:
     bool evaluateOnCpu(gpu::CommandBuffer& commands, double time);
     // What the shaders need to know to find the surface over a place: the waves, the bed under them and the wakes.
     void placeSurface(shader::WaterDrawUniforms& wd, const water::WaterDesc& desc) const;
+    // Outside passes: the trail map moved after the bodies and, every kTrailStep, stepped to the frame's time.
+    bool stepTrail(gpu::CommandBuffer& commands, const WakeFrame& frame, std::span<const WakeStamp> stamps,
+                   const WakeStamp* followed);
+    void releaseWakes();
+    void releaseTrail();
     void mapForRays(gpu::CommandBuffer& commands, const water::WaterDesc& desc, const Frame& frame,
                     const gpu::Sampler& pointClamp);
 
@@ -191,6 +203,7 @@ private:
     gpu::TextureFormat m_hdrFormat = gpu::TextureFormat::Invalid;
     gpu::TextureFormat m_bedDepthFormat = gpu::TextureFormat::Invalid;
     gpu::GraphicsPipeline m_drawPipeline, m_resolvePipeline, m_copyPipeline, m_bedPipeline, m_wakePipeline;
+    gpu::GraphicsPipeline m_trailPipeline;
     gpu::GraphicsPipeline m_hullPipeline;    // open sea with a dry interior
     gpu::GraphicsPipeline m_boundedPipeline; // m_drawPipeline for a water with an end
     gpu::GraphicsPipeline m_lightPipeline;   // none: the waves throw no light back
@@ -261,6 +274,17 @@ private:
     bool m_wakeHistory = false;
     bool m_wakeLive = false;
     bool m_wakeFailed = false;
+
+    // The trail map: what the wakes have left on and in the water, without waves.
+    gpu::Texture m_trail[2];
+    int m_trailIndex = 0;
+    glm::vec2 m_trailCentre{0.0f};
+    glm::vec2 m_trailAim{0.0f}; // where its centre is going
+    float m_trailSide = 0.0f;
+    double m_trailTime = 0.0;    // of the last frame
+    double m_trailStepped = 0.0; // of its last step
+    double m_trailQuiet = 0.0;   // time without a body on it
+    bool m_trailHistory = false;
 
     // The grid of a ring: every cell (the innermost ring), the cells around the hole the finer ring fills, and the
     // skirt's eight cells.

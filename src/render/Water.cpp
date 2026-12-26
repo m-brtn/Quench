@@ -33,21 +33,26 @@ constexpr float kBedSides[QUENCH_WATER_BED_LAYERS] = {256.0f, 2048.0f};
 static_assert(WaterRenderer::kBedLayers == QUENCH_WATER_BED_LAYERS);
 static_assert(WaterRenderer::kMaxWakes == QUENCH_WATER_WAKES);
 static_assert(water::kMaxCascades == QUENCH_WATER_NEAR_LAYER);
-// The wake map: its side (m), the step it is simulated by (s), the speed of its waves (m/s), what a second leaves of
-// the water's motion and of the foam, and how long it runs on after the last body wrote into it (s).
+// The wake map: its side (m), the step it is simulated by (s), what a second leaves of the water's motion and of the
+// foam, and how long it runs on after the last body wrote into it (s).
 constexpr float kWakeSide = 128.0f;
 constexpr double kWakeStep = 1.0 / 60.0;
-constexpr float kWakeSpeed = 1.6f;
-constexpr float kWakeKept = 0.86f;
-// Diffusion of vertical velocity (m^2/s). Short crests lose energy faster than the broad swell.
-constexpr float kWakeViscosity = 0.032f;
-constexpr float kWakeFoamKept = 0.90f;
+constexpr float kWakeKept = 0.93f;
+// What calm water wears a wave down by (m^2/s). Short crests lose energy faster than the broad swell.
+constexpr float kWakeViscosity = 0.02f;
+constexpr float kWakeFoamKept = 0.955f;
 // What a second leaves of the air a body has beaten into the water, and how fast its foam and that air spread
 // (m^2/s).
-constexpr float kWakeAirKept = 0.94f;
-constexpr float kWakeFoamSpread = 0.04f;
+constexpr float kWakeAirKept = 0.975f;
+constexpr float kWakeFoamSpread = 0.06f;
 constexpr float kWakeAirSpread = 0.25f;
 constexpr double kWakeRunsOn = 30.0;
+// The surface lets go of it over the last of that time.
+constexpr double kWakeFades = 6.0;
+// The trail map: its side (m), how often it is stepped (s) and how long it stays after the last body (s).
+constexpr float kTrailSide = 768.0f;
+constexpr double kTrailStep = 0.1;
+constexpr double kTrailRunsOn = 150.0;
 // The width of the map's rim, over which the surface lets go of it (m; wakeEnvelope in water.hlsl).
 constexpr float kWakeRim = 24.0f;
 // m/s: a body slower than this through the water leaves it alone unless it is pumping a jet.
@@ -79,13 +84,14 @@ struct Detail {
     float cell; // the innermost ring's (m)
     int bed;    // texels per side of a layer of the bed map
     int wake;   // texels per side of the wake map
+    int trail;  // and of the trail map
 };
 
 Detail detailOf(Water quality) {
     switch (quality) {
-    case Water::Low: return {64, 64, 0.5f, 256, 256};
-    case Water::High: return {QUENCH_WATER_FFT_LINE, 256, 0.125f, 1024, 1024};
-    default: return {128, 128, 0.25f, 512, 512};
+    case Water::Low: return {64, 64, 0.5f, 256, 256, 512};
+    case Water::High: return {QUENCH_WATER_FFT_LINE, 256, 0.125f, 1024, 1024, 1024};
+    default: return {128, 128, 0.25f, 512, 512, 768};
     }
 }
 
@@ -191,10 +197,15 @@ bool WaterRenderer::init(gpu::Device& device, TextureFormat hdrFormat, TextureFo
     m_floorSampler = std::move(*floor);
     // The wake map's step: without it, no wakes.
     const gpu::ColorTargetDesc wakeTarget{kFieldFormat, {}};
+    const gpu::ColorTargetDesc trailTarget{kExtraFormat, {}};
     if (!make(m_wakePipeline, {.vertexShader = fullscreen,
                                .fragmentShader = set.find("water_wake_fs"),
                                .colorTargets = {&wakeTarget, 1},
-                               .name = "render water wake"})) {
+                               .name = "render water wake"}) ||
+        !make(m_trailPipeline, {.vertexShader = fullscreen,
+                                .fragmentShader = set.find("water_trail_fs"),
+                                .colorTargets = {&trailTarget, 1},
+                                .name = "render water trail"})) {
         log::warning("render", "water's wake map: its pipeline failed; no wakes");
         m_wakePipeline = {};
     }
@@ -664,6 +675,9 @@ void WaterRenderer::placeSurface(shader::WaterDrawUniforms& wd, const water::Wat
         }
     wd.foam = glm::vec4(desc.look.foamColor, std::max(desc.look.foam, 0.0f));
     if (m_wakeLive && m_wake[m_wakeIndex]) wd.wake = glm::vec4(m_wakeCentre, 1.0f / kWakeSide, m_wakeTexel);
+    if (m_trailHistory)
+        wd.trail = glm::vec4(m_trailCentre, 1.0f / m_trailSide,
+                             float(std::clamp((kWakeRunsOn - m_wakeQuiet) / kWakeFades, 0.0, 1.0)));
 }
 
 void WaterRenderer::mapForRays(gpu::CommandBuffer& commands, const water::WaterDesc& desc, const Frame& frame,
@@ -684,7 +698,9 @@ void WaterRenderer::mapForRays(gpu::CommandBuffer& commands, const water::WaterD
         wd.shore.w > 0.0f ? gpu::TextureSamplerBinding{m_bed, m_bedSampler}
                           : gpu::TextureSamplerBinding{m_extra[0], pointClamp},
         wd.wake.z > 0.0f ? gpu::TextureSamplerBinding{m_wake[m_wakeIndex], m_floorSampler}
-                         : gpu::TextureSamplerBinding{frame.blank, pointClamp}};
+                         : gpu::TextureSamplerBinding{frame.blank, pointClamp},
+        wd.trail.z > 0.0f ? gpu::TextureSamplerBinding{m_trail[m_trailIndex], m_floorSampler}
+                          : gpu::TextureSamplerBinding{frame.blank, pointClamp}};
     pass.bindPipeline(m_nearPipeline);
     pass.bindSamplers(kFragment, 0, textures);
     pass.pushUniforms(kFragment, 1, wd);
@@ -734,7 +750,90 @@ void WaterRenderer::releaseWakes() {
     m_wakeHistory = false;
     m_wakeLive = false;
     m_wakeOwed = 0.0;
-    m_wakeQuiet = 0.0;
+}
+
+void WaterRenderer::releaseTrail() {
+    m_trail[0] = {};
+    m_trail[1] = {};
+    m_trailHistory = false;
+}
+
+bool WaterRenderer::stepTrail(gpu::CommandBuffer& commands, const WakeFrame& frame, std::span<const WakeStamp> stamps,
+                              const WakeStamp* followed) {
+    const auto n = std::uint32_t(detailOf(frame.quality).trail);
+    const float texel = kTrailSide / float(n);
+    if (!m_trail[0] || m_trail[0].desc().width != n) {
+        releaseTrail();
+        for (int i = 0; i < 2; ++i) {
+            Result<gpu::Texture> t =
+                m_device->createTexture({.format = kExtraFormat,
+                                         .usage = TextureUsage::ColorTarget | TextureUsage::Sampled,
+                                         .width = n,
+                                         .height = n,
+                                         .name = i == 0 ? "render water trail 0" : "render water trail 1"});
+            if (!t) {
+                log::error("render", "water's trail map ({} x {}): {}; no wakes", n, n, t.error());
+                return false;
+            }
+            m_trail[i] = std::move(*t);
+        }
+    }
+    const bool history = m_trailHistory;
+    const double passed = history ? std::max(frame.time - m_trailTime, 0.0) : 0.0;
+    m_trailTime = frame.time;
+    // Around the camera, or most of it astern of the one boat that is under way. It comes after a turn slowly: what
+    // it drops at its far end is gone.
+    const glm::vec2 eye(frame.camera.x, frame.camera.z);
+    glm::vec2 wanted = eye + frame.ahead * (0.2f * kTrailSide);
+    if (followed) wanted = followed->position - 0.25f * kTrailSide * glm::normalize(followed->forward);
+    if (!history || glm::distance(wanted, m_trailAim) > 0.75f * kTrailSide)
+        m_trailAim = wanted;
+    else
+        m_trailAim += (wanted - m_trailAim) * float(1.0 - std::exp(-passed / 3.0));
+    // Its texels lie still in the water, which may flow.
+    if (history) m_trailCentre += frame.current.wakeVelocity() * float(passed);
+    const double since = frame.time - m_trailStepped;
+    if (history && since < kTrailStep - 1e-6) return true;
+    const glm::vec2 scroll = history ? glm::round((m_trailAim - m_trailCentre) / texel) : glm::vec2(0.0f);
+    m_trailCentre = history ? m_trailCentre + scroll * texel : m_trailAim;
+    const float dt = history ? float(since) : 0.0f;
+    m_trailStepped = frame.time;
+
+    shader::WaterTrailUniforms wt{};
+    wt.step = glm::vec4(scroll / float(n), dt, history ? 1.0f : 0.0f);
+    wt.place = glm::vec4(m_trailCentre, kTrailSide, 1.0f / float(n));
+    const float perStep = 4.0f * dt / (texel * texel);
+    wt.fade = glm::vec4(std::pow(kWakeFoamKept, dt), std::pow(kWakeAirKept, dt),
+                        std::min(kWakeFoamSpread * perStep, 0.8f), std::min(kWakeAirSpread * perStep, 0.8f));
+    std::size_t count = 0;
+    for (const WakeStamp& s : stamps) {
+        if (count == std::size_t(QUENCH_WATER_WAKES)) break;
+        const float length = glm::length(s.forward), way = std::abs(s.speed);
+        if (way < kWakeRest || length < 1e-4f) continue;
+        const glm::vec2 forward = s.forward / length;
+        // Narrow behind a hull that sails through the water, twice as wide as one that throws it aside.
+        const float white = std::min(s.jetFoam, 1.0f) * glm::smoothstep(1.0f, 7.0f, way);
+        wt.from[count] = glm::vec4(s.position - forward * s.halfLength, forward * (s.speed * dt));
+        wt.shape[count] = glm::vec4(s.halfWidth * (1.2f + 1.3f * s.planing), 0.8f * white, 0.0f, 0.0f);
+        ++count;
+    }
+    wt.wake = glm::vec4(m_wakeCentre, m_wakeLive ? 1.0f / kWakeSide : 0.0f, float(count));
+    const int write = m_trailIndex ^ 1;
+    const gpu::ColorTarget target{.texture = m_trail[write], .load = gpu::LoadOp::DontCare};
+    gpu::RenderPass p = commands.beginRenderPass({&target, 1});
+    if (!p) return false;
+    const gpu::TextureSamplerBinding sources[] = {
+        {m_trail[m_trailIndex], m_floorSampler},
+        {m_wakeLive ? gpu::TextureRef(m_wake[m_wakeIndex]) : gpu::TextureRef(m_trail[m_trailIndex]), m_floorSampler}};
+    p.bindPipeline(m_trailPipeline);
+    p.bindSamplers(kFragment, 0, sources);
+    p.pushUniforms(kFragment, 1, wt);
+    p.draw(3);
+    p.end();
+    m_trailIndex = write;
+    m_trailSide = kTrailSide;
+    m_trailHistory = true;
+    return true;
 }
 
 bool WaterRenderer::simulateWakes(gpu::CommandBuffer& commands, const WakeFrame& frame,
@@ -751,6 +850,7 @@ bool WaterRenderer::simulateWakes(gpu::CommandBuffer& commands, const WakeFrame&
         return std::abs(s.speed) >= kWakeRest || s.propellers.thrust.x > 0.0f || s.propellers.thrust.y > 0.0f;
     };
     const WakeStamp* moving = nullptr;
+    const WakeStamp* followed = nullptr;
     for (const WakeStamp& s : stamps) {
         if (!active(s)) continue;
         if (moving) {
@@ -759,12 +859,13 @@ bool WaterRenderer::simulateWakes(gpu::CommandBuffer& commands, const WakeFrame&
         }
         moving = &s;
     }
-    if (moving && moving->planing > 0.f && glm::length(moving->forward) > 1e-4f) {
+    if (moving && moving->planes && glm::length(moving->forward) > 1e-4f) {
         const float follow = glm::smoothstep(1.f, 4.f, moving->speed) *
                              (1.f - glm::smoothstep(200.f, 320.f, glm::distance(eye, moving->position)));
         // As far ahead of it as its track is long: the bow's waves stay clear of the map's fading rim.
         const float astern = glm::clamp(0.5f * kWakeSide - kWakeRim - moving->halfLength - 8.f, 12.f, 32.f);
         wanted = glm::mix(wanted, moving->position - astern * glm::normalize(moving->forward), follow);
+        if (follow > 0.5f) followed = moving;
     }
     const glm::vec2 anchor = glm::round(wanted / texel) * texel;
     // The bodies that move through the water inside the map: one at rest leaves the water alone, one outside the
@@ -798,9 +899,9 @@ bool WaterRenderer::simulateWakes(gpu::CommandBuffer& commands, const WakeFrame&
         }
         ww.jets[count] = glm::vec4(s.propellers.direction, s.propellers.thrust);
         ww.transoms[count] = glm::vec4(s.transom.edge, std::max(s.transom.halfWidth, texel), s.transom.depth);
-        ww.boils[count] = glm::vec4(s.propellers.lift, std::max(s.propellers.foam, 0.0f), 0.0f, 0.0f);
+        ww.boils[count] = glm::vec4(s.propellers.lift, std::max(s.propellers.foam, 0.0f), s.draft, 0.0f);
         const float depth = s.transom.depth, off = glm::distance(s.transom.edge, eye);
-        const float dry = depth > 0.0f ? shader::quenchTransomHollow(0.0f, 0.0f, depth, s.speed) / depth : 0.0f;
+        const float dry = shader::quenchTransomDry(depth, s.speed);
         if (dry > 0.0f && off < nearest && s.transom.halfWidth > 0.0f) {
             nearest = off;
             const float passed = std::clamp(float(frame.time - m_wakeTime), 0.0f, 0.25f);
@@ -809,15 +910,25 @@ bool WaterRenderer::simulateWakes(gpu::CommandBuffer& commands, const WakeFrame&
                                 std::fmod(way + s.speed * passed, 512.0f));
         }
         ww.from[count] = glm::vec4(s.position, length > 1e-4f ? s.forward / length : glm::vec2(0.0f, -1.0f));
-        ww.shape[count] =
-            glm::vec4(std::max(s.halfLength, texel), std::max(s.halfWidth, texel), s.draft * s.speed, s.foam);
+        ww.shape[count] = glm::vec4(std::max(s.halfLength, texel), std::max(s.halfWidth, texel),
+                                    1.5f * s.draft * (1.0f - dry), s.foam);
         ww.wash[count] = glm::vec4(s.planing, std::min(s.speed * 0.29f, 3.6f) / texel, s.speed, s.bowContact);
         ++count;
     }
-    // Nothing in the water and nothing left of the last wakes: no map.
-    if (count == 0 && !m_wakeLive) {
+    // Nothing in the water and nothing left of the last wakes: no map. What they left on the water stays longer.
+    bool any = count > 0;
+    for (const WakeStamp& s : stamps) any = any || (active(s) && glm::distance(s.position, eye) < 0.5f * kTrailSide);
+    const double since = m_trailHistory ? frame.time - m_trailTime : 0.0;
+    if (since < -1e-6 || since > 1.0) m_trailHistory = false;
+    m_wakeQuiet = count > 0 ? 0.0 : m_wakeQuiet + std::max(since, 0.0);
+    m_trailQuiet = any ? 0.0 : m_trailQuiet + std::max(since, 0.0);
+    if (count == 0 && (!m_wakeLive || m_wakeQuiet > kWakeRunsOn)) {
         if (m_wake[0]) releaseWakes();
-        return true;
+        if ((!any && !m_trailHistory) || m_trailQuiet > kTrailRunsOn) {
+            if (m_trail[0]) releaseTrail();
+            return true;
+        }
+        return stepTrail(commands, frame, stamps, followed);
     }
     if (!m_wake[0] || m_wake[0].desc().width != n) {
         releaseWakes();
@@ -852,19 +963,13 @@ bool WaterRenderer::simulateWakes(gpu::CommandBuffer& commands, const WakeFrame&
     const float swirl = std::clamp(frame.current.turbulence, 0.f, 1.f) * glm::length(flow) / texel;
     const bool scrolled = glm::any(glm::greaterThan(glm::abs(anchor - m_wakeCentre), glm::vec2(texel * 0.5f)));
     m_wakeTime = frame.time;
-    m_wakeQuiet = count == 0 ? m_wakeQuiet + (history ? std::max(passed, 0.0) : 0.0) : 0.0;
-    if (count == 0 && m_wakeQuiet > kWakeRunsOn) {
-        releaseWakes();
-        return true;
-    }
 
-    const float perTexel = kWakeSpeed / texel;
-    ww.wave = glm::vec4(perTexel * perTexel, std::pow(kWakeKept, float(kWakeStep)),
-                        std::pow(kWakeFoamKept, float(kWakeStep)), float(count));
+    ww.wave = glm::vec4(9.81f, std::pow(kWakeKept, float(kWakeStep)), std::pow(kWakeFoamKept, float(kWakeStep)),
+                        float(count));
     // The share a texel takes from its four neighbours in a step, for a spread in m^2/s.
     const float perStep = 4.0f * float(kWakeStep) / (texel * texel);
     ww.churned = glm::vec4(std::pow(kWakeAirKept, float(kWakeStep)), std::min(kWakeFoamSpread * perStep, 0.8f),
-                           std::min(kWakeAirSpread * perStep, 0.8f), kWakeViscosity * perStep);
+                           std::min(kWakeAirSpread * perStep, 0.8f), 4.0f * kWakeViscosity);
     // The first pass moves the map to its new centre; a frame without a step (the clock stands) only moves it.
     const int passes = std::max(steps, scrolled || !history ? 1 : 0);
     for (int pass = 0; pass < passes; ++pass) {
@@ -884,10 +989,15 @@ bool WaterRenderer::simulateWakes(gpu::CommandBuffer& commands, const WakeFrame&
         ww.flow = glm::vec4(glm::vec2(m_wakeTravel), swirl, 0.f);
         // Backtrack the outlets on multi-step frames. Each step releases a different piece of the trail.
         const double lag = m_wakeOwed + double(steps - pass - 1) * dt;
+        if (m_trailHistory) ww.trail = glm::vec4(m_trailCentre, 1.0f / m_trailSide, 0.0f);
         ww.pulse = glm::vec4(float(std::fmod(frame.time - lag, 128.0)), float(lag), 0.f, 0.f);
         m_wakeCentre = centre;
         p.bindPipeline(m_wakePipeline);
-        p.bindSampler(kFragment, 0, {m_wake[m_wakeIndex], pointClamp});
+        const gpu::TextureSamplerBinding sources[] = {
+            {m_wake[m_wakeIndex], pointClamp},
+            m_trailHistory ? gpu::TextureSamplerBinding{m_trail[m_trailIndex], m_floorSampler}
+                           : gpu::TextureSamplerBinding{m_wake[m_wakeIndex], pointClamp}};
+        p.bindSamplers(kFragment, 0, sources);
         p.pushUniforms(kFragment, 1, ww);
         p.draw(3);
         p.end();
@@ -898,7 +1008,7 @@ bool WaterRenderer::simulateWakes(gpu::CommandBuffer& commands, const WakeFrame&
     m_wakeLive = true;
     stats.waterWakes = std::uint32_t(count);
     stats.waterWakeSteps = std::uint32_t(steps);
-    return true;
+    return stepTrail(commands, frame, stamps, followed);
 }
 
 bool WaterRenderer::cameraNearSurface(const water::WaterDesc& desc, glm::vec3 camera, float nearPlane) const {
@@ -1200,13 +1310,14 @@ bool WaterRenderer::draw(gpu::CommandBuffer& commands, const gpu::Texture& hdr, 
                                              {m_behind, *draw.pointClamp}, // reflection placeholder
                                              // A sea's images without what is near the camera.
                                              {draw.behindNear ? m_far : m_behind, *draw.linearClamp},
-                                             {draw.behindNear ? m_farDepth : m_behindDepth, *draw.pointClamp}};
+                                             {draw.behindNear ? m_farDepth : m_behindDepth, *draw.pointClamp},
+                                             {m_trailHistory ? m_trail[m_trailIndex] : m_behind, *draw.linearClamp}};
     if (desc.bounded()) textures[11] = {tracedFloor ? draw.tracedFloor : gpu::TextureRef(m_behind), m_floorSampler};
     const auto bindSurface = [&](gpu::RenderPass& surface) {
         surface.bindPipeline(desc.bounded()        ? m_boundedPipeline
                              : wd.hullCentre.w > 0 ? m_hullPipeline
                                                    : m_drawPipeline);
-        surface.bindSamplers(kFragment, 0, std::span(textures).first(desc.bounded() ? 12 : 13));
+        surface.bindSamplers(kFragment, 0, std::span(textures).first(desc.bounded() ? 12 : 14));
         surface.pushUniforms(kFragment, 2, *draw.lights);
     };
     // Use the surface shader itself so the rays see the same FFT, rain and wake slopes as the colour pass.

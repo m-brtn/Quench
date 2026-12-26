@@ -745,7 +745,7 @@ struct RenderStats {
     // The displaced surface received ray-traced sun shadows this frame.
     bool waterSunTraced = false;
     // The bodies that wrote into the wake map this frame, the steps the map was simulated by, and whether the surface
-    // read it (it is left out again some time after the last body stopped).
+    // read it or the tracks kept around it (they are left out again some time after the last body stopped).
     std::uint32_t waterWakes = 0;
     std::uint32_t waterWakeSteps = 0;
     bool waterWakeMap = false;

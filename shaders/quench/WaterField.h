@@ -207,18 +207,31 @@ QUENCH_WATER_FN QuenchWaterTaps quenchWaterTaps(float2 xz, float patch, int casc
     return taps;
 }
 
-// The hollow behind a hull at speed (Scene::setWakeTransom): how far the water lies under the sea there (m). Water
-// that leaves the lower edge of a transom fast enough does not close against it: the transom stands dry, from about
-// 1.6 to 3.2 times sqrt(g x the edge's depth). The surface comes back over the way the hull makes while a body falls
-// that depth. `astern`: metres behind the edge, `across`: from the keel line in half widths, `depth`: of the edge
-// under the sea (m), `speed`: the hull's (m/s).
-QUENCH_WATER_FN float quenchTransomHollow(float astern, float across, float depth, float speed) {
+// How deep the bottom of a boat reaches at her transom, in shares of the keel's depth. `across`: from the keel line in
+// half widths. A V bottom is deepest at the keel, a little rounded there, and comes up to the level at the chines.
+QUENCH_WATER_FN float quenchTransomSection(float across) {
+    if (across * across >= 1.0f) return 0.0f;
+    const float keel = 0.15f; // the radius of the rounding
+    return 1.0f - (sqrt(across * across + keel * keel) - keel) / (sqrt(1.0f + keel * keel) - keel);
+}
+
+// How dry a transom stands (0..1) whose lower edge lies `depth` metres under the sea at `speed` m/s. Water that leaves
+// the edge fast enough does not close against it: from about 1.6 to 3.2 times sqrt(g x depth).
+QUENCH_WATER_FN float quenchTransomDry(float depth, float speed) {
+    if (depth <= 0.0f || speed <= 0.0f) return 0.0f;
+    return smoothstep(1.6f, 3.2f, speed / sqrt(9.81f * depth));
+}
+
+// The hollow behind a hull at speed (Scene::setWakeTransom): how far the water lies under the sea there (m). Gravity
+// closes it in a time that goes with the hull's width: 0.61 sqrt(beam / g), as measured behind a model on the plane
+// (Gray-Stephens et al. 2020, doi 10.3390/jmse8070516, figures A2 to A4). `astern`: metres behind the edge, `across`:
+// from the keel line in half widths, `halfWidth` and `depth`: of the edge (m), `speed`: the hull's (m/s).
+QUENCH_WATER_FN float quenchTransomHollow(float astern, float across, float halfWidth, float depth, float speed) {
     if (depth <= 0.0f || speed <= 0.0f || across * across >= 1.0f) return 0.0f;
-    const float fall = sqrt(depth / 4.905f); // s
-    const float dry = smoothstep(1.6f, 3.2f, speed / (6.937f * fall));
-    const float along = smoothstep(-0.9f, -0.3f, astern) * (1.0f - smoothstep(0.0f, 1.5f * fall * speed, astern));
-    // The keel's edge lies deepest, the chines' about at the level.
-    return depth * dry * along * (1.0f - smoothstep(0.35f, 1.0f, abs(across)));
+    const float closes = 0.61f * sqrt(halfWidth / 4.905f) * speed; // m
+    const float past = astern < 0.0f ? 0.0f : astern < closes ? astern / closes : 1.0f;
+    const float along = smoothstep(-0.9f, -0.3f, astern) * (1.0f - past * (0.75f + 0.25f * past * past));
+    return depth * quenchTransomDry(depth, speed) * along * quenchTransomSection(across);
 }
 
 QUENCH_SHARED_END

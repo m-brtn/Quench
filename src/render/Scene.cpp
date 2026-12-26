@@ -788,9 +788,10 @@ float Scene::wakeHollow(const glm::vec2& at) const {
         if (!wake || !wake->placed || wake->transom.depth <= 0.0f) continue;
         const glm::vec2 behind = wake->transom.edge - at;
         const glm::vec2 lateral(-wake->forward.y, wake->forward.x);
-        hollow = std::max(hollow, shader::quenchTransomHollow(glm::dot(behind, wake->forward),
-                                                              glm::dot(behind, lateral) / wake->transom.halfWidth,
-                                                              wake->transom.depth, wake->speed));
+        hollow =
+            std::max(hollow, shader::quenchTransomHollow(glm::dot(behind, wake->forward),
+                                                         glm::dot(behind, lateral) / wake->transom.halfWidth,
+                                                         wake->transom.halfWidth, wake->transom.depth, wake->speed));
     }
     return hollow;
 }

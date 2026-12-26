@@ -118,6 +118,9 @@ struct QUENCH_ALIGN16 WaterDrawUniforms {
     // x: 1 / half its width (1/m), y: 1 / the length of the hollow behind it (1/m), z: how dry the transom stands (0:
     // the sheet is not drawn), w: the way the hull has made (m, wraps)
     float4 sheet;
+    // The trail map (what the wakes leave behind beyond the wake map): xy: its centre (world xz, m), z: 1 / its side
+    // (1/m; 0: none), w: how much of the wake map is still drawn (1; falls to 0 before it is given up)
+    float4 trail;
 };
 
 // Uniform slot 1 of both stages of the passes that throw the waves' light (water_light_vs, water_light_fs): a tile
@@ -134,15 +137,15 @@ struct QUENCH_ALIGN16 WaterWakeUniforms {
     // xy: how far the map's centre moved since the last step (uv of the map, whole texels), z: the step (s; 0: the
     // map only moves), w: 1 when the map before is read (0: it starts empty)
     float4 step;
-    // x: (the waves' speed / the texel)^2 (1/s^2), y: what is left of the water's motion after the step, z: what is
+    // x: gravity (m/s^2), y: what is left of the water's motion after the step, z: what is
     // left of the foam, w: stamps
     float4 wave;
     // xy: the map's centre (world xz, m), z: its side (m), w: 1 / its size (texels)
     float4 place;
     // Per stamp: xy: the middle of the body's part in the water (world xz, m), zw: its heading (unit)
     float4 from[QUENCH_WATER_WAKES];
-    // Per stamp: x: half its length, y: half its width (m), z: its draught times its speed (m^2/s: the water it
-    // pushes aside at the bow and lets back at the stern), w: the foam it churns up (cover per second)
+    // Per stamp: x: half its length, y: half its width (m), z: how deep it presses the water down in its
+    // middle (m; what left a dry transom does not press), w: the foam it churns up (cover per second)
     float4 shape[QUENCH_WATER_WAKES];
     // x: planing share, y: outward speed in texels/s, z: forward speed (m/s), w: bow contact (0..1)
     float4 wash[QUENCH_WATER_WAKES];
@@ -154,13 +157,31 @@ struct QUENCH_ALIGN16 WaterWakeUniforms {
     // no hollow behind it)
     float4 transoms[QUENCH_WATER_WAKES];
     // x: how much of the drives' boil stands over the sea (0..1), y: how white their wash is (1: a screw deep under a
-    // hull), zw: unused
+    // hull), z: the hull's draught (m), w: unused
     float4 boils[QUENCH_WATER_WAKES];
     float4 pulse; // x: time at this step (s, wraps at 128), y: seconds before the current hull pose
     // x: what is left after the step of the air a body has beaten into the water, y: the share of its foam and
-    // z: of that air a texel takes from its four neighbours in a step, w: same for vertical velocity
+    // z: of that air a texel takes from its four neighbours in a step, w: four times the water's viscosity (m^2/s)
     float4 churned;
     float4 flow; // xy: accumulated displacement (m), z: eddy speed (texels/s)
+    // The trail map as it stands: xy: its centre (world xz, m), z: 1 / its side (1/m; 0: none). Water that comes into
+    // the wake map brings what it holds of it.
+    float4 trail;
+};
+
+// Uniform slot 1 of the trail map's step.
+struct QUENCH_ALIGN16 WaterTrailUniforms {
+    // xy: how far the map's centre moved since the last step (uv of the map, whole texels), z: the step (s), w: 1 when
+    // the map before is read (0: it starts empty)
+    float4 step;
+    float4 place; // xy: the map's centre (world xz, m), z: its side (m), w: 1 / its size (texels)
+    // What is left after the step of x: the foam and y: the air, the share of z: the foam and w: the air a texel takes
+    // from its four neighbours
+    float4 fade;
+    float4 wake; // the wake map: xy: its centre (world xz, m), z: 1 / its side (1/m; 0: none), w: bodies
+    // Per body: xy: its stern (world xz, m), zw: the way it has made in the step (m)
+    float4 from[QUENCH_WATER_WAKES];
+    float4 shape[QUENCH_WATER_WAKES]; // x: half the width of its track (m), y: how white it leaves it (0..1)
 };
 
 QUENCH_SHARED_END

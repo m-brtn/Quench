@@ -725,7 +725,7 @@ Parts 2 to 4 (the same day), each with nothing to pay where a scene does not use
 - **Caustics** (`waterCaustics`, `Medium` and `High`) on what lies under the water, from the surface's curvature.
 - **The weather on it**: the rain's rings near the camera and the gusts' darker patches, with a scene's weather.
 - **Wakes** (`Scene::addWake`, `setWake`, `removeWake`; `waterWakes`): the waves and the foam of moving bodies in a
-  map simulated around the camera (the range `water_wakes`; [Water](water.md#wakes)).
+  map simulated around the camera, and their tracks in a wider one (the range `water_wakes`; [Water](water.md#wakes)).
 - **From under the water**: when the camera's lens reaches the surface, a fullscreen pass draws the water between
   the eye and the scene and the surface is shaded from below (the sky in Snell's window, the mirror outside it);
   the rain and the snow are not drawn under the level ([Water](water.md#under-the-water)).
@@ -1801,7 +1801,7 @@ maps"), so a game can show them (the demo's "Frame and fallbacks" panel); it is 
 | The water's shores (the bed map) | a renderable and sampleable `R16Float` 2D array and a sampleable depth format; instances marked as the bed | the sea as deep everywhere: the waves whole to the waterline, no surf |
 | [Ray-traced water reflections](water.md#ray-traced-reflections-on-nearby-water) | `waterRayReflections`, `waterReflections`, Medium or High water and ray lighting | screen space and the sky |
 | The scene's reflection in the water, caustics | `Water::Medium` or `High` (`waterReflections`, `waterCaustics`) | the sky's reflection only; no caustics |
-| Wakes | the wake map's pipeline (`waterWakes`, a wake body in reach) | none |
+| Wakes | the pipelines of the wake map and the trail map (`waterWakes`, a wake body in reach) | none |
 | The view from under the water, a water with an end | their pipelines | the surface from above only; a bounded water is not drawn |
 
 Shadow lookups use `Gather` on the depth texture and compare in the shader (1, 4 or 12 Poisson taps, each a bilinear
@@ -2088,7 +2088,7 @@ nothing is traced), `ssr` (screen-space reflections: the march and the resolve),
 streaks and splashes, after `taa` or `upscale`) and `snow` (the flakes, after `rain`), `particles_sim` (the
 particles' compute step) and `particles` (the particles', the trails' and the heads' draws, after `snow`),
 `water_waves` (the water's waves: the spectrum, the transform and the cascades' textures), `water_bed` (the bed
-map, in the frames in which it moves), `water_wakes` (the wake map's steps) and `water` (the copies of the image and
+map, in the frames in which it moves), `water_wakes` (the steps of the wake map and the trail map) and `water` (the copies of the image and
 the depth, the view from under the water and the surface's draw, inside `hdr`),
 `shadows` (the
 cascades and their

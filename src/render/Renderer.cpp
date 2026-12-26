@@ -5420,7 +5420,12 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                  // so the cover the stern leaves is the same at every speed.
                  .foam = 3.2f * churn * std::max(wake->desc.foam, 0.0f) * std::abs(wake->speed) /
                          std::max(wake->desc.halfLength, 0.1f),
-                 .planing = std::clamp(wake->desc.planing, 0.0f, 1.0f) * glm::smoothstep(1.0f, 5.0f, wake->speed),
+                 // A hull climbs out of the water by its speed over its length: from a Froude number of about 0.45
+                 // on, and it runs on top at 1.
+                 .planing = std::clamp(wake->desc.planing, 0.0f, 1.0f) *
+                            glm::smoothstep(0.45f, 1.0f,
+                                            wake->speed / std::sqrt(19.62f * std::max(wake->desc.halfLength, 0.1f))),
+                 .planes = wake->desc.planing > 0.0f,
                  .bowContact = wake->bowContact,
                  .chineLoads = wake->chineLoads,
                  .propellers = wake->propellers,
@@ -5448,7 +5453,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                             wakeStamps, pointClamp, stats);
         commands.endTiming();
     } else if (waterMode != Water::Off) {
-        water.releaseWakes();
+        water.dropWakes();
     }
 
     // ---- 2. HDR pass: opaque surfaces, game passes, sky, the water, transparent surfaces

@@ -586,8 +586,11 @@ There is no bathymetric flow solver or automatic coupling to every physics body.
 
 ## Wakes
 
-A fast hull can set `WakeDesc::planing` from 0 (default) to 1. It takes effect between 1 and 5 m/s going
-forward. Two crests part from the stem and widen toward the chines. In the wake map each step
+A fast hull can set `WakeDesc::planing` from 0 (default) to 1. Going forward it takes effect as the hull climbs out of
+the water: from a Froude number (its speed over the root of gravity times its length) of 0.45 on, all of it from 1. For
+a hull 4.8 m long that is between 3.1 and 6.9 m/s. Up to 0.42.0 it began at 1 m/s and was complete at 5 m/s for every
+length, and a boat that coasted to a jetty drew the wake of one on the plane. Two crests part from the stem and widen
+toward the chines. In the wake map each step
 adds the change in a moving transverse profile, with two narrow shoulders and a broad trough.
 The profile has zero net area before grid sampling. The same field changes height, surface normal,
 foam and outward current. The last argument of `Scene::setWakeWithBowContact`, `bowContact`
@@ -641,25 +644,32 @@ drives with a `radius` over about 0.3 m. A narrower one follows the drive's cour
 Water that leaves the lower edge of a planing hull's transom fast enough does not close against it. Tell the scene
 where that edge is with `Scene::setWakeTransom(wake, {edge, halfWidth, depth})` every frame (`edge` in world xz,
 `depth` under the sea around the hull in metres, 0 while the stern flies). From about 1.6 to 3.2 times the square root
-of gravity times the depth the transom comes out dry, and the drawn surface dips to the edge and comes back over the
-way the hull makes while a body falls 2.25 times that depth. For an edge 0.3 m down at 12 m/s that is 4.5 m. In the
+of gravity times the depth the transom comes out dry, and the drawn surface dips to the edge. The bottom is taken as a
+V, deepest at the keel and at the sea's level at the ends of the edge. Gravity closes the hollow in 0.61 times the root
+of the beam over gravity, as measured behind a model on the plane
+([Gray-Stephens, Tezdogan and Day 2020](https://www.mdpi.com/2077-1312/8/7/516), figures A2 to A4): 3.5 m astern of an
+edge 2.24 m wide at 12 m/s. In the
 hollow the water is a clear sheet, smoother than the sea around it. Its sides are ruffled. Bubbles from the hull's
 bottom hang in it as a pale veil, and froth as fine as sand lies on it, dense beside the drives' wash and sparse
 farther out, as on photographs of motor yachts under way. The froth and the veil are drawn for the nearest dry transom
 within 60 m of the camera, and fade where a pixel no longer resolves them. `Scene::wakeHollow(xz)` gives the depth of
 the hollows at a place for what a game puts on the drawn water. Physics does not read them.
 
-On the plane, each end of that edge releases an outward wave as it passes a point in the map.
-The depth of the edge and the load on that chine set its strength. A sharp crest displaces as much
-water as the broader trough beside it takes. The initial vertical velocity is minus the slope along
-the direction of travel times the wave speed. The crests keep spreading after the hull turns or leaves.
+The wake map lets go of each cross section of that water once, as the edge passes over it: the V as deep as the edge,
+and beside it on either side a shoulder. The two shoulders hold three quarters of the water that is missing in the V.
+The rest has flown off as spray. The load on each chine scales its shoulder by up to half, and a ruffled lip makes it
+uneven along the track. On the plane the water already runs together as it leaves the edge, at 0.9 times the edge's
+depth times the root of gravity over the beam. That speed was fitted to the heights measured in the same paper.
 
-Near the end of the hollow, two more waves run **inwards**. Each starts at about 87% of the
-hollow's length and 97% of its half width. Their heights add where they meet. They pass through
-each other and run out towards the outer waves. On rising water a breaking lip gathers foam.
-As it falls it draws some of the foam back under, leaving a clear patch beside the crest.
+From there on the waves of the map do the rest. Gravity closes the hollow, and the water heaps up into one ridge where
+its sides meet. It stands highest 1.6 to 1.8 times the root of the half width over gravity after the edge has passed,
+about six tenths of the edge's depth over the sea. The ridge parts into two crests that run outwards and leave shallow
+troughs beside the track. Behind the model the ridge stood 1.0 to 1.9 times as high as the edge was deep, so the drawn
+one is **about half as high as the measured one**. The hollow shortens with the speed: behind a runabout at nine knots
+the water is level again after about a metre and a half.
+
 Farther out, the load on each chine also controls how much spray lands in the water on that side.
-Short impacts leave separate fans along the track. The spreading lips and the fans share the
+Short impacts leave separate fans along the track. The spreading crests and the fans share the
 same map, so both can cross an older wake.
 
 ```cpp
@@ -685,29 +695,44 @@ along the heading: `halfLength`, `halfWidth`, `draft`, and `foam`, a scale for w
 timed range `water_wakes`): a square of 128 m (256, 512 or 1024 texels a side). By default its centre lies
 32 m ahead of the camera. For a single moving hull with planing enabled, the centre shifts toward a
 point 12 to 32 m astern (the shorter the hull, the farther) between 1 and 4 m/s forward speed. This keeps
-the wake in view on a fly-in, and about 70 m of a runabout's track.
+the wake in view on a fly-in.
 The map returns to camera tracking between 200 and 320 m horizontal distance from the hull.
-Two 16-bit float targets take turns at 60 Hz (three steps a frame at most). Free waves travel at
-1.6 m/s and are absorbed at the rim. Under the returning water just behind a planing transom,
-the local wave speed rises to 4.2 m/s at most (limited to 0.56 cells per step). It fades back
-to the free speed over the distance the hull covers in 1.65 s. The speeds, release points and
-heights are estimates. Each step diffuses vertical velocity across the four
-neighbouring cells (0.032 m²/s) and applies drag (86% of velocity retained per second).
-This makes narrow crests lose energy faster than broad waves, so the two flanks stop
-breaking into fresh foam as they travel. The damping continues after the boat turns or stops.
-A hull pushes the water aside at its
-bow and lets it back at its stern, by its draught times its speed. A body at rest (slower than 0.05 m/s)
-with idle propellers writes nothing. Behind its stern, in an ellipse that narrows from 1.25 times the hull width at zero planing
+Two 16-bit float targets take turns at 60 Hz (three steps a frame at most).
+
+**The waves.** Long waves outrun short ones: over deep water the square of a wave's frequency is gravity times its wave
+number. So the waves of a hull fan out behind it instead of keeping the shape they were made with. Each step
+pulls the water back by its height times its wave number, which the shader reads from 40 texels around it, up to 20
+texels away, after the idea of Tessendorf's
+[iWave](https://jtessen.people.clemson.edu/reports/papers_files/Interactive_Water_Surfaces.pdf). The weights of these
+texels follow that law within a tenth on average for waves from two to a hundred texels long (0.5 to 25 m at `Medium`).
+Longer ones run too slowly. The waves are absorbed at the rim. Calm water keeps 93% of its vertical velocity per second
+and wears the short waves down by 0.02 m²/s. Water full of bubbles churns, and its eddies wear them down by up to
+0.40 m²/s more. A crest whose height times its wave number passes about 0.44 cannot stand: from 0.25 on its rise is
+braked.
+The damping, the breaking and the eddies are estimates.
+
+Up to 0.42.0 every wave travelled at 1.6 m/s. The section of water set down behind a stern then kept its shape, and the
+trough in it ran along with the boat as a trench, at nine knots as well. Foam was taken out of the troughs, which drew
+them as dark grooves.
+
+**The hull.** A hull presses the water down with its weight: in the middle of its ellipse by 1.5 times its draught,
+easing to nothing at the rim. That moves as much water as a V bottom of the same draught which fills four tenths of the
+box around it. The water rises where the hull arrives and comes back where it leaves. A slow stern drags dead water
+along: there the pressure reaches astern as if the hull went on for half its length (an estimate). Without this tail the
+water would close as an ideal fluid does and heap up against the transom. On the plane the tail is gone, and water that
+has left a dry transom is no longer pressed. A body at rest (slower than 0.05 m/s)
+with idle propellers writes nothing.
+
+**The foam.** Behind its stern, in an ellipse that narrows from 1.25 times the hull width at zero planing
 to 0.34 times at full planing, a body churns up foam and beats air into the
 water from 0.6 m/s on (all of it from 3 m/s), at a rate that goes with its speed over its length, so the stern leaves
 the same cover at every speed: the foam unevenly from place to place (a noise of the place in the world: clumps, not
-a band), the air evenly. Foam also rises where the waves of a hull that goes fast for its length stand higher than
-6 cm (the bow wave's two lines), as unevenly: from a Froude number (its speed over the root of gravity times its
-length) of 0.26 on, all of it from 0.55. A 6.6 m sailing boat reaches those at four and at nine knots, so at three
-knots she leaves a smooth wake and the thread of froth of her outboard. (Until 2026-12-23 every hull's waves broke.
-They all travelled at 1.6 m/s in the map, close to such a boat's speed, heaped up around her and laid a net of foam
-twice as wide as she is long.) Both spread by an area a second, the same on a map of any size (the foam 0.04 m2/s, the air
-0.25), and fade, the foam by 10% a second and the air by 6%; the air is the map's fourth channel. Water with air in it
+a band), the air evenly. Foam also rises on the crests that are too steep to stand (from 0.21 of the height times the wave
+number on), as unevenly, behind a hull that goes fast for its
+length: from a Froude number of 0.26 on, all of it from 0.55. A 6.6 m sailing boat reaches those at four and at nine
+knots, so at three knots she leaves a smooth wake and the thread of froth of her outboard. Troughs do not foam, and no
+crest breaks under the hull. Both spread by an area a second, the same on a map of any size (the foam 0.06 m2/s, the air
+0.25), and fade, the foam by 4.5% a second and the air by 2.5%; the air is the map's fourth channel. Water with air in it
 keeps turning over: eddies of one to two metres carry both along, which tears the edges of a jet's track and mixes
 the lanes between the sheets and the track. A drive's white water strays from its axis and lands in bursts. Behind a
 dry transom the hollow closes from its sides, and the water that falls in there churns. The surface reads
@@ -726,20 +751,28 @@ looking straight down, longer at low angles according to the refracted direction
 It gives the bubbles the colour of the surrounding water (milky turquoise over the clear sea).
 The air also smooths the short waves (half their roughness
 at full cover). Bubbles scatter the light returning through the water before the sky and sun reflect
-at the interface. Only the foam on top covers those reflections. It gathers on high crests and breaks
-into patches over the troughs. Reflected views use the same scattering and the mean cover of the foam.
+at the interface. Only the foam on top covers those reflections. It gathers a little on high crests and thins a little
+in the troughs: foam floats up and down with the waves. Reflected views use the same scattering and the mean cover of the foam.
 This leaves a pale track that outlives the foam on it. (Until 2026-12-23 the veil was mixed from the
 scattering tint and cut into puffs, and thin foam vanished instead of opening. The user found the track murky beside
 the version before. As released with 0.21.0 the foam came from a narrow stamp behind the middle of the hull and from the
 ridge the wave equation leaves behind a stern: one thin, sharp white line behind a boat, which the user found to
 look like a drawn stripe.) The 16 bodies nearest the camera write into it; the map is made when the first one moves
-inside its reach and released 30 s after the last one did (`RenderStats::waterWakes`, `waterWakeSteps`, `waterWakeMap`;
-`RenderSettings::waterWakes` off: none).
+inside its reach and released 30 s after the last one did, its waves eased out over the last 6 s of them
+(`RenderStats::waterWakes`, `waterWakeSteps`, `waterWakeMap`; `RenderSettings::waterWakes` off: none).
 
-The map has no dispersion by wavelength. The wake forms a wedge without the full Kelvin pattern.
-Buoyancy reads the underlying sea, so these waves do not lift what floats. Displacement, surface slope,
-foam and aeration fade together over the last 24 m at each map edge. The renderer discards the track
-outside the square and releases the whole map after half a minute without motion.
+**The track.** Around the wake map a second one, the **trail map**, keeps the foam and the air of the tracks in a square
+of 768 m (512, 768 or 1024 texels a side, two targets of 4.7 MB together at `Medium`), without waves. It is
+stepped ten times a second, in the same timed range. Where the two overlap it takes over what the wake map holds. It
+keeps that when the wake map moves on with the boat, and hands it back to water that comes into the wake map again.
+Its centre lies 192 m astern of a single planing hull under way, otherwise 154 m ahead of the camera, and
+follows within some seconds. Foam and air fade as in the wake map: the foam is down to a tenth after 50 s and the air
+after 91 s. A boat outside the wake map draws a plain track straight into the trail map. It is released 150 s after the
+last body within 384 m of the camera has stopped. Bounded waters do not read it.
+
+Displacement and surface slope fade over the last 24 m at each edge of the wake map. There the foam and the air cross
+over to the trail map. The track beyond lies on the sea's own waves.
+Buoyancy reads the underlying sea, so none of these waves lift what floats.
 
 ### Bow spray
 
@@ -1278,11 +1311,11 @@ went dark and came back. The cost of the longer loop was not measured.
 
 ## Quality levels and fallbacks
 
-| `RenderSettings::water` | Modes per side of a cascade | Cells per side of a ring | The nearest cells | The bed map and the wake map, texels per side | The scene's reflection | Caustics |
-|---|---|---|---|---|---|---|
-| `Low` | 64 | 64 | 0.5 m | 256 | none | none |
-| `Medium` (the default) | 128 | 128 | 0.25 m | 512 | 12 steps | yes |
-| `High` | 256 | 256 | 0.125 m | 1024 | 24 steps | yes |
+| `RenderSettings::water` | Modes per side of a cascade | Cells per side of a ring | The nearest cells | The bed map and the wake map, texels per side | The trail map | The scene's reflection | Caustics |
+|---|---|---|---|---|---|---|---|
+| `Low` | 64 | 64 | 0.5 m | 256 | 512 | none | none |
+| `Medium` (the default) | 128 | 128 | 0.25 m | 512 | 768 | 12 steps | yes |
+| `High` | 256 | 256 | 0.125 m | 1024 | 1024 | 24 steps | yes |
 
 The levels change how short the shortest waves in the textures are; the roughness of the rest keeps the light the
 same on average. The foam follows the folds the textures show, so a lower level has somewhat less of it.
@@ -1431,7 +1464,8 @@ where no marked bed is in view.
   without it, in turns, was 6.84, 6.55, 6.40 and 6.97 ms at `Medium` and 9.69 and 10.32 at `High`: no difference
   outside the spread of these runs (about 0.5 ms). The `water_wakes` range itself reads 2.3 to 2.4 ms at `Medium`
   and 4.0 at `High`, while `shadows` reads 0.6 ms less in the same frames: the ranges' intervals overlap on this
-  GPU, and that number is not the map's cost.
+  GPU, and that number is not the map's cost. These runs are from 2026-12-03. Since 0.43.0 a step reads 41 texels of the
+  map instead of five, and the trail map is stepped ten times a second. **That was not measured.**
 - **From under the water** beside the pier: `water` 1.94 to 2.25 ms at `Medium` and 3.49 to 3.79 at `High`, the frame
   4.84 to 5.68 and 7.62 to 8.43 ms.
 - **Buoyancy** on the CPU: not measured (one hull in the demo; a surface plane of five `water::Surface` queries and
@@ -1619,6 +1653,13 @@ Tests:
   The same numbers on SDL GPU's Metal driver and the native Metal backend (both with the Metal validation layer) and
   on Vulkan through MoltenVK with the Khronos validation layer (`render_metal_native.*`, `render_vulkan.*`;
   2026-12-03).
+- The wakes of 0.43.0 have cases of their own in the same file. `renderer_slow_boats_dig_no_ditch`: behind a hull at
+  4.8 m/s, whose edge lies 0.3 m deep, a plate 15 cm under the sea shows in 135 pixels within the first metres and in
+  none farther than 5 m astern. `renderer_stern_waves_travel_after_the_hull_leaves`: the ridge covers a plate over the
+  track, and its two crests run on outwards after the hull has gone. `renderer_water_opens_behind_a_transom`: the
+  hollow is as deep as the edge. `renderer_fast_boats_leave_a_long_track`: the sea is 70, 54 and 46 levels brighter in
+  the track than beside it, 40, 130 and 230 m astern. What ran of them, and when, is in
+  [the release notes](releases/v0.43.0.md#what-was-run).
 - `physics.physics_buoyancy_*` (`tests/physics/BuoyancyTests.cpp`, 8 cases, headless): a raft of half the water's
   density comes to rest half under (its centre within 0.1 mm of the surface after 8 s); a heavy one sinks at g / 2
   without drag and slower with it, a light one comes up; a surface raised by 1 m lifts a raft by 0.989 m and wakes
@@ -1708,7 +1749,10 @@ Not built (the rest of part 4 of the [Roadmap](roadmap.md), and what the parts l
 - **Caustics are an estimate from the surface's curvature**, not traced light: no caustic shadows of what stands in
   the water, none from local lights. The water pass only lights submerged surfaces.
   Above the water of an open sea a material can take [the light the waves throw back](#the-light-the-waves-throw-back).
-- **Wakes** use one shared 128 m square with finite history and no dispersion by wavelength. They do not
+- **Wakes** have waves in one shared 128 m square only. The track beyond it is foam and pale water. Waves longer than a
+  hundred texels of the map run too slowly, so the long transverse waves of a fast boat are missing. The ridge behind a
+  transom is about half as high as measured behind a model. The tail of dead water behind a slow stern and the strength
+  of the eddies in churned water are estimates. Wakes do not
   move what floats, and there is no splash when a body falls into the water or leaves it.
   [BowSpray](#bow-spray) draws a breaking sheet and emits drops for a moving hull.
 - **Buoyancy** approximates the surface under a body with a plane. The whole shape displaces water.

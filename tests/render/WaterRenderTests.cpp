@@ -1640,8 +1640,8 @@ QUENCH_TEST(renderer_mirrors_look_straight_down_on_water) {
     CHECK(black == 0, "%d pixels without a number", black);
 }
 
-// Behind the transom of a hull at speed the drawn water lies lower: a plate a hand's breadth under the sea stands clear
-// of it there. Slow water closes at once.
+// Behind the transom of a hull at speed the drawn water lies as low as its edge: a plate two hands' breadths under the
+// sea stands clear of it there. Slow water closes at once.
 QUENCH_TEST(renderer_water_opens_behind_a_transom) {
     QUENCH_GPU_DEVICE(device);
     Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::Medium));
@@ -1670,11 +1670,11 @@ QUENCH_TEST(renderer_water_opens_behind_a_transom) {
         const MaterialId paint =
             scene.addMaterial({.baseColor = glm::vec4(0.8f, 0.05f, 0.05f, 1.0f), .roughness = 1.0f});
         const Result<MeshId> plate = scene.addMesh(boxMesh({0.35f, 0.02f, 0.35f}).desc());
-        // The transom ends over x = 1 m; the plate is a metre and a half behind it.
+        // The transom ends over x = 1 m; the plate is half a metre behind it, its top 21 cm under the sea.
         if (plate)
             scene.addInstance({.mesh = *plate,
                                .material = paint,
-                               .transform = glm::translate(glm::mat4(1), glm::vec3(-0.5f, -0.12f, 0.0f))});
+                               .transform = glm::translate(glm::mat4(1), glm::vec3(0.5f, -0.23f, 0.0f))});
         const WakeId wake = scene.addWake({.halfLength = kHalf, .halfWidth = 1.1f, .draft = 0.25f, .planing = 1.0f});
         View view{.view = glm::lookAt(glm::vec3(0.0f, 12.0f, 0.0f), glm::vec3(0.0f), glm::vec3(0, 0, -1)),
                   .fovY = 0.7f,
@@ -1691,12 +1691,12 @@ QUENCH_TEST(renderer_water_opens_behind_a_transom) {
             pixels = renderOnce(device, *renderer, scene, view, *target);
         }
         const int middle = int(kSize) / 2;
-        return {meanAround(pixels, pixel(-0.5f), middle, 2), scene.wakeHollow({0.5f, 0.0f}),
+        return {meanAround(pixels, pixel(0.5f), middle, 2), scene.wakeHollow({0.5f, 0.0f}),
                 scene.wakeHollow({0.5f, 1.2f}), scene.wakeHollow({2.0f, 0.0f}), scene.wakeHollow({-7.0f, 0.0f})};
     };
     const Seen fast = pass(12.0f, kDepth), wet = pass(12.0f, 0.0f), slow = pass(2.0f, kDepth);
     std::printf(
-        "  a plate 12 cm under the sea, red over green: %.0f behind a dry transom, %.0f without, %.0f at 2 m/s; "
+        "  a plate 21 cm under the sea, red over green: %.0f behind a dry transom, %.0f without, %.0f at 2 m/s; "
         "hollow %.3f m\n",
         double(fast.red()), double(wet.red()), double(slow.red()), double(fast.middle));
     CHECK(fast.middle > 0.85f * kDepth && fast.middle <= kDepth, "the hollow is as deep as the edge: %.3f m",
@@ -1705,11 +1705,13 @@ QUENCH_TEST(renderer_water_opens_behind_a_transom) {
     CHECK(wet.middle == 0.0f && slow.middle == 0.0f, "none for a wet transom: %.3f and %.3f", double(wet.middle),
           double(slow.middle));
     CHECK(fast.red() > 60.0f, "the plate stands out of the hollow");
-    CHECK(wet.red() < 20.0f && slow.red() < 20.0f, "the sea covers it elsewhere");
+    // Without a dry edge the hull still presses a trough into the water, but not one as deep.
+    CHECK(wet.red() < 0.3f * fast.red() && slow.red() < 20.0f, "the sea covers it elsewhere");
 }
 
-// A red plate just above a calm sea is a height gauge. Only a crest can cover it, even with foam disabled.
-// The two crests must continue to separate after their source is gone.
+// A red plate just under a calm sea is a height gauge. Only a crest can cover it, even with foam disabled. The hollow
+// behind a dry transom closes into one ridge over the track. The ridge parts into two crests, which run on outwards
+// after their source is gone.
 QUENCH_TEST(renderer_stern_waves_travel_after_the_hull_leaves) {
     QUENCH_GPU_DEVICE(device);
     Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::Medium));
@@ -1730,7 +1732,7 @@ QUENCH_TEST(renderer_stern_waves_travel_after_the_hull_leaves) {
     const auto plate = scene.addMesh(boxMesh({8.0f, 0.01f, 20.0f}).desc());
     REQUIRE(plate, "%s", plate.error().c_str());
     scene.addInstance(
-        {.mesh = *plate, .material = red, .transform = glm::translate(glm::mat4(1), glm::vec3(0.0f, 0.04f, 0.0f))});
+        {.mesh = *plate, .material = red, .transform = glm::translate(glm::mat4(1), glm::vec3(0.0f, -0.02f, 0.0f))});
     View view{.view = glm::lookAt(glm::vec3(0.0f, 16.0f, 0.0f), glm::vec3(0.0f), glm::vec3(0, 0, -1)),
               .fovY = 0.7f,
               .nearPlane = 0.1f,
@@ -1739,26 +1741,27 @@ QUENCH_TEST(renderer_stern_waves_travel_after_the_hull_leaves) {
     const WakeId id =
         scene.addWake({.halfLength = 3.0f, .halfWidth = 1.2f, .draft = 0.0f, .foam = 0.0f, .planing = 1.0f});
     std::vector<Rgba8> fresh, released;
-    for (int i = 0; i <= 36; ++i) {
+    for (int i = 0; i <= 60; ++i) {
         view.time += 1.0 / 30.0;
-        const float stern = 5.0f - 0.4f * float(36 - i);
-        scene.setWakeWithLoads(id, {stern + 3.0f, 0, 0}, {1, 0}, 12.0f, 0.0f, glm::vec2(1.0f));
-        scene.setWakeTransom(id, {.edge = {stern, 0.0f}, .halfWidth = 1.2f, .depth = 0.4f});
+        const float stern = 5.0f - 8.0f / 30.0f * float(60 - i);
+        scene.setWakeWithLoads(id, {stern + 3.0f, 0, 0}, {1, 0}, 8.0f, 0.0f, glm::vec2(1.0f));
+        scene.setWakeTransom(id, {.edge = {stern, 0.0f}, .halfWidth = 1.2f, .depth = 0.5f});
         fresh = renderOnce(device, *renderer, scene, view, *target);
     }
     scene.removeWake(id);
-    for (int i = 0; i < 18; ++i) {
+    for (int i = 0; i < 6; ++i) {
         view.time += 1.0 / 30.0;
         released = renderOnce(device, *renderer, scene, view, *target);
     }
     REQUIRE(still.size() == kSize * kSize && fresh.size() == still.size() && released.size() == still.size(),
             "stern captures");
     const int mid = int(kSize / 2);
+    // The picture is 11.7 m of water across, the transom ends 5 m right of its middle.
+    const auto astern = [&](float metres) { return mid + int(std::lround((5.0f - metres) * float(kSize) / 11.68f)); };
     const auto covered = [&](const std::vector<Rgba8>& image, int x, int off) {
         return int(at(image, x, mid + off).r) + 60 < int(at(still, x, mid + off).r);
     };
-    // Sample the inward pair at about 5, 7.5 and 10 m behind the moving transom.
-    // A single ridge down the centre or a V opening from the hull cannot pass.
+    // How much of a patch over the track stands high.
     const auto wet = [&](int station, int off) {
         int count = 0;
         for (int x = station - 3; x <= station + 3; ++x)
@@ -1766,26 +1769,16 @@ QUENCH_TEST(renderer_stern_waves_travel_after_the_hull_leaves) {
                 if (covered(fresh, x, y)) ++count;
         return count;
     };
-    std::printf("  centre before, at and after meeting: %d %d %d of 21\n", wet(mid, 0), wet(mid - 20, 0),
-                wet(mid - 40, 0));
-    CHECK(wet(mid, 0) < 5 && wet(mid - 20, 0) > 16 && wet(mid - 40, 0) < 5, "a local peak as the sides meet");
+    const int hollow = wet(astern(1.5f), 0), ridge = wet(astern(4.8f), 0);
+    std::printf("  over the track 1.5 m and 4.8 m behind the transom: %d and %d of 21\n", hollow, ridge);
+    CHECK(hollow < 5 && ridge > 12, "a hollow, then a ridge where its sides meet");
     for (int side : {-1, 1}) {
-        // The returning water runs in unevenly. Find the strongest patch within
-        // a half beam of its expected place, staying inside the outer shoulder.
-        const auto peak = [&](int station, int first, int last) {
-            int best = 0;
-            for (int y = first; y <= last; ++y) best = std::max(best, wet(station, side * y));
-            return best;
-        };
-        const int in = peak(mid, 4, 10), out = peak(mid - 40, 6, 13);
-        std::printf("  side %d, incoming and outgoing: %d %d of 21\n", side, in, out);
-        CHECK(in > 12 && out > 12, "an incoming and an outgoing crest");
-        // Track the leading edge of each outer wave across a two-metre strip.
-        // After release a second crest may have entered the strip behind it.
-        const auto front = [&](const std::vector<Rgba8>& image) {
+        // The outer edge of the crest on this side, averaged over a strip of two metres of the track, where the ridge
+        // has parted.
+        const auto front = [&](const std::vector<Rgba8>& image, int first) {
             int count = 0, sum = 0;
-            for (int x = mid - 8; x < mid + 8; ++x)
-                for (int off = mid - 3; off >= 12; --off) {
+            for (int x = first; x < first + 16; ++x)
+                for (int off = mid - 3; off >= 9; --off) {
                     if (covered(image, x, side * off)) {
                         sum += off;
                         ++count;
@@ -1794,10 +1787,108 @@ QUENCH_TEST(renderer_stern_waves_travel_after_the_hull_leaves) {
                 }
             return count > 12 ? float(sum) / float(count) : 0.0f;
         };
-        const float a = front(fresh), b = front(released);
-        std::printf("  side %d, front %.1f then %.1f px off the track\n", side, double(a), double(b));
-        CHECK(a > 16.0f && a < 34.0f, "a crest outside the transom");
-        CHECK(b > a + 4.0f && b < a + 13.0f, "it travels outwards for another 0.6 s");
+        const float a = front(fresh, astern(10.4f)), b = front(released, astern(10.4f));
+        std::printf("  side %d, the crest's outer edge %.1f px off the track, 0.2 s later %.1f\n", side, double(a),
+                    double(b));
+        CHECK(a > 10.0f && a < 34.0f, "a crest beside the track");
+        CHECK(b > a + 2.0f && b < a + 13.0f, "it travels outwards after the hull has gone");
+    }
+}
+
+// Behind a boat of 6 m at 4.8 m/s the hollow closes within a metre and a half and leaves waves of a hand's breadth. A
+// red plate 15 cm under the calm sea shows wherever the water falls close to it: farther than five metres astern on
+// nothing of the kind may be left.
+QUENCH_TEST(renderer_slow_boats_dig_no_ditch) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::Medium));
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    scene.addLight({.type = LightType::Directional,
+                    .color = glm::vec3(2.4f),
+                    .direction = glm::normalize(glm::vec3(0.05f, -1.0f, 0.05f))});
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 0.0f;
+    desc.look.absorption = glm::vec3(60.0f);
+    desc.look.foam = 0.0f;
+    scene.setWater(desc);
+    const MaterialId red = scene.addMaterial({.baseColor = glm::vec4(0.8f, 0.025f, 0.025f, 1.0f), .roughness = 1.0f});
+    const auto plate = scene.addMesh(boxMesh({20.0f, 0.01f, 20.0f}).desc());
+    REQUIRE(plate, "%s", plate.error().c_str());
+    scene.addInstance(
+        {.mesh = *plate, .material = red, .transform = glm::translate(glm::mat4(1), glm::vec3(0.0f, -0.16f, 0.0f))});
+    // 17.5 m of water across. The transom ends 5 m right of the middle.
+    View view{.view = glm::lookAt(glm::vec3(0.0f, 24.0f, 0.0f), glm::vec3(0.0f), glm::vec3(0, 0, -1)),
+              .fovY = 0.7f,
+              .nearPlane = 0.1f,
+              .time = 1.0};
+    const WakeId id = scene.addWake({.halfLength = 2.9f, .halfWidth = 1.12f, .draft = 0.2f, .planing = 1.0f});
+    std::vector<Rgba8> image;
+    for (int i = 0; i <= 150; ++i) {
+        view.time += 1.0 / 30.0;
+        const float stern = 5.0f - 0.16f * float(150 - i);
+        scene.setWakeWithLoads(id, {stern + 2.9f, 0, 0}, {1, 0}, 4.8f, 0.0f, glm::vec2(1.0f));
+        scene.setWakeTransom(id, {.edge = {stern, 0.0f}, .halfWidth = 1.12f, .depth = 0.3f});
+        image = renderOnce(device, *renderer, scene, view, *target);
+    }
+    REQUIRE(image.size() == kSize * kSize, "a capture");
+    const float perMetre = float(kSize) / 17.52f;
+    int near = 0, far = 0;
+    for (int y = 0; y < int(kSize); ++y)
+        for (int x = 0; x < int(kSize); ++x) {
+            const float astern = 5.0f - (float(x) + 0.5f - 0.5f * float(kSize)) / perMetre;
+            const bool bare = int(at(image, x, y).r) > int(at(image, x, y).g) + 25;
+            if (astern > 0.0f && astern < 5.0f) near += bare;
+            if (astern >= 5.0f) far += bare;
+        }
+    std::printf("  water more than 15 cm down: %d pixels right behind the transom, %d farther astern\n", near, far);
+    CHECK(far == 0, "no ditch on the track: %d pixels", far);
+}
+
+// The track of a fast boat stays white, then pale, for hundreds of metres, far beyond the map of its waves. Thirteen
+// metres to the side of it the sea is hardly changed.
+QUENCH_TEST(renderer_fast_boats_leave_a_long_track) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::Low));
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    scene.addLight({.type = LightType::Directional,
+                    .color = glm::vec3(2.4f),
+                    .direction = glm::normalize(glm::vec3(0.6f, -1.0f, 0.4f))});
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 0.0f;
+    scene.setWater(desc);
+    // The camera stays over the start of the run, 29 m of water across.
+    View view{.view = glm::lookAt(glm::vec3(0.0f, 40.0f, 0.0f), glm::vec3(0.0f), glm::vec3(0, 0, -1)),
+              .fovY = 0.7f,
+              .nearPlane = 0.1f,
+              .time = 1.0};
+    const auto still = renderOnce(device, *renderer, scene, view, *target);
+    const WakeId id =
+        scene.addWake({.halfLength = 3.0f, .halfWidth = 1.2f, .draft = 0.25f, .foam = 1.0f, .planing = 1.0f});
+    std::vector<Rgba8> image;
+    const int middle = int(kSize) / 2;
+    const auto pale = [&](int off) {
+        const glm::vec3 now = meanAround(image, middle, middle + off, 3),
+                        then = meanAround(still, middle, middle + off, 3);
+        return now.g - then.g;
+    };
+    float gone = 0.0f;
+    for (float way : {60.0f, 150.0f, 250.0f}) {
+        for (; gone <= way; gone += 0.6f) {
+            view.time += 1.0 / 30.0;
+            scene.setWake(id, {gone - 20.0f, 0, 0}, {1, 0}, 18.0f);
+            image = renderOnce(device, *renderer, scene, view, *target);
+        }
+        std::printf("  the track %.0f m astern is %.1f levels brighter than the sea, the sea beside it %.1f\n",
+                    double(way - 20.0f), double(pale(0)), double(pale(44)));
+        CHECK(pale(0) > 10.0f, "%.0f m astern the track still shows: %.1f", double(way - 20.0f), double(pale(0)));
+        CHECK(std::abs(pale(44)) < 0.2f * pale(0), "and it is a band: %.1f beside it", double(pale(44)));
     }
 }
 
@@ -1880,7 +1971,8 @@ QUENCH_TEST(renderer_water_keeps_a_wake_behind_a_body) {
         view.time += tick;
         under = renderOnce(device, *renderer, scene, view, *target);
     }
-    const auto patch = [&](float z) { return meanAround(under, column(-3.0f), column(z), 2).r; };
+    // Clear of the sun's image in the middle of the picture, which the last of the waves throw about.
+    const auto patch = [&](float z) { return meanAround(under, column(-5.0f), column(z), 2).r; };
     const float carried = patch(3), original = patch(0);
     std::printf("  after 1.5 s of cross-current, red at 3 m %.1f, at 0 m %.1f\n", double(carried), double(original));
     CHECK(carried > original + 12 && carried > patch(-3) + 12, "foam moved with the water");

@@ -864,8 +864,11 @@ m_sea.stir = 0.0f;           // ripples of decimetres that pumps and eddies keep
   elsewhere the frame's image, named in `Renderer::fallbacks`), so steps and walls that the deck hides from the
   camera show whole. A few milliseconds of a 1080p frame on an M4 Pro; `stats().waterFloorTraced` says when it ran.
 - **Wakes.** With `RenderSettings::waterWakes` up to 16 nearby bodies share a 128 m square centred
-  32 m ahead of the camera by default. For a single planing hull the centre shifts toward 18 m
-  astern between 1 and 4 m/s forward speed. Set `WakeDesc::foam` and `WakeDesc::planing` on creation.
+  32 m ahead of the camera by default. For a single planing hull the centre shifts up to 32 m
+  astern between 1 and 4 m/s forward speed. Since 0.43.0 a square of 768 m around it keeps the foam and the pale
+  water of the tracks. Set `WakeDesc::foam` and `WakeDesc::planing` on creation. `planing` takes effect from a speed of
+  0.45 times the root of 9.81 times the hull's length, whole at 1. Give `WakeDesc::draft` the depth of the keel: the
+  hull presses that much water aside.
   Call `Scene::setWakeWithLoads(id, position, forwardXz, speed, bowContact, chineLoads)` each frame
   for independent port and starboard foam loads (0 dry, 1 nominal, up to 1.5 on impact).
   On engine versions with `WakePropellers`, the optional final argument supplies `port`
@@ -880,8 +883,8 @@ m_sea.stir = 0.0f;           // ripples of decimetres that pumps and eddies keep
   wash is: about 2.6 for a pump's jet, 4 for a small outboard behind a slow boat, whose track is then one
   band that stays in the water and thins out astern. Behind a planing hull call
   `Scene::setWakeTransom(id, WakeTransom{edge, halfWidth, depth})` each frame with the transom's lower edge
-  (world XZ, metres under the sea, 0 while the stern flies): at speed the drawn water dips there, clear and
-  smooth.
+  (world XZ, metres under the sea at the keel, 0 while the stern flies): at speed the drawn water dips there in a V,
+  clear and smooth, and closes 0.61 times the root of the beam over gravity later into a ridge and two crests.
   Put what lies on the drawn water `Scene::wakeHollow(xz)` metres lower. Physics ignores the hollow.
   Keep airborne spray separate. Check takeoff, reverse and decay after stopping.
 - **Bow spray.** With `quench/render/BowSpray.h`, register `render::BowSpray::addSurface(renderer)`
