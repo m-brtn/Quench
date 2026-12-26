@@ -6,12 +6,17 @@ people who want to make games: what the engine does and where it runs; verificat
 
 ## Project overview
 
-**Current release (2026-12-26) · [0.42.0](docs/releases/v0.42.0.md).** Stern waves spread and cross as the wash
+**Current release (2026-12-27) · [0.43.0](docs/releases/v0.43.0.md).** The waves of a wake travel at the speed of their
+length, the hollow behind a transom closes as measured behind a model, and the track of foam stays for hundreds of
+metres. `WakeDesc::planing` takes effect by the speed over the hull's length. A game started in the terminal of another
+app on macOS takes the keyboard. Released without tests at the maintainer's request; the notes list what ran before.
+
+**Previous release (2026-12-26) · [0.42.0](docs/releases/v0.42.0.md).** Stern waves spread and cross as the wash
 settles into the water. Surface shaders can opt into mesh coordinates with `QUENCH_SURFACE_LOCAL`.
 `SceneAssets::setInstanceColor` carries colour and custom data to parts that load later. The notes list the
 checks completed before the maintainer requested release.
 
-**Previous release (2026-12-25) · [0.41.1](docs/releases/v0.41.1.md).** Planing hulls of `BoatDynamics` push their transom
+**Earlier release (2026-12-25) · [0.41.1](docs/releases/v0.41.1.md).** Planing hulls of `BoatDynamics` push their transom
 through the water when they go astern. New for games: `BoatDynamics::Drive::gateSteers` for a waterjet whose reverse
 bucket turns with the nozzle. Released without the full checks at the maintainer's request; the notes list what ran
 where.
