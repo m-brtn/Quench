@@ -6,12 +6,17 @@ people who want to make games: what the engine does and where it runs; verificat
 
 ## Project overview
 
-**Current release (2026-12-25) · [0.41.1](docs/releases/v0.41.1.md).** Planing hulls of `BoatDynamics` push their transom
+**Current release (2026-12-26) · [0.42.0](docs/releases/v0.42.0.md).** Stern waves spread and cross as the wash
+settles into the water. Surface shaders can opt into mesh coordinates with `QUENCH_SURFACE_LOCAL`.
+`SceneAssets::setInstanceColor` carries colour and custom data to parts that load later. The notes list the
+checks completed before the maintainer requested release.
+
+**Previous release (2026-12-25) · [0.41.1](docs/releases/v0.41.1.md).** Planing hulls of `BoatDynamics` push their transom
 through the water when they go astern. New for games: `BoatDynamics::Drive::gateSteers` for a waterjet whose reverse
 bucket turns with the nozzle. Released without the full checks at the maintainer's request; the notes list what ran
 where.
 
-**Previous release (2026-12-25) · [0.41.0](docs/releases/v0.41.0.md).** Boats on `BoatDynamics` turn at low speed: the
+**Earlier release (2026-12-25) · [0.41.0](docs/releases/v0.41.0.md).** Boats on `BoatDynamics` turn at low speed: the
 hold of a hull afloat follows its way through the water. New for games: `BoatDynamics::Drive::idle` keeps a waterjet
 steering with the throttle released. Released without the full checks at the maintainer's request; the notes list what
 ran where.
