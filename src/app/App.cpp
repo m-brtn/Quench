@@ -802,7 +802,7 @@ SDL_AppResult init(AppState& s, int argc, char** argv) {
     s.offscreen = s.options.offscreen.value_or(kDesktop && s.options.automated());
     s.scriptedInput = !s.options.script.empty() || s.offscreen;
     SDL_SetAppMetadata(s.desc.name.c_str(), s.desc.version.c_str(), nullptr);
-    // macOS: SDL makes the process a regular app (a Dock icon) and activates it unless told otherwise.
+    // macOS: SDL makes the process a regular app (a Dock icon) unless told otherwise.
     if (s.offscreen) SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
 #if QUENCH_PLATFORM_MACOS
     if (s.offscreen) quench_app_prohibit_activation();
@@ -892,6 +892,11 @@ SDL_AppResult init(AppState& s, int argc, char** argv) {
 #endif
     s.window.reset(SDL_CreateWindow(s.desc.name.c_str(), width, height, windowFlags));
     if (!s.window) return fail(std::format("SDL_CreateWindow: {}", SDL_GetError()));
+    // From macOS 14 on SDL no longer activates the process itself. A program that is started in the terminal of another
+    // app (an editor) then opens its window without the keyboard focus.
+#if QUENCH_PLATFORM_MACOS
+    if (!s.offscreen) SDL_RaiseWindow(s.window.get());
+#endif
     // In a browser the display's refresh calls the frames. Offscreen nothing is presented: the browser's timers call
     // them instead, as fast as they allow (about every 4 ms), also in a tab that is not shown.
 #if QUENCH_PLATFORM_WEB

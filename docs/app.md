@@ -190,6 +190,9 @@ What stays on the screen: the window tests of `quench_gpu_device_tests` (`window
 in a default run or in `tools/check.sh`; and the benchmarks, which run with `--onscreen` to measure the display's
 pacing. Interactive runs (no automation flag) are unchanged.
 
+On macOS a run on the screen comes to the front and takes the keyboard when its window opens, also when it was started in
+the terminal of another app. From macOS 14 on SDL no longer sees to that, so the app raises its window itself.
+
 ## Scenarios
 
 A scenario (`--script FILE`) is a text file with one command per line; `#` starts a comment. Scripted input goes
