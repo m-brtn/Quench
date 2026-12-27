@@ -6041,8 +6041,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         adaptationTried = true;
         adaptation.init(*device, pipelineCount); // logged when it fails
     }
-    const bool adapted =
-        adapts && adaptation.look(commands, image, fu.options.x, settings.eyeAdaptation, view.time, cut, linearClamp);
+    const bool adapted = adapts && adaptation.look(commands, image, fu.options.x, settings.eyeAdaptation,
+                                                   settings.eyeHighlightWeight, view.time, cut, linearClamp);
     if (!adapted) adaptation.drop();
 
     // ---- 6. Tone mapping (and FXAA) into the target, then the overlay passes

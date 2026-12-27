@@ -7731,6 +7731,57 @@ QUENCH_TEST(renderer_eye_adaptation) {
     CHECK(std::abs(kept - bright) < 1.0f, "a bright one is not: %.1f against %.1f", double(kept), double(bright));
 }
 
+// Exactly half the image is a dark foreground and half a bright opening. Changing the meter must change the
+// exposure of both, without changing either light. A cut resets the eye even if only the metering has changed.
+QUENCH_TEST(renderer_eye_backlight) {
+    QUENCH_GPU_DEVICE(device);
+    auto settings = plainSettings();
+    settings.eyeAdaptation = 1.0f;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    auto panel = [&](float glow, glm::vec3 centre) {
+        scene.addInstance({.mesh = addMesh(scene, planeMesh(glm::vec2(4.0f))),
+                           .material = scene.addMaterial({.baseColor = {0, 0, 0, 1}, .emissive = glm::vec3(glow)}),
+                           .transform = glm::translate(glm::mat4(1), centre)});
+    };
+    panel(.035f, {0, 0, 0});
+    panel(.84f, {4, .1f, 0});
+    View view = lookAt({0, 2, 0}, {0, 0, 0}, {0, 0, -1});
+    const auto frame = [&](float weight, bool cut = true) {
+        settings.eyeHighlightWeight = weight;
+        renderer->setSettings(settings);
+        view.time += .2;
+        view.cut = cut;
+        const auto image = renderOnce(device, *renderer, scene, view, *target);
+        return glm::ivec2(at(image, {16, 32}).g, at(image, {48, 32}).g);
+    };
+    const float original = settings.eyeHighlightWeight;
+    const auto full = frame(original), opening = frame(0, false), dark = frame(0);
+    const auto closing = frame(1, false), half = frame(.5f);
+    std::printf("  room / window: full %d / %d, half %d / %d, no excess %d / %d, opening %d, closing %d\n", full.x,
+                full.y, half.x, half.y, dark.x, dark.y, opening.x, closing.x);
+    CHECK(original == 1 && full.x < half.x && half.x < dark.x && dark.x > full.x + 10, "room follows the meter");
+    CHECK(full.y > full.x && dark.y > full.y + 5, "the opening also gets brighter");
+    CHECK(opening.x > full.x && opening.x < dark.x && closing.x > full.x && closing.x < dark.x,
+          "the eye takes time in either direction");
+    CHECK(frame(2) == full && frame(-1) == dark, "highlight weight is bounded");
+    settings.eyeAdaptation = 0;
+    CHECK(frame(0) == full, "off bypasses the meter");
+    // A quarter of grey over half the field with all positive stops ignored asks for one stop.
+    // The same brightness must result from doubling the material with the meter off.
+    Scene reference(device);
+    reference.setEnvironment(sunOnly());
+    reference.addInstance(
+        {.mesh = addMesh(reference, planeMesh(glm::vec2(4.0f))),
+         .material = reference.addMaterial({.baseColor = {0, 0, 0, 1}, .emissive = glm::vec3(.07f)})});
+    const auto expected = renderOnce(device, *renderer, reference, view, *target);
+    CHECK(std::abs(dark.x - at(expected, {16, 32}).g) <= 2, "one stop");
+}
+
 // The sun in the picture dazzles, and what covers it takes the glare away.
 QUENCH_TEST(renderer_sun_glare) {
     QUENCH_GPU_DEVICE(device);

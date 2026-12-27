@@ -22,8 +22,8 @@ public:
 
     // Looks at `picture` (linear HDR) shown at `exposure`; `cut`: the frames before show another scene or place.
     // Outside passes. False when nothing was drawn.
-    bool look(gpu::CommandBuffer& commands, const gpu::TextureRef& picture, float exposure, float strength, double time,
-              bool cut, const gpu::Sampler& linear);
+    bool look(gpu::CommandBuffer& commands, const gpu::TextureRef& picture, float exposure, float strength,
+              float highlightWeight, double time, bool cut, const gpu::Sampler& linear);
     // One texel: the factor for the exposure.
     const gpu::Texture& gain() const { return m_gain[std::size_t(m_index)]; }
     // A frame without it: the next one starts over.

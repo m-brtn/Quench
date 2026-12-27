@@ -334,6 +334,9 @@ struct RenderSettings {
     // shown brighter, up to 2.6 times. 0: never, 1: as bright as an ordinary one. It opens within about a second,
     // closes faster and starts over at a cut. Pictures of ordinary brightness stay as the exposure has them.
     float eyeAdaptation = 0.0f;
+    // Fraction of each stop above middle grey counted by the eye's meter, 0..1. Reduce it to expose a dim
+    // foreground against a window. Only the meter changes. Bright pixels still receive the full gain.
+    float eyeHighlightWeight = 1.0f;
     // The clouds shade the sun's light on surfaces (a map 24 km across around the camera; farther away its edge).
     bool cloudShadows = true;
     // Allow high tactical views through clouds. The sky, lighting and reflections remain active.

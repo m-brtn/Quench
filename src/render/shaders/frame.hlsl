@@ -374,7 +374,8 @@ SamplerState heldSampler : QUENCH_SAMPLER(1);
 
 // The factor for the exposure that the eye adds where the picture is dark as a whole (RenderSettings::eyeAdaptation), one
 // texel. post.params x: this frame's share of a rise, y: of a fall (1: no frames before), z: the exposure, w: the
-// strength; post.params2 x: the frame's number. The middle of the picture counts for more than its corners.
+// strength. post.params2 x: the frame's number, y: share of stops above grey to discount in the meter.
+// The middle of the picture counts for more than its corners.
 static const float kEyeDark = 0.14; // the mean (of logarithms) of an exposed picture below which it counts as dark
 static const float kEyeWidest = 2.6;
 float4 eye_fs(FullscreenOut vin) : SV_Target0 {
@@ -386,7 +387,10 @@ float4 eye_fs(FullscreenOut vin) : SV_Target0 {
             const float2 q = uv - 0.5;
             const float w = 1.0 - 1.2 * dot(q, q);
             const float light = luminance(src.SampleLevel(srcSampler, uv, 0.0).rgb) * post.params.z;
-            sum += w * log2(min(max(light, 0.004), 4.0));
+            const float level = log2(clamp(light, 0.004, 4.0));
+            // Count the window's area even if its brightness is discounted. As it fills the view the lift
+            // must vanish. With y = 0 this is the original weighted log average.
+            sum += w * (level - post.params2.y * max(0.0, level - log2(kEyeDark)));
             weights += w;
         }
     }

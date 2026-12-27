@@ -165,8 +165,10 @@ private:
   alpha-blended material out in front of what stands behind it, waves included, where it would end in a hard line. The
   standard surface does it by itself. A custom one defines `QUENCH_SURFACE_SOFT` before `SurfaceEntries.hlsli` or
   multiplies its opacity by `quenchClearance(i, metres)`.
-- **Dark places.** `RenderSettings::eyeAdaptation` (0 off, about .5) lifts a picture that is dark as a whole.
-  Turn it down at night and in storms.
+- **Dark places.** `RenderSettings::eyeAdaptation` (0 off, about .5) lifts a dim picture. For a dark room with a
+  bright window, try .8 and lower `RenderSettings::eyeHighlightWeight` from 1 to .25. This counts only a quarter
+  of the stops above grey when metering. The window still brightens with the room. Keep `View::time` moving
+  across a doorway and set `View::cut` on a jump. Check both directions. Turn adaptation down at night and in storms.
 - **Sun and sea air.** `RenderSettings::sunGlare` (0 off, 1 a clean lens) with `sunGhosts` draws the dazzle of a sun
   in the picture; set it to 0 while the light is a moon. `Environment::hazeDensity` (about 4e-5 on a fair day over
   a sea) with `hazeHeight`, `hazeForward` and `hazeColor` gives the bright band at the horizon. `daylightFor` sets a

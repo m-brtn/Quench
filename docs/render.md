@@ -792,6 +792,31 @@ ordinary brightness is left alone and none is darkened, so the exposure stays th
 (`src/render/EyeAdaptation.cpp`), nothing is read back. A game at night or in a storm that wants its darkness turns it
 off or down.
 
+**Looking out of a dark room.** A bright window can bring the mean above 0.14 while much of the room is in
+shade. Increasing `eyeAdaptation` alone then does nothing. Reduce `RenderSettings::eyeHighlightWeight`
+(default 1, clamped to 0 through 1) to let the eye favour the shaded foreground. For example, try
+
+```cpp
+settings.eyeAdaptation = .8f;
+settings.eyeHighlightWeight = .25f;
+renderer.setSettings(settings);
+```
+
+In the meter only, take the luminance after exposure and cloud compensation, before bloom. Clamp it to
+[0.004, 4], take its logarithm in stops relative to 0.14 and scale only the positive stops by
+`eyeHighlightWeight`. Average those stops with the usual spatial weights. The target gain is
+`clamp(exp2(-eyeAdaptation * averageStops), 1, 2.6)`. At 1 the original meter is unchanged. At 0 a bright
+opening counts as grey. Its area always counts. A view filled with daylight therefore returns to the game's
+exposure even with the weight at zero. An entirely dim picture responds the same at every weight.
+
+One gain acts on the whole HDR picture going into the tone curve. The view outside can approach white on an
+SDR display while the room becomes legible. The meter leaves the lights, reflections and shadows in scene
+space alone. UI drawn after tone mapping keeps its original brightness. There is no spatial mask to align
+with a particular doorway. If the sky occupies most of an ordinary outdoor view, keep the default weight.
+Interpolate the setting when entering a sheltered area. Advance `View::time` normally and reserve
+`View::cut` for discontinuities. Check the first and settled frames looking towards and away from the
+opening, then walk through in each direction without a cut.
+
 `render(..., output)` takes a `gpu::DisplayOutput` (the app passes `Frame::output`): with
 `SwapchainComposition::HdrExtendedLinear` and an `Rgba16Float` target the renderer writes linear BT.709 values with
 paper white at `output.paperWhite` and at most `output.headroom` times it. The HDR curve is the SDR curve while the
