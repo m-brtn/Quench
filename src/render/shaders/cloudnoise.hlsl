@@ -9,8 +9,8 @@
 //           deck; b broad Perlin fbm: which clouds dissolve, where a deck is thick; a unused. No octave has cells under
 //           8 texels: finer ones, at 4 and 2 texels a cell, are noise in a texture of this size.
 //   kind 1, detail (128^3): how deep the air cuts into a cloud, 0..1 with a mean of QUENCH_CLOUD_CUT: r billows (round
-//           bumps on round bumps from 4 cells per side down to 32, sharp creases between them), g wisps (folded sheets
-//           drawn out by a warp), b billows from 2 cells per side, a wisps from 8.
+//           caps on round caps, from 4 cells per side to 16, with narrow round valleys between them), g wisps (folded
+//           sheets drawn out by a warp), b billows from 2 cells per side, a unused.
 //   kind 2, layer (256^2, 2D): r Perlin fbm, g Worley fbm, b fine Perlin fbm, a fine Worley: the 2D cloud layer.
 //   kind 3, high (1024^2, 2D, with mips): the clouds of the upper air. r how much ice forms at a place (marchIce draws
 //           its fall), a fifth of its density: a smooth spectrum without a size of its own, drawn out along x, and
@@ -18,7 +18,10 @@
 //           0.5 + z / 7); b the cells of altocumulus, 0 in the gaps between them and 1 at their middles; a the waves
 //           that part them into rows.
 //
-// Bindings: fragment uniform slot 0 holds CloudUniforms (only `noise`: x slice, y slices, z kind).
+// cloud_noise_level_fs draws a coarser level of a volume from the one over it.
+//
+// Bindings: fragment uniform slot 0 holds CloudUniforms (only `noise`: x slice, y slices, z kind; for a level z the one it
+// is drawn from, which sampler 0 reads).
 
 #include "quench/Bindings.hlsli"
 #include "quench/Fullscreen.hlsli"
@@ -92,6 +95,42 @@ float tilingBillow(float3 p, int period, uint seed) {
     return 1.0 - d * d;
 }
 
+// Round caps, one per cell, all as round but of unequal height: the high ones swallow what stands close to them. Where
+// two meet, the crease is a narrow round valley.
+float tilingPuffs(float3 p, int period, uint seed) {
+    const float3 i = floor(p);
+    const float3 f = p - i;
+    float best = -1.0;
+    for (int z = -1; z <= 1; ++z)
+        for (int y = -1; y <= 1; ++y)
+            for (int x = -1; x <= 1; ++x) {
+                const int3 cell = wrapCell(int3(i) + int3(x, y, z), period);
+                const float3 to = float3(int3(x, y, z)) + quenchNoiseHash3(cell, seed) - f;
+                const float high = float(quenchNoiseHash(cell, seed + 5u) >> 8) * (1.0 / 16777216.0);
+                const float v = lerp(0.55, 1.0, high) - dot(to, to);
+                const float k = max(0.090 - abs(v - best), 0.0);
+                best = max(best, v) + k * k * 2.7778;
+            }
+    return best;
+}
+
+// Billows on billows from `cells` per side: each octave stands on the crests of the one before and is half as high in
+// its creases, which stay smooth.
+float puffFbm(float3 uvw, int cells, int octaves, uint seed) {
+    float sum = 0.0;
+    float amplitude = 1.0;
+    float stand = 1.0;
+    int period = cells;
+    for (int i = 0; i < octaves; ++i) {
+        const float v = tilingPuffs(uvw * float(period), period, seed + uint(i) * 13u);
+        sum += v * amplitude * stand;
+        stand = 0.5 + 0.5 * smoothstep(0.25, 0.75, v);
+        amplitude *= 0.42;
+        period *= 2;
+    }
+    return sum;
+}
+
 // Three octaves of Worley noise from `cells` per side of the tile (uvw in 0..1).
 float worleyFbm(float3 uvw, int cells, uint seed) {
     return tilingWorley(uvw * float(cells), cells, seed) * 0.625 +
@@ -115,17 +154,6 @@ float perlinFbm(float3 uvw, int cells, int octaves, uint seed) {
 
 float remapClamped(float v, float lo, float hi, float newLo, float newHi) {
     return saturate(newLo + (v - lo) / max(hi - lo, 1e-5) * (newHi - newLo));
-}
-
-// Billows on billows: every cap carries smaller ones, and the creases between large caps stay deep. Mean 0.61, deviation
-// 0.12 with four octaves (measured over a tile).
-float billowFbm(float3 uvw, int cells, uint seed) {
-    const float a = tilingBillow(uvw * float(cells), cells, seed);
-    const float b = tilingBillow(uvw * float(cells * 2), cells * 2, seed + 11u);
-    const float c = tilingBillow(uvw * float(cells * 4), cells * 4, seed + 23u);
-    const float d = tilingBillow(uvw * float(cells * 8), cells * 8, seed + 37u);
-    return 1.0 - (1.0 - a) * 0.62 - (1.0 - b) * 0.42 * (0.4 + 0.6 * a) - (1.0 - c) * 0.26 * (0.4 + 0.6 * b) -
-           (1.0 - d) * 0.15 * (0.4 + 0.6 * c);
 }
 
 // Folded sheets of cloud, drawn out by a warp: high along thin curved filaments, low between them.
@@ -193,9 +221,8 @@ float4 cloud_noise_fs(FullscreenOut vin) : SV_Target0 {
     }
     [branch] if (kind == 1) {
         const float cut = QUENCH_CLOUD_CUT;
-        return saturate(float4(cut - (billowFbm(uvw, 4, 5u) - 0.610) * 1.7, cut - (wispFbm(uvw, 4, 90u) - 0.560) * 1.5,
-                               cut - (billowFbm(uvw, 2, 17u) - 0.626) * 1.9,
-                               cut - (wispFbm(uvw, 8, 190u) - 0.550) * 1.5));
+        return saturate(float4(cut - (puffFbm(uvw, 4, 3, 5u) - 0.730) * 0.790, cut - (wispFbm(uvw, 4, 90u) - 0.560) * 1.5,
+                               cut - (puffFbm(uvw, 2, 4, 17u) - 0.855) * 0.898, 1.0));
     }
     const float3 p = float3(vin.uv, 0.0);
     [branch] if (kind == 3) {
@@ -221,5 +248,16 @@ float4 cloud_noise_fs(FullscreenOut vin) : SV_Target0 {
     }
     return float4(perlinFbm(p, 4, 5, 8u) * 0.5 + 0.5, worleyFbm(p, 6, 9u), perlinFbm(p, 16, 3, 10u) * 0.5 + 0.5,
                   worleyFbm(p, 24, 11u));
+}
+#endif
+
+#if defined(QUENCH_ENTRY_cloud_noise_level_fs)
+Texture3D<float4> finerTex : QUENCH_TEXTURE(0);
+SamplerState finerSampler : QUENCH_SAMPLER(0);
+
+// The middle of a texel is the corner between eight of the finer level: one filtered reading is their mean.
+float4 cloud_noise_level_fs(FullscreenOut vin) : SV_Target0 {
+    const float z = (cloudNoise.noise.x + 0.5) / cloudNoise.noise.y;
+    return finerTex.SampleLevel(finerSampler, float3(vin.uv, z), cloudNoise.noise.z);
 }
 #endif

@@ -7,7 +7,7 @@
 //
 // These are flat decals: a quad on a plane the game names (a point and its normal). They do not wrap around
 // corners or follow curved geometry: a mark that crosses an edge sticks out past it. For floors, walls and other
-// flat faces.
+// flat faces, opaque ones: they are drawn before all blended surfaces that stand free (MaterialDesc::onSurface).
 
 #include <quench/render/Scene.h>
 

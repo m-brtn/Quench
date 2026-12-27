@@ -112,6 +112,9 @@ public:
         gpu::TextureSamplerBinding waves, bed;
     };
     RayView describeToRays(const water::WaterDesc& desc, shader::RayHitUniforms& uniforms) const;
+    // The open sea as it is seen from afar (CloudUniforms::sea): rgb: the share of the light that comes back from its
+    // depth, w: the mean square slope of all its waves. 0 for a water with an end.
+    glm::vec4 fromAfar(const water::WaterDesc& desc) const;
     // Whether a camera at that height may have water on its lens: under the level, or within the reach of the
     // highest waves over it (after simulate of this frame).
     bool cameraNearSurface(const water::WaterDesc& desc, glm::vec3 camera, float nearPlane) const;

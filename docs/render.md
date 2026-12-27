@@ -500,8 +500,10 @@ intended view. Extra draws, buffer traffic and CPU tests can cost more than the 
    material, the cut-outs by distance first ("Draw order" below), then game `Opaque` passes, then the sky (atmosphere or gradient, sun disc, fog toward the
    horizon; with clouds, the sky with the clouds over it), then, with water on the scene, the water's surface
    ([Water](water.md#in-the-frame): the pass is cut for copies of the image and the depth, which the surface shows
-   bent and dimmed behind it; its waves were evaluated into their textures before the pass), then alpha-blended and
-   additive surfaces back to front, then game `Transparent` passes.
+   bent and dimmed behind it; its waves were evaluated into their textures before the pass), then the blended materials
+   that lie on a surface (`MaterialDesc::onSurface`), then, where they stand in front of the scene, the clouds over all
+   of that (the pass is cut again), then the other alpha-blended and additive surfaces back to front, each thinned by the
+   clouds in front of it, then game `Transparent` passes.
    With rain or snow and clouds, the shafts of rain and snow and the rainbow over the HDR image.
 3. **Motion vectors and TAA**: camera motion from the depth, moved instances drawn again into an `Rg16Float` target
    (cut-out ones only where the depth is their own, so their holes keep what is behind them). Where the rays drew
@@ -532,11 +534,15 @@ without its game terms).
 
 The sky is TrailForge's: single scattering in a flat exponential atmosphere (Rayleigh and Mie, Kasten-Young air mass),
 scaled to the palette's zenith brightness and mixed with the horizon-zenith gradient, which also stands alone as the
-simpler model (`Environment::atmosphere = 0`). The sun disc (`Environment::sunDisc`, `sunAngularRadius`) is added to
-the sky radiance, the sky being light scattered in front of the sun, with at least 4 times the sky's luminance at the
-sun's centre (`QUENCH_SUN_OVER_SKY` in `Sky.hlsli`). At a low sun the scattering sky's Mie peak is brighter than the
-palette's disc (computed from the shader: 0.14 times at 5 degrees elevation, 0.57 at 10, equal at 14); TrailForge's
-disc replaced the sky and showed as a darker circle in the glow there.
+simpler model (`Environment::atmosphere = 0`). Ozone takes the green that this leaves at a low sun. By day the light
+near the horizon is scattered far below the ozone, so only a part of that layer counts there: with all of it the horizon
+was a lilac band, seen best from high over the haze. The formulas belong to a flat earth and end at the level of the
+eye. From an aircraft the horizon lies lower, so the last degrees of the sky are bent to go on down to it
+(`quenchSkyAir` in `Sky.hlsli`). The sun disc (`Environment::sunDisc`, `sunAngularRadius`) is added to the sky radiance,
+the sky being light scattered in front of the sun, with at least 4 times the sky's luminance at the sun's centre
+(`QUENCH_SUN_OVER_SKY` in `Sky.hlsli`). At a low sun the scattering sky's Mie peak is brighter than the palette's disc
+(computed from the shader: 0.14 times at 5 degrees elevation, 0.57 at 10, equal at 14); TrailForge's disc replaced the
+sky and showed as a darker circle in the glow there.
 
 In SDR, below about 15 degrees the glow within 5 to 8 degrees of the sun is also above the tone curve's white point
 at the palette's exposure, so disc and glow are both white and the disc is not visible as a disc; from about 20
@@ -612,7 +618,7 @@ sky samples it once per direction. The engine does not track the date or rotate 
 
 Since 2026-11-07 (stage 13, part 1; [Weather](weather.md)): `Scene::setWeather(const weather::Weather&)` gives the
 scene a weather (a copy, set again after each `Weather::update`; `clearWeather()` removes it), and
-`RenderSettings::clouds` draws its clouds: `Off` (the default), `Layer` (a 2D layer at the cloud base, the fallback
+`RenderSettings::clouds` draws its clouds: `Off` (the default), `Layer` (a 2D layer 400 m over the cloud base, the fallback
 and the cheap setting) or `Volumetric` (raymarched cumulus, towering cumulus, cumulonimbus, stratus and cirrus after
 Nubis, at `cloudResolution` of the render size, accumulated over frames with `cloudTemporal`, `cloudSteps` along a
 ray). A closed cover lets a third of a clear day's light through under stratus and a tenth under a storm;
@@ -622,14 +628,14 @@ plane y = `cloudShadowHeight` (the clouds below it cast no shadow), with shadow 
 clouds that surfaces reflect (and SSR's misses). Without clouds, or with `skyCubeSize` 0, they reflect a cube of the
 clear sky, drawn again when the sky changes. As the cover around the camera closes, the sky's ambient light
 moves toward a deck's grey, the ground's ambient light and the fog follow. The traced effects' misses see the sky
-blended toward that grey by the cover, not single clouds. Timed ranges `cloud_noise` (once), `weather` (the weather
-and shadow maps, drawn in turns), `clouds` (the march and its accumulation) and `sky_cube`. `FrameUniforms`
+blended toward that grey by the cover, not single clouds. Timed ranges `cloud_noise` (once), `weather` (the weather map, the heaps' map and volumes, and the cloud shadow map), `clouds` (the march and its accumulation) and `sky_cube`. `FrameUniforms`
 `cloudShadow`, `skyCube` and `overcast`, surface samplers 14 (the shadow map) and 15 (the cube); both are bound in
 the HDR pass (without clouds a placeholder and the clear sky's cube), and `quench/Clouds.hlsli` reads them. Since 0.14.0 the clouds are also
 drawn in front of surfaces when the camera or the scene's top reaches the cloud base
-(`RenderStats::cloudsOverScene`): the HDR pass is then cut in two, the opaque surfaces and the sky, a fullscreen
-pass that blends the clouds over the surfaces by where the march found them along each ray, then the transparent
-surfaces and the Transparent-stage game passes in a second half that loads the image and the depth; the shadow map
+(`RenderStats::cloudsOverScene`): the HDR pass is then cut in two, the opaque surfaces, the sky, the water and what lies
+on them (`MaterialDesc::onSurface`), a fullscreen pass that blends the clouds over the surfaces by where the march found
+them along each ray, then the other transparent surfaces and the Transparent-stage game passes in a second half that
+loads the image and the depth; the shadow map
 also holds the clouds' height, so a surface above them is in the sun ([Weather](weather.md#clouds-in-front-of-the-scene)). Test
 `renderer_clouds_shadow_the_ground` on every backend variant; the costs in [Weather](weather.md#cost).
 
@@ -1083,8 +1089,14 @@ scorch, a splat, a ring, a painted stripe or plate.
 crosses an edge sticks out past it, and one on a sphere is a flat plate. For floors, walls and other flat faces. A
 projected decal (a box that prints onto whatever is inside it) needs the frame's depth in the transparent pass,
 which the renderer does not give a surface today; not built. Decals are alpha-blended instances: they are not in
-the ray tracing structures (a traced reflection does not show them) and are sorted with the other transparent
-surfaces, back to front, by instance.
+the ray tracing structures (a traced reflection does not show them) and are sorted back to front, by instance.
+
+**Marks and the clouds.** The material of a decal has `MaterialDesc::onSurface`: it is drawn before the other blended
+materials and before the clouds in front of the scene, which cover it as they cover the ground. Set it for every blended
+material of your own that lies on an opaque surface or on the water, such as foam, a stain or a baked shade. Without it
+the outline of a shaded wood stood out from inside a cloud, as if drawn in snow. Glass, smoke, spray and everything else
+that stands free leaves it off. Decals belong on opaque surfaces and water: one on a pane of glass is drawn before the
+pane.
 
 Checked 2026-11-14 on the Mac (M4 Pro), Release: `renderer_decals_mark_fade_and_recycle` on the three backends (a
 black disc on a lit white ground: 564 before, 48 under it, unchanged beside it; half faded halfway through its
@@ -1816,7 +1828,7 @@ maps"), so a game can show them (the demo's "Frame and fallbacks" panel); it is 
 | Spatial upscaling (MetalFX) | `gpu::Caps::spatialUpscaling`, render scale below 1 | bilinear in tone mapping |
 | Temporal upscaling (MetalFX) | `gpu::Caps::temporalUpscaling` and TAA's inputs | bilinear, with TAA or FXAA |
 | Denoising upscaling (MetalFX) | `gpu::Caps::denoisedUpscaling`, a traced effect, TAA's inputs | temporal upscaling with the engine's denoiser, then bilinear |
-| Volumetric clouds | a sampled `Rgba8Unorm` 3D texture, a renderable `Rgba8Unorm` 2D array (its layers copied into the 3D noise), `Rgba16Float` targets | the 2D cloud layer |
+| Volumetric clouds | sampled `Rgb10a2Unorm` and `R16Float` 3D textures, a renderable `Rgb10a2Unorm` 2D array and a renderable `R16Float` 2D texture (copied into them), `Rgba16Float` targets | the 2D cloud layer |
 | Sky cube | a renderable, sampleable `Rgba16Float` cube | the sky's reflection without clouds |
 | Rain | renderable, sampleable `Rgba16Float` 2D textures and a sampleable depth format (the cascades'); not in the path tracer's frame | no rain |
 | Snow | the same as the rain | no snow |

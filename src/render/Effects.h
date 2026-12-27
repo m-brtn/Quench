@@ -21,7 +21,7 @@ struct DeviceSupport {
     bool temporalUpscaling = false;  // gpu::Caps::temporalUpscaling
     bool denoisedUpscaling = false;  // gpu::Caps::denoisedUpscaling
     bool cloudLayer = false;         // the cloud pipelines (the 2D layer)
-    bool cloudVolume = false;        // also a renderable Rgba8Unorm 3D texture and the volumetric pipelines
+    bool cloudVolume = false;        // also Rgb10a2Unorm and R16Float 3D textures and the volumetric pipelines
     bool skyCube = false;            // an Rgba16Float cube that can be rendered to and sampled
     bool rain = false;      // Rgba16Float targets and a 2D depth texture that can be sampled, and the rain's pipelines
     bool particles = false; // sampledDepth and the particles' draw pipelines

@@ -125,7 +125,17 @@ float4 QUENCH_SURFACE_FS(QuenchVaryings v, bool front : SV_IsFrontFace) : SV_Tar
         cover = whole;
     }
     const float4 fog = fogAt(v.world, quenchFrame.cameraPos.xyz);
-    return float4(lerp(lit, fog.rgb, fog.a), cover);
+    // Behind a cloud: the image that a blended surface goes over already has the scene's clouds.
+    float seen = 1.0;
+    [branch] if ((uint(quenchFrame.options.w) & 1024u) != 0u) {
+        const float3 clouds = quenchRayLocalShadows
+                                  .SampleLevel(quenchRayLocalShadowsSampler, v.position.xy * quenchFrame.screen.zw, 0.0)
+                                  .rgb;
+        seen -= quenchCloudsTaken(clouds, distance(v.world, quenchFrame.cameraPos.xyz));
+    }
+    // An additive one brings no fog of its own: the fog in front of it is in the image.
+    if (quenchMaterial.coat.w < 0.0) return float4(lit * ((1.0 - fog.a) * seen), cover);
+    return float4(lerp(lit, fog.rgb, fog.a), cover * seen);
 }
 #endif
 

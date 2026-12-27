@@ -111,7 +111,8 @@ struct QUENCH_ALIGN16 FrameUniforms {
     // screen-space reflections (rgb radiance, a: confidence, which scales their weight), bit 7: sampler 8 holds
     // screen-space diffuse light (rgb cosine-weighted radiance, alpha the share of the hemisphere covered), bit 8: in
     // the transparent surfaces' uniforms: sampler 7 holds the mirror image of each pixel's nearest pane, bit 9: sampler
-    // 8 holds the screen's probes (quench/Gather.hlsli).
+    // 8 holds the screen's probes (quench/Gather.hlsli), bit 10: in the transparent surfaces' uniforms: sampler 9 says
+    // where the clouds that lie over the image are (quenchCloudsTaken in quench/Clouds.hlsli).
     float4 options;
     // Translucent casters (render::ShadowMode::Translucent) in the transmittance maps: x: the cascades that have them
     // (bit n: cascade n; 0: none, the maps are not read), y: 1 / transmittance map size. z: 1 / the distance from the
@@ -219,7 +220,8 @@ struct QUENCH_ALIGN16 MaterialUniforms {
     // (MaterialDesc::snow; 0 for water)
     float4 weather;
     // The clear layer over it: x: its share (MaterialDesc::clearCoat), y: its roughness, z: what it reflects seen
-    // straight on. w: 1 when texture 3 is the map of the light the waves throw back (quench/WaterLight.hlsli)
+    // straight on. w: 1 when texture 3 is the map of the light the waves throw back (quench/WaterLight.hlsli), -1 for
+    // an additive material (BlendMode::Additive), whose light the fog dims without adding its own
     float4 coat;
 };
 

@@ -160,6 +160,10 @@ scene's depth. So:
   hard edge in front of a particle can move by up to half a pixel between frames; `softness` hides it.
 - **Fog:** fogged per vertex by the scene's height fog (additive ones dimmed by it, alpha ones blended toward its
   color).
+- **Clouds:** a particle or a trail behind the scene's volumetric clouds is thinned by them, by its own distance, from
+  above and from the ground alike (smoke or a firework that rises into them). Smoke that hides a cloud puts back the
+  light of the part in front of it, its fog and its lightning included. Over the 2D layer this holds only in frames that
+  draw the clouds over the scene ([Weather](weather.md#clouds-in-front-of-the-scene)).
 - **Ray tracing:** particles are not in the acceleration structures: no traced shadows or reflections of them, and
   they light nothing (the demo's fire is a point light beside its flames). With traced effects on they are drawn the
   same way, after the denoisers and MetalFX.

@@ -28,7 +28,9 @@ struct QUENCH_ALIGN16 ParticleDrawUniforms {
     // x: softness (m: fades out where it nears the scene behind it), y: near fade (m), z: least size (pixels),
     // w: 1 alpha-blended (covers what is behind), 0 additive
     float4 fade;
-    float4 light; // x: 1 lit by the sun and the sky (alpha-blended only)
+    // x: 1 lit by the sun and the sky (alpha-blended only), y: the clouds that lie over the image already: 0 none, 1 it
+    // is known where they are (texture 1), 2 their light as well (texture 2); z: the height of their base (m)
+    float4 light;
 };
 
 QUENCH_SHARED_END

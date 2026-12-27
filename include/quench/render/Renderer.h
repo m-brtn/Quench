@@ -135,12 +135,12 @@ enum class IndirectLight : std::uint8_t {
 // The clouds of the scene's weather (Scene::setWeather; docs/weather.md).
 enum class Clouds : std::uint8_t {
     Off,
-    // A 2D layer at the cloud base from the same weather (its coverage and cirrus), lit by the sun and the sky: the
-    // fallback of Volumetric and the cheap setting.
+    // A 2D layer 400 m over the cloud base from the same weather (its coverage and cirrus), lit by the sun and the sky:
+    // the fallback of Volumetric and the cheap setting.
     Layer,
     // Raymarched clouds, from fair-weather cumulus to cumulonimbus and stratus, after the weather's cloud types, lit
-    // by the sun and the sky (sunsets tint them), at cloudResolution and accumulated over frames. Needs sampled
-    // Rgba8Unorm 3D textures (drawn as the layers of a 2D array and copied) and Rgba16Float targets; else Layer.
+    // by the sun and the sky (sunsets tint them), at cloudResolution and accumulated over frames. Needs sampled 3D
+    // textures of Rgb10a2Unorm and R16Float (drawn as 2D textures and copied) and Rgba16Float targets; else Layer.
     Volumetric,
 };
 
@@ -326,7 +326,8 @@ struct RenderSettings {
     float cloudResolution = 0.5f; // Volumetric: the march's share of the render size per side, 0.25..1
     // Volumetric: each frame's march blended into the previous ones' (reprojected): less noise, so fewer steps do.
     bool cloudTemporal = true;
-    int cloudSteps = 64; // Volumetric: steps along a view ray through the cloud layer, 8..256
+    int cloudSteps =
+        64; // Volumetric: how fine the march's steps are, 8..256 (a ray takes up to about four times as many)
     // A closed cover lets a third of a clear day's light through under stratus and a tenth under a storm. How far the
     // exposure follows it: 0 not at all (the ground is that much darker), 1 so that the ground stays as bright.
     float cloudAdaptation = 0.35f;
@@ -337,12 +338,14 @@ struct RenderSettings {
     // Fraction of each stop above middle grey counted by the eye's meter, 0..1. Reduce it to expose a dim
     // foreground against a window. Only the meter changes. Bright pixels still receive the full gain.
     float eyeHighlightWeight = 1.0f;
-    // The clouds shade the sun's light on surfaces (a map 24 km across around the camera; farther away its edge).
+    // The clouds shade the sun's light on surfaces (a map 24 km across around the camera; farther away the share of it
+    // that the cover around the camera lets through).
     bool cloudShadows = true;
     // Allow high tactical views through clouds. The sky, lighting and reflections remain active.
     bool cloudsOverScene = true;
-    // Clouds::Volumetric seen from below: a wind-driven storm deck with shafts through its gaps.
-    // The sky and its reflection only. The weather map still controls precipitation and cloud shadows.
+    // Clouds::Volumetric in a storm. From below, a wind-driven deck with shafts through its gaps, in the sky, in its
+    // reflection and over slopes that rise into it. From the weather's cloud base up, the marched clouds: a closed bank
+    // with towers standing out of it, under ice. The weather map still controls precipitation and cloud shadows.
     bool stormSky = false;
     // Volumetric clouds in bands sheared by the wind, with a humid marine boundary layer.
     // The storm deck takes precedence when both are enabled.
@@ -681,7 +684,7 @@ struct RenderStats {
     std::uint32_t skyCubeFaces = 0;
     // The clouds were also drawn over the scene's surfaces this frame (a camera or surfaces at the cloud base or
     // higher: a mountain in its clouds, the ground under a camera above them), in a pass between the opaque surfaces
-    // with the sky and the transparent ones.
+    // with the sky, the water and what lies on them (MaterialDesc::onSurface) and the other transparent ones.
     bool cloudsOverScene = false;
     // The lightning's light this frame (RenderSettings::lightning): the flashes' sum at the camera, each by its
     // distance (0: none; about 1.3 at the peak of a bright flash within a kilometre), and the flashes lit.

@@ -30,7 +30,7 @@ enum class CloudType : std::uint8_t {
     Stratus,      // a flat grey layer, a few hundred metres thick: overcast, drizzle
     Cumulus,      // fair-weather heaps, about 1.5 km tall, flat bases
     Towering,     // towering cumulus, about 5 km tall
-    Cumulonimbus, // a storm cloud up to Settings::cloudTop with an anvil, heavy showers
+    Cumulonimbus, // a storm cloud up to Settings::cloudTop, ice drifting from its top, heavy showers
 };
 
 // 0, 1/3, 2/3 or 1: the type's value on the map's scale.
@@ -243,8 +243,8 @@ public:
     static float flash(const Strike& strike, double time);
     // The height of the cloud tops of a type value (m).
     float cloudTop(float type) const;
-    // An upper bound of Sample::type anywhere on the map, the field's and the cells' (what the renderer marches
-    // through: cloudTop(highestType()) is the highest top there can be).
+    // An upper bound of Sample::type anywhere on the map, the field's and the cells': cloudTop(highestType()) is the
+    // highest top the weather asks for. The heads of a drawn cloud may stand a few hundred metres over it.
     float highestType() const;
 
     // The map on a grid: resolution x resolution samples at the texel centres of [origin, origin + size] (world xz),

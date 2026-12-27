@@ -1359,6 +1359,7 @@ cmake/                 Dependencies (runtime pins), ShaderToolchain (shader comp
                        SdlVulkan3d: SDL GPU's 3D textures 2D-array compatible only as color targets, for MoltenVK;
                        SdlLevelSize: SDL GPU's shader blit and render passes with levels at least 1 x 1;
                        SdlVulkanDefrag: no Vulkan defragmentation while another command buffer is open;
+                       SdlVulkanVolumes: that defragmentation copies the mips of 3D textures at their own depth;
                        SdlTracking: Direct3D 12 and Vulkan without a search through a command buffer's resources;
                        SdlDescriptorHeaps: Direct3D 12 changes its descriptor heaps before they overflow;
                        SdlVulkanUniforms: Vulkan binds blocks of uniforms of up to 16 KiB, not of 4)

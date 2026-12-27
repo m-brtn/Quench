@@ -161,6 +161,10 @@ private:
 - **Glossy paint and glass.** `MaterialDesc::clearCoat` (1 for lacquer or a pane), `clearCoatRoughness` (.03 to .1)
   and `clearCoatReflectance` (.04, a pane .08) add a reflecting layer over the material. A clear pane is an
   alpha-blended material of low opacity with a coat. A glTF's clear coat is cooked into the model.
+- **Marks on a surface.** Set `MaterialDesc::onSurface` on every blended material that lies on opaque ground or on the
+  water (a stain, foam, a baked shade). It is drawn before the other blended ones, and the clouds in front of the scene
+  cover it as they cover the ground. Without it an island's shade shows through a cloud as an outline. `Decals` have it.
+  Leave it off for glass, smoke and all that stands free: clouds thin those by their own distance.
 - **Spray, mist and smoke that touch things.** `MaterialDesc::softness` (metres along the view) fades an
   alpha-blended material out in front of what stands behind it, waves included, where it would end in a hard line. The
   standard surface does it by itself. A custom one defines `QUENCH_SURFACE_SOFT` before `SurfaceEntries.hlsli` or
@@ -524,12 +528,15 @@ const float far = m_weather.distanceToPrecipitation({playerPosition.x, playerPos
 through the clouds' shadow (`cloudShadows`; `cloudShadowHeight`: the plane its map lies on, the ground's height
 for a world above the clouds; a surface above its column's clouds is in the sun either way), the clouds are drawn
 in front of surfaces that reach into them or lie under a camera above them (`stats().cloudsOverScene`; transparent
-surfaces are drawn over the clouds, and a game's Transparent-stage pass then runs in a render pass of its own
-after them, with the frame's bindings bound as before), no rain or snow falls at or above the cloud base, the
+surfaces and particles are thinned by the clouds in front of them, marks on a surface need `MaterialDesc::onSurface`,
+and a game's Transparent-stage pass then runs in a render pass of its own after them, with the frame's bindings bound as
+before), no rain or snow falls at or above the cloud base, the
 sky's ambient light and the fog grey with the cover, and surfaces
 reflect a cube of the sky with its clouds (`skyCubeSize`, `skyCubeFacesPerFrame`). A closed cover lets a third of a
 clear day's light through, a storm a tenth: `cloudAdaptation` (0.35) says how far the exposure follows. Raise it to
-about 0.6 for snow, lower it to 0.1 or less for a storm that shall stay dark. Costs and phone settings:
+about 0.6 for snow, lower it to 0.1 or less for a storm that shall stay dark. A game that sets its sky and sun by the
+weather and lets the camera climb over the clouds gives them back up there: over a deck or a storm the sun shines. Other
+weather is drawn over some 40 frames, so a view that jumps shows it a moment later. Costs and phone settings:
 `docs/weather.md`, "Phones and fallbacks"; `examples/demo/sections/WeatherSection.cpp` (presets, a shower cell, the
 sun's day).
 

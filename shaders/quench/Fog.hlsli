@@ -13,7 +13,8 @@ float fogLayer(float a, float b, float3 camPos, float3 rd, float dist) {
     // otherwise multiplies an underflowed camera density by an overflowing exponential.
     const float delta = b * rd.y * dist;
     const float span = abs(delta);
-    const float dense = exp(-b * camPos.y - min(delta, 0.0));
+    // A ray that goes on far below the ground would overflow it all the same: no light comes through that much fog.
+    const float dense = exp(min(-b * camPos.y - min(delta, 0.0), 40.0));
     const float mean = span < 1e-3 ? 1.0 - 0.5 * span : (1.0 - exp(-span)) / span;
     return a * dense * dist * mean;
 }
@@ -29,15 +30,19 @@ float3 quenchHazeThrough(float3 rd, float dist) {
 // limit, fogColor.w). With the moist air over a sea it is the fog's own depth, as on the water below the horizon, seen
 // through that air, so that no line parts the sky from the water; else a band of haze above the horizon.
 float4 quenchSkyFog(float3 dir) {
+    float4 fog = float4(hazeColor(dir), pow(1.0 - saturate(abs(dir.y)), 6.0) * 0.6);
     [branch] if (quenchFrame.seaHaze.x > 0.0) {
         const float above = max(quenchFrame.cameraPos.y - quenchFrame.fogParams.z, 0.0);
         const float falloff = max(quenchFrame.fogParams.y, 1e-4);
         const float depth = quenchFrame.fogParams.x * exp(-above * falloff) / (falloff * (max(dir.y, 0.0) + 0.0105));
         const float3 through = exp(-quenchHazeDepth(dir) * quenchHazeSpectrum());
         const float4 ring = quenchHazeRing(dir);
-        return float4(lerp(quenchHazeLight(dir, ring.w), hazeColor(dir, ring), through), 1.0 - exp(-depth));
+        const float4 air =
+            float4(lerp(quenchHazeLight(dir, ring.w), hazeColor(dir, ring), through), 1.0 - exp(-depth));
+        // Moist air that is hardly there yet takes the place of the band little by little.
+        fog = lerp(fog, air, saturate(quenchFrame.seaHaze.x * 1e5));
     }
-    return float4(hazeColor(dir), pow(1.0 - saturate(abs(dir.y)), 6.0) * 0.6);
+    return fog;
 }
 
 // rgb: fog color along the ray to worldPos, a: amount (0: clear). With the moist air over a sea both, the fog behind the
@@ -62,6 +67,19 @@ float4 fogAt(float3 worldPos, float3 camPos) {
         fog = float4(light / max(taken, 1e-4), taken);
     }
     return fog;
+}
+
+// The height fog alone along a view ray, for light that has the moist air over a sea in it already, as the marched
+// clouds' has: rgb its light, seen through that air, a the share of what lies behind it that it hides.
+float4 quenchFogBefore(float3 dir, float distance) {
+    const float3 eye = quenchFrame.cameraPos.xyz;
+    const float3 fog = quenchFrame.fogParams.xyz;
+    const float depth = fogLayer(fog.x, fog.y, float3(0.0, eye.y - fog.z, 0.0), dir, distance);
+    const float4 ring = quenchHazeRing(dir);
+    float3 light = hazeColor(dir, ring);
+    [branch] if (quenchFrame.seaHaze.x > 0.0)
+        light = lerp(quenchHazeLight(dir, ring.w), light, quenchHazeThrough(dir, distance));
+    return float4(light, (1.0 - exp(-max(depth, 0.0))) * quenchFrame.fogColor.w);
 }
 
 float3 applyFog(float3 color, float3 worldPos) {

@@ -399,14 +399,17 @@ gpu::TextureRef ParticleRenderer::render(gpu::CommandBuffer& commands, SceneImpl
     pd.up = glm::vec4(glm::normalize(glm::vec3(frame.invView[1])), 0.0f);
     pass.pushUniforms(kVertex, 0, fu);
     pass.pushUniforms(kFragment, 0, fu);
-    const gpu::TextureSamplerBinding depth{*frame.depth, pointSampler};
+    const gpu::TextureSamplerBinding read[] = {{*frame.depth, pointSampler},
+                                               frame.clouds.texture ? frame.clouds : frame.white,
+                                               frame.cloudLight.texture ? frame.cloudLight : frame.white};
+    const float behindClouds = !frame.clouds.texture ? 0.0f : frame.cloudLight.texture ? 2.0f : 1.0f;
     const gpu::BufferRef instances = pool.instances;
     const gpu::BufferRef trailVertices = m_trailBuffer;
     const gpu::BufferRef heads = m_headBuffer;
     const auto drawParticles = [&](const gpu::BufferRef& buffer, std::uint32_t instanceCount) {
         pass.bindPipeline(m_particlePipeline);
         pass.bindStorageBuffers(kVertex, 0, {&buffer, 1});
-        pass.bindSampler(kFragment, 0, depth);
+        pass.bindSamplers(kFragment, 0, read);
         pass.pushUniforms(kVertex, 1, pd);
         pass.pushUniforms(kFragment, 1, pd);
         pass.draw(6, instanceCount);
@@ -419,7 +422,7 @@ gpu::TextureRef ParticleRenderer::render(gpu::CommandBuffer& commands, SceneImpl
                                 d.facing == particles::Facing::Velocity ? 1.0f : 0.0f, d.stretch);
             pd.fade = glm::vec4(std::max(d.softness, 0.0f), std::max(d.nearFade, 0.0f), std::max(d.minPixels, 0.0f),
                                 alpha ? 1.0f : 0.0f);
-            pd.light = glm::vec4(alpha && d.lit ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
+            pd.light = glm::vec4(alpha && d.lit ? 1.0f : 0.0f, behindClouds, frame.cloudBase, 0.0f);
             drawParticles(instances, item.count);
             continue;
         }
@@ -428,10 +431,10 @@ gpu::TextureRef ParticleRenderer::render(gpu::CommandBuffer& commands, SceneImpl
             pd.draw = glm::vec4(float(item.first), float(item.count), 0.0f, 0.0f);
             pd.fade = glm::vec4(std::max(d.softness, 0.0f), 0.0f, std::max(d.minPixels, 0.0f),
                                 d.blend == particles::Blend::Alpha ? 1.0f : 0.0f);
-            pd.light = glm::vec4(0.0f);
+            pd.light = glm::vec4(0.0f, behindClouds, frame.cloudBase, 0.0f);
             pass.bindPipeline(m_trailPipeline);
             pass.bindStorageBuffers(kVertex, 0, {&trailVertices, 1});
-            pass.bindSampler(kFragment, 0, depth);
+            pass.bindSamplers(kFragment, 0, read);
             pass.pushUniforms(kVertex, 1, pd);
             pass.pushUniforms(kFragment, 1, pd);
             pass.draw((item.count - 1) * 6);
@@ -439,7 +442,7 @@ gpu::TextureRef ParticleRenderer::render(gpu::CommandBuffer& commands, SceneImpl
         if (item.head != ~0u) {
             pd.draw = glm::vec4(float(item.head), float(QUENCH_PARTICLE_SPRITE_GLOW), 0.0f, 0.0f);
             pd.fade = glm::vec4(std::max(d.softness, 0.0f), 0.0f, std::max(d.minPixels, 0.0f), 0.0f);
-            pd.light = glm::vec4(0.0f);
+            pd.light = glm::vec4(0.0f, behindClouds, frame.cloudBase, 0.0f);
             drawParticles(heads, 1);
         }
     }

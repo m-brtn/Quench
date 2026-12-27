@@ -2324,10 +2324,10 @@ QUENCH_TEST(renderer_sun_disc_outshines_its_glow) {
 }
 
 // The view rays of the sky and the clouds keep their precision far from the world's origin. The sky is a function of
-// the direction alone, so a low sun seen through TAA's jittered frames looks the same from the origin, from 3 km up and
-// from 20 km away; and the clouds seen from 3 km up, over their tops, do not change when the camera rises by a
-// millimetre (rays taken from the near plane minus the camera's position were off by about 2 mrad at 3 km, differently
-// in every frame of the jitter, and the sea of clouds below shook).
+// the direction, and hardly of the height that lowers the horizon, so a low sun seen through TAA's jittered frames
+// looks the same from the origin, from 3 km up and from 20 km away; and the clouds seen from 3 km up, over their tops,
+// do not change when the camera rises by a millimetre (rays taken from the near plane minus the camera's position were
+// off by about 2 mrad at 3 km, differently in every frame of the jitter, and the sea of clouds below shook).
 QUENCH_TEST(renderer_view_rays_far_from_the_origin) {
     QUENCH_GPU_DEVICE(device);
     RenderSettings settings = plainSettings();
@@ -2374,7 +2374,7 @@ QUENCH_TEST(renderer_view_rays_far_from_the_origin) {
                       {.view = glm::lookAt(eye, eye + towardSun, glm::vec3(0, 1, 0)), .fovY = 0.2f, .nearPlane = 0.1f});
     };
     const auto origin = sunFrom(glm::vec3(0.0f));
-    for (const glm::vec3 eye : {glm::vec3(0.0f, 3000.0f, 0.0f), glm::vec3(4000.0f, 20000.0f, -3000.0f)}) {
+    for (const glm::vec3 eye : {glm::vec3(0.0f, 3000.0f, 0.0f), glm::vec3(16000.0f, 3000.0f, -12000.0f)}) {
         const auto [largest, mean, strong] = compare(origin, sunFrom(eye));
         std::printf("  the sun from %.0f %.0f %.0f: largest difference %d, mean %.3f\n", double(eye.x), double(eye.y),
                     double(eye.z), largest, mean);
@@ -2572,6 +2572,157 @@ QUENCH_TEST(renderer_cloud_shadow_height) {
     CHECK(shadedLowFromZero < sunlitLow * 0.5f && shadedLowFromZero > 0.0f,
           "the plane at 0: under the cell at %.0f m %.3f (sun %.3f)", double(low), double(shadedLowFromZero),
           double(sunlitLow));
+}
+
+// Straight down on a closed deck of clouds: nothing under it shows, whichever pass draws it: the ground, a blended mark
+// that lies on it (MaterialDesc::onSurface), a pane, a glow and smoke in the air. Over the deck a pane and a glow show.
+// From the ground, where nothing else reaches the clouds, it is the other way round. Until 0.44.0 blended materials
+// were drawn over the clouds in front of them, and the baked shade under a wood stood out from inside a cloud as the
+// outline of its island.
+QUENCH_TEST(renderer_clouds_cover_what_is_blended) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    settings.cloudTemporal = false;
+    settings.cloudShadows = false;
+    settings.particles = ParticleSimulation::Cpu;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    Environment e = sunOnly();
+    e.skyAmbient = e.groundAmbient = glm::vec3(0.4f);
+    scene.setEnvironment(e);
+    addSun(scene, glm::normalize(glm::vec3(0.2f, -1.0f, 0.1f)));
+    const MeshId plane = addMesh(scene, planeMesh(glm::vec2(1.0f)));
+    const auto lay = [&](MaterialId material, glm::vec3 place, float half) {
+        const glm::mat4 at = glm::translate(glm::mat4(1.0f), place);
+        return scene.addInstance({.mesh = plane, .material = material, .transform = glm::scale(at, glm::vec3(half))});
+    };
+    // Neither black nor so light that a glow before it has no room left.
+    lay(scene.addMaterial({.baseColor = glm::vec4(glm::vec3(0.18f), 1.0f), .roughness = 1.0f}), glm::vec3(0.0f),
+        6000.0f);
+    const glm::vec4 dark(0.0f, 0.0f, 0.0f, 0.9f);
+    const MaterialId mark =
+        scene.addMaterial({.baseColor = dark, .roughness = 1.0f, .blend = BlendMode::AlphaBlend, .onSurface = true});
+    const MaterialId pane =
+        scene.addMaterial({.baseColor = dark, .roughness = 1.0f, .blend = BlendMode::AlphaBlend, .doubleSided = true});
+    particles::ParticleDesc glow;
+    glow.maxParticles = 4;
+    glow.rate = 0.0f;
+    glow.lifetime = {100.0f, 100.0f};
+    glow.speed = {0.0f, 0.0f};
+    glow.color = glm::vec3(9.0f, 5.0f, 2.0f);
+    glow.colorOverLife = particles::ColorCurve(glm::vec4(1.0f));
+    glow.softness = glow.nearFade = 0.0f;
+    const auto shine = [&](glm::vec3 place, float size) {
+        glow.size = {size, size};
+        Result<ParticleSystemId> id = scene.addParticles(glow, glm::translate(glm::mat4(1.0f), place));
+        CHECK(id, "addParticles: %s", id ? "" : id.error().c_str());
+        if (id) scene.burstParticles(*id, 1);
+        return id ? *id : ParticleSystemId{};
+    };
+    // A mark, a pane, a glow and smoke under the deck, and over it a pane and a glow, and others for the view from
+    // below.
+    const View above = lookAt(glm::vec3(0, 4500.0f, 0), glm::vec3(0), glm::vec3(0, 0, -1));
+    const View below = lookAt(glm::vec3(0, 2.0f, 0), glm::vec3(0, 4000.0f, 0), glm::vec3(0, 0, -1));
+    const glm::vec3 low[4] = {{-1200, 1, -900}, {1200, 400, -900}, {-1200, 400, 900}, {1200, 400, 900}};
+    const glm::vec3 high[2] = {{-120, 4000, 0}, {120, 4000, 0}};
+    const glm::vec3 far[2] = {{-900, 4000, 700}, {900, 4000, 700}};
+    const InstanceId things[4] = {lay(mark, low[0], 500.0f), lay(pane, low[1], 500.0f), lay(pane, high[0], 40.0f),
+                                  lay(pane, far[0], 400.0f)};
+    const ParticleSystemId bright[3] = {shine(low[2], 900.0f), shine(high[1], 80.0f), shine(far[1], 800.0f)};
+    glow.blend = particles::Blend::Alpha;
+    glow.lit = false;
+    glow.color = glm::vec3(0.0f);
+    const ParticleSystemId glows[4] = {bright[0], bright[1], bright[2], shine(low[3], 900.0f)};
+    const auto show = [&](bool on) {
+        for (const InstanceId id : things) scene.setVisible(id, on);
+        for (const ParticleSystemId id : glows) scene.setParticlesVisible(id, on);
+    };
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const weather::Weather deck(weather::Settings{
+        .coverage = 1.0f, .type = weather::CloudType::Stratus, .typeVariation = 0.0f, .cirrus = 0.0f});
+    // In the mean over a few pixels: the rays of the march begin elsewhere in every frame.
+    const auto change = [&](glm::vec3 place, const View& view) {
+        int levels[2] = {0, 0};
+        for (int i = 0; i < 2; ++i) {
+            show(i == 1);
+            const std::vector<Rgba8> picture = renderOnce(device, *renderer, scene, view, *target);
+            for (int k = 0; k < 49; ++k)
+                levels[i] += sum(at(picture, pixelOf(view, place) + glm::ivec2(k % 7 - 3, k / 7 - 3)));
+        }
+        return std::abs(levels[1] - levels[0]) / 49;
+    };
+    for (const glm::vec3 place : {low[0], low[1], low[2], low[3], high[0], high[1]})
+        CHECK(change(place, above) > 60, "seen in clear air: %d levels", change(place, above));
+    // A glow adds less to the bright sky than to the ground.
+    for (const glm::vec3 place : far)
+        CHECK(change(place, below) > 25, "seen in clear air from the ground: %d levels", change(place, below));
+    // A fifth of the clouds' light is lost in the fog before them.
+    e.fogDensity = 1e-4f;
+    e.fogFalloff = 1e-5f;
+    scene.setEnvironment(e);
+    scene.setWeather(deck);
+    for (const Clouds mode : {Clouds::Volumetric, Clouds::Layer}) {
+        settings.clouds = mode;
+        renderer->setSettings(settings);
+        const int under[4] = {change(low[0], above), change(low[1], above), change(low[2], above),
+                              change(low[3], above)};
+        const int over[2] = {change(high[0], above), change(high[1], above)};
+        if (renderer->stats().clouds != mode) continue; // no volumetric clouds here
+        CHECK(renderer->stats().cloudsOverScene, "clouds %d are in front of the ground", int(mode));
+        const int beyond[2] = {change(far[0], below), change(far[1], below)};
+        std::printf(
+            "  clouds %d: under the deck a mark %d, a pane %d, a glow %d, smoke %d levels; over it a pane %d, a "
+            "glow %d; over it from the ground a pane %d, a glow %d\n",
+            int(mode), under[0], under[1], under[2], under[3], over[0], over[1], beyond[0], beyond[1]);
+        // Of the 765 a picture has. The flat sheet lets a little more through, and a glow of nine times white the most.
+        const int most = mode == Clouds::Volumetric ? 12 : 60;
+        CHECK(std::max({under[0], under[1], under[2], under[3]}) <= most, "clouds %d: nothing shows through the deck",
+              int(mode));
+        CHECK(std::max(beyond[0], beyond[1]) <= 12, "clouds %d: nor from the ground", int(mode));
+        CHECK(std::min(over[0], over[1]) > 15, "clouds %d: what is over the deck shows", int(mode));
+    }
+}
+
+// Straight down on broken clouds from kilometres above them, through height fog and haze. Behind the thin edge of a
+// cloud stands the colour of what lies there, worked out along the ray to far below the ground: the fog's density grows
+// there without end, and the clouds had black holes in them.
+QUENCH_TEST(renderer_clouds_from_above_through_fog) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    settings.clouds = Clouds::Volumetric;
+    settings.cloudTemporal = false;
+    settings.cloudResolution = 1;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    Environment e;
+    e.fogDensity = 0.0004f;
+    e.fogFalloff = 0.02f;
+    e.hazeDensity = 4e-5f;
+    scene.setEnvironment(e);
+    addSun(scene, glm::normalize(glm::vec3(0.5f, -1.0f, 0.1f)));
+    const MeshId ground = addMesh(scene, planeMesh(glm::vec2(20000.0f)));
+    scene.addInstance(
+        {.mesh = ground, .material = scene.addMaterial({.baseColor = {0.3f, 0.3f, 0.3f, 1.0f}, .roughness = 1.0f})});
+    const weather::Weather broken(weather::Settings{.coverage = 0.45f, .type = weather::CloudType::Towering});
+    scene.setWeather(broken);
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    for (const float height : {6000.0f, 14000.0f}) {
+        const View view = lookAt(glm::vec3(300, height, 200), glm::vec3(300, 0, 200), glm::vec3(0, 0, -1));
+        const std::vector<Rgba8> pixels = renderOnce(device, *renderer, scene, view, *target);
+        if (renderer->stats().clouds != Clouds::Volumetric) QUENCH_SKIP("volumetric clouds unavailable");
+        int darkest = 765, brightest = 0;
+        for (const Rgba8 p : pixels) {
+            darkest = std::min(darkest, sum(p));
+            brightest = std::max(brightest, sum(p));
+        }
+        std::printf("  from %.0f m: %d to %d of 765\n", double(height), darkest, brightest);
+        CHECK(darkest > 150, "no holes from %.0f m: the darkest pixel %d", double(height), darkest);
+        CHECK(brightest > darkest + 60, "there are clouds: %d to %d", darkest, brightest);
+    }
 }
 
 // A change of cloud profile invalidates all six reflection faces, even

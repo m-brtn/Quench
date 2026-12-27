@@ -47,7 +47,10 @@ already bound; that command buffer then samples the old image, left in `TRANSFER
 the open command buffers and defragments only when no other one is open: the demo's batch on Vulkan through MoltenVK
 failed in 3 of 16 parallel runs before it and in none of 24 after it. Reported to SDL as
 [libsdl-org/SDL#16685](https://github.com/libsdl-org/SDL/issues/16685) (an issue, not a pull request: SDL takes no
-AI-generated code); the patch goes when a release fixes it. Since 2026-12-24 the engine also carries
+AI-generated code); the patch goes when a release fixes it. Since 2026-12-27 `SdlVulkanVolumes.cmake` goes with it: the
+same defragmentation copied every mip level of a 3D texture with the depth of level 0
+(`VUID-vkCmdCopyImage-srcOffset-00147`), which the clouds' noise has met since it has mips. SDL's main branch has the
+same line, so that patch goes with the next pin. Since 2026-12-24 the engine also carries
 `SdlTracking.cmake`: SDL GPU's Direct3D 12 and Vulkan drivers search the whole list of what a command buffer uses at
 every bind, which costs milliseconds of a frame with a large scene, more where rays list every mesh of it; the patch
 stamps a resource with the number of the last command buffer that listed it. `SdlDescriptorHeaps.cmake`, of the same

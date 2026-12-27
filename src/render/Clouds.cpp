@@ -35,6 +35,7 @@ constexpr TextureFormat kNoiseFormat = TextureFormat::Rgba8Unorm;
 constexpr TextureFormat kVolumeNoiseFormat = TextureFormat::Rgb10a2Unorm;
 constexpr TextureFormat kWeatherFormat = TextureFormat::Rgba8Unorm;
 constexpr TextureFormat kCloudFormat = TextureFormat::Rgba16Float; // premultiplied radiance and transmittance
+constexpr TextureFormat kSolidFormat = TextureFormat::R16Float;
 // The noise (cloudnoise.hlsl): the shapes, what the air cuts into them, the 2D layer's and the high clouds'.
 constexpr std::uint32_t kShapeSize = 128;
 constexpr std::uint32_t kDetailSize = 128;
@@ -42,34 +43,63 @@ constexpr std::uint32_t kLayerSize = 256;
 constexpr std::uint32_t kHighSize = 1024;
 // The weather map: 250 m texels over 128 km around the camera (clouds farther away fade out; a cloud base at 1.5 km
 // meets the horizon at about 140 km); the shadow map, the first region of the weather maps: about 47 m texels over
-// 24 km (shadows farther away take its edge).
+// 24 km (farther away counts the cover's share of the sun).
 constexpr std::uint32_t kWeatherMapSize = 512;
 constexpr float kWeatherExtent = 128000.0f;
-// The heaps' maps (cloud_heaps_fs): 1024 texels a side over 40 km around the camera, 39 m each, and as many over 132
-// km. They lie in the air and go with it. Clouds grow within minutes: a strip of one map a frame, all of both within 2
-// * kHeapStrips frames, keeps up with them and with the camera.
+// The heaps from above (cloud_heaps_fs): texels of 129 m over a little more than the weather map around the camera. The
+// map lies in the air and goes with it. Clouds grow within minutes and are drawn in turns, a strip now and then: so
+// much of the weather's evolution (WeatherUniforms::shape.y) may pass from the first strip to the last.
 constexpr std::uint32_t kHeapMapSize = 1024;
-constexpr std::array<float, 2> kHeapExtent{40000.0f, 132000.0f};
-constexpr std::uint32_t kHeapStrips = 64;
+constexpr float kHeapExtent = 132000.0f;
+constexpr std::uint32_t kHeapStrips = 256;
+constexpr float kHeapPace = 0.02f;
+// The heaps in three dimensions (cloud_heap_solid_fs): a near solid with texels of 35 m and a wide one with texels of
+// 117 m, both with so many levels over their height, 8 and 34 MB. What a cloud has grown between one round of them and
+// the next comes with a jump. So the rounds are short where a camera sees that: the middle of the wide solid, 22 km of
+// it, is drawn by itself as often as the near one.
+struct SolidSize {
+    std::uint32_t texels; // a side
+    float extent;         // m
+    std::uint32_t strips; // of a level
+    float pace;
+};
+constexpr std::array<SolidSize, 2> kSolids{{{256, 9000.0f, 8, 0.005f}, {512, 60000.0f, 16, 0.02f}}};
+constexpr std::uint32_t kSolidLevels = std::uint32_t(QUENCH_CLOUD_SOLID_LEVELS);
+constexpr std::uint32_t kMiddleTexels = std::uint32_t(QUENCH_CLOUD_SOLID_MIDDLE * float(kSolids[1].texels));
+constexpr std::uint32_t kMiddleStrips = 4;
+constexpr float kMiddlePace = 0.005f;
+constexpr float kSolidHeight = 4800.0f; // m over the clouds' base at most
+constexpr float kStormHeight = 6600.0f; // in a storm
+// Other weather needs all 21 million texels of them anew. At once that would be a tenth of a second: so many a frame
+// are drawn, the near solid's first. Until a solid is whole the heaps have the shape that the map from above gives
+// them, and then it comes in over so many frames.
+constexpr std::uint32_t kSolidTexelsPerFrame = 1u << 19;
+// The rounds go by the weather's clock: some 60 000 texels in a frame of 17 ms. Where a game lets it run ten times as
+// fast they take no more than so many of a frame (the near solid, the wide one and its middle, by what each needs),
+// fall behind and catch up when it slows down. What the camera's way over the air and a gradual change of the weather
+// make due does not wait: the solids wrap around, and a level that lags behind the camera holds clouds from the far
+// side.
+constexpr std::array<std::uint32_t, 3> kRoundTexelsPerFrame{52000, 52000, 28000};
+constexpr float kSolidFrames = 10.0f;
 constexpr std::uint32_t kShadowMapSize = QUENCH_RAIN_MAP_ROW;
 constexpr float kShadowExtent = 24000.0f;
 constexpr float kPlanetRadius = 6360000.0f;
 // One tile of the shape noise over 6 km (cells of 1.5 km: cumulus 0.5 to 2 km across), of the detail over 1.2 km
-// (billows from 300 m down to 40 m); the extinction at density 1 (a mean free path of 18 m: a billow's edge is a few
+// (billows from 300 m down to 75 m); the extinction at density 1 (a mean free path of 18 m: a billow's edge is a few
 // metres to some tens of metres thick, and light does not cross it).
 constexpr float kShapeScale = 1.0f / 6000.0f;
 constexpr float kDetailScale = 1.0f / 1200.0f;
 constexpr float kExtinction = 0.055f;
-constexpr float kLongestPath = 60000.0f; // m of a ray inside the layer
+constexpr float kLongestPath = 92000.0f; // m of a ray inside the layer: from the camera to the map's corners
 // The accumulation: how many rays right through a pixel its history holds at most, and over how many places of a pixel
 // of the march the rays go round.
 constexpr float kRaysHeld = 7.0f;
 constexpr int kRayPlaces = 24;
 // A sky without a history (the first frames, a camera cut, other weather) is marched at the full share of the render
-// size for so many frames, and from then on with this share of it a side: under a third of the rays keep the picture
-// that has built up as it drifts, changes and turns with the camera.
+// size for so many frames, and from then on with this share of it a side: a quarter of the rays keep the picture that
+// has built up as it drifts, changes and turns with the camera.
 constexpr std::uint32_t kFreshFrames = 10;
-constexpr float kSettledShare = 0.56f;
+constexpr float kSettledShare = 0.5f;
 constexpr int kCubeSteps = 24;
 constexpr int kCubeLightSteps = 4;
 // A face of the sky cube that is drawn again takes this share of the new picture at least (the first few times more:
@@ -80,8 +110,10 @@ constexpr float kCoverRadius = 6000.0f;
 // The share of the light above a closed cloud deck that reaches the ground, all of it diffuse, follows the deck's
 // thickness over the camera by the march's own numbers (QUENCH_CLOUD_DIFFUSE and QUENCH_CLOUD_DEPTH in
 // CloudUniforms.h): a stratus deck 500 m thick passes 0.31 of the light above it, a storm's 2 km and more 0.10.
-// How much of the sun's hue the light under a closed deck keeps.
-constexpr float kOvercastHue = 0.1f;
+// How much of its hue the light keeps on its way through a closed deck.
+constexpr float kOvercastHue = 0.25f;
+// How high over its base a storm's bank closes: from there on up single towers stand out of it (m).
+constexpr float kStormBank = 1800.0f;
 // How much of the light on the clouds from above is the dome's blue rather than the scene's ambient color.
 constexpr float kDomeShare = 0.75f;
 // How much of the sun's hue its light keeps deep inside a cloud.
@@ -108,6 +140,30 @@ glm::vec2 snapped(glm::vec2 centre, float extent, std::uint32_t size) {
 }
 
 float luminance(const glm::vec3& c) { return glm::dot(c, glm::vec3(0.2126f, 0.7152f, 0.0722f)); }
+
+// The largest change among the components of a vector.
+template <typename Vector>
+float most(const Vector& change) {
+    float m = 0.0f;
+    for (int i = 0; i < change.length(); ++i) m = std::max(m, std::abs(change[i]));
+    return m;
+}
+
+// How far the heaps of two weathers differ, but for how far they have evolved and drifted: below 1 heaps of both can
+// stand side by side for a while, from there on it is another sky. What falls from them does not change them.
+float heapsApart(const shader::WeatherUniforms& now, const shader::WeatherUniforms& was) {
+    if (now.shape.x != was.shape.x || now.shape.w != was.shape.w || now.layer.w != was.layer.w) return 1e6f;
+    float apart = std::max({most(glm::vec3(now.field) - glm::vec3(was.field)) / 0.04f,
+                            most(glm::vec2(now.air.z, now.air.w) - glm::vec2(was.air.z, was.air.w)) / 0.1f,
+                            std::abs((now.layer.y - now.layer.x) - (was.layer.y - was.layer.x)) / 200.0f});
+    for (int i = 0; i < 2 * int(now.layer.w); i += 2) {
+        const glm::vec4 place = now.cells[i] - was.cells[i], kind = now.cells[i + 1] - was.cells[i + 1];
+        apart =
+            std::max({apart, most(glm::vec2(place) - glm::vec2(now.air - was.air)) / 200.0f, std::abs(place.z) / 200.0f,
+                      std::abs(place.w) / 0.04f, std::abs(kind.x) / 0.04f, std::abs(kind.z) / 0.04f});
+    }
+    return apart;
+}
 
 // The index-th number of the Halton sequence (from 1) in a base, 0..1.
 float halton(int index, int base) {
@@ -141,6 +197,8 @@ glm::vec2 lightStride(int steps) {
 bool CloudRenderer::volumeSupported(gpu::Device& device) {
     return device.supportsFormat(kVolumeNoiseFormat, TextureType::Texture3D, TextureUsage::Sampled) &&
            device.supportsFormat(kVolumeNoiseFormat, TextureType::Texture2DArray, TextureUsage::ColorTarget) &&
+           device.supportsFormat(kSolidFormat, TextureType::Texture3D, TextureUsage::Sampled) &&
+           device.supportsFormat(kSolidFormat, TextureType::Texture2D, TextureUsage::ColorTarget) &&
            device.supportsFormat(kCloudFormat, TextureType::Texture2D, kTargetSampled);
 }
 
@@ -174,7 +232,7 @@ bool CloudRenderer::init(gpu::Device& device, TextureFormat hdrFormat, TextureFo
           .addressV = gpu::AddressMode::ClampToEdge,
           .addressW = gpu::AddressMode::ClampToEdge,
           .name = "render clouds weather"}},
-        {&m_noiseSampler, {.mipmapMode = gpu::MipmapMode::Nearest, .maxLod = 0.0f, .name = "render clouds noise"}},
+        {&m_noiseSampler, {.mipmapMode = gpu::MipmapMode::Nearest, .name = "render clouds noise"}},
         // The high clouds lie flat overhead: seen toward the horizon a pixel covers many times more of them along the
         // view than across it.
         {&m_highSampler, {.maxAnisotropy = 8.0f, .name = "render high clouds"}},
@@ -235,7 +293,7 @@ bool CloudRenderer::init(gpu::Device& device, TextureFormat hdrFormat, TextureFo
     const auto& clouds = shaders::render_clouds;
     const gpu::ColorTargetDesc noiseTarget{kNoiseFormat}, volumeTarget{kVolumeNoiseFormat},
         weatherTarget{kWeatherFormat}, shadowTarget{kWeatherMapsFormat}, cloudTarget{kCloudFormat},
-        hdrTarget{hdrFormat};
+        solidTarget{kSolidFormat}, hdrTarget{hdrFormat};
     const gpu::ColorTargetDesc marchTargets[] = {{kCloudFormat}, {kCloudFormat}};
     // A face of the sky cube over the one drawn before it, by the shader's alpha.
     const gpu::ColorTargetDesc cubeTarget{kCloudFormat,
@@ -256,17 +314,23 @@ bool CloudRenderer::init(gpu::Device& device, TextureFormat hdrFormat, TextureFo
         make(m_cubeLayerPipeline, clouds, "sky_cube_layer_fs", {&cloudTarget, 1}, false, "render sky cube (layer)") &&
         make(m_skyLayerPipeline, clouds, "sky_layer_fs", {&hdrTarget, 1}, true, "render sky (cloud layer)") &&
         make(m_overLayerPipeline, clouds, "clouds_over_layer_fs", {&overTarget, 1}, false,
-             "render cloud layer over the scene");
+             "render cloud layer over the scene") &&
+        make(m_layerWherePipeline, clouds, "cloud_layer_where_fs", {&cloudTarget, 1}, false,
+             "render cloud layer distances");
     if (ok && volume)
-        ok = make(m_volumeNoisePipeline, shaders::render_cloudnoise, "cloud_noise_fs", {&volumeTarget, 1}, false,
-                  "render cloud noise (3D)") &&
-             make(m_heapPipeline, clouds, "cloud_heaps_fs", {&cloudTarget, 1}, false, "render cloud heaps") &&
-             make(m_shadowPipeline, clouds, "cloud_shadow_fs", {&shadowTarget, 1}, false, "render cloud shadows") &&
-             make(m_marchPipeline, clouds, "cloud_march_fs", marchTargets, false, "render clouds") &&
-             make(m_temporalPipeline, clouds, "cloud_temporal_fs", marchTargets, false, "render clouds accumulation") &&
-             make(m_overPipeline, clouds, "clouds_over_fs", {&overTarget, 1}, false, "render clouds over the scene") &&
-             make(m_cubePipeline, clouds, "sky_cube_fs", {&cubeTarget, 1}, false, "render sky cube") &&
-             make(m_skyPipeline, clouds, "sky_clouds_fs", {&hdrTarget, 1}, true, "render sky (clouds)");
+        ok =
+            make(m_volumeNoisePipeline, shaders::render_cloudnoise, "cloud_noise_fs", {&volumeTarget, 1}, false,
+                 "render cloud noise (3D)") &&
+            make(m_noiseLevelPipeline, shaders::render_cloudnoise, "cloud_noise_level_fs", {&volumeTarget, 1}, false,
+                 "render cloud noise levels") &&
+            make(m_heapPipeline, clouds, "cloud_heaps_fs", {&cloudTarget, 1}, false, "render cloud heaps") &&
+            make(m_solidPipeline, clouds, "cloud_heap_solid_fs", {&solidTarget, 1}, false, "render cloud heaps (3D)") &&
+            make(m_shadowPipeline, clouds, "cloud_shadow_fs", {&shadowTarget, 1}, false, "render cloud shadows") &&
+            make(m_marchPipeline, clouds, "cloud_march_fs", marchTargets, false, "render clouds") &&
+            make(m_temporalPipeline, clouds, "cloud_temporal_fs", marchTargets, false, "render clouds accumulation") &&
+            make(m_overPipeline, clouds, "clouds_over_fs", {&overTarget, 1}, false, "render clouds over the scene") &&
+            make(m_cubePipeline, clouds, "sky_cube_fs", {&cubeTarget, 1}, false, "render sky cube") &&
+            make(m_skyPipeline, clouds, "sky_clouds_fs", {&hdrTarget, 1}, true, "render sky (clouds)");
     // The 2D noise of the layer, drawn once.
     ok = ok && createTexture(m_layerNoise, {.format = kNoiseFormat,
                                             .usage = kTargetSampled,
@@ -295,8 +359,8 @@ bool CloudRenderer::init(gpu::Device& device, TextureFormat hdrFormat, TextureFo
         return false;
     }
     if (!volume)
-        log::info("render", "clouds: the device cannot render to an {} 3D texture; the 2D cloud layer only",
-                  gpu::formatInfo(kVolumeNoiseFormat).name);
+        log::info("render", "clouds: the device lacks {} or {} 3D textures or targets; the 2D cloud layer only",
+                  gpu::formatInfo(kVolumeNoiseFormat).name, gpu::formatInfo(kSolidFormat).name);
     return true;
 }
 
@@ -330,23 +394,30 @@ bool CloudRenderer::ensureHigh(gpu::CommandBuffer& commands) {
 bool CloudRenderer::ensureNoise(gpu::CommandBuffer& commands) {
     if (m_shapeNoise) return true;
     if (m_noiseFailed || !m_marchPipeline) return false;
-    const auto make = [&](gpu::Texture& out, TextureType type, TextureUsage usage, std::uint32_t size,
+    const auto make = [&](gpu::Texture& out, TextureType type, std::uint32_t size, std::uint32_t levels,
                           const char* name) {
-        return createTexture(out, {.type = type,
-                                   .format = kVolumeNoiseFormat,
-                                   .usage = usage,
-                                   .width = size,
-                                   .height = size,
-                                   .layers = size,
-                                   .name = name});
+        return createTexture(
+            out, {.type = type,
+                  .format = kVolumeNoiseFormat,
+                  .usage = type == TextureType::Texture3D ? TextureUsage::Sampled : TextureUsage::ColorTarget,
+                  .width = size,
+                  .height = size,
+                  .layers = size,
+                  .mipLevels = levels,
+                  .name = name});
     };
-    gpu::Texture shapeLayers, detailLayers; // dropped once the copies are recorded (gpu/Resources.h)
-    if (!make(m_shapeNoise, TextureType::Texture3D, TextureUsage::Sampled, kShapeSize, "render cloud shape noise") ||
-        !make(m_detailNoise, TextureType::Texture3D, TextureUsage::Sampled, kDetailSize, "render cloud detail noise") ||
-        !make(shapeLayers, TextureType::Texture2DArray, TextureUsage::ColorTarget, kShapeSize,
-              "render cloud shape noise layers") ||
-        !make(detailLayers, TextureType::Texture2DArray, TextureUsage::ColorTarget, kDetailSize,
-              "render cloud detail noise layers")) {
+    // Dropped once the copies are recorded (gpu/Resources.h).
+    gpu::Texture shapeLayers, detailLayers;
+    std::array<gpu::Texture, QUENCH_CLOUD_FOLD_LEVEL> coarser;
+    bool made = make(m_shapeNoise, TextureType::Texture3D, kShapeSize, 1 + QUENCH_CLOUD_FOLD_LEVEL,
+                     "render cloud shape noise") &&
+                make(m_detailNoise, TextureType::Texture3D, kDetailSize, 1, "render cloud detail noise") &&
+                make(shapeLayers, TextureType::Texture2DArray, kShapeSize, 1, "render cloud shape noise layers") &&
+                make(detailLayers, TextureType::Texture2DArray, kDetailSize, 1, "render cloud detail noise layers");
+    for (std::uint32_t i = 0; i < coarser.size(); ++i)
+        made = made && make(coarser[i], TextureType::Texture2DArray, kShapeSize >> (i + 1), 1,
+                            "render cloud shape noise level layers");
+    if (!made) {
         m_shapeNoise = {};
         m_detailNoise = {};
         m_noiseFailed = true;
@@ -374,6 +445,26 @@ bool CloudRenderer::ensureNoise(gpu::CommandBuffer& commands) {
             copy.copy({.texture = shapeLayers, .layer = z}, {.texture = m_shapeNoise, .z = z});
         for (std::uint32_t z = 0; z < kDetailSize; ++z)
             copy.copy({.texture = detailLayers, .layer = z}, {.texture = m_detailNoise, .z = z});
+    }
+    // The coarser levels of the shapes, a texel the mean of the eight over it (generateMipmaps() does not halve the
+    // slices of a 3D texture on every backend).
+    for (std::uint32_t i = 0; i < coarser.size(); ++i) {
+        const std::uint32_t size = kShapeSize >> (i + 1);
+        for (std::uint32_t z = 0; z < size; ++z) {
+            gpu::RenderPass pass = commands.beginRenderPass(
+                gpu::ColorTarget{.texture = coarser[i], .layer = z, .load = gpu::LoadOp::DontCare});
+            if (!pass) continue;
+            shader::CloudUniforms u{};
+            u.noise = glm::vec4(float(z), float(size), float(i), 0.0f);
+            pass.bindPipeline(m_noiseLevelPipeline);
+            pass.bindSampler(kFragment, 0, {m_shapeNoise, m_noiseSampler});
+            pass.pushUniforms(kFragment, 0, u);
+            pass.draw(3);
+            pass.end();
+        }
+        if (gpu::CopyPass copy = commands.beginCopyPass())
+            for (std::uint32_t z = 0; z < size; ++z)
+                copy.copy({.texture = coarser[i], .layer = z}, {.texture = m_shapeNoise, .mipLevel = i + 1, .z = z});
     }
     commands.endTiming();
     log::info("render", "clouds: 3D noise {}^3 and {}^3 drawn", kShapeSize, kDetailSize);
@@ -437,11 +528,15 @@ bool CloudRenderer::ensureCube(std::uint32_t size) {
 void CloudRenderer::release() {
     m_shapeNoise = {};
     m_detailNoise = {};
-    m_heapMaps = {};
+    m_heapMap = {};
+    m_heapSolids = {};
+    m_heapMiddle = {};
     m_heapValid = false;
     m_weatherMap = {};
     m_march = {};
     m_marchWhere = {};
+    m_layerWhere = {};
+    m_layerPlaced = false;
     m_history = {};
     m_whereHistory = {};
     m_historyValid = false;
@@ -453,75 +548,217 @@ void CloudRenderer::release() {
     m_shadows = m_weatherValid = m_shadowValid = false;
 }
 
-// Draws what is due of the heaps' maps: a strip of one of them, more of them while the weather or the camera moves
-// fast, and all when they are new or either has jumped.
-bool CloudRenderer::drawHeaps(gpu::CommandBuffer& commands, const shader::WeatherUniforms& wu, glm::vec2 camXz,
-                              bool fresh) {
-    for (gpu::Texture& map : m_heapMaps) {
-        if (map) continue;
-        m_heapValid = false;
-        if (!createTexture(map, {.format = kCloudFormat,
-                                 .usage = kTargetSampled,
-                                 .width = kHeapMapSize,
-                                 .height = kHeapMapSize,
-                                 .name = "render cloud heaps"}))
-            return false;
+// The textures that the heaps are drawn into. Where the device has no room for them the 2D layer stands for the clouds.
+bool CloudRenderer::ensureHeaps() {
+    if (m_heapMap) return true;
+    if (m_heapsFailed) return false;
+    m_heapValid = false;
+    bool made = true;
+    for (std::size_t i = 0; i < kSolids.size(); ++i) {
+        HeapSolid& solid = m_heapSolids[i];
+        const std::uint32_t texels = kSolids[i].texels;
+        made = made &&
+               createTexture(solid.volume, {.type = TextureType::Texture3D,
+                                            .format = kSolidFormat,
+                                            .usage = TextureUsage::Sampled,
+                                            .width = texels,
+                                            .height = texels,
+                                            .layers = kSolidLevels,
+                                            .name = "render cloud heaps (3D)"}) &&
+               createTexture(solid.level, {.format = kSolidFormat,
+                                           .usage = TextureUsage::ColorTarget,
+                                           .width = texels,
+                                           .height = texels,
+                                           .name = "render cloud heaps (3D) level"});
     }
+    made = made && createTexture(m_heapMiddle.level, {.format = kSolidFormat,
+                                                      .usage = TextureUsage::ColorTarget,
+                                                      .width = kMiddleTexels,
+                                                      .height = kMiddleTexels,
+                                                      .name = "render cloud heaps (3D) middle"});
+    made = made && createTexture(m_heapMap, {.format = kCloudFormat,
+                                             .usage = kTargetSampled,
+                                             .width = kHeapMapSize,
+                                             .height = kHeapMapSize,
+                                             .name = "render cloud heaps"});
+    if (made) return true;
+    m_heapMap = {};
+    m_heapSolids = {};
+    m_heapMiddle = {};
+    m_heapsFailed = true;
+    log::error("render", "volumetric clouds: no textures for the heaps (logged); the 2D cloud layer");
+    return false;
+}
+
+// Draws what is due of the heaps: a strip of their map from above and of a level of each solid, more while the weather
+// or the camera moves fast. What a change of the weather or a jump of the camera has made useless is drawn anew.
+bool CloudRenderer::drawHeaps(gpu::CommandBuffer& commands, const shader::WeatherUniforms& wu, glm::vec2 camXz) {
     shader::CloudUniforms& u = m_uniforms;
     const glm::vec2 centre = camXz - glm::vec2(wu.air);
-    u.heapNear = glm::vec4(centre, 1.0f / kHeapExtent[0], kHeapExtent[0]);
-    u.heapFar = glm::vec4(centre, 1.0f / kHeapExtent[1], kHeapExtent[1]);
-    // How far all that shows in the maps has moved on since the last frame, as a share of what may lie between their
-    // first strip and their last.
-    const shader::WeatherUniforms& was = m_heapWeather;
-    const auto most = [](const auto& change) {
-        float m = 0.0f;
-        for (int i = 0; i < change.length(); ++i) m = std::max(m, std::abs(change[i]));
-        return m;
-    };
-    float moved = std::max({most(wu.field - was.field) / 0.04f, std::abs(wu.shape.y - was.shape.y) / 0.01f,
-                            most(glm::vec2(wu.air.z, wu.air.w) - glm::vec2(was.air.z, was.air.w)) / 0.1f,
-                            most(centre - m_heapCentre) / (0.4f * (0.5f - QUENCH_CLOUD_HEAPS_NEAR) * kHeapExtent[0])});
-    for (int i = 0; i < 2 * int(wu.layer.w); i += 2) {
-        const glm::vec4 place = wu.cells[i] - was.cells[i];
-        moved =
-            std::max({moved, most(glm::vec2(place) - glm::vec2(wu.air - was.air)) / 200.0f, std::abs(place.z) / 200.0f,
-                      std::abs(place.w) / 0.04f, most(wu.cells[i + 1] - was.cells[i + 1]) / 0.04f});
-    }
-    const bool all = !m_heapValid || fresh || !(moved < 1.0f) || wu.shape.x != was.shape.x ||
-                     wu.shape.w != was.shape.w || wu.layer.w != was.layer.w;
+    const bool storm = u.drift.z > 0.0f;
+    // In steps: a height that followed the weather would have all of it drawn again every frame.
+    const float height =
+        std::clamp(std::ceil((u.params.w - wu.layer.x) / 600.0f) * 600.0f, 600.0f, storm ? kStormHeight : kSolidHeight);
+    u.heaps = glm::vec4(centre, 1.0f / kHeapExtent, 0.0f);
+    u.heapSolid = glm::vec4(1.0f / kSolids[0].extent, 1.0f / kSolids[1].extent, height, 0.0f);
+    // How far the heaps have changed since the last frame, as a share of what may lie between the first strip of them
+    // and the last.
+    const float changed = heapsApart(wu, m_heapWeather);
+    const glm::vec2 kind(u.march.w, u.drift.z);
+    const bool other = !m_heapValid || !(changed < 1.0f) || kind != m_heapKind || height != m_heapHeight;
+    const float went = most(centre - m_heapCentre), evolved = std::abs(wu.shape.y - m_heapWeather.shape.y);
     m_heapWeather = wu;
+    m_heapKind = kind;
     m_heapCentre = centre;
-    constexpr std::uint32_t turns = 2 * kHeapStrips;
-    constexpr std::uint32_t rows = kHeapMapSize / kHeapStrips;
-    const std::uint32_t due = all ? turns : 1 + std::uint32_t(moved * float(turns - 1));
-    for (std::uint32_t map = 0; map < 2; ++map) {
-        // The turns alternate between the maps, so the strips of each follow each other.
-        const std::uint32_t skipped = (m_heapTurn + map) % 2;
-        const std::uint32_t strips = (due + 1 - skipped) / 2;
-        if (strips == 0) continue;
-        const std::uint32_t first = all ? 0 : (m_heapTurn + skipped) % turns / 2;
-        gpu::RenderPass pass = commands.beginRenderPass(gpu::ColorTarget{
-            .texture = m_heapMaps[map], .load = all ? gpu::LoadOp::DontCare : gpu::LoadOp::Load, .cycle = all});
-        if (!pass) return m_heapValid;
-        pass.setViewport({0.0f, 0.0f, float(kHeapMapSize), float(kHeapMapSize)});
-        pass.bindPipeline(m_heapPipeline);
-        const gpu::TextureSamplerBinding bindings[] = {{m_weatherMap, m_weatherSampler},
-                                                       {m_shapeNoise, m_noiseSampler}};
-        pass.bindSamplers(kFragment, 0, bindings);
-        u.noise.x = float(map);
-        pass.pushUniforms(kFragment, 1, u);
-        // Past the last row they go on at the first.
-        const std::uint32_t before = std::min(strips, kHeapStrips - first);
-        for (const auto& [from, count] : {std::pair{first, before}, std::pair{0u, strips - before}}) {
-            if (count == 0) continue;
-            pass.setScissor({0, int(from * rows), int(kHeapMapSize), int(count * rows)});
-            pass.draw(3);
+    m_heapHeight = height;
+    m_heapValid = false;
+    const gpu::TextureSamplerBinding bindings[] = {{m_weatherMap, m_weatherSampler}, {m_shapeNoise, m_noiseSampler}};
+    // From above.
+    bool whole = other;
+    {
+        const float rush = std::max({changed, evolved / kHeapPace, went / (0.2f * (kHeapExtent - kWeatherExtent))});
+        whole = other || !(rush < 1.0f);
+        if (whole) m_heapStrip = 0;
+        m_heapOwed = whole ? float(kHeapStrips) : m_heapOwed + rush * float(kHeapStrips);
+        const std::uint32_t strips = std::min(std::uint32_t(m_heapOwed), kHeapStrips);
+        m_heapOwed -= float(strips);
+        if (strips > 0) {
+            gpu::RenderPass pass = commands.beginRenderPass(gpu::ColorTarget{
+                .texture = m_heapMap, .load = whole ? gpu::LoadOp::DontCare : gpu::LoadOp::Load, .cycle = whole});
+            if (!pass) return false;
+            pass.setViewport({0.0f, 0.0f, float(kHeapMapSize), float(kHeapMapSize)});
+            pass.bindPipeline(m_heapPipeline);
+            pass.bindSamplers(kFragment, 0, bindings);
+            pass.pushUniforms(kFragment, 1, u);
+            // Past the last row they go on at the first.
+            constexpr std::uint32_t rows = kHeapMapSize / kHeapStrips;
+            const std::uint32_t before = std::min(strips, kHeapStrips - m_heapStrip);
+            for (const auto& [from, count] : {std::pair{m_heapStrip, before}, std::pair{0u, strips - before}}) {
+                if (count == 0) continue;
+                pass.setScissor({0, int(from * rows), int(kHeapMapSize), int(count * rows)});
+                pass.draw(3);
+            }
+            pass.end();
+            m_heapStrip = (m_heapStrip + strips) % kHeapStrips;
         }
-        pass.end();
     }
-    u.noise.x = 0.0f;
-    m_heapTurn = all ? 0 : (m_heapTurn + due) % turns;
+    // In three dimensions, level by level: `count` strips from the strip `first` on, `rows` high.
+    const glm::vec4 noise = u.noise;
+    const auto drawLevel = [&](const gpu::Texture& target, std::uint32_t size, std::uint32_t rows, std::uint32_t first,
+                               std::uint32_t count) {
+        gpu::RenderPass pass = commands.beginRenderPass(gpu::ColorTarget{
+            .texture = target, .load = count * rows == size ? gpu::LoadOp::DontCare : gpu::LoadOp::Load});
+        if (!pass) return false;
+        pass.setViewport({0.0f, 0.0f, float(size), float(size)});
+        pass.setScissor({0, int(first * rows), int(size), int(count * rows)});
+        pass.bindPipeline(m_solidPipeline);
+        pass.bindSamplers(kFragment, 0, bindings);
+        pass.pushUniforms(kFragment, 1, u);
+        pass.draw(3);
+        pass.end();
+        return true;
+    };
+    std::array<float, kSolids.size()> rushes{};
+    bool missing = false;
+    for (std::size_t i = 0; i < kSolids.size(); ++i) {
+        const SolidSize& size = kSolids[i];
+        HeapSolid& solid = m_heapSolids[i];
+        const float turns = float(size.strips * kSolidLevels);
+        const float urgent = std::max(changed, went / (0.4f * (0.5f - QUENCH_CLOUD_SOLID_EDGE) * size.extent));
+        rushes[i] = std::max(urgent, evolved / size.pace);
+        solid.hurry = std::min(solid.hurry + urgent * turns, turns);
+        if (other || !(rushes[i] < 1.0f)) {
+            solid.turn = 0;
+            solid.hurry = 0.0f;
+            solid.missing = size.strips * kSolidLevels;
+            solid.share = 0.0f;
+        }
+        missing = missing || solid.missing > 0;
+    }
+    // A frame that has drawn the whole map from above has done enough.
+    std::uint32_t texels = whole ? 0 : kSolidTexelsPerFrame;
+    for (std::size_t i = 0; i < kSolids.size(); ++i) {
+        const SolidSize& size = kSolids[i];
+        HeapSolid& solid = m_heapSolids[i];
+        const std::uint32_t turns = size.strips * kSolidLevels;
+        const std::uint32_t rows = size.texels / size.strips;
+        // One round of it is all that can be owed: when the weather runs faster than it can be drawn, it lags behind.
+        solid.owed = solid.missing > 0
+                         ? float(solid.missing)
+                         : std::min(std::max(solid.owed + rushes[i] * float(turns), solid.hurry), float(turns));
+        const std::uint32_t swift =
+            std::min(std::uint32_t(std::ceil(solid.hurry)) * size.texels * rows, kSolidTexelsPerFrame);
+        // While anything is missing, the near solid leaves a quarter of the frame's texels to the wide one.
+        const std::uint32_t room = !missing ? std::max(kRoundTexelsPerFrame[i], swift)
+                                   : i == 0 ? texels / 4 * 3
+                                            : texels;
+        const std::uint32_t due = std::min(std::uint32_t(solid.owed), std::max(room / (size.texels * rows), 1u));
+        solid.owed -= float(due);
+        if (solid.missing == 0) solid.hurry = std::max(solid.hurry - float(due), 0.0f);
+        for (std::uint32_t left = due; left > 0;) {
+            const std::uint32_t level = solid.turn / size.strips;
+            const std::uint32_t first = solid.turn % size.strips;
+            const std::uint32_t count = std::min(left, size.strips - first);
+            u.noise = glm::vec4(float(level), float(i), 0.0f, 0.0f);
+            if (!drawLevel(solid.level, size.texels, rows, first, count)) return false;
+            if (first + count == size.strips)
+                if (gpu::CopyPass copy = commands.beginCopyPass())
+                    copy.copy({.texture = solid.level}, {.texture = solid.volume, .z = level});
+            solid.turn = (solid.turn + count) % turns;
+            left -= count;
+        }
+        texels -= std::min(texels, due * size.texels * rows);
+        solid.missing -= std::min(solid.missing, due);
+        if (solid.missing == 0) solid.share = std::min(solid.share + 1.0f / kSolidFrames, 1.0f);
+    }
+    // The middle of the wide solid in between.
+    const HeapSolid& wide = m_heapSolids[1];
+    if (wide.missing > 0) {
+        m_heapMiddle.turn = 0;
+        m_heapMiddle.owed = 0.0f;
+    } else {
+        constexpr std::uint32_t turns = kMiddleStrips * kSolidLevels, rows = kMiddleTexels / kMiddleStrips;
+        m_heapMiddle.owed =
+            std::min(m_heapMiddle.owed + std::max(changed, evolved / kMiddlePace) * float(turns), float(turns));
+        const std::uint32_t due =
+            std::min(std::uint32_t(m_heapMiddle.owed), kRoundTexelsPerFrame[2] / (kMiddleTexels * rows));
+        m_heapMiddle.owed -= float(due);
+        for (std::uint32_t left = due; left > 0;) {
+            const std::uint32_t level = m_heapMiddle.turn / kMiddleStrips;
+            const std::uint32_t first = m_heapMiddle.turn % kMiddleStrips;
+            const std::uint32_t count = std::min(left, kMiddleStrips - first);
+            const std::uint32_t side = kSolids[1].texels;
+            glm::uvec2& corner = m_heapMiddle.corner;
+            if (first == 0)
+                corner = (glm::uvec2(glm::fract(centre / kSolids[1].extent) * float(side)) + side - kMiddleTexels / 2) %
+                         side;
+            u.noise = glm::vec4(float(level), 2.0f, glm::vec2(corner) / float(side));
+            if (!drawLevel(m_heapMiddle.level, kMiddleTexels, rows, first, count)) return false;
+            if (first + count == kMiddleStrips) {
+                // Past the volume's edge it goes on at the other side.
+                const glm::uvec2 before = glm::min(side - corner, glm::uvec2(kMiddleTexels));
+                if (gpu::CopyPass copy = commands.beginCopyPass())
+                    for (int part = 0; part < 4; ++part) {
+                        const glm::uvec2 past(part & 1, part >> 1);
+                        const glm::uvec2 from = past * before,
+                                         extent = glm::mix(before, kMiddleTexels - before, glm::bvec2(past));
+                        const glm::uvec2 to = (corner + from) % side;
+                        if (extent.x == 0 || extent.y == 0) continue;
+                        copy.copy({.texture = m_heapMiddle.level,
+                                   .x = from.x,
+                                   .y = from.y,
+                                   .width = extent.x,
+                                   .height = extent.y},
+                                  {.texture = wide.volume, .x = to.x, .y = to.y, .z = level});
+                    }
+            }
+            m_heapMiddle.turn = (m_heapMiddle.turn + count) % turns;
+            left -= count;
+        }
+    }
+    u.noise = noise;
+    u.heapSolid.w = m_heapSolids[0].share;
+    u.heaps.w = m_heapSolids[1].share;
     m_heapValid = true;
     return true;
 }
@@ -530,6 +767,7 @@ void CloudRenderer::render(gpu::CommandBuffer& commands, const RenderSettings& s
                            shader::FrameUniforms& fu, RenderStats& stats) {
     m_skyMode = Clouds::Off;
     m_shadows = false;
+    m_layerPlaced = false;
     m_exposure = 1.0f;
     if (!frame.weather || frame.mode == Clouds::Off || !ready()) {
         if (m_lastMode != Clouds::Off) release();
@@ -539,7 +777,7 @@ void CloudRenderer::render(gpu::CommandBuffer& commands, const RenderSettings& s
     const shader::WeatherUniforms& wu = weather.uniforms();
     Clouds mode = frame.mode;
     if (!ensureHigh(commands)) return;
-    if (mode == Clouds::Volumetric && !ensureNoise(commands)) mode = Clouds::Layer;
+    if (mode == Clouds::Volumetric && !(ensureNoise(commands) && ensureHeaps())) mode = Clouds::Layer;
     if (!m_weatherMap && !createTexture(m_weatherMap, {.format = kWeatherFormat,
                                                        .usage = kTargetSampled,
                                                        .width = kWeatherMapSize,
@@ -553,28 +791,48 @@ void CloudRenderer::render(gpu::CommandBuffer& commands, const RenderSettings& s
     const glm::vec3 sunColor = fu.sunDir.w > 0.0f ? glm::vec3(fu.sunColor) : glm::vec3(0.0f);
     const float sinSun = std::max(fu.sunDir.y, 0.0f);
     const glm::vec3 skyAmbient(fu.skyAmbient);
+    // The light on the clouds from above: the clear sky's, of which they see the whole dome and mostly its blue (the
+    // palette's ambient light at a low sun is the warm glow at the horizon, which lights walls, not cloud tops: with
+    // it the shadow sides of sunset clouds went brown). In a storm no blue is left under the towers, which close over
+    // each other, and what comes down between them is grey. Whoever climbs through their bank comes out under the sky.
+    // The two-dimensional layer has no bank: it is a sheet 400 m over the base.
+    const float past = mode == Clouds::Layer ? glm::smoothstep(wu.layer.x + 350.0f, wu.layer.x + 700.0f, cam.y)
+                                             : glm::smoothstep(wu.layer.x, wu.layer.x + kStormBank, cam.y);
+    const float gloom = settings.stormSky ? 1.0f - past : 0.0f;
+    // After sunset the red of the twilight's arch is in it: the shade of the clouds is mauve.
+    const float arch = fu.sunDir.w > 0.0f
+                           ? std::min(3.0f * fu.skyHorizon.w, 1.0f) * (1.0f - glm::smoothstep(0.0f, 0.16f, fu.sunDir.y))
+                           : 0.0f;
+    const glm::vec3 clear = glm::mix(glm::vec3(0.66f, 0.92f, 1.34f), glm::vec3(1.06f, 0.84f, 1.30f), arch);
+    const glm::vec3 dome = glm::mix(clear, glm::vec3(0.92f, 0.99f, 1.10f), gloom) * luminance(skyAmbient);
+    const glm::vec3 domeLight = glm::mix(skyAmbient, dome, kDomeShare);
     // Only the clouds above the camera dim its light: over the tops the sun and the clear sky are back.
-    const float cover = weather.coverAbove(cam, kCoverRadius);
-    // A closed deck passes a share of the light above it, all of it diffuse and grey: many scatterings leave little
-    // of the sun's hue, and a low sun hardly gets into a deck at all (kOvercastHue of it is kept). That is the
-    // light on the ground under it, and the sky's ambient light moves toward it as the cover closes. The share is
-    // what the march gives the base of the clouds over the camera (cloudScatter in clouds.hlsl, the same numbers):
-    // about a third under stratus, a tenth under a storm, whose bases are dark and whose ground is dim.
+    // Over the bank of a storm only its few towers still do.
+    const float cover =
+        weather.coverAbove(cam, kCoverRadius) * (settings.stormSky ? glm::mix(0.12f, 1.0f, gloom) : 1.0f);
+    // A closed deck passes a share of the light above it, the sun's and the sky's together, all of it diffuse and grey:
+    // many scatterings leave little of its hue (kOvercastHue), and a low red sun hardly shines on a deck at all, which
+    // the blue sky lights then. That is the light on the ground under it, and the sky's ambient light moves toward it
+    // as the cover closes. The share is what the march gives the base of the clouds over the camera (cloudScatter in
+    // clouds.hlsl, the same numbers): about a third under stratus, a tenth under a storm, whose bases are dark and
+    // whose ground is dim.
     //
     // The scene's lights are in the units of what a white surface sends back: its ambient term is its albedo times the
     // sky's ambient light, and it sends back a pi-th of the sun's (FrameUniforms::sunColor is an irradiance). So a sky
     // of one radiance all over lights the ground with that radiance, and the base of a closed deck is as bright as the
     // ground's light under it. That is a third of a clear day's light under stratus, a tenth under a storm: the
     // exposure follows it a part of the way, as an eye and a camera do (RenderSettings::cloudAdaptation).
-    const float sunPeak = std::max({sunColor.r, sunColor.g, sunColor.b});
-    const glm::vec3 hue =
-        sunPeak > 0.0f ? glm::mix(glm::vec3(1.0f), sunColor / sunPeak, kOvercastHue) : glm::vec3(1.0f);
+    const glm::vec3 onDeck = domeLight + sunColor * (sinSun / std::numbers::pi_v<float>);
+    const glm::vec3 hue = glm::mix(glm::vec3(1.0f), onDeck / std::max(luminance(onDeck), 1e-6f), kOvercastHue);
     const weather::Sample above = weather.sample(camXz);
     const float type = above.type;
     const float thickness = std::max(weather.cloudTop(type) - wu.layer.x, 0.0f);
     const float perMetre = glm::mix(QUENCH_CLOUD_DEPTH, QUENCH_CLOUD_DEPTH_HEAPED, std::clamp(type * 3.0f, 0.0f, 1.0f));
+    // Over the bank of a storm there are only single towers and their ice above the camera.
+    const float bank = glm::smoothstep(0.8f, 1.0f, type) * past;
     const float depth =
-        std::min(thickness * perMetre * (1.0f + QUENCH_CLOUD_DEPTH_RAIN * above.precipitation), QUENCH_CLOUD_DEEPEST);
+        std::min(thickness * perMetre * (1.0f + QUENCH_CLOUD_DEPTH_RAIN * above.precipitation), QUENCH_CLOUD_DEEPEST) *
+        glm::mix(1.0f, 0.25f, bank);
     const float through = 1.0f / (1.0f + QUENCH_CLOUD_DIFFUSE * depth);
     const float clearLight = luminance(sunColor) * sinSun / std::numbers::pi_v<float> + luminance(skyAmbient);
     const glm::vec3 overcastLight = glm::vec3(0.93f, 0.96f, 1.0f) * hue * through * clearLight;
@@ -595,26 +853,36 @@ void CloudRenderer::render(gpu::CommandBuffer& commands, const RenderSettings& s
     // The storm bank has its own gaps and lighting. Its weather map can be
     // completely overcast even in moonlight. Preserve the scene's mist tint
     // there so the sky and the sea converge to the same coloured haze.
-    if (!stormSky || mode != Clouds::Volumetric) {
+    // Close under its base the bank passes into the deck that the camera flies into there (stormSky in clouds.hlsl).
+    const float closed =
+        stormSky && mode == Clouds::Volumetric ? 1.0f - glm::smoothstep(8.0f, 170.0f, wu.layer.x - cam.y) : 1.0f;
+    if (closed > 0.0f) {
         const glm::vec3 fog(fu.fogColor);
         const glm::vec3 grey =
             overcastLight * std::min(luminance(fog) * 0.85f / std::max(luminance(overcastLight), 1e-5f), 1.1f);
-        fu.fogColor = glm::vec4(glm::mix(fog, grey, cover * 0.85f), fu.fogColor.w);
+        fu.fogColor = glm::vec4(glm::mix(fog, grey, closing * 0.96f * closed), fu.fogColor.w);
     }
 
     shader::CloudUniforms& u = m_uniforms;
-    const bool marine = settings.marineClouds && !stormSky && mode == Clouds::Volumetric;
+    const bool marine = settings.marineClouds && !settings.stormSky && mode == Clouds::Volumetric;
     const bool changeSky = stormSky != (u.ambientTop.w > 0.5f) || marine != (u.march.w > 0.5f);
     u = {};
     u.invViewProjStable = glm::inverse(frame.viewProjStable);
     u.prevViewProjStable = frame.prevViewProjStable;
     // The weather and shadow maps change slowly: each is drawn every other frame, in turns, and at once when it has
-    // moved with the camera, after a cut or a change of mode, or when it is not there yet.
+    // moved with the camera, after a cut or a change of mode, or when it is not there yet. The heaps are drawn from the
+    // weather map: another sky is drawn into it first.
     const bool fresh = frame.cut || changeSky || mode != m_lastMode;
     const bool turn = (m_frame++ & 1u) == 0;
     const glm::vec2 mapOrigin = snapped(camXz, kWeatherExtent, kWeatherMapSize);
-    const bool drawWeather = !m_weatherValid || fresh || turn || mapOrigin != m_weatherOrigin;
-    if (drawWeather) m_weatherOrigin = mapOrigin;
+    const bool other = !(heapsApart(wu, m_mapWeather) < 1.0f) ||
+                       std::abs(wu.shape.y - m_mapWeather.shape.y) > kHeapPace ||
+                       most(glm::vec2(wu.air) - glm::vec2(m_mapWeather.air)) > 200.0f;
+    const bool drawWeather = !m_weatherValid || fresh || turn || other || mapOrigin != m_weatherOrigin;
+    if (drawWeather) {
+        m_weatherOrigin = mapOrigin;
+        m_mapWeather = wu;
+    }
     u.weatherMap = glm::vec4(m_weatherOrigin, 1.0f / kWeatherExtent, kWeatherExtent);
     // The shadow map lies on the plane y = cloudShadowHeight, centred under the camera.
     const glm::vec3 towardSun(fu.sunDir);
@@ -625,10 +893,12 @@ void CloudRenderer::render(gpu::CommandBuffer& commands, const RenderSettings& s
     const bool drawShadow =
         !m_shadowValid || fresh || !turn || shadowOrigin != m_shadowOrigin || shadowHeight != m_shadowHeight;
     u.layer = glm::vec4(wu.layer.x, wu.layer.y, wu.layer.z, kPlanetRadius);
-    // The march ends at the highest top on the map (a stratus deck is marched through its few hundred metres, not
-    // through the layer's 7.5 km); a cumulonimbus's anvil reaches the layer's top.
+    // The march ends over the highest top on the map (a stratus deck is marched through its few hundred metres, not
+    // through the layer's 7.5 km): each cloud stands on a base of its own (cloudFoot), and the heads of a heap rise
+    // over its height. A cumulonimbus reaches the layer's top.
     const float highest = weather.highestType();
-    u.params.w = highest > 0.8f ? wu.layer.y : weather.cloudTop(highest);
+    const float heads = glm::mix(250.0f, 600.0f, glm::smoothstep(0.08f, 0.26f, highest));
+    u.params.w = highest > 0.8f ? wu.layer.y : std::min(weather.cloudTop(highest) + heads, wu.layer.y);
     u.air = wu.air;
     u.shape = glm::vec4(kShapeScale, kDetailScale, wu.shape.y, kExtinction);
     // A marine cloud still sees the setting sun after it drops below the waterline.
@@ -642,7 +912,7 @@ void CloudRenderer::render(gpu::CommandBuffer& commands, const RenderSettings& s
         // Each cloud by its own height (cloudSunlight in clouds.hlsl), in the colour that the horizon has under the
         // sun, and all of them from the side and below by the glow over it.
         const glm::vec3 glow = glm::vec3(1.02f, 0.427f, 0.142f) * twilight;
-        byHeight = 1.0f - glm::smoothstep(0.0f, 0.10f, towardSun.y);
+        byHeight = std::min(8.0f * twilight.r, 1.0f) * (1.0f - glm::smoothstep(0.0f, 0.10f, towardSun.y));
         edgeLight = glm::mix(sunColor, glm::max(sunColor, glow * (1.0f - cover)), byHeight);
         horizonFill = glow * (0.10f * byHeight * (1.0f - cover));
     } else if (marine && fu.sunDir.w > 0.f && towardSun.y < 0.12f) {
@@ -654,25 +924,50 @@ void CloudRenderer::render(gpu::CommandBuffer& commands, const RenderSettings& s
         const float exposed = glm::smoothstep(-dip - 0.009f, -dip + 0.009f, towardSun.y);
         const glm::vec3 glow = horizon + 0.35f * glm::vec3(fu.sunGlow);
         const glm::vec3 tint = glow / std::max(0.01f, glow.r);
-        const float direct = std::max(sunPeak, std::min(0.86f, fu.sunGlow.r) * exposed);
+        const float direct = std::max({sunColor.r, sunColor.g, sunColor.b, std::min(0.86f, fu.sunGlow.r) * exposed});
         edgeLight = glm::mix(sunColor, tint * direct, low);
         horizonFill = horizon * (0.32f * low);
     }
     u.sun = glm::vec4(edgeLight, fu.sunDir.w > 0.0f ? 1.0f : 0.0f);
-    // The light on the clouds from above: the clear sky's, of which they see the whole dome and mostly its blue (the
-    // palette's ambient light at a low sun is the warm glow at the horizon, which lights walls, not cloud tops: with
-    // it the shadow sides of sunset clouds went brown), and the sun's light on a level top, which goes deep into a
-    // cloud as diffuse light and loses some of its hue to the sky's on the way. The bases see the ground, lit by
-    // the sun where the clouds let it through.
-    const float skyLuminance = luminance(skyAmbient);
-    const glm::vec3 dome = glm::vec3(0.66f, 0.92f, 1.34f) * skyLuminance;
-    u.ambientTop = glm::vec4(glm::mix(skyAmbient, dome, kDomeShare), stormSky ? 1.0f : 0.0f);
-    u.sunDeep = glm::vec4(glm::mix(glm::vec3(luminance(sunColor)), sunColor, kDeepHue), sinSun);
+    // From above the clouds have the dome's light, and the sun's on a level top, which goes deep into a cloud as
+    // diffuse light and loses some of its hue to the sky's on the way. The bases see the ground, lit by the sun where
+    // the clouds let it through.
+    u.drift.z = settings.stormSky ? 1.0f : 0.0f;
+    u.noise.w = gloom;
+    u.drift.w = settings.stormSky && highest > 0.94f ? 1.0f : 0.0f;
+    u.ambientTop = glm::vec4(domeLight, stormSky ? 1.0f : 0.0f);
+    u.sunDeep = glm::vec4(glm::mix(glm::vec3(luminance(sunColor)), sunColor, kDeepHue * (1.0f - closing)), sinSun);
     u.ambientBottom = glm::vec4(groundLight * glm::mix(kGroundAlbedo, kSnowAlbedo, snowCover) + horizonFill, byHeight);
+    // What a closed deck sends down toward the horizon, as this mode draws its base. The moist air over a sea sends on
+    // that light: with the colour of a clear day its far end stood as a blue band under the deck, darker than the hills
+    // before it.
+    glm::vec3 deck = overcastLight;
+    if (mode == Clouds::Layer) {
+        // cloudLayerAlone in clouds.hlsl, at a mean density and across the sun's bearing.
+        const float t = std::clamp(type, 0.0f, 1.0f) * 3.0f;
+        const float layer = t < 1.0f   ? glm::mix(300.0f, 1200.0f, t)
+                            : t < 2.0f ? glm::mix(1200.0f, 2500.0f, t - 1.0f)
+                                       : glm::mix(2500.0f, 4000.0f, t - 2.0f);
+        const float od = QUENCH_CLOUD_LAYER_MEAN * layer * kExtinction * 0.18f;
+        const float toSun = od * glm::mix(1.6f, 0.6f, std::min(sinSun * 2.0f, 1.0f));
+        const float down = sinSun * (1.0f - std::exp(-1.2f * od)) / std::numbers::pi_v<float>;
+        deck = (glm::vec3(u.ambientTop) + glm::vec3(u.sunDeep) * down) / (1.0f + QUENCH_CLOUD_DIFFUSE * od * 2.4f) +
+               glm::vec3(u.ambientBottom) * 0.5f +
+               glm::vec3(u.sun) * (u.sun.w * QUENCH_CLOUD_SUN *
+                                   (0.0286f * std::exp(-0.5f * toSun) + 0.06f * std::exp(-0.08f * toSun)));
+    }
+    // How far the cover around closes over the map's edge, wherever the camera is: over the clouds it has none above
+    // it.
+    const float around = weather.coverAbove(glm::vec3(cam.x, std::min(cam.y, wu.layer.x - 1.0f), cam.z), kCoverRadius);
+    // The bank between a storm's towers closes the sky from a lesser cover on (cloudBody).
+    u.deck = glm::vec4(deck,
+                       settings.stormSky ? glm::smoothstep(0.3f, 0.7f, around) : glm::smoothstep(0.55f, 0.95f, around));
+    fu.seaHazeColor = glm::vec4(glm::mix(glm::vec3(fu.seaHazeColor), deck, closing * 0.9f), fu.seaHazeColor.w);
     const int steps = std::clamp(settings.cloudSteps, 8, 256);
     const int lightSteps = steps >= 64 ? 6 : steps >= 40 ? 5 : 4;
     u.march = glm::vec4(float(steps), float(lightSteps), kLongestPath, marine ? 1.0f : 0.0f);
     u.offset = glm::vec4(0.0f, 0.0f, lightStride(lightSteps));
+    u.sea = frame.sea;
     // Where the march's rows of steps begin moves on by the golden ratio with every ray that passes through the same
     // place of a pixel, so that the few rays a pixel's history holds are spread evenly over a step.
     const auto place = double(frame.sequence % std::uint64_t(kRayPlaces));
@@ -698,7 +993,15 @@ void CloudRenderer::render(gpu::CommandBuffer& commands, const RenderSettings& s
         commands.generateMipmaps(m_weatherMap);
         m_weatherValid = true;
     }
-    if (mode == Clouds::Volumetric && !drawHeaps(commands, wu, camXz, fresh)) mode = Clouds::Layer;
+    if (mode == Clouds::Volumetric && !drawHeaps(commands, wu, camXz)) mode = Clouds::Layer;
+    // What the volumetric clouds are read from, for the march, the sky cube and, without the high clouds, their shadow.
+    const gpu::TextureSamplerBinding volume[] = {weatherBinding,
+                                                 {m_shapeNoise, m_noiseSampler},
+                                                 {m_detailNoise, m_noiseSampler},
+                                                 {m_heapMap, m_noiseSampler},
+                                                 {m_heapSolids[0].volume, m_noiseSampler},
+                                                 {m_heapSolids[1].volume, m_noiseSampler},
+                                                 {m_highNoise, m_highSampler}};
     const bool shadows = settings.cloudShadows && fu.sunDir.w > 0.0f && fu.sunDir.y > 0.0f && frame.maps;
     if (shadows && drawShadow) {
         m_shadowOrigin = shadowOrigin;
@@ -709,16 +1012,14 @@ void CloudRenderer::render(gpu::CommandBuffer& commands, const RenderSettings& s
                 commands.beginRenderPass(gpu::ColorTarget{.texture = *frame.maps, .load = gpu::LoadOp::Load})) {
             pass.setViewport({0.0f, 0.0f, float(kShadowMapSize), float(kShadowMapSize)});
             pass.setScissor({0, 0, int(kShadowMapSize), int(kShadowMapSize)});
-            const bool volume = mode == Clouds::Volumetric;
-            const gpu::TextureSamplerBinding second{volume ? m_shapeNoise : m_layerNoise, m_noiseSampler};
-            // The marine profile bends the low banks with the detail volume on shadow rays too.
-            const gpu::TextureSamplerBinding bindings[] = {weatherBinding,
-                                                           second,
-                                                           {m_detailNoise, m_noiseSampler},
-                                                           {m_heapMaps[0], m_noiseSampler},
-                                                           {m_heapMaps[1], m_noiseSampler}};
-            pass.bindPipeline(volume ? m_shadowPipeline : m_shadowLayerPipeline);
-            pass.bindSamplers(kFragment, 0, std::span(bindings).first(volume ? 5 : 2));
+            if (mode == Clouds::Volumetric) {
+                pass.bindPipeline(m_shadowPipeline);
+                pass.bindSamplers(kFragment, 0, std::span(volume).first(6));
+            } else {
+                const gpu::TextureSamplerBinding bindings[] = {weatherBinding, {m_layerNoise, m_noiseSampler}};
+                pass.bindPipeline(m_shadowLayerPipeline);
+                pass.bindSamplers(kFragment, 0, bindings);
+            }
             pass.pushUniforms(kFragment, 1, u);
             pass.draw(3);
             pass.end();
@@ -748,7 +1049,7 @@ void CloudRenderer::render(gpu::CommandBuffer& commands, const RenderSettings& s
             m_air = air;
             const bool valid = settings.cloudTemporal && m_historyValid && !changeSky && !frame.cut &&
                                m_lastMode == Clouds::Volumetric && glm::dot(drift, drift) < 1e4f;
-            u.drift = glm::vec4(drift, 0.0f, 0.0f);
+            u.drift = glm::vec4(drift, u.drift.z, u.drift.w);
             if (!valid) m_historyFrames = 0;
             const float rays = m_historyFrames >= kFreshFrames ? kSettledShare : 1.0f;
             const auto marchW = std::max(16u, std::uint32_t(std::lround(float(w) * rays)));
@@ -762,16 +1063,10 @@ void CloudRenderer::render(gpu::CommandBuffer& commands, const RenderSettings& s
             const gpu::ColorTarget colors[] = {{.texture = m_march, .load = gpu::LoadOp::DontCare, .cycle = true},
                                                {.texture = m_marchWhere, .load = gpu::LoadOp::DontCare, .cycle = true}};
             if (gpu::RenderPass pass = commands.beginRenderPass(colors)) {
-                const gpu::TextureSamplerBinding bindings[] = {weatherBinding,
-                                                               {m_shapeNoise, m_noiseSampler},
-                                                               {m_detailNoise, m_noiseSampler},
-                                                               {m_heapMaps[0], m_noiseSampler},
-                                                               {m_heapMaps[1], m_noiseSampler},
-                                                               {m_highNoise, m_highSampler}};
                 pass.setViewport({0.0f, 0.0f, float(marchW), float(marchH)});
                 pass.setScissor({0, 0, int(marchW), int(marchH)});
                 pass.bindPipeline(m_marchPipeline);
-                pass.bindSamplers(kFragment, 0, bindings);
+                pass.bindSamplers(kFragment, 0, volume);
                 pass.pushUniforms(kFragment, 1, u);
                 pass.draw(3);
                 pass.end();
@@ -818,13 +1113,12 @@ void CloudRenderer::render(gpu::CommandBuffer& commands, const RenderSettings& s
         cu.march.x = float(kCubeSteps);
         cu.march.y = float(kCubeLightSteps);
         cu.offset = glm::vec4(0.0f, 0.0f, lightStride(kCubeLightSteps));
-        const bool volume = mode == Clouds::Volumetric;
         if (redraw) m_cubeFacesDrawn = 0;
         for (std::uint32_t i = 0; i < faces; ++i) {
             const auto face = std::uint32_t(m_cubeFace);
             // How many times this face has been drawn since the sky last changed at once.
             const int rounds = m_cubeFacesDrawn / 6;
-            const bool over = volume && rounds > 0;
+            const bool over = mode == Clouds::Volumetric && rounds > 0;
             cu.params = glm::vec4(over ? std::max(1.0f / float(rounds + 1), kCubeShare) : 1.0f, float(face),
                                   float(m_cubeSize), u.params.w);
             cu.temporal.z = glm::fract(float(rounds % 1024) * 0.618034f);
@@ -836,15 +1130,9 @@ void CloudRenderer::render(gpu::CommandBuffer& commands, const RenderSettings& s
             m_cubeFace = (m_cubeFace + 1) % 6;
             if (!pass) continue;
             if (++m_cubeFacesDrawn >= 6 * 2048) m_cubeFacesDrawn -= 6 * 1024; // the rows of steps go round in 1024
-            if (volume) {
-                const gpu::TextureSamplerBinding bindings[] = {weatherBinding,
-                                                               {m_shapeNoise, m_noiseSampler},
-                                                               {m_detailNoise, m_noiseSampler},
-                                                               {m_heapMaps[0], m_noiseSampler},
-                                                               {m_heapMaps[1], m_noiseSampler},
-                                                               {m_highNoise, m_highSampler}};
+            if (mode == Clouds::Volumetric) {
                 pass.bindPipeline(m_cubePipeline);
-                pass.bindSamplers(kFragment, 0, bindings);
+                pass.bindSamplers(kFragment, 0, volume);
             } else {
                 const gpu::TextureSamplerBinding bindings[] = {
                     weatherBinding, {m_layerNoise, m_noiseSampler}, {m_highNoise, m_highSampler}};
@@ -943,7 +1231,9 @@ void CloudRenderer::drawOver(gpu::CommandBuffer& commands, const gpu::Texture& h
         const gpu::TextureSamplerBinding bindings[] = {
             {blended ? m_history[std::size_t(m_historyIndex)] : m_march, m_linearSampler},
             {blended ? m_whereHistory[std::size_t(m_historyIndex)] : m_marchWhere, m_linearSampler},
-            {depth, m_pointSampler}};
+            {depth, m_pointSampler},
+            {m_shapeNoise, m_noiseSampler},
+            {m_detailNoise, m_noiseSampler}};
         pass.bindPipeline(m_overPipeline);
         pass.bindSamplers(kFragment, 0, bindings);
     } else {
@@ -956,10 +1246,43 @@ void CloudRenderer::drawOver(gpu::CommandBuffer& commands, const gpu::Texture& h
     pass.pushUniforms(kFragment, 1, m_uniforms);
     pass.draw(3);
     pass.end();
+    if (m_skyMode == Clouds::Volumetric) return;
+    const std::uint32_t w = std::max(1u, hdr.desc().width / 2), h = std::max(1u, hdr.desc().height / 2);
+    if (!m_layerWhere || m_layerWhere.desc().width != w || m_layerWhere.desc().height != h) {
+        m_layerWhere = {};
+        if (!createTexture(m_layerWhere, {.format = kCloudFormat,
+                                          .usage = kTargetSampled,
+                                          .width = w,
+                                          .height = h,
+                                          .name = "render cloud layer distances"}))
+            return;
+    }
+    pass = commands.beginRenderPass(
+        gpu::ColorTarget{.texture = m_layerWhere, .load = gpu::LoadOp::DontCare, .cycle = true});
+    if (!pass) return;
+    const gpu::TextureSamplerBinding bindings[] = {{m_weatherMap, m_weatherSampler}, {m_layerNoise, m_noiseSampler}};
+    pass.bindPipeline(m_layerWherePipeline);
+    pass.bindSamplers(kFragment, 0, bindings);
+    pass.pushUniforms(kFragment, 0, fu);
+    pass.pushUniforms(kFragment, 1, m_uniforms);
+    pass.draw(3);
+    pass.end();
+    m_layerPlaced = true;
 }
 
 gpu::TextureSamplerBinding CloudRenderer::marched() const {
-    if (m_skyMode != Clouds::Volumetric) return {};
+    if (m_skyMode != Clouds::Volumetric || m_uniforms.ambientTop.w > 0.5f) return {};
+    return {m_historyValid ? m_history[std::size_t(m_historyIndex)] : m_march, m_linearSampler};
+}
+
+gpu::TextureSamplerBinding CloudRenderer::where() const {
+    if (m_skyMode == Clouds::Volumetric)
+        return {m_historyValid ? m_whereHistory[std::size_t(m_historyIndex)] : m_marchWhere, m_linearSampler};
+    return m_layerPlaced ? gpu::TextureSamplerBinding{m_layerWhere, m_linearSampler} : gpu::TextureSamplerBinding{};
+}
+
+gpu::TextureSamplerBinding CloudRenderer::through() const {
+    if (m_skyMode != Clouds::Volumetric) return where();
     return {m_historyValid ? m_history[std::size_t(m_historyIndex)] : m_march, m_linearSampler};
 }
 

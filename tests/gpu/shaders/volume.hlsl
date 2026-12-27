@@ -29,7 +29,7 @@ float4 flat_fs(FullscreenOut i) : SV_Target0 {
 }
 #endif
 
-// The slice at depth u_depth.x (0..1) of a 3D texture.
+// The slice at depth u_depth.x (0..1) of a 3D texture, at mip level u_depth.y.
 #ifdef QUENCH_ENTRY_volume_fs
 Texture3D<float4> t_volume : register(t0, space2);
 SamplerState s_volume : register(s0, space2);
@@ -38,7 +38,7 @@ cbuffer Depth : register(b0, space3) {
 };
 
 float4 volume_fs(FullscreenOut i) : SV_Target0 {
-    return t_volume.SampleLevel(s_volume, float3(i.uv, u_depth.x), 0.0);
+    return t_volume.SampleLevel(s_volume, float3(i.uv, u_depth.x), u_depth.y);
 }
 #endif
 

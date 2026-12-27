@@ -78,6 +78,13 @@ constexpr float kFoamRecover = 0.2f;
 // The waves on the CPU have this many modes per side at most (a transform of four fields per cascade every frame).
 constexpr int kCpuModes = 64;
 
+// The share of the light entering a deep water that comes back out of it, a third of scattering / extinction
+// (water_fs).
+glm::vec3 deepReflectance(const water::WaterLook& look) {
+    const glm::vec3 scattering = glm::max(look.scattering, glm::vec3(0.0f));
+    return 0.33f * scattering / glm::max(glm::max(look.absorption, glm::vec3(0.0f)) + scattering, glm::vec3(1e-6f));
+}
+
 struct Detail {
     int modes;  // per side of a cascade
     int cells;  // per side of a ring
@@ -1116,6 +1123,14 @@ int WaterRenderer::bedLayers() const {
     return count;
 }
 
+glm::vec4 WaterRenderer::fromAfar(const water::WaterDesc& desc) const {
+    if (desc.bounded()) return glm::vec4(0.0f);
+    float slopes = m_waves.subgridSlopes();
+    for (int c = 0; c < m_waves.drawnCascades(); ++c)
+        slopes += m_waves.unresolvedSlopes(c, QUENCH_WATER_SLOPE_LEVELS - 1);
+    return glm::vec4(deepReflectance(desc.look), std::max(slopes, 0.001f));
+}
+
 WaterRenderer::RayView WaterRenderer::describeToRays(const water::WaterDesc& desc,
                                                      shader::RayHitUniforms& uniforms) const {
     RayView view;
@@ -1126,7 +1141,7 @@ WaterRenderer::RayView WaterRenderer::describeToRays(const water::WaterDesc& des
     const glm::vec3 absorption = glm::max(desc.look.absorption, glm::vec3(0.0f));
     const glm::vec3 scattering = glm::max(desc.look.scattering, glm::vec3(0.0f));
     const glm::vec3 extinction = absorption + scattering;
-    uniforms.seaBody = glm::vec4(0.33f * scattering / glm::max(extinction, glm::vec3(1e-6f)), float(m_modes));
+    uniforms.seaBody = glm::vec4(deepReflectance(desc.look), float(m_modes));
     const bool bed = bedLayers() > 0;
     uniforms.seaExtinction = glm::vec4(extinction, bed ? 1.0f : 0.0f);
     if (desc.bounded()) uniforms.seaBounds = glm::vec4(desc.centre, desc.halfExtent);

@@ -110,8 +110,8 @@ buffers), `accel` (acceleration structure builds, refits and compactions; inside
 `tlas`, the top level), `prepass` (the depth prepass for the
 rays, with the G-buffer, the motion vectors and the denoising upscaler's inputs where those are needed), `raytrace`
 (with `rays` (sun, occlusion and local light shadows), `denoise`, `probes`, `reflections` and `indirect` inside; the
-last two include their own filters), `path` (the path tracer), `cloud_noise` (once), `weather` (the weather and
-cloud shadow maps), `clouds` (the volumetric march and its accumulation) and `sky_cube` (where clouds are drawn;
+last two include their own filters), `path` (the path tracer), `cloud_noise` (once), `weather` (the weather map, the heaps' map and
+volumes, and the cloud shadow map), `clouds` (the volumetric march and its accumulation) and `sky_cube` (where clouds are drawn;
 [Clouds](#clouds)), `shadows` (all cascades), `local_shadows` (the local
 lights' shadow maps, where they are not traced), `hdr` (the main pass with
 the sky), `taa`, `upscale` (MetalFX), `bloom` and `tonemap`; the ray tracing, MetalFX and cloud ranges only where
@@ -451,8 +451,8 @@ One run each, in one session on the same machine.
 
 ### Clouds
 
-The clouds of 2026-12-22 cost about twice as much at the same settings: `docs/weather.md`, "Cost", has both in one
-session. What follows was measured before them.
+The clouds of 2026-12-22 cost about twice as much at the same settings, and those of 2026-12-27 add volumes to keep up:
+`docs/weather.md`, "Cost", has the figures of both. What follows was measured before them.
 
 2026-11-07 20:55-20:58, the Mac (Apple M4 Pro), offscreen, the native backend, `--window 1920x1080` and
 `--window 1206x2622` (the iPhone 17's native size in portrait), `--audio-device null`,

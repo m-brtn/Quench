@@ -47,6 +47,11 @@ public:
         glm::mat4 invView{1.0f};
         float nearPlane = 0.1f;
         SimulationView simulationView{};
+        // The clouds that the image already has: where they are along the view rays and, for the volumetric ones, their
+        // light (CloudRenderer::where, marched); the height of their base (m).
+        gpu::TextureSamplerBinding clouds{}, cloudLight{};
+        float cloudBase = 0.0f;
+        gpu::TextureSamplerBinding white{}; // bound in place of one that is not there
     };
     // Outside passes: steps the systems, builds the trails and draws both; returns the image they were drawn into.
     gpu::TextureRef render(gpu::CommandBuffer& commands, SceneImpl& scene, const Frame& frame,

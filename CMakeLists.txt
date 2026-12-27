@@ -448,12 +448,13 @@ if(NOT QUENCH_HEADLESS)
     # its accumulation, the sky with the clouds, the clouds over the scene's surfaces, the 2D layer, the sky cube's
     # faces; their noise, drawn once.
     quench_add_shaders(quench_render NAME render_clouds SOURCE src/render/shaders/clouds.hlsl
-        ENTRIES weather_map_fs:fragment cloud_heaps_fs:fragment cloud_shadow_fs:fragment cloud_shadow_layer_fs:fragment
+        ENTRIES weather_map_fs:fragment cloud_heaps_fs:fragment cloud_heap_solid_fs:fragment
+                cloud_shadow_fs:fragment cloud_shadow_layer_fs:fragment
                 cloud_march_fs:fragment cloud_temporal_fs:fragment sky_clouds_fs:fragment sky_layer_fs:fragment
                 sky_cube_fs:fragment sky_cube_layer_fs:fragment clouds_over_fs:fragment
-                clouds_over_layer_fs:fragment)
+                clouds_over_layer_fs:fragment cloud_layer_where_fs:fragment)
     quench_add_shaders(quench_render NAME render_cloudnoise SOURCE src/render/shaders/cloudnoise.hlsl
-        ENTRIES cloud_noise_fs:fragment)
+        ENTRIES cloud_noise_fs:fragment cloud_noise_level_fs:fragment)
     # The rain and snow (RenderSettings::rain, snow): their occlusion map into the weather maps, the drops' streaks
     # and splashes, the snow's flakes, the shafts and the rainbow (marched, smoothed, upsampled).
     quench_add_shaders(quench_render NAME render_rain SOURCE src/render/shaders/rain.hlsl

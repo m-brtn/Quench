@@ -23,8 +23,11 @@ float3 quenchAtmosphere(float3 dir, float3 sun) {
     const float mv = quenchAirMass(dir.y), ms = quenchAirMass(sun.y);
     const float3 tauV = bR * HR * mv + bM * 1.1 * HM * mv;
     // Most scattering happens well above the ground, where sunlight has crossed only part of the air column (0.35 of
-    // the ground-level air mass); ozone removes the green that the plain model leaves at low sun.
-    const float3 sunT = exp(-((bR * HR + bM * 1.1 * HM) * 0.35 + ozone) * ms - ozone * 0.5 * mv);
+    // the ground-level air mass); ozone removes the green that the plain model leaves at low sun. By day the light near
+    // the horizon is scattered far below that layer: taken through all of it the horizon was a lilac band, bare to
+    // see from high over the haze.
+    const float across = lerp(mv, min(mv, 3.0), smoothstep(0.05, 0.3, sun.y));
+    const float3 sunT = exp(-((bR * HR + bM * 1.1 * HM) * 0.35 + ozone) * ms - ozone * 0.5 * across);
     const float mu = dot(dir, sun);
     const float pR = 0.0596831 * (1.0 + mu * mu);
     const float g = 0.76;
@@ -66,7 +69,8 @@ static const float3 QUENCH_TWILIGHT_TAKES = float3(0.60, 0.38, 0.17); // what is
 // SkyAir.cpp): rgb the sky's radiance just above the horizon, w how much of the twilight's arch lies there.
 float4 quenchHazeRing(float3 dir) {
     const float2 sun = quenchFrame.sunDir.xz;
-    const float toward = dot(dir.xz, sun) * rsqrt(max(dot(dir.xz, dir.xz) * dot(sun, sun), 1e-6));
+    // Straight up and down there is no bearing: there all of them meet, and each would stand as a wedge of its own.
+    const float toward = dot(dir.xz, sun) * rsqrt(max(max(dot(dir.xz, dir.xz), 0.12) * dot(sun, sun), 1e-6));
     const float at = sqrt(saturate(0.5 - 0.5 * toward)) * float(QUENCH_HAZE_RING - 1);
     const int i = min(int(at), QUENCH_HAZE_RING - 2);
     return lerp(quenchFrame.hazeRing[i], quenchFrame.hazeRing[i + 1], at - float(i));
@@ -131,10 +135,14 @@ float quenchHazeDepth(float3 dir) {
                           (quenchFrame.seaHaze.y * (max(dir.y, 0.0) + 0.0105)));
 }
 
-// Sky radiance without the sun disc: the sky pass and the environment light of surfaces.
-float3 skyRadiance(float3 dir) {
+// The sky along a direction as if there were no ground: the light of all of the air that way. The formulas above lie on a
+// flat earth and end at the level of the eye. From an aircraft the horizon lies lower, a sinking of sqrt(2 h / radius), and
+// ended at the eye's level the sky would have a straight line across it there. So its last degrees are bent to go on down
+// to the horizon, by as much as that has sunk: at sea nothing changes.
+float3 quenchSkyAir(float3 dir) {
     const float3 sun = quenchFrame.sunDir.xyz;
-    const float3 d = float3(dir.x, max(dir.y, 0.0), dir.z);
+    const float sunk = sqrt(max(quenchFrame.cameraPos.y, 0.0) * (2.0 / 6.36e6));
+    const float3 d = float3(dir.x, 0.5 * (dir.y + sqrt(dir.y * dir.y + sunk * sunk)), dir.z);
     const float3 gradient = quenchGradientSky(d);
     float3 col = gradient;
     const float atmosphere = quenchFrame.skyGround.w * quenchFrame.sunDir.w;
@@ -149,6 +157,12 @@ float3 skyRadiance(float3 dir) {
         const float3 through = exp(-quenchHazeDepth(d) * quenchHazeSpectrum());
         col = col * through + quenchHazeLight(d) * (1.0 - through);
     }
+    return col;
+}
+
+// Sky radiance without the sun disc: the sky pass and the environment light of surfaces.
+float3 skyRadiance(float3 dir) {
+    const float3 col = quenchSkyAir(dir);
     // Below the horizon: the ground color, through haze near the horizon.
     const float3 below = lerp(quenchFrame.fogColor.rgb * 0.85, quenchFrame.skyGround.rgb, saturate(-dir.y * 4.0));
     return dir.y < 0.0 ? lerp(col, below, saturate(-dir.y * 12.0)) : col;

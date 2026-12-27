@@ -7,6 +7,7 @@
 #include <render_frame_shaders.h>
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 namespace quench::render::detail {
@@ -61,8 +62,10 @@ std::uint32_t SkyCube::draw(gpu::CommandBuffer& commands, shader::FrameUniforms&
     if (!ready()) return 0;
     // The camera's height counts in the moist air over a sea only (quenchHazeDepth).
     const float above = fu.seaHaze.x > 0.0f ? std::max(fu.cameraPos.y - fu.fogParams.z, 0.0f) : 0.0f;
+    // The horizon sinks with it too (quenchSkyAir), by a few degrees at most: drawn again for every third of a texel.
+    const float sunk = std::round(std::sqrt(std::max(fu.cameraPos.y, 0.0f) * (2.0f / 6.36e6f)) / 0.004f);
     Sky sky{.light = {fu.sunDir, fu.skyZenith, fu.skyHorizon, fu.skyGround, fu.sunGlow, fu.fogColor, fu.seaHaze,
-                      fu.seaHazeColor, fu.overcast, glm::vec4(fu.skyAmbient.w, fu.groundAmbient.w, above, 0.0f)}};
+                      fu.seaHazeColor, fu.overcast, glm::vec4(fu.skyAmbient.w, fu.groundAmbient.w, above, sunk)}};
     std::copy(std::begin(fu.hazeRing), std::end(fu.hazeRing), sky.ring.begin());
     std::uint32_t faces = 0;
     if (!m_valid || sky != m_drawn) {

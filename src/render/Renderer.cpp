@@ -803,14 +803,14 @@ struct RendererImpl {
     std::vector<shader::VelocityInstance> velocityData;
     std::vector<glm::mat4> normalMatrices;
     std::vector<std::uint8_t> drawable;
-    std::vector<Item> opaque, transparent, moved;
+    std::vector<Item> opaque, laid, transparent, moved; // laid: blended, on a surface (MaterialDesc::onSurface)
     std::array<std::vector<Item>, kMaxCascades> shadowItems, transmittanceItems;
     struct LodRange {
         std::uint32_t first, count;
         bool operator==(const LodRange&) const = default;
     };
     std::vector<LodRange> lodRanges;
-    std::vector<Batch> opaqueBatches, transparentBatches, velocityBatches, velocityCutoutBatches;
+    std::vector<Batch> opaqueBatches, laidBatches, transparentBatches, velocityBatches, velocityCutoutBatches;
     std::array<std::vector<Batch>, kMaxCascades> shadowBatches, transmittanceBatches;
     // Local light shadow maps (RenderSettings::localShadowMapSize, without ray tracing): one layer each.
     struct LocalShadowMap {
@@ -1364,9 +1364,9 @@ void RendererImpl::applySettings() {
             std::format("translucent shadows: no {} texture array to render to; dithered into the depth map",
                         gpu::formatInfo(transmittanceFormat).name));
     if (settings.sky && settings.clouds == Clouds::Volumetric && next.clouds == Clouds::Layer)
-        fallbacks.push_back(std::format("volumetric clouds: no {} 3D texture and Rgba16Float targets to render to, or "
-                                        "their pipelines failed; the 2D cloud layer",
-                                        gpu::formatInfo(ldrFormat).name));
+        fallbacks.emplace_back(
+            "volumetric clouds: no Rgb10a2Unorm and R16Float 3D textures to sample or no Rgba16Float "
+            "targets, or their pipelines failed; the 2D cloud layer");
     if (settings.sky && settings.clouds != Clouds::Off && next.clouds == Clouds::Off)
         fallbacks.emplace_back("clouds: their pipelines failed; none");
     if (next.clouds != Clouds::Off && settings.skyCubeSize > 0 && !next.skyCube)
@@ -3500,7 +3500,10 @@ void RendererImpl::bindMaterial(gpu::RenderPass& pass, const SceneImpl& scene, c
     u.weather = glm::vec4(std::clamp(m.wetness, 0.0f, 1.0f), std::clamp(m.puddles, 0.0f, 1.0f), m.water ? 1.0f : 0.0f,
                           m.water ? 0.0f : std::clamp(m.snow, 0.0f, 1.0f));
     u.coat = glm::vec4(std::clamp(m.clearCoat, 0.0f, 1.0f), std::clamp(m.clearCoatRoughness, 0.03f, 1.0f),
-                       std::clamp(m.clearCoatReflectance, 0.0f, 1.0f), lit ? 1.0f : 0.0f);
+                       std::clamp(m.clearCoatReflectance, 0.0f, 1.0f),
+                       m.blend == BlendMode::Additive ? -1.0f
+                       : lit                          ? 1.0f
+                                                      : 0.0f);
     pass.pushUniforms(kFragment, 2, u);
     pass.bindSamplers(kFragment, 1, bindings);
 }
@@ -4160,6 +4163,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     depthCopied = false; // the passes before the copy draw soft edges hard
     // ---- Draw lists
     opaque.clear();
+    laid.clear();
     transparent.clear();
     moved.clear();
     for (auto& s : shadowItems) s.clear();
@@ -4216,7 +4220,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                                     cameraPos.y > scene.water->level
                                 ? settings.waterNearReach
                                 : 0.0f;
-    float sceneTop = -1e30f; // the highest point of the opaque surfaces in view, by their bounding spheres (m)
+    float sceneTop = -1e30f;    // the highest point of the opaque surfaces in view, by their bounding spheres (m)
+    float standingTop = -1e30f; // and of the blended ones that stand free
     for (std::uint32_t i = 0; i < slots; ++i) {
         InstanceEntry* inst = scene.instances.slot(i);
         if (!inst || !inst->desc.visible || (inst->page && scene.pageRoots[inst->page - 1].children[0])) continue;
@@ -4252,7 +4257,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             wantsSlopes |= m.waterSlopes && !m.waterLight;
             wantsWaterLight |= m.waterLight;
             wantsBehind |= m.softness > 0.0f && m.blend != BlendMode::Opaque;
-            if (m.blend == BlendMode::Opaque) {
+            if (m.blend == BlendMode::Opaque || !m.onSurface) {
                 // A rigid mesh by its box (a wide ground's sphere reaches as high as it is wide), others by their
                 // sphere.
                 float top = center.y + radius;
@@ -4261,7 +4266,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                     top = std::min(top, center.y + std::abs(model[0].y) * h.x + std::abs(model[1].y) * h.y +
                                             std::abs(model[2].y) * h.z);
                 }
-                sceneTop = std::max(sceneTop, top);
+                float& highest = m.blend == BlendMode::Opaque ? sceneTop : standingTop;
+                highest = std::max(highest, top);
             }
             const Shading shading =
                 !localMaps.empty() && (!screenLocal || m.blend != BlendMode::Opaque) && surface->localShadowFragment
@@ -4348,7 +4354,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                         panes |= item.depth != nullptr;
                         if (item.depth) cover(paneArea);
                     }
-                    transparent.push_back(item);
+                    (m.onSurface ? laid : transparent).push_back(item);
                 }
                 // What shows in and through a pane keeps its own motion: with the windscreen's, the view from the helm
                 // of a pitching boat would smear. A pane has a clear coat or lets most of the light through.
@@ -4544,8 +4550,9 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         return std::tuple(a.key, a.depth == nullptr, a.distance) < std::tuple(b.key, b.depth == nullptr, b.distance);
     });
     if (waterNear > 0.0f) std::ranges::stable_partition(opaque, [](const Item& item) { return !item.near; });
-    std::sort(transparent.begin(), transparent.end(),
-              [](const Item& a, const Item& b) { return a.distance > b.distance; });
+    for (std::vector<Item>* blended : {&laid, &transparent})
+        std::sort(blended->begin(), blended->end(),
+                  [](const Item& a, const Item& b) { return a.distance > b.distance; });
     deformSurfaces(scene, commands, fu);
     instanceData.clear();
     buildBatches(scene, opaque, opaqueBatches);
@@ -4574,6 +4581,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     const bool needDepth = stats.clusterLodCommands || (pages.roots && drivenZ);
     stats.clusterDepthTemporal = temporal && !stats.clusterDepthBypassed && needDepth;
     if (!stats.clusterDepthTemporal) stats.clusterDepthReused = false;
+    buildBatches(scene, laid, laidBatches);
     buildBatches(scene, transparent, transparentBatches);
     const auto byKey = [](const Item& a, const Item& b) { return a.key < b.key; };
     std::uint32_t transmittanceMask = 0;
@@ -4650,7 +4658,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         }
         velocityData.push_back({inst.desc.transform, inst.previous});
     }
-    stats.instances = std::uint32_t(opaque.size() + transparent.size());
+    stats.instances = std::uint32_t(opaque.size() + laid.size() + transparent.size());
     stats.movedInstances = std::uint32_t(moved.size());
     // Timed ranges (gpu::Caps::gpuPassTiming): docs/render.md, "Statistics".
     commands.beginTiming("upload");
@@ -4772,7 +4780,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                    .prevViewProjStable = fu.prevViewProj,
                    .cut = cut,
                    .sequence = sequenceIndex,
-                   .maps = weatherMaps ? &weatherMaps : nullptr},
+                   .maps = weatherMaps ? &weatherMaps : nullptr,
+                   .sea = scene.water && effects.water != Water::Off ? water.fromAfar(*scene.water) : glm::vec4(0.0f)},
                   fu, stats);
     const bool clearSkyCube = fu.skyCube.x <= 0.0f;
     if (clearSkyCube) {
@@ -5113,6 +5122,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 pass.bindStorageBuffers(kVertex, 0, {&instances, 1});
                 bindPrepassFrame(pass);
                 std::uint32_t draws = 0;
+                drawBatches(pass, laidBatches, -1, draws, true);
                 drawBatches(pass, transparentBatches, -1, draws, true);
                 pass.end();
                 rayTracing.tracePanes(commands, hu, lu, paneArea.whole() ? gpu::Rect{} : paneArea.pixels(rw, rh));
@@ -5467,7 +5477,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     // drawn over the image between the opaque surfaces with the sky and the transparent ones, which cuts the HDR
     // pass in two there. Only where they can be: with a camera or surfaces at the cloud base or higher.
     const bool cloudsOver = !pathFrame && settings.sky && settings.cloudsOverScene && support.sampledDepth &&
-                            clouds.drawsSky() && clouds.drawsOver(cameraPos.y, sceneTop);
+                            clouds.drawsSky() && clouds.drawsOver(cameraPos.y, std::max(sceneTop, standingTop));
     stats.cloudsOverScene = cloudsOver;
     // Transparent surfaces that fade in front of what stands behind them (MaterialDesc::softness) read a copy of the
     // depth, taken after the water.
@@ -5611,14 +5621,21 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 {grid ? gpu::TextureRef(rayTracing.probeIrradiance()) : gpu::TextureRef(white), linearClamp},
                 {grid ? gpu::TextureRef(rayTracing.probeDistance()) : gpu::TextureRef(white), linearClamp}};
             shader::FrameUniforms transparentFrame = fu;
-            transparentFrame.options.w = float((rayBits & (1u | 2u | 32u)) | (panesTraced ? 256u : 0u));
-            const gpu::TextureSamplerBinding paneTraced[] = {
-                {white, pointClamp},
-                {panesTraced ? gpu::TextureRef(rayTracing.paneMirror()) : gpu::TextureRef(white), pointClamp},
-                {white, pointClamp},
-                {white, pointClamp}};
+            // Whether the clouds lie over the image already, so that blended surfaces have to find out what of them is
+            // in front of themselves.
+            bool cloudsLaid = false;
             const auto bindFrame = [&](bool opaqueSurfaces) {
-                if (!opaqueSurfaces && rayBits != 0) pass.pushUniforms(kFragment, 0, transparentFrame);
+                const gpu::TextureSamplerBinding cloudsAt = cloudsLaid ? clouds.where() : gpu::TextureSamplerBinding{};
+                const gpu::TextureSamplerBinding paneTraced[] = {
+                    {white, pointClamp},
+                    {panesTraced ? gpu::TextureRef(rayTracing.paneMirror()) : gpu::TextureRef(white), pointClamp},
+                    {white, pointClamp},
+                    cloudsAt.texture ? cloudsAt : gpu::TextureSamplerBinding{white, pointClamp}};
+                if (!opaqueSurfaces && (rayBits != 0 || cloudsAt.texture)) {
+                    transparentFrame.options.w = float((rayBits & (1u | 2u | 32u)) | (panesTraced ? 256u : 0u) |
+                                                       (cloudsAt.texture ? 1024u : 0u));
+                    pass.pushUniforms(kFragment, 0, transparentFrame);
+                }
                 pass.pushUniforms(kFragment, 1, lu);
                 pass.bindSampler(kFragment, 0, shadowBinding);
                 pass.bindSampler(kFragment, 5, transmittanceBinding);
@@ -5668,7 +5685,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             for (const PassId id : passOrder)
                 if (const PassEntry* e = passes.get(id); e && e->stage == PassStage::Transparent)
                     transparentPasses = true;
-            const bool more = !transparentBatches.empty() || transparentPasses;
+            const bool more = !laidBatches.empty() || !transparentBatches.empty() || transparentPasses;
             if (stats.clusterDepthTemporal) {
                 // Capture before the water writes depth. Share its pass boundary
                 // (or the clouds') and only reopen for remaining transparency.
@@ -5756,14 +5773,24 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 copyDepth(commands);
             }
             if ((waterDrawn || copiesDepth) && !cloudsOver && more && reopen(keepDepth)) bindFrame(true);
+            const auto drawLaid = [&] {
+                bindFrame(false);
+                drawBatches(pass, laidBatches, -1, stats.draws);
+            };
             if (cloudsOver) {
+                // What lies on the surfaces is under the clouds with them.
+                if (!laidBatches.empty() && (pass || reopen(true))) drawLaid();
                 // The second half of the pass goes on with the image and the depth as they are (the frame's uniforms
                 // stay pushed: Clouds::drawOver pushes the same ones).
                 if (pass) pass.end();
                 clouds.drawOver(commands, hdr, depth, fu);
-                if (more && reopen(keepDepth)) bindFrame(true); // what a game's pass finds bound after the sky
+                cloudsLaid = true;
+                // A game's pass finds bound what a blended surface does: where the clouds are, at sampler 9, and in the
+                // frame's uniforms the bit that says so.
+                if ((!transparentBatches.empty() || transparentPasses) && reopen(keepDepth)) bindFrame(false);
             }
             if (pass) {
+                if (!cloudsOver && !laidBatches.empty()) drawLaid();
                 if (!transparentBatches.empty()) {
                     bindFrame(false);
                     drawBatches(pass, transparentBatches, -1, stats.draws);
@@ -5792,7 +5819,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
              .density = std::max(0.f, settings.rainShaftDensity),
              .rainbow = settings.rainbow,
              .sequence = sequenceIndex,
-             .cloudsInFront = cameraPos.y >= clouds.cloudBase() ? clouds.marched() : gpu::TextureSamplerBinding{}},
+             .cloudsInFront = cameraPos.y >= clouds.cloudBase() ? clouds.through() : gpu::TextureSamplerBinding{}},
             weatherMaps, pointClamp, linearClamp, fu);
         commands.endTiming();
         stats.rainShafts = true;
@@ -5933,6 +5960,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     if (particlesDrawn) {
         const bool intoHistory =
             taaResolve && image.native == gpu::TextureRef(history[std::size_t(historyIndex)]).native;
+        // Also from the ground, where nothing else reaches up to the clouds.
+        const bool behindClouds = settings.sky && settings.cloudsOverScene && support.sampledDepth && clouds.drawsSky();
         image = particles.render(commands, scene,
                                  {.mode = particleMode,
                                   .time = view.time,
@@ -5944,7 +5973,11 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                                   .proj = proj,
                                   .invView = invView,
                                   .nearPlane = view.nearPlane,
-                                  .simulationView = SimulationView(view.view, view.fovY, aspect)},
+                                  .simulationView = SimulationView(view.view, view.fovY, aspect),
+                                  .clouds = behindClouds ? clouds.where() : gpu::TextureSamplerBinding{},
+                                  .cloudLight = behindClouds ? clouds.marched() : gpu::TextureSamplerBinding{},
+                                  .cloudBase = clouds.cloudBase(),
+                                  .white = {white, linearClamp}},
                                  pointClamp, fu, stats);
     }
 

@@ -10,7 +10,8 @@
 //
 // Bindings: particle_step_cs uniform slot 0 ParticleUniforms; the draws uniform slot 0 FrameUniforms
 // (quench/Frame.hlsli) and slot 1 ParticleDrawUniforms (ParticleUniforms.h), vertex and fragment; the vertex shaders
-// read their buffer from storage slot 0, the fragment shaders the scene's depth from texture 0.
+// read their buffer from storage slot 0, the fragment shaders the scene's depth from texture 0 and the clouds in front
+// of the scene from textures 1 and 2 (ParticleDrawUniforms::light.y).
 //
 // Every particle is premultiplied: additive ones write alpha 0 (light added to what is behind), alpha-blended ones
 // their coverage; one blend state (One, OneMinusSrcAlpha) draws both.
@@ -66,6 +67,7 @@ void particle_step_cs(uint3 id : SV_DispatchThreadID) {
 // ---------------------------------------------------------------- the draws
 
 #if !defined(QUENCH_ENTRY_particle_step_cs)
+#include "quench/Clouds.hlsli"
 #include "quench/Common.hlsli"
 #include "quench/Fog.hlsli"
 #include "quench/Frame.hlsli"
@@ -82,7 +84,9 @@ struct ParticleOut {
     // z the motion's length in radii. Trails: x across (-1..1).
     float3 coord : TEXCOORD0;
     float4 color : TEXCOORD1; // premultiplied: rgb the light it sends, a its coverage (0 additive)
-    float2 info : TEXCOORD2;  // x: its distance from the camera (m), y: its random 0..1
+    // x: its depth along the view (m), y: its random 0..1, z: its distance (m) for the clouds before it, 0 where there
+    // can be none
+    float3 info : TEXCOORD2;
 };
 
 // The two triangles of a quad: x -1..1, y -1..1.
@@ -94,7 +98,7 @@ ParticleOut particleCulled() {
     o.position = float4(-2.0, -2.0, -2.0, 1.0); // outside the clip volume: all six corners, no area
     o.coord = float3(0.0, 0.0, 0.0);
     o.color = float4(0.0, 0.0, 0.0, 0.0);
-    o.info = float2(0.0, 0.0);
+    o.info = float3(0.0, 0.0, 0.0);
     return o;
 }
 
@@ -114,6 +118,9 @@ float4 particleFinish(float3 color, float opacity, float3 P, float distance) {
     if (pd.fade.y > 0.0) opacity *= saturate((distance - pd.camera.w) / pd.fade.y);
     return float4(color * opacity, alpha ? opacity : 0.0);
 }
+
+// No cloud lies between a place under their base and a camera under it.
+float distanceForClouds(float3 P, float distance) { return max(P.y, pd.camera.y) < pd.light.z ? 0.0 : distance; }
 
 #if defined(QUENCH_ENTRY_particle_vs)
 StructuredBuffer<float4> instances : QUENCH_STORAGE(0);
@@ -160,7 +167,7 @@ ParticleOut particle_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     o.position = position;
     const float distance = length(P - pd.camera.xyz);
     o.color = particleFinish(color, opacity, P, distance);
-    o.info = float2(c0.w, frac(float(iid) * 0.618034)); // a puff's shape: one per slot
+    o.info = float3(c0.w, frac(float(iid) * 0.618034), distanceForClouds(P, distance)); // a puff's shape: one per slot
     return o;
 }
 #endif
@@ -256,8 +263,9 @@ ParticleOut trail_vs(uint vid : SV_VertexID) {
     o.position = c0;
     o.position.xy += across * (corner.x * halfWidth) / halfTarget * c0.w;
     o.coord = float3(corner.x, 0.0, 0.0);
-    o.color = particleFinish(color.rgb, color.a * thin * facing, p.xyz, length(p.xyz - pd.camera.xyz));
-    o.info = float2(c0.w, 0.0);
+    const float distance = length(p.xyz - pd.camera.xyz);
+    o.color = particleFinish(color.rgb, color.a * thin * facing, p.xyz, distance);
+    o.info = float3(c0.w, 0.0, distanceForClouds(p.xyz, distance));
     return o;
 }
 #endif
@@ -265,6 +273,10 @@ ParticleOut trail_vs(uint vid : SV_VertexID) {
 #if defined(QUENCH_ENTRY_particle_fs) || defined(QUENCH_ENTRY_trail_fs)
 Texture2D<float> depthTex : QUENCH_TEXTURE(0);
 SamplerState depthSampler : QUENCH_SAMPLER(0);
+Texture2D<float4> cloudWhereTex : QUENCH_TEXTURE(1); // quenchCloudsTaken
+SamplerState cloudWhereSampler : QUENCH_SAMPLER(1);
+Texture2D<float4> cloudTex : QUENCH_TEXTURE(2); // premultiplied, a what they let through
+SamplerState cloudSampler : QUENCH_SAMPLER(2);
 
 // How much of a fragment at `distance` (m along the view) is in front of the scene: 0 behind it, fading in over the
 // softness (reversed depth: the scene's distance is near / depth).
@@ -274,6 +286,29 @@ float particleDepthFade(float4 position, float distance) {
     const float gap = scene - distance;
     if (gap <= 0.0) return 0.0;
     return pd.fade.x > 0.0 ? saturate(gap / pd.fade.x) : 1.0;
+}
+
+// A premultiplied fragment behind the clouds that the image already has: what it sends comes through those in front of
+// it, and what it covers keeps their light, as the image has it: with a flash in them and the fog before them
+// (cloudsSeen in clouds.hlsl).
+float4 particleBehindClouds(float4 color, ParticleOut vin) {
+    [branch] if (pd.light.y > 0.0 && vin.info.z > 0.0) {
+        const float2 uv = vin.position.xy * pd.target.zw;
+        const float3 where = cloudWhereTex.SampleLevel(cloudWhereSampler, uv, 0.0).rgb;
+        const float taken = quenchCloudsTaken(where, vin.info.z);
+        if (pd.light.y < 1.5) return color * (1.0 - taken);
+        color.rgb *= 1.0 - taken;
+        [branch] if (color.a * taken > 0.001) {
+            const float4 clouds = cloudTex.SampleLevel(cloudSampler, uv, 0.0);
+            const float whole = max(1.0 - clouds.a, 1e-3);
+            const float2 at = (vin.position.xy - 0.5 * pd.target.xy) / pd.right.w;
+            const float3 dir = normalize(cross(pd.up.xyz, pd.right.xyz) + pd.right.xyz * at.x - pd.up.xyz * at.y);
+            const float4 fog = quenchFogBefore(dir, where.r / where.b * 1000.0);
+            const float3 light = lerp(clouds.rgb + quenchCloudFlash(dir) * whole, fog.rgb * whole, fog.a);
+            color.rgb += light * (color.a * min(taken / whole, 1.0));
+        }
+    }
+    return color;
 }
 #endif
 
@@ -327,7 +362,7 @@ float particleShape(float3 coord, float random) {
 float4 particle_fs(ParticleOut vin) : SV_Target0 {
     const float fade = particleDepthFade(vin.position, vin.info.x);
     if (fade <= 0.0) discard;
-    return vin.color * (particleShape(vin.coord, vin.info.y) * fade);
+    return particleBehindClouds(vin.color * (particleShape(vin.coord, vin.info.y) * fade), vin);
 }
 #endif
 
@@ -338,7 +373,7 @@ float4 trail_fs(ParticleOut vin) : SV_Target0 {
     if (fade <= 0.0) discard;
     const float x = vin.coord.x;
     const float edge = saturate(1.0 - x * x);
-    return vin.color * (edge * (0.35 + 0.65 * exp(-x * x * 7.0)) * fade);
+    return particleBehindClouds(vin.color * (edge * (0.35 + 0.65 * exp(-x * x * 7.0)) * fade), vin);
 }
 #endif
 

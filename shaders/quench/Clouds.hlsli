@@ -17,7 +17,29 @@
 // also says at what height the clouds on that line are (g their mean height, b its deviation, km, each times
 // 1 - r): a point takes the share of them above it, none before mean - 1.73 deviations, all past mean + 1.73 (the
 // ends of an even spread), so a mountain is in the clouds' shadow below them and in the sun above them.
-float quenchCloudShadow(Texture2D<float4> maps, SamplerState s, float3 P, float outside) {
+// A texel is some 47 m wide and in a cloud's shadow or beside it: read as it is, the shadow's outline would be a
+// staircase. `smoothed` rounds it (a cubic B-spline in four readings).
+float3 quenchCloudShadowMap3(Texture2D<float4> maps, SamplerState s, float2 uv, bool smoothed) {
+    // Clamped to the region's edge texels, as a texture of its own would be.
+    const float size = float(QUENCH_RAIN_MAP_ROW);
+    const float edge = 0.5 / size;
+    const float rows = size / float(QUENCH_WEATHER_MAPS_HEIGHT);
+    if (!smoothed) return maps.SampleLevel(s, float2(uv.x, clamp(uv.y, edge, 1.0 - edge) * rows), 0.0).rgb;
+    const float2 p = uv * size - 0.5;
+    const float2 f = frac(p);
+    const float2 g = 1.0 - f;
+    const float2 w0 = g * g * g / 6.0;
+    const float2 w3 = f * f * f / 6.0;
+    const float2 w1 = 2.0 / 3.0 - 0.5 * f * f * (2.0 - f);
+    const float2 low = w0 + w1;
+    const float2 a = (floor(p) - 0.5 + w1 / low) / size;
+    const float2 b = (floor(p) + 1.5 + w3 / (1.0 - low)) / size;
+    const float2 v = clamp(float2(a.y, b.y), edge, 1.0 - edge) * rows;
+    return lerp(lerp(maps.SampleLevel(s, float2(b.x, v.y), 0.0).rgb, maps.SampleLevel(s, float2(a.x, v.y), 0.0).rgb, low.x),
+                lerp(maps.SampleLevel(s, float2(b.x, v.x), 0.0).rgb, maps.SampleLevel(s, float2(a.x, v.x), 0.0).rgb, low.x), low.y);
+}
+
+float quenchCloudShadow(Texture2D<float4> maps, SamplerState s, float3 P, float outside, bool smoothed) {
     if (quenchFrame.cloudShadow.w <= 0.0) return 1.0;
     const float3 sun = quenchFrame.sunDir.xyz;
     const float2 ground = P.xz - sun.xz * (P.y / max(sun.y, 0.05));
@@ -25,10 +47,7 @@ float quenchCloudShadow(Texture2D<float4> maps, SamplerState s, float3 P, float 
     const float2 off = abs(uv - 0.5) * 2.0;
     const float beyond = smoothstep(0.9, 1.0, max(off.x, off.y));
     [branch] if (beyond >= 1.0) return outside;
-    // Clamped to the region's edge texels, as a texture of its own would be.
-    const float edge = 0.5 / float(QUENCH_RAIN_MAP_ROW);
-    const float v = clamp(uv.y, edge, 1.0 - edge) * (float(QUENCH_RAIN_MAP_ROW) / float(QUENCH_WEATHER_MAPS_HEIGHT));
-    const float3 m = maps.SampleLevel(s, float2(uv.x, v), 0.0).rgb;
+    const float3 m = quenchCloudShadowMap3(maps, s, uv, smoothed);
     float through = m.r;
     const float taken = 1.0 - m.r;
     [branch] if (taken > 0.004) {
@@ -40,9 +59,42 @@ float quenchCloudShadow(Texture2D<float4> maps, SamplerState s, float3 P, float 
     return lerp(through, outside, beyond);
 }
 
-// The same, fading to the share of the sun's light that the cover around the camera lets through.
+// In one reading, for the many steps of a ray through the air.
+float quenchCloudShadow(Texture2D<float4> maps, SamplerState s, float3 P, float outside) {
+    return quenchCloudShadow(maps, s, P, outside, false);
+}
+
+// On a surface, fading to the share of the sun's light that the cover around the camera lets through.
 float quenchCloudShadow(Texture2D<float4> maps, SamplerState s, float3 P) {
-    return quenchCloudShadow(maps, s, P, 1.0 - quenchFrame.overcast.w);
+    return quenchCloudShadow(maps, s, P, 1.0 - quenchFrame.overcast.w, true);
+}
+
+// The clouds in front of what is drawn after them. The volumetric clouds say of every view ray where on it they are
+// (render's cloud_march_fs, accumulated over the frames; the 2D layer says the same of itself): r their mean distance
+// and g the deviation about it (km), both times b, the share of the light behind them that they take.
+//
+// quenchCloudsFront: how much of a ray's clouds lies in front of a point at `distance` (m) on it: none before mean -
+// 1.73 deviations (or before the eye, for a camera in a cloud), all past mean + 1.73 (the ends of an even spread with
+// that mean and deviation), in proportion between. Right where the ray's clouds lie together, in front of the point or
+// behind it; where a thin cloud before the point and a thick one far behind it share a ray, the near one counts for less
+// than it is.
+float quenchCloudsFront(float3 clouds, float distance) {
+    if (clouds.b <= 0.002) return 0.0;
+    const float mean = clouds.r / clouds.b;
+    const float spread = max(clouds.g / clouds.b, 0.005) * 1.73;
+    const float from = max(mean - spread, 0.0);
+    return saturate((distance * 0.001 - from) / (mean + spread - from));
+}
+
+// The share of a point's light that the clouds in front of it take. For what is blended over an image that already has
+// its clouds: its own share of the pixel goes down by this, and the pixel keeps the image's clouds.
+float quenchCloudsTaken(float3 clouds, float distance) { return clouds.b * quenchCloudsFront(clouds, distance); }
+
+// What a flash of lightning adds to clouds that hide all behind them, along a ray: it lights them from within, around
+// it the most.
+float3 quenchCloudFlash(float3 dir) {
+    const float around = exp((dot(dir, quenchFrame.lightning.xyz) - 1.0) * 6.0);
+    return quenchFrame.lightningColor.rgb * (quenchFrame.lightning.w * (around + 0.1));
 }
 
 // The sky with the scene's clouds as one overcast amount: the plain sky blended toward the radiance of the cloud

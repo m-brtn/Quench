@@ -36,7 +36,8 @@ vec3 atmosphere(const vec3& dir, const vec3& sun) {
     constexpr float kMie = 3.0e-3f, kRayleighHeight = 8.0f, kMieHeight = 1.2f;
     const float view = airMass(dir.y), toSun = airMass(sun.y);
     const vec3 depth = rayleigh * kRayleighHeight + kMie * 1.1f * kMieHeight;
-    const vec3 light = glm::exp(-(depth * 0.35f + ozone) * toSun - ozone * (0.5f * view));
+    const float across = glm::mix(view, std::min(view, 3.0f), glm::smoothstep(0.05f, 0.3f, sun.y));
+    const vec3 light = glm::exp(-(depth * 0.35f + ozone) * toSun - ozone * (0.5f * across));
     const float mu = glm::dot(dir, sun);
     return light * (rayleigh * (0.0596831f * (1.0f + mu * mu)) + kMie * 0.0795775f * phase(0.76f, mu, 1e-4f)) /
            (rayleigh + kMie) * (1.0f - glm::exp(-depth * view));

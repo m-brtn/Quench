@@ -29,9 +29,9 @@ public:
     bool init(gpu::Device& device, gpu::TextureFormat hdrFormat, gpu::TextureFormat depthFormat,
               std::uint32_t& pipelines);
     bool ready() const { return static_cast<bool>(m_skyLayerPipeline); }
-    // What the device can do (before init): sample an Rgba8Unorm 3D texture, render to an Rgba8Unorm 2D array (its
-    // layers are copied into the 3D noise) and to Rgba16Float targets (the volumetric clouds); render to and sample an
-    // Rgba16Float cube (the sky cube).
+    // What the device can do (before init). The volumetric clouds: sample 3D textures of Rgb10a2Unorm (the noise) and
+    // R16Float (the heaps), render to what is copied into them, an Rgb10a2Unorm 2D array and R16Float targets, and to
+    // Rgba16Float targets. The sky cube: render to and sample an Rgba16Float cube.
     static bool volumeSupported(gpu::Device& device);
     static bool cubeSupported(gpu::Device& device);
 
@@ -46,6 +46,7 @@ public:
         std::uint64_t sequence = 0; // frames since the last cut
         // The weather maps (Rain.h, kWeatherMapsFormat): the shadow is drawn into their first region; null: none.
         const gpu::Texture* maps = nullptr;
+        glm::vec4 sea{0.0f}; // CloudUniforms::sea: WaterRenderer::fromAfar() of the scene's open sea
     };
     // Outside passes, before the HDR pass: the cloud passes with `fu` in fragment slot 0 (pushed here), then the
     // cloud fields of `fu` (cloudShadow, skyCube, overcast) and the light under the clouds (its ambient and fog
@@ -59,7 +60,7 @@ public:
     // cloud base, or surfaces up to `sceneTop` (m) that reach it.
     bool drawsOver(float cameraHeight, float sceneTop) const;
     // After the HDR pass's opaque surfaces and sky, in a pass of its own over `hdr`: the clouds in front of the
-    // surfaces, by the scene's `depth` (sampled).
+    // surfaces, by the scene's `depth` (sampled). For the 2D layer also the map that where() and through() give.
     void drawOver(gpu::CommandBuffer& commands, const gpu::Texture& hdr, const gpu::Texture& depth,
                   const shader::FrameUniforms& fu);
     // This frame's shadow is in the weather maps (surface sampler 14).
@@ -74,9 +75,13 @@ public:
     gpu::TextureSamplerBinding weatherMap() const { return {m_weatherMap, m_weatherSampler}; }
     glm::vec4 weatherMapPlace() const;
     float cloudBase() const { return m_uniforms.layer.x; }
-    // The volumetric clouds drawn this frame along each view ray (premultiplied radiance, transmittance in a); no
-    // texture without them.
+    // For what is drawn after drawOver() (no texture without it, but for the volumetric clouds): the clouds along each
+    // view ray. marched(): the volumetric ones' light (premultiplied radiance, transmittance in a; none for a storm's
+    // bank from below, which stormSky lights). where(): at what distances they are (quenchCloudsTaken in
+    // quench/Clouds.hlsli). through(): in a what they let through.
     gpu::TextureSamplerBinding marched() const;
+    gpu::TextureSamplerBinding where() const;
+    gpu::TextureSamplerBinding through() const;
     // Frees the targets and the 3D noise (clouds off).
     void release();
 
@@ -86,24 +91,50 @@ private:
     // The march's size and the accumulated clouds'.
     bool ensureTargets(std::uint32_t width, std::uint32_t height, std::uint32_t fullWidth, std::uint32_t fullHeight);
     bool ensureCube(std::uint32_t size);
-    bool drawHeaps(gpu::CommandBuffer& commands, const shader::WeatherUniforms& wu, glm::vec2 camXz, bool fresh);
+    bool ensureHeaps();
+    bool drawHeaps(gpu::CommandBuffer& commands, const shader::WeatherUniforms& wu, glm::vec2 camXz);
     bool createTexture(gpu::Texture& out, const gpu::TextureDesc& desc);
 
     gpu::Device* m_device = nullptr;
     gpu::Sampler m_weatherSampler, m_noiseSampler, m_highSampler, m_cubeSampler, m_pointSampler, m_linearSampler;
-    gpu::GraphicsPipeline m_noisePipeline, m_volumeNoisePipeline, m_heapPipeline, m_weatherPipeline, m_shadowPipeline,
-        m_shadowLayerPipeline, m_marchPipeline, m_temporalPipeline, m_skyPipeline, m_skyLayerPipeline, m_overPipeline,
-        m_overLayerPipeline, m_cubePipeline, m_cubeLayerPipeline;
+    gpu::GraphicsPipeline m_noisePipeline, m_volumeNoisePipeline, m_noiseLevelPipeline, m_heapPipeline, m_solidPipeline,
+        m_weatherPipeline, m_shadowPipeline, m_shadowLayerPipeline, m_marchPipeline, m_temporalPipeline, m_skyPipeline,
+        m_skyLayerPipeline, m_overPipeline, m_overLayerPipeline, m_layerWherePipeline, m_cubePipeline,
+        m_cubeLayerPipeline;
     gpu::Texture m_layerNoise, m_highNoise, m_shapeNoise, m_detailNoise;
     bool m_noiseFailed = false;
-    // The heaped clouds from above (clouds.hlsl, cloud_heaps_fs), a near map and a wide one, drawn strip by strip in
-    // turns; the weather and the place in the air (m) of the last frame.
-    std::array<gpu::Texture, 2> m_heapMaps;
-    shader::WeatherUniforms m_heapWeather{};
-    glm::vec2 m_heapCentre{0.0f};
-    std::uint32_t m_heapTurn = 0;
+    // The heaped clouds (clouds.hlsl): a map of them from above (cloud_heaps_fs) and two solids, a near one and a wide
+    // one (cloud_heap_solid_fs), all drawn strip by strip in turns. A solid's level is drawn into a 2D texture and
+    // copied into the volume when it is whole.
+    struct HeapSolid {
+        gpu::Texture volume, level;
+        std::uint32_t turn = 0;    // the next strip
+        std::uint32_t missing = 0; // the strips to draw before it holds the clouds of this weather
+        float owed = 0.0f;         // the strips that are due, with the part of one
+        float hurry = 0.0f;        // of those, what the camera's way or other weather made due: they do not wait
+        float share = 0.0f;        // how much it counts
+    };
+    gpu::Texture m_heapMap;
+    std::uint32_t m_heapStrip = 0; // the next one
+    float m_heapOwed = 0.0f;       // the strips that are due
     bool m_heapValid = false;
+    bool m_heapsFailed = false;
+    std::array<HeapSolid, 2> m_heapSolids;
+    // The middle of the wide solid, which is drawn more often than the rest of it.
+    struct HeapMiddle {
+        gpu::Texture level;
+        glm::uvec2 corner{0};   // where this level of it begins in the volume (texels)
+        std::uint32_t turn = 0; // the next strip
+        float owed = 0.0f;      // the strips that are due, with the part of one
+    } m_heapMiddle;
+    // Of the last frame: the weather, whether it was a storm and a marine sky, the place in the air (m), how high the
+    // solids reach (m).
+    shader::WeatherUniforms m_heapWeather{};
+    glm::vec2 m_heapKind{0.0f};
+    glm::vec2 m_heapCentre{0.0f};
+    float m_heapHeight = 0.0f;
     gpu::Texture m_weatherMap;
+    shader::WeatherUniforms m_mapWeather{};                // what it was last drawn from
     glm::vec2 m_weatherOrigin{0.0f}, m_shadowOrigin{0.0f}; // of the maps' contents
     float m_shadowHeight = 0.0f;                           // the plane the shadow map lies on
     bool m_weatherValid = false, m_shadowValid = false;
@@ -111,6 +142,8 @@ private:
     // The march and where its clouds are along each ray (clouds.hlsl, CloudMarchOut), and both over the frames, at up
     // to twice the march's size. Once the history has built up only a corner of the march's targets is drawn.
     gpu::Texture m_march, m_marchWhere;
+    gpu::Texture m_layerWhere; // the 2D layer's, at half the render size; `m_layerPlaced`: this frame's
+    bool m_layerPlaced = false;
     std::array<gpu::Texture, 2> m_history, m_whereHistory;
     int m_historyIndex = 0;
     bool m_historyValid = false;

@@ -178,6 +178,12 @@ struct MaterialDesc {
     // edges"). 0: none. The standard surface does it by itself, a custom one with QUENCH_SURFACE_SOFT or with its own
     // use of quenchClearance (quench/Surface.hlsli). A frame that shows such a material copies its depth once.
     float softness = 0.0f;
+    // A blended material that lies on an opaque surface or on the water, such as a mark, a stain, foam or a baked
+    // shade. It is drawn before the other blended ones and before the clouds in front of the scene
+    // (RenderSettings::cloudsOverScene), which cover it as they cover what it lies on. Other blended materials are
+    // thinned by the clouds in front of them, by their own distance: right for what stands free, but a dark mark on the
+    // ground would show too strongly through a thin cloud.
+    bool onSurface = false;
 };
 
 // How a skinned mesh's vertices follow their joints. Linear blends the joints' matrices: cheap and exact for one joint,

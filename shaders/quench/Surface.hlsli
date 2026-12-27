@@ -178,6 +178,8 @@ Texture2D<float4> quenchRayReflections : QUENCH_TEXTURE(7);
 SamplerState quenchRayReflectionsSampler : QUENCH_SAMPLER(7);
 Texture2D<float4> quenchRayIndirect : QUENCH_TEXTURE(8);
 SamplerState quenchRayIndirectSampler : QUENCH_SAMPLER(8);
+// The blended surfaces find something else at sampler 9: where the clouds that already lie over the image are along the
+// view rays (quenchCloudsTaken in quench/Clouds.hlsli; FrameUniforms::options.w bit 10).
 Texture2D<float4> quenchRayLocalShadows : QUENCH_TEXTURE(9);
 SamplerState quenchRayLocalShadowsSampler : QUENCH_SAMPLER(9);
 Texture2D<float4> quenchProbeIrradianceAtlas : QUENCH_TEXTURE(10);

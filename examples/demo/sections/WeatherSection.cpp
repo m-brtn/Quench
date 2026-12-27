@@ -770,8 +770,9 @@ private:
         } else if (name == "windy_storm") {
             // A gale under a thunderstorm standing over the meadow: gusts sweeping across the grass, the rain driven
             // through them, lightning and thunder; the weather's clock at its own pace, so the gusts are as fast as
-            // they would be.
-            w.coverage = 0.8f;
+            // they would be. The deck around the storm is nearly closed: a low sun lights the horizon through wider
+            // gaps.
+            w.coverage = 0.95f;
             w.type = wx::CloudType::Cumulus;
             w.typeVariation = 0.5f;
             w.precipitation = 0.6f;

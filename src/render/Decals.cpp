@@ -122,7 +122,8 @@ MaterialId Decals::material(const DecalDesc& desc) {
                           .roughness = float(roughness) / 100.0f,
                           .blend = BlendMode::AlphaBlend,
                           .shadows = ShadowMode::None,
-                          .name = "decal"};
+                          .name = "decal",
+                          .onSurface = true};
     material.textures[0] = texture;
     const MaterialId id = m_scene.addMaterial(material);
     m_materials.push_back({texture.index, roughness, id});

@@ -119,6 +119,171 @@ QUENCH_TEST(texture_3d_from_layers) {
     }
 }
 
+// An R16Float 3D texture of two levels, filled as the solids of the clouds' heaps are: one 2D target drawn and copied
+// again and again in one command buffer, a slice at a time. Read halfway between two slices of either level.
+QUENCH_TEST(texture_3d_levels) {
+    QUENCH_GPU_DEVICE(device);
+    constexpr std::uint32_t kSize = 8, kDepth = 4, kLevels = 2;
+    constexpr TextureFormat kFormat = TextureFormat::R16Float;
+    REQUIRE(device.supportsFormat(kFormat, TextureType::Texture3D, TextureUsage::Sampled), "no R16Float 3D texture");
+    REQUIRE(device.supportsFormat(kFormat, TextureType::Texture2D, TextureUsage::ColorTarget), "no R16Float target");
+    Result<Texture> volume = device.createTexture({.type = TextureType::Texture3D,
+                                                   .format = kFormat,
+                                                   .usage = TextureUsage::Sampled,
+                                                   .width = kSize,
+                                                   .height = kSize,
+                                                   .layers = kDepth,
+                                                   .mipLevels = kLevels,
+                                                   .name = "volume"});
+    Result<Texture> target =
+        device.createTexture({.usage = TextureUsage::ColorTarget, .width = kSize, .height = kSize});
+    Result<Sampler> sampler = device.createSampler({.mipmapMode = MipmapMode::Nearest,
+                                                    .addressU = AddressMode::ClampToEdge,
+                                                    .addressV = AddressMode::ClampToEdge,
+                                                    .addressW = AddressMode::ClampToEdge});
+    Result<GraphicsPipeline> flat = fullscreenPipeline(device, "flat_fs", kFormat);
+    Result<GraphicsPipeline> read = fullscreenPipeline(device, "volume_fs", TextureFormat::Rgba8Unorm);
+    REQUIRE(volume && target && sampler && flat && read, "creation failed");
+
+    const auto value = [](std::uint32_t level, std::uint32_t z) {
+        return level == 0 ? 0.1f + 0.2f * float(z) : 0.9f - 0.4f * float(z);
+    };
+    for (std::uint32_t level = 0; level < kLevels; ++level) {
+        const std::uint32_t size = kSize >> level;
+        Result<Texture> slice = device.createTexture(
+            {.format = kFormat, .usage = TextureUsage::ColorTarget, .width = size, .height = size, .name = "slice"});
+        REQUIRE(slice, "%s", slice.error().c_str());
+        CommandBuffer commands = device.acquireCommandBuffer();
+        for (std::uint32_t z = 0; z < kDepth >> level; ++z) {
+            {
+                RenderPass pass = commands.beginRenderPass(ColorTarget{.texture = *slice});
+                REQUIRE(pass, "level %u slice %u", level, z);
+                const float color[4] = {value(level, z), 0.0f, 0.0f, 1.0f};
+                pass.bindPipeline(*flat);
+                pass.pushUniforms(ShaderStage::Fragment, 0, color);
+                pass.draw(3);
+            }
+            CopyPass copy = commands.beginCopyPass();
+            REQUIRE(copy, "copy pass");
+            copy.copy({.texture = *slice}, {.texture = *volume, .mipLevel = level, .z = z});
+        }
+        REQUIRE(commands.submit(), "submit");
+    }
+    for (std::uint32_t level = 0; level < kLevels; ++level)
+        for (std::uint32_t z = 0; z + 1 < kDepth >> level; ++z) {
+            CommandBuffer commands = device.acquireCommandBuffer();
+            {
+                RenderPass pass = commands.beginRenderPass(ColorTarget{.texture = *target});
+                const float place[4] = {float(z + 1) / float(kDepth >> level), float(level), 0.0f, 0.0f};
+                pass.bindPipeline(*read);
+                pass.bindSampler(ShaderStage::Fragment, 0, {*volume, *sampler});
+                pass.pushUniforms(ShaderStage::Fragment, 0, place);
+                pass.draw(3);
+            }
+            REQUIRE(commands.submit(), "submit");
+            const std::vector<Rgba8> p = test::readRgba8(device, *target);
+            REQUIRE(p.size() == kSize * kSize, "%zu pixels", p.size());
+            const int want = int(std::lround(127.5f * (value(level, z) + value(level, z + 1))));
+            for (std::uint32_t i = 0; i < p.size(); ++i)
+                CHECK(std::abs(int(p[i].r) - want) <= 2, "level %u after slice %u pixel %u: %d, expected %d", level, z,
+                      i, p[i].r, want);
+        }
+}
+
+// A part of a slice drawn by itself and copied into the volume in up to four pieces, as the middle of the clouds' wide
+// solid is where it goes on past the volume's edge at the other side. The rest of the volume stays as it was.
+QUENCH_TEST(texture_3d_parts) {
+    QUENCH_GPU_DEVICE(device);
+    constexpr std::uint32_t kSize = 8, kPart = 5, kDepth = 2, kCornerX = 6, kCornerY = 5;
+    constexpr TextureFormat kFormat = TextureFormat::R16Float;
+    REQUIRE(device.supportsFormat(kFormat, TextureType::Texture3D, TextureUsage::Sampled), "no R16Float 3D texture");
+    REQUIRE(device.supportsFormat(kFormat, TextureType::Texture2D, TextureUsage::ColorTarget), "no R16Float target");
+    Result<Texture> volume = device.createTexture({.type = TextureType::Texture3D,
+                                                   .format = kFormat,
+                                                   .usage = TextureUsage::Sampled,
+                                                   .width = kSize,
+                                                   .height = kSize,
+                                                   .layers = kDepth,
+                                                   .name = "volume"});
+    Result<Texture> whole = device.createTexture(
+        {.format = kFormat, .usage = TextureUsage::ColorTarget, .width = kSize, .height = kSize, .name = "whole"});
+    Result<Texture> part = device.createTexture(
+        {.format = kFormat, .usage = TextureUsage::ColorTarget, .width = kPart, .height = kPart, .name = "part"});
+    Result<Texture> target =
+        device.createTexture({.usage = TextureUsage::ColorTarget, .width = kSize, .height = kSize});
+    Result<Sampler> sampler = device.createSampler({.minFilter = Filter::Nearest,
+                                                    .magFilter = Filter::Nearest,
+                                                    .mipmapMode = MipmapMode::Nearest,
+                                                    .addressU = AddressMode::ClampToEdge,
+                                                    .addressV = AddressMode::ClampToEdge,
+                                                    .addressW = AddressMode::ClampToEdge});
+    Result<GraphicsPipeline> flat = fullscreenPipeline(device, "flat_fs", kFormat);
+    Result<GraphicsPipeline> read = fullscreenPipeline(device, "volume_fs", TextureFormat::Rgba8Unorm);
+    REQUIRE(volume && whole && part && target && sampler && flat && read, "creation failed");
+
+    // Every texel of the part has a value of its own.
+    const auto value = [](std::uint32_t x, std::uint32_t y) { return 0.2f + 0.03f * float(y * kPart + x); };
+    {
+        CommandBuffer commands = device.acquireCommandBuffer();
+        {
+            RenderPass pass = commands.beginRenderPass(ColorTarget{.texture = *whole});
+            REQUIRE(pass, "whole");
+            const float color[4] = {0.1f, 0.0f, 0.0f, 1.0f};
+            pass.bindPipeline(*flat);
+            pass.pushUniforms(ShaderStage::Fragment, 0, color);
+            pass.draw(3);
+        }
+        {
+            RenderPass pass = commands.beginRenderPass(ColorTarget{.texture = *part});
+            REQUIRE(pass, "part");
+            pass.bindPipeline(*flat);
+            for (std::uint32_t y = 0; y < kPart; ++y)
+                for (std::uint32_t x = 0; x < kPart; ++x) {
+                    const float color[4] = {value(x, y), 0.0f, 0.0f, 1.0f};
+                    pass.setScissor({int(x), int(y), 1, 1});
+                    pass.pushUniforms(ShaderStage::Fragment, 0, color);
+                    pass.draw(3);
+                }
+        }
+        CopyPass copy = commands.beginCopyPass();
+        REQUIRE(copy, "copy pass");
+        for (std::uint32_t z = 0; z < kDepth; ++z) copy.copy({.texture = *whole}, {.texture = *volume, .z = z});
+        const std::uint32_t beforeX = kSize - kCornerX, beforeY = kSize - kCornerY;
+        for (int i = 0; i < 4; ++i) {
+            const bool pastX = (i & 1) != 0, pastY = (i & 2) != 0;
+            copy.copy({.texture = *part,
+                       .x = pastX ? beforeX : 0u,
+                       .y = pastY ? beforeY : 0u,
+                       .width = pastX ? kPart - beforeX : beforeX,
+                       .height = pastY ? kPart - beforeY : beforeY},
+                      {.texture = *volume, .x = pastX ? 0u : kCornerX, .y = pastY ? 0u : kCornerY, .z = 1});
+        }
+        copy.end();
+        REQUIRE(commands.submit(), "submit");
+    }
+    for (std::uint32_t z = 0; z < kDepth; ++z) {
+        CommandBuffer commands = device.acquireCommandBuffer();
+        {
+            RenderPass pass = commands.beginRenderPass(ColorTarget{.texture = *target});
+            const float depth[4] = {(float(z) + 0.5f) / float(kDepth), 0.0f, 0.0f, 0.0f};
+            pass.bindPipeline(*read);
+            pass.bindSampler(ShaderStage::Fragment, 0, {*volume, *sampler});
+            pass.pushUniforms(ShaderStage::Fragment, 0, depth);
+            pass.draw(3);
+        }
+        REQUIRE(commands.submit(), "submit");
+        const std::vector<Rgba8> p = test::readRgba8(device, *target);
+        REQUIRE(p.size() == kSize * kSize, "%zu pixels", p.size());
+        for (std::uint32_t y = 0; y < kSize; ++y)
+            for (std::uint32_t x = 0; x < kSize; ++x) {
+                const std::uint32_t u = (x + kSize - kCornerX) % kSize, v = (y + kSize - kCornerY) % kSize;
+                const int want = int(std::lround(255.0f * (z == 1 && u < kPart && v < kPart ? value(u, v) : 0.1f)));
+                CHECK(std::abs(int(p[y * kSize + x].r) - want) <= 1, "slice %u pixel %u %u: %d, expected %d", z, x, y,
+                      p[y * kSize + x].r, want);
+            }
+    }
+}
+
 // Each face of an Rgba16Float cube drawn with quenchCubeDirection (quench/Cube.hlsli) as its color, then sampled
 // along directions off each face's center (both tangents): the sample is the direction when the face table matches
 // the hardware's. Then its mips: the last level of a face is the mean of its texels.

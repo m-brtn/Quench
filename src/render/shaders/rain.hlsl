@@ -109,7 +109,7 @@ float3 rainDropLight(Texture2D<float4> maps, SamplerState s, float3 P) {
     [branch] if (rain.sun.w > 0.0) {
         const float3 toCamera = normalize(quenchFrame.cameraPos.xyz - P);
         const float forward = phaseHG(dot(-toCamera, quenchFrame.sunDir.xyz), 0.7) * rain.sun.w;
-        light += rain.sun.rgb * quenchCloudShadow(maps, s, P) * forward;
+        light += rain.sun.rgb * quenchCloudShadow(maps, s, P, 1.0 - quenchFrame.overcast.w) * forward;
     }
     return light;
 }
@@ -405,7 +405,7 @@ RainDropOut rain_flake_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     const float spread = sqrt(2.0 * radius / (2.0 * radius + streak));
     const float opacity = 0.9 * small * small * spread * fade;
     float3 light = rain.flakeLight.rgb;
-    [branch] if (rain.sun.w > 0.0) light += rain.sun.rgb * quenchCloudShadow(mapsTex, mapsSampler, P) * rain.flakes.w;
+    [branch] if (rain.sun.w > 0.0) light += rain.sun.rgb * quenchCloudShadow(mapsTex, mapsSampler, P, 1.0 - quenchFrame.overcast.w) * rain.flakes.w;
     // A flake is a white diffuse scatterer for a lamp's light as for the sun's.
     light += rainLampLight(P, 0.0, rain.flakes.w);
     o.color = float4(light * opacity, opacity);
