@@ -24,8 +24,11 @@ glm::vec2 unitOr(glm::vec2 v, glm::vec2 fallback) {
 
 Sample toSample(glm::vec4 v) { return {v.x, v.y, v.z, v.w}; }
 
-// A per-cell phase of the evolution, so two cells never have the same lobes.
-float cellPhase(CellId id) { return float(id % 64u) * 7.31f; }
+// A per-cell phase of the evolution, so two cells never have the same lobes. From QUENCH_CELL_HEAP on it asks for a
+// heap of the cell's own.
+float cellPhase(CellId id, std::uint32_t shape) {
+    return float((id + 23u * (shape % 64u)) % 64u) * 7.31f + (shape > 0 ? QUENCH_CELL_HEAP : 0.0f);
+}
 
 // The wetness estimate: steps over the weather's past, as far back as soaked ground and full puddles take to dry
 // after wetting (at most two hours).
@@ -298,8 +301,9 @@ void Weather::refresh() {
         const float snow = e.cell.snow < 0.0f ? -1.0f : std::min(e.cell.snow, 1.0f);
         ownSnow = ownSnow || snow >= 0.0f;
         u.cells[i * 2] = {p.x, p.y, std::max(e.cell.radius, 1.0f), std::clamp(e.cell.coverage, 0.0f, 1.0f)};
-        u.cells[i * 2 + 1] = {typeValue(e.cell.type), std::clamp(e.cell.precipitation, 0.0f, 1.0f), cellPhase(e.id),
-                              snow};
+        u.cells[i * 2 + 1] = {typeValue(e.cell.type), std::clamp(e.cell.precipitation, 0.0f, 1.0f),
+                              cellPhase(e.id, e.cell.shape), snow};
+        u.reaches[i / 4][int(i % 4)] = std::clamp(e.cell.reach, 0.45f, 1.0f);
     }
     u.climate = {s.temperature, std::max(s.lapseRate, 0.0f), ownSnow ? 1.0f : 0.0f, 0.0f};
     constexpr double kPeriod = double(QUENCH_WIND_PERIOD);
@@ -433,54 +437,108 @@ void Weather::strikes(glm::vec2 xz, float radius, double from, double to, std::v
     // second per 4 km^2, 0.6 a minute per km^2.
     constexpr float kSite = 2000.0f;
     constexpr float kChance = 0.04f;
+    // In nature five to ten times as many flashes stay in the cloud as reach the ground. Here more of them come down:
+    // a simplification, for a storm is watched for minutes, not for an evening.
+    constexpr float kGround = 0.5f;
     const float chance = std::min(kChance * rate, 1.0f);
     const std::uint32_t seed = (m_settings.seed & 0xffffffu) ^ 0x5bd1e9u;
     const glm::vec2 dir = unitOr(m_settings.wind.direction, {1.0f, 0.0f});
     const float speed = m_settings.wind.speed;
-    for (double second = std::floor(from); second < to; second += 1.0) {
-        const int slot = int(std::fmod(second, 16777216.0));
-        // The air's offset at the start of that second; the lattice there covers the circle.
-        const glm::vec2 air = m_airOffset - dir * float(double(speed) * (m_time - second));
-        const glm::vec2 lo = glm::floor((xz - air - glm::vec2(radius + kSite)) / kSite);
-        const glm::vec2 hi = glm::floor((xz - air + glm::vec2(radius + kSite)) / kSite);
-        for (int j = int(lo.y); j <= int(hi.y); ++j)
-            for (int i = int(lo.x); i <= int(hi.x); ++i) {
-                if (shader::quenchWeatherHash(i, j, slot, seed) >= chance) continue;
-                const float u = shader::quenchWeatherHash(i, j, slot, seed + 1u);
-                const float v = shader::quenchWeatherHash(i, j, slot, seed + 2u);
-                const double time = second + double(shader::quenchWeatherHash(i, j, slot, seed + 3u));
-                if (time < from || time >= to) continue;
-                const glm::vec2 airAt = m_airOffset - dir * float(double(speed) * (m_time - time));
-                const glm::vec2 at = airAt + (glm::vec2(float(i), float(j)) + glm::vec2(u, v)) * kSite;
-                if (glm::length(at - xz) > radius) continue;
-                const shader::WeatherUniforms past = pastUniforms(m_time - time);
-                const glm::vec4 s = shader::quenchWeatherSample(past, at);
-                const float storm = shader::smoothstep(0.75f, 0.95f, s.y) * shader::smoothstep(0.4f, 0.8f, s.z);
-                if (shader::quenchWeatherHash(i, j, slot, seed + 4u) >= storm) continue;
-                out.push_back({time, at, 0.5f + 0.5f * shader::quenchWeatherHash(i, j, slot, seed + 5u)});
-            }
+    // Every candidate has a rank of its own. One that stands too close to another of a lower rank, in time and place,
+    // is left out. That needs no memory of the flashes before it, so a span gives the same ones however it is cut. The
+    // candidates around the span and the circle count too.
+    struct Candidate {
+        Strike strike;
+        float rank = 0.0f;
+    };
+    std::vector<Candidate> found;
+    const auto look = [&](double first, double last, float wide) {
+        for (double second = std::floor(first); second < last; second += 1.0) {
+            const int slot = int(std::fmod(second + 16777216.0, 16777216.0));
+            // The air's offset at the start of that second; the lattice there covers the circle.
+            const glm::vec2 air = m_airOffset - dir * float(double(speed) * (m_time - second));
+            const glm::vec2 lo = glm::floor((xz - air - glm::vec2(wide + kSite)) / kSite);
+            const glm::vec2 hi = glm::floor((xz - air + glm::vec2(wide + kSite)) / kSite);
+            for (int j = int(lo.y); j <= int(hi.y); ++j)
+                for (int i = int(lo.x); i <= int(hi.x); ++i) {
+                    if (shader::quenchWeatherHash(i, j, slot, seed) >= chance) continue;
+                    const float u = shader::quenchWeatherHash(i, j, slot, seed + 1u);
+                    const float v = shader::quenchWeatherHash(i, j, slot, seed + 2u);
+                    const double time = second + double(shader::quenchWeatherHash(i, j, slot, seed + 3u));
+                    if (time < first || time >= last) continue;
+                    const glm::vec2 airAt = m_airOffset - dir * float(double(speed) * (m_time - time));
+                    const glm::vec2 at = airAt + (glm::vec2(float(i), float(j)) + glm::vec2(u, v)) * kSite;
+                    if (glm::length(at - xz) > wide) continue;
+                    const shader::WeatherUniforms past = pastUniforms(m_time - time);
+                    const glm::vec4 s = shader::quenchWeatherSample(past, at);
+                    const float storm = shader::smoothstep(0.75f, 0.95f, s.y) * shader::smoothstep(0.4f, 0.8f, s.z);
+                    if (shader::quenchWeatherHash(i, j, slot, seed + 4u) >= storm) continue;
+                    found.push_back({{time, at, 0.5f + 0.5f * shader::quenchWeatherHash(i, j, slot, seed + 5u),
+                                      shader::quenchWeatherHash(i, j, slot, seed + 6u) < kGround},
+                                     shader::quenchWeatherHash(i, j, slot, seed + 7u)});
+                }
+        }
+    };
+    look(from, to, radius);
+    if (found.empty()) return; // most frames, at a hundredth of a millisecond
+    found.clear();
+    look(from - kFlashApart, to + kFlashApart, radius + kFlashNear);
+    std::sort(found.begin(), found.end(),
+              [](const Candidate& a, const Candidate& b) { return a.strike.time < b.strike.time; });
+    for (std::size_t i = 0; i < found.size(); ++i) {
+        const Candidate& c = found[i];
+        if (c.strike.time < from || c.strike.time >= to || glm::length(c.strike.position - xz) > radius) continue;
+        const auto yields = [&](const Candidate& other) {
+            return other.rank < c.rank && glm::length(other.strike.position - c.strike.position) < kFlashNear;
+        };
+        bool alone = true;
+        for (std::size_t k = i; alone && k-- > 0 && c.strike.time - found[k].strike.time < kFlashApart;)
+            alone = !yields(found[k]);
+        for (std::size_t k = i + 1; alone && k < found.size() && found[k].strike.time - c.strike.time < kFlashApart;
+             ++k)
+            alone = !yields(found[k]);
+        if (alone) out.push_back(c.strike);
     }
-    std::sort(out.begin(), out.end(), [](const Strike& a, const Strike& b) { return a.time < b.time; });
 }
 
-float Weather::flash(const Strike& strike, double time) {
+// The numbers follow measurements of negative flashes to the ground (Poelman et al. 2021,
+// https://nhess.copernicus.org/articles/21/1909/2021/): a third have a single stroke, the others three or four on
+// average with a mean of 85 ms between them, and in half of these a stroke, mostly the second, opens a new channel.
+// Here that is a quarter of all, and the pause before it is at the long end of those measured, or the eye would take
+// the two for one flash with two channels.
+Stroke Weather::stroke(const Strike& strike, double time) {
+    Stroke now{.position = strike.position};
     const double age = time - strike.time;
-    if (!(age >= 0.0) || age >= kFlashLength) return 0.0f;
+    if (!(age >= 0.0) || age >= kFlashLength) return now;
     const std::int64_t tick = std::int64_t(std::floor(strike.time * 4096.0));
     const auto random = [&](int k) {
         return shader::quenchWeatherHash(int(tick & 0xffff), int((tick >> 16) & 0xffffff), k, 0x2545f491u);
     };
-    const int strokes = 2 + std::min(int(random(0) * 3.0f), 2);
-    double at = 0.0;
-    float light = 0.0f;
+    const float many = random(0);
+    const int strokes = many < 0.3f ? 1 : 2 + std::min(int((many - 0.3f) / 0.7f * 4.0f), 3);
+    const int parts = strike.ground && random(10) < 0.36f ? 1 : strokes; // the stroke that opens the second channel
+    double at = 0.0, opened = 0.0;
+    int channel = 0;
     for (int k = 0; k < strokes; ++k) {
-        if (k > 0) at += 0.04 + 0.08 * double(random(k));
+        if (k > 0) at += k == parts ? 0.22 + 0.16 * double(random(k)) : 0.04 + 0.08 * double(random(k));
         if (age < at) break;
-        light += (1.0f - 0.2f * float(k)) * float(std::exp(-(age - at) / 0.03));
+        if (k == parts) {
+            channel = 1;
+            opened = at;
+        }
+        now.light += (1.0f - 0.15f * float(k)) * float(std::exp(-(age - at) / 0.03));
     }
     // The channel's glow and the lit cloud around it, fading to nothing by kFlashLength.
-    light += 0.3f * float(std::exp(-age / 0.25)) * float(1.0 - age / kFlashLength);
-    return std::min(light, 1.3f) * strike.brightness;
+    now.light += 0.3f * float(std::exp(-age / 0.25)) * float(1.0 - age / kFlashLength);
+    now.light = std::min(now.light, 1.3f) * strike.brightness;
+    if (!strike.ground) return now;
+    now.channel = channel;
+    now.branches = float(std::exp(-(age - opened) / 0.05));
+    if (channel > 0) {
+        const float turn = 6.2831853f * random(11);
+        now.position += glm::vec2(std::cos(turn), std::sin(turn)) * (1200.0f + 2000.0f * random(12));
+    }
+    return now;
 }
 
 float Weather::cloudTop(float type) const {

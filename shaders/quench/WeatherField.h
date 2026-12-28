@@ -59,6 +59,9 @@ inline float smoothstep(float e0, float e1, float v) {
 #define QUENCH_WIND_UNIFORMS WindUniforms
 #endif
 
+// From this on the third number of a cell's second vector also asks for a heap of the cell's own.
+#define QUENCH_CELL_HEAP 512.0f
+
 QUENCH_SHARED_BEGIN
 
 struct QUENCH_ALIGN16 WeatherUniforms {
@@ -67,9 +70,11 @@ struct QUENCH_ALIGN16 WeatherUniforms {
     float4 air;   // xy: how far the air has moved (world xz, m), zw: unit wind direction (world xz)
     float4 layer; // x: cloud base (m), y: top of the tallest clouds (m), z: cirrus height (m), w: number of cells
     // Two per cell: xy its centre now (world xz, m), z radius (m), w coverage; x type, y precipitation, z its phase
-    // in the evolution (a different shape per cell), w the share of its precipitation that falls as snow (below 0:
-    // by the temperature).
+    // in the evolution (a different shape per cell; from QUENCH_CELL_HEAP on the cell's cloud is one heap), w the share
+    // of its precipitation that falls as snow (below 0: by the temperature).
     float4 cells[QUENCH_MAX_CLOUD_CELLS * 2];
+    // One component per cell: the share of its radius that its precipitation reaches.
+    float4 reaches[QUENCH_MAX_CLOUD_CELLS / 4];
     // x: the temperature at y = 0 (degrees C), y: how much it falls per metre of height (degrees C / m), z: 1 when a
     // cell has a snow share of its own, w: unused.
     float4 climate;
@@ -177,7 +182,8 @@ QUENCH_WEATHER_FN float4 quenchWeatherSample(QUENCH_WEATHER_UNIFORMS u, float2 x
         const float f = 1.0f - smoothstep(0.35f, 1.0f, d);
         coverage = max(coverage, f * a.w);
         type = lerp(type, b.x, f);
-        rain = max(rain, b.y * (1.0f - smoothstep(0.1f, 0.55f, d)));
+        const float reach = u.reaches[i / 4][i % 4];
+        rain = max(rain, b.y * (1.0f - smoothstep(reach - 0.45f, reach, d)));
     }
     return float4(coverage, type, rain, cirrus);
 }

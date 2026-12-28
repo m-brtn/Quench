@@ -58,10 +58,10 @@ std::array<WeatherPreset, 6> makeWeatherPresets() {
             .deck = 0.07f};
     p[1].settings.cloudBase = 700.0f;
     p[1].settings.cloudTop = 9000.0f;
-    // The whole sky of this preset is a storm, and a storm flashes by its area: at the rate 1 about 700 flashes a
-    // minute within 25 km of the court, a strobe. At 0.016 one flashes about every 18 s within 12 km, where its glow
-    // shows in the clouds, one in two or three minutes within 4 km, where it lights the court, and the farther ones
-    // are a flicker on the horizon.
+    // The whole sky of this preset is a storm, and a storm flashes by its area: at the rate 1 some thirty flashes a
+    // minute within 25 km of the court, as many as Weather::kFlashApart lets through. At 0.016 one flashes about every
+    // 28 s within 12 km, where its glow shows in the clouds, one in four minutes within 4 km, where it lights the
+    // court, and the farther ones are a flicker on the horizon.
     p[1].settings.lightning = 0.016f;
     p[1].adaptation = 0.06f; // it stays the darkest of them
     p[2] = {.name = "Rain",

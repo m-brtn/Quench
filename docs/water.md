@@ -544,12 +544,16 @@ With a `weather::Weather` in the scene:
   half a metre) and how strongly a breaking crest whitens. This is shading only. The swell, displacements
   and buoyancy queries keep following the sea state. In a basin the wind's own chop also rises and falls
   with the gusts ("Basins", gusts).
-- **Gale streaks**. Open water uses the weather wind at 10 m. From 13.5 to 21 m/s,
-  remnants of a whitecap progressively acquire wind-aligned streaks. The current surface
-  Jacobian protects active crests. The existing compression history limits the effect to
-  recently broken water. Fine threads fade to an average as their footprint shrinks on screen.
-  The pattern drifts with the wind. It approximates the appearance of residual foam and does
-  not transport foam mass. Wake advection and boat physics are unchanged. See
+- **The white of a gale**. The marks of folded water count every wave. In a strong wind the short ones fold all the
+  time and everywhere, so foam by those marks was an even scatter of white spots that flickered from afar. From 13.5
+  to 19 m/s of weather wind at 10 m open water changes over to foam of its own (`waterGaleFoam`). It breaks where the waves
+  of some metres and more press the water together now: in ragged fronts on their crests, in groups, with dark sea
+  between them. Where they did so in the last seconds thin strands are left along the wind, over water that the
+  bubbles make paler. A sea lower than half a metre, shallows and basins keep the foam of the marks. Old foam lies in long rows downwind over crest and trough alike, and from the air these show where
+  the wind blows. Each of the patterns fades to its average as its lines get narrower than a pixel. Near the camera the
+  foam is the froth of the wakes. The pattern drifts with the wind. It approximates the appearance of foam and does not
+  transport it. Wake advection and boat physics are unchanged. The photographs of forces 8 to 10 in the
+  [Beaufort scale](https://en.wikipedia.org/wiki/Beaufort_scale) show the fronts and the strands from a ship. See also
   [Holthuijsen et al., figure 1](https://doi.org/10.1029/2012JC007983) and
   [Callaghan et al.](https://doi.org/10.1029/2012JC008147) for observations.
 

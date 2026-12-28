@@ -2396,7 +2396,7 @@ QUENCH_TEST(renderer_view_rays_far_from_the_origin) {
         return frames(clouds,
                       {.view = glm::lookAt(eye, eye + ahead, glm::vec3(0, 1, 0)), .fovY = 0.3f, .nearPlane = 0.1f});
     };
-    for (const Clouds mode : {Clouds::Layer, Clouds::Volumetric}) {
+    for (const Clouds mode : {Clouds::Layer, Clouds::Volumetric, Clouds::Relief}) {
         settings.clouds = mode;
         const auto [largest, mean, strong] = compare(cloudsFrom(3000.0f), cloudsFrom(3000.001f));
         std::printf("  clouds %d from 3 km, the camera a millimetre higher: largest difference %d, mean %.3f, %.2f%% "
@@ -2410,8 +2410,8 @@ QUENCH_TEST(renderer_view_rays_far_from_the_origin) {
     }
 }
 
-// A raining cumulonimbus overhead (a weather cell in a clear sky): its shadow takes the sun off the ground in both
-// cloud modes, the sky cube is drawn whole on the first frame and in turns after it, and with clouds off (the
+// A raining cumulonimbus overhead (a weather cell in a clear sky): its shadow takes the sun off the ground in every
+// cloud mode, the sky cube is drawn whole on the first frame and in turns after it, and with clouds off (the
 // default) the weather changes nothing.
 QUENCH_TEST(renderer_clouds_shadow_the_ground) {
     QUENCH_GPU_DEVICE(device);
@@ -2438,7 +2438,7 @@ QUENCH_TEST(renderer_clouds_shadow_the_ground) {
           "clouds are off by default: mode %d, ground %.3f and %.3f", int(renderer->stats().clouds),
           double(sceneValue(at(off, centre)).g), double(sunlit));
 
-    for (const Clouds mode : {Clouds::Volumetric, Clouds::Layer}) {
+    for (const Clouds mode : {Clouds::Volumetric, Clouds::Relief, Clouds::Layer}) {
         settings.clouds = mode;
         settings.skyCubeFacesPerFrame = 2;
         renderer->setSettings(settings);
@@ -2663,7 +2663,7 @@ QUENCH_TEST(renderer_clouds_cover_what_is_blended) {
     e.fogFalloff = 1e-5f;
     scene.setEnvironment(e);
     scene.setWeather(deck);
-    for (const Clouds mode : {Clouds::Volumetric, Clouds::Layer}) {
+    for (const Clouds mode : {Clouds::Volumetric, Clouds::Relief, Clouds::Layer}) {
         settings.clouds = mode;
         renderer->setSettings(settings);
         const int under[4] = {change(low[0], above), change(low[1], above), change(low[2], above),
@@ -2677,7 +2677,7 @@ QUENCH_TEST(renderer_clouds_cover_what_is_blended) {
             "glow %d; over it from the ground a pane %d, a glow %d\n",
             int(mode), under[0], under[1], under[2], under[3], over[0], over[1], beyond[0], beyond[1]);
         // Of the 765 a picture has. The flat sheet lets a little more through, and a glow of nine times white the most.
-        const int most = mode == Clouds::Volumetric ? 12 : 60;
+        const int most = marchedClouds(mode) ? 12 : 60;
         CHECK(std::max({under[0], under[1], under[2], under[3]}) <= most, "clouds %d: nothing shows through the deck",
               int(mode));
         CHECK(std::max(beyond[0], beyond[1]) <= 12, "clouds %d: nor from the ground", int(mode));
@@ -2758,6 +2758,51 @@ QUENCH_TEST(renderer_marine_clouds_change_sky_and_reflections) {
     }
 }
 
+// A cell with a shape has one great heap over it, however clear the field is, that grows with its coverage. The marched
+// clouds in relief draw it as well.
+QUENCH_TEST(renderer_cell_has_a_heap_of_its_own) {
+    QUENCH_GPU_DEVICE(device);
+    auto target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    for (const Clouds mode : {Clouds::Volumetric, Clouds::Relief}) {
+        RenderSettings settings = plainSettings();
+        settings.clouds = mode;
+        settings.cloudTemporal = false;
+        auto renderer = Renderer::create(device, settings);
+        REQUIRE(renderer, "%s", renderer.error().c_str());
+        // How much of the view toward a cell 9 km away differs from the clear sky.
+        const auto seen = [&](float coverage, std::uint32_t shape) {
+            Scene scene(device);
+            addSun(scene, glm::normalize(glm::vec3(0.6f, -1.0f, 0.1f)));
+            const glm::vec3 eye(0.0f, 30.0f, 0.0f);
+            const View view = lookAt(eye, eye + skyDirection(16.0f, 0.0f));
+            const glm::vec3 to = skyDirection(0.0f, 0.0f);
+            weather::Weather sky(weather::Settings{.coverage = 0.0f, .cirrus = 0.0f, .cloudBase = 800.0f});
+            scene.setWeather(sky);
+            const auto clear = renderOnce(device, *renderer, scene, view, *target);
+            sky.addCell({.position = glm::vec2(to.x, to.z) * 9000.0f,
+                         .radius = 3400.0f,
+                         .type = weather::CloudType::Towering,
+                         .coverage = coverage,
+                         .shape = shape});
+            scene.setWeather(sky);
+            const auto with = renderOnce(device, *renderer, scene, view, *target);
+            int changed = 0;
+            for (std::size_t i = 0; i < std::min(clear.size(), with.size()); ++i)
+                changed += std::abs(int(clear[i].r) - int(with[i].r)) > 12;
+            return double(changed) / double(kSize * kSize);
+        };
+        const double none = seen(0.0f, 1);
+        if (renderer->stats().clouds != mode) QUENCH_SKIP("volumetric clouds unavailable");
+        const double small = seen(0.35f, 1), great = seen(1.0f, 1);
+        std::printf("  %s: %.3f of the view without cover, %.3f with a third of it, %.3f with all\n",
+                    mode == Clouds::Relief ? "relief" : "volumetric", none, small, great);
+        CHECK(none < 0.005, "a cloud without cover: %.3f of the view", none);
+        CHECK(great > 0.05, "no heap: %.3f of the view", great);
+        CHECK(great > small, "it does not grow: %.3f and %.3f", small, great);
+    }
+}
+
 // A storm is in the air's coordinates. The wind moves the cloud edges even with a fixed
 // camera and light. Its reflection cube is refreshed when the sky changes.
 QUENCH_TEST(renderer_storm_sky_moves_with_the_wind) {
@@ -2825,7 +2870,7 @@ QUENCH_TEST(renderer_lightning_lights_the_storm) {
     storm.wind.speed = 0.0f;
     weather::Weather w(storm);
     w.addCell({.position = {0.0f, 0.0f}, .radius = 3200.0f, .precipitation = 1.0f});
-    // The first flash within 2 km that has none in the 1.5 s before it.
+    // The first flash to the ground within 2 km that has none in the 1.5 s before it.
     std::vector<weather::Strike> strikes;
     const weather::Strike* found = nullptr;
     for (double t = 60.0; t < 3600.0 && !found; t += 60.0) {
@@ -2833,7 +2878,7 @@ QUENCH_TEST(renderer_lightning_lights_the_storm) {
         for (std::size_t i = 0; i < strikes.size() && !found; ++i) {
             const bool alone =
                 i == 0 ? strikes[i].time - (t - 60.0) > 1.5 : strikes[i].time - strikes[i - 1].time > 1.5;
-            if (alone && glm::length(strikes[i].position) < 2000.0f) found = &strikes[i];
+            if (alone && strikes[i].ground && glm::length(strikes[i].position) < 2000.0f) found = &strikes[i];
         }
     }
     REQUIRE(found, "no flash in an hour");

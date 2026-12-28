@@ -142,7 +142,14 @@ enum class Clouds : std::uint8_t {
     // by the sun and the sky (sunsets tint them), at cloudResolution and accumulated over frames. Needs sampled 3D
     // textures of Rgb10a2Unorm and R16Float (drawn as 2D textures and copied) and Rgba16Float targets; else Layer.
     Volumetric,
+    // The same clouds at a fraction of Volumetric's price: marched in a third of the steps, and from their map from
+    // above alone. They have tops, sides, bases and shades, but smoother flanks. Needs what Volumetric does; else
+    // Layer.
+    Relief,
 };
+
+// Whether clouds of a mode stand in the air as bodies, rather than as one sheet.
+constexpr bool marchedClouds(Clouds clouds) { return clouds == Clouds::Volumetric || clouds == Clouds::Relief; }
 
 // The rain of the scene's weather (Scene::setWeather; docs/weather.md, "Rain"), where its precipitation falls: streaks
 // near the camera with splashes on what they hit, the rain occlusion map that keeps them and the wetness from under
@@ -326,8 +333,9 @@ struct RenderSettings {
     float cloudResolution = 0.5f; // Volumetric: the march's share of the render size per side, 0.25..1
     // Volumetric: each frame's march blended into the previous ones' (reprojected): less noise, so fewer steps do.
     bool cloudTemporal = true;
-    int cloudSteps =
-        64; // Volumetric: how fine the march's steps are, 8..256 (a ray takes up to about four times as many)
+    // Volumetric: how fine the march's steps are, 8..256 (a ray takes up to about four times as many). Relief takes 24
+    // at most.
+    int cloudSteps = 64;
     // A closed cover lets a third of a clear day's light through under stratus and a tenth under a storm. How far the
     // exposure follows it: 0 not at all (the ground is that much darker), 1 so that the ground stays as bright.
     float cloudAdaptation = 0.35f;
@@ -343,11 +351,12 @@ struct RenderSettings {
     bool cloudShadows = true;
     // Allow high tactical views through clouds. The sky, lighting and reflections remain active.
     bool cloudsOverScene = true;
-    // Clouds::Volumetric in a storm. From below, a wind-driven deck with shafts through its gaps, in the sky, in its
-    // reflection and over slopes that rise into it. From the weather's cloud base up, the marched clouds: a closed bank
-    // with towers standing out of it, under ice. The weather map still controls precipitation and cloud shadows.
+    // Clouds::Volumetric and Relief in a storm. From below, a wind-driven deck with shafts through its gaps, in the
+    // sky, in its reflection and over slopes that rise into it. From the weather's cloud base up, the marched clouds: a
+    // closed bank with towers standing out of it, under ice. The weather map still controls precipitation and cloud
+    // shadows.
     bool stormSky = false;
-    // Volumetric clouds in bands sheared by the wind, with a humid marine boundary layer.
+    // Volumetric clouds and those in relief in bands sheared by the wind, with a humid marine boundary layer.
     // The storm deck takes precedence when both are enabled.
     bool marineClouds = false;
     // The height (m) of the ground the clouds' shadow falls on: the map holds the light the clouds above this height
@@ -471,8 +480,8 @@ struct ActiveEffects {
     AntiAliasing antiAliasing = AntiAliasing::None;
     Upscaling upscaling = Upscaling::Bilinear;
     bool bloom = false;
-    // Volumetric falls back to Layer (Clouds::Volumetric); clouds need RenderSettings::sky. Drawn in frames whose
-    // scene has a weather.
+    // Volumetric falls back to Relief and that to Layer (Clouds::Volumetric); clouds need RenderSettings::sky. Drawn in
+    // frames whose scene has a weather.
     Clouds clouds = Clouds::Off;
     bool skyCube = false; // needs an Rgba16Float cube the device can render to and sample
     // Rain and snow need Rgba16Float targets the device can sample (the weather maps) and a depth texture to sample

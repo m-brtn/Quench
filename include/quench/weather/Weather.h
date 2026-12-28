@@ -95,14 +95,21 @@ struct Settings {
 // A cloud a game places: round, with lobes that change over time, on top of the field.
 struct Cell {
     glm::vec2 position{0.0f}; // world xz of its centre (m) when it is set
-    float radius = 2500.0f;   // m: the cloud fades out towards it; precipitation falls within about half of it
+    float radius = 2500.0f;   // m: the cloud fades out towards it
     CloudType type = CloudType::Cumulonimbus;
     float coverage = 1.0f;      // at its centre (0..1)
     float precipitation = 0.0f; // under its core (0..1)
-    bool drifts = true;         // moves with the wind (false: stays over its position, a cloud on a mountain)
+    // The share of the radius its precipitation reaches (0.45..1): in full up to 0.45 less, thinner from there on. A
+    // young shower falls from the core of its cloud, an old one from most of it.
+    float reach = 0.55f;
+    bool drifts = true; // moves with the wind (false: stays over its position, a cloud on a mountain)
     // The share of its precipitation that falls as snow (0 rain .. 1 snow) within its cloud, whatever the
     // temperature; below 0: by the temperature (Settings::temperature).
     float snow = -1.0f;
+    // Marched clouds (render::Clouds) put one great heap into a cell with towering clouds that grows with its coverage,
+    // instead of leaving the cloud over a shower to the chances of the field. Each number gives it another shape. 0:
+    // none. Change it while the cell has no coverage, or the cloud jumps.
+    std::uint32_t shape = 0;
     bool operator==(const Cell&) const = default;
 };
 
@@ -127,11 +134,21 @@ struct Wetness {
     float snow = 0.0f;   // snow cover: 0 bare .. 1 covered (thin snow lies in patches and on flat ground first)
 };
 
-// A flash of lightning (Weather::strikes): when, where it strikes the ground (world xz) and how bright it is (0.5..1).
+// A flash of lightning (Weather::strikes): when, where (world xz), how bright it is (0.5..1) and whether it strikes the
+// ground there or stays in the cloud, which it only lights up.
 struct Strike {
     double time = 0.0;
     glm::vec2 position{0.0f};
     float brightness = 1.0f;
+    bool ground = true;
+};
+
+// What a flash shows at a moment (Weather::stroke).
+struct Stroke {
+    float light = 0.0f;       // as Weather::flash
+    glm::vec2 position{0.0f}; // where the channel that glows now meets the ground (world xz)
+    int channel = -1; // its number in the flash: 0 the first, 1 another one beside it; -1: none, it is in the cloud
+    float branches = 0.0f; // how much its side branches glow: 1 at its first stroke, soon 0
 };
 
 // A cell of the remembered wetness (Weather::wetnessGrid): the wetness at its centre and the precipitation falling
@@ -232,15 +249,22 @@ public:
     // before `to` is looked at), in time order, into `out` (cleared first). Lightning strikes where a cumulonimbus
     // rains heavily (Settings::lightning); while the settings stay the same a flash is a pure function of the weather
     // and its time, so every query of a span gives the same flashes in it, however the span is cut and whenever it
-    // is asked. A few microseconds for a radius of 30 km and a frame's span. The renderer lights the clouds and the
-    // scene by them (RenderSettings::lightning); a game plays the
-    // thunder (audio::WeatherAudio::strike), which comes later by the distance.
+    // is asked. Two of them within kFlashNear of each other are at least kFlashApart apart, so that one is over before
+    // the next begins: a rate that asks for more is cut down to that. Some ten microseconds for a radius of 30 km
+    // and a frame's span without a flash. The renderer lights the clouds and the scene by them
+    // (RenderSettings::lightning); a game plays the thunder (audio::WeatherAudio::strike), which comes later by the
+    // distance.
     void strikes(glm::vec2 xz, float radius, double from, double to, std::vector<Strike>& out) const;
-    // A strike's light at a time (weather time, s): 0 before it, two to four return strokes 40 to 120 ms apart (each
-    // fading over about 30 ms) and an afterglow over about a quarter of a second, at most about 1.3 times its
-    // brightness, 0 again kFlashLength after it. The same strike flickers the same way every time.
+    static constexpr float kFlashNear = 20000.0f; // m
+    static constexpr double kFlashApart = 1.5;    // s
+    // A strike at a time (weather time, s): dark before it, one to five return strokes 40 to 120 ms apart (each fading
+    // over about 30 ms) and an afterglow over about a quarter of a second, at most about 1.3 times its brightness, dark
+    // again kFlashLength after it. The strokes follow one channel. In some flashes a later one opens a second channel
+    // some kilometres from the first, after a pause in which that has gone dark: there is never more than one at a
+    // time. The same strike flickers the same way every time.
     static constexpr double kFlashLength = 1.2;
-    static float flash(const Strike& strike, double time);
+    static Stroke stroke(const Strike& strike, double time);
+    static float flash(const Strike& strike, double time) { return stroke(strike, time).light; }
     // The height of the cloud tops of a type value (m).
     float cloudTop(float type) const;
     // An upper bound of Sample::type anywhere on the map, the field's and the cells': cloudTop(highestType()) is the

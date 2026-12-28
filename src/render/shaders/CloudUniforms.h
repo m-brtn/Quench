@@ -45,7 +45,8 @@ struct QUENCH_ALIGN16 CloudUniforms {
     float4 layer;      // x: cloud base (m), y: top of the tallest clouds (m), z: cirrus height (m), w: planet radius
     float4 air;        // xy: how far the air has moved (world xz, m), zw: unit wind direction
     float4 shape;      // x: shape noise scale (1/m), y: detail noise scale (1/m), z: evolution time, w: density
-    float4 march;      // x: steps, y: light steps, z: longest path through the layer (m), w: marine clouds
+    float4 march;      // x: steps, y: light steps, z: longest path through the layer (m), w: 1 for marine
+                       // clouds, 0.25 for others over a sea (the bases of its showers hang in rags all the same)
     float4 target;     // xy: size of the target drawn (pixels), zw: 1 / it
     // The lights are in the scene's units: what a white surface facing them sends back.
     float4 sun;           // rgb: the sun's light at the clouds, w: 1 when there is a sun
@@ -58,8 +59,9 @@ struct QUENCH_ALIGN16 CloudUniforms {
     float4 drift;         // xy: how far the air has moved since the last frame (world xz, m), z: 1 in a storm, whose
                           // clouds close over each other, w: 1 when one of them is tall enough for its ice to spread
                           // over all the sky
-    float4 params;        // sky_cube_fs: x the share it takes of the face, y the face, z the cube's size; all: w the
-                          // highest cloud top on the map (m), the top of the march
+    float4 params;        // sky_cube_fs: x the share it takes of the face, y the face, z the cube's size; the march of
+                          // the picture: x its far steps are as fine as with so many at least; all: w the highest cloud
+                          // top on the map (m), the top of the march
     float4 history;       // xy: size of the accumulated clouds (pixels), zw: 1 / it
     float4 offset;        // xy: where in a pixel of the march this frame's rays pass, from its centre (pixels,
                           // -0.5..0.5), z: how many times longer each step toward the sun is than the last, w: the

@@ -27,6 +27,7 @@ struct QUENCH_ALIGN16 RainUniforms {
     float4 sun;        // rgb: the sun's irradiance (0: none), w: the share a drop sends forward toward the camera
     float4 shafts;     // x: steps, y: the cloud base (m), z: extinction at precipitation 1 (1/m), w: nearest (m)
     float4 weatherMap; // the clouds' weather map: xy its corner (world xz, m), z: 1 / its size (1/m), w: texels / m
+    float4 cloudMap;   // the clouds from above: xy how far the air has moved (m), z: 1 / its size (1/m), 0 without it
     float4 rainbow;    // x: 1 to draw it, y: its strength, z: the frame's number (mod 4096: where the shafts' march
                        // reads its noise), w: the shafts' scale (target pixels per shaft texel along each axis)
     float4 target;     // xy: the size of the target drawn (pixels), zw: 1 / it; for the shafts the HDR image's
@@ -35,8 +36,9 @@ struct QUENCH_ALIGN16 RainUniforms {
                        // share of the sun's irradiance a flake sends toward the camera
     float4 flakeLight; // rgb: the sky's and the ground's light a flake sends toward the camera, w: 1 when the rain is
                        // drawn
-    float4 behind;     // x: 1 when the shafts lie behind the clouds along every ray (a camera at the cloud base or
-                       // higher): rain_shafts_up_fs dims them by the clouds' transmittance; yzw: unused
+    float4 behind;     // x: 1 when the shafts lie behind the clouds along every ray (a camera where the rain leaves
+                       // them, or higher): rain_shafts_up_fs dims them by the clouds' transmittance; y: the sea's
+                       // level (m; far below everything without one); zw: unused
     float4 lamps;      // the share of a point or spot light's irradiance at a drop that it sends toward the camera:
                        // x: in the forward lobe (as the sun's), y: to every side; zw: unused
     float4 water;      // the scene's sea, through which a lamp under it lights the drops over it: rgb: its

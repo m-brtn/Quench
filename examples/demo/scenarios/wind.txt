@@ -79,11 +79,11 @@ windows on
 until thunder_played == 1 12
 expect thunder_waiting == 0
 
-# The storm going on, its lightning six times as frequent as the preset's: thunder after thunder over the rain and the
-# gale, without clipping.
+# The storm going on, its lightning as frequent as flashes of one storm can be, one in some three seconds: thunder after
+# thunder over the rain and the gale, without clipping.
 set time_scale 1
 set lightning_rate 24
-wait 8
+wait 24
 expect thunder_played >= 3
 expect strikes_heard >= 4
 set time_scale 0

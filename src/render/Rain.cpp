@@ -535,14 +535,19 @@ void RainRenderer::drawShafts(gpu::CommandBuffer& commands, const Shafts& shafts
     const float near = glm::mix(kShaftNear, qualityOf(m_snow).flakeBox, m_snowShare);
     m_uniforms.shafts = glm::vec4(float(q.shaftSteps), shafts.cloudBase, kShaftExtinction * shafts.density, near);
     m_uniforms.weatherMap = shafts.weatherMapUv;
+    m_uniforms.behind.y = shafts.seaLevel;
+    m_uniforms.cloudMap = shafts.cloudMap.texture ? shafts.cloudMapPlace : glm::vec4(0.0f);
     m_uniforms.rainbow =
         glm::vec4(shafts.rainbow ? 1.0f : 0.0f, kRainbowStrength, float(shafts.sequence % 4096u), float(q.shaftScale));
     m_uniforms.target =
         glm::vec4(float(shafts.width), float(shafts.height), 1.0f / float(shafts.width), 1.0f / float(shafts.height));
     if (gpu::RenderPass pass = commands.beginRenderPass(
             gpu::ColorTarget{.texture = m_shafts, .load = gpu::LoadOp::DontCare, .cycle = true})) {
-        const gpu::TextureSamplerBinding bindings[] = {
-            {*shafts.depth, pointSampler}, shafts.weatherMap, {maps, linearSampler}};
+        const gpu::TextureSamplerBinding bindings[] = {{*shafts.depth, pointSampler},
+                                                       shafts.weatherMap,
+                                                       {maps, linearSampler},
+                                                       m_uniforms.cloudMap.z > 0.0f ? shafts.cloudMap
+                                                                                    : shafts.weatherMap};
         pass.bindPipeline(m_shaftsPipeline);
         pass.pushUniforms(kFragment, 0, fu);
         pass.pushUniforms(kFragment, 1, m_uniforms);
@@ -568,7 +573,7 @@ void RainRenderer::drawShafts(gpu::CommandBuffer& commands, const Shafts& shafts
             {*shafts.depth, pointSampler},
             {m_shaftsSmooth, pointSampler},
             behind ? shafts.cloudsInFront : gpu::TextureSamplerBinding{m_shaftsSmooth, pointSampler}};
-        m_uniforms.behind = glm::vec4(behind ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
+        m_uniforms.behind.x = behind ? 1.0f : 0.0f;
         pass.bindPipeline(m_shaftsUpPipeline);
         pass.pushUniforms(kFragment, 0, fu);
         pass.pushUniforms(kFragment, 1, m_uniforms);

@@ -619,7 +619,7 @@ sky samples it once per direction. The engine does not track the date or rotate 
 Since 2026-11-07 (stage 13, part 1; [Weather](weather.md)): `Scene::setWeather(const weather::Weather&)` gives the
 scene a weather (a copy, set again after each `Weather::update`; `clearWeather()` removes it), and
 `RenderSettings::clouds` draws its clouds: `Off` (the default), `Layer` (a 2D layer 400 m over the cloud base, the fallback
-and the cheap setting) or `Volumetric` (raymarched cumulus, towering cumulus, cumulonimbus, stratus and cirrus after
+and the cheapest setting), `Relief` (the marched clouds with less detail, for less) or `Volumetric` (raymarched cumulus, towering cumulus, cumulonimbus, stratus and cirrus after
 Nubis, at `cloudResolution` of the render size, accumulated over frames with `cloudTemporal`, `cloudSteps` along a
 ray). A closed cover lets a third of a clear day's light through under stratus and a tenth under a storm;
 `cloudAdaptation` (0.35 by default) says how far the exposure follows
@@ -687,7 +687,8 @@ acceleration structures and the rays see the plants unbent, and the rays pass th
 (a trunk), whose lee side is drawn inside the trunk the rays meet ([Surface shaders](#surface-shaders)).
 `RenderSettings::lightning` (off by default, with
 clouds) lights the clouds around each of the weather's flashes within 30 km (`Weather::strikes`) and the scene's
-ambient light by their distance; no bolts are drawn, and the thunder is the game's (`audio::WeatherAudio::strike`).
+ambient light by their distance. Bolts are drawn under the storm deck only (`stormSky`, one channel at a time), and the
+thunder is the game's (`audio::WeatherAudio::strike`).
 `RenderStats::lightning` and `lightningFlashes`. Tests `renderer_wind_sways_plants` and
 `renderer_lightning_lights_the_storm` on every backend variant; the costs in [Weather](weather.md#cost).
 

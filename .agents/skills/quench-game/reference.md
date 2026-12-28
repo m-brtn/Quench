@@ -512,7 +512,9 @@ m_weather.setSettings(s);
 m_weather.setTime(1200.0);                  // a start that is not the field's first shape
 m_shower = m_weather.addCell({.position = {2000, -8000}, .radius = 3000, .precipitation = 1}); // one raining cloud
 render::RenderSettings rs = m_renderer->settings();
-rs.clouds = render::Clouds::Volumetric;     // off by default; Layer is the cheap 2D layer and the fallback
+rs.clouds = render::Clouds::Volumetric;     // off by default; Relief: the same for less, smoother flanks (after
+                                            // 0.44.0); Layer: the cheap 2D layer and the fallback.
+                                            // render::marchedClouds(stats().clouds): bodies in the air, not a sheet
 rs.cloudResolution = 0.5f;                  // half size, accumulated over frames
 m_renderer->setSettings(rs);
 
@@ -610,6 +612,10 @@ m_rainSound->update({.precipitation = m_weather.precipitation(listener),
 - `weather.wetness(xz).snow` is the cover on open ground (0..1, for footsteps, tyres, a game's own effects);
   `Settings::snowTime` (600 s of snowfall 1 to a full cover) and `meltTime` (900 s at 5 degrees) set how fast.
   `Cell::snow` (0..1) gives a cell its own share whatever the temperature (a snow shower on a mild day).
+  `Cell::reach` (after 0.44.0; 0.55): the share of a cell's radius that its rain covers, 0.85 for one that rains from
+  nearly its whole base.
+  `Cell::shape` (after 0.44.0; 0: none): any other number gives a cell a great heap of its own over a sky of heaps, a
+  different one for each number. It rises and falls with the cell's coverage, so a shower comes out of a tower.
 - `MaterialDesc::snow = 0` keeps a material bare (a warm roof, a moving vehicle); `QUENCH_SURFACE_NO_SNOW` before
   `quench/SurfaceEntries.hlsli` keeps a surface file bare. Floors under roofs stay bare through the rain occlusion
   map; walls never take snow.
@@ -664,6 +670,10 @@ m_rainSound->update({.precipitation = m_weather.precipitation(listener), // as a
   unbent. Build the shadow entry (`surface_shadow_vs`) too and the shadows sway; rays then pass the back of the
   surface's single-sided instances (a trunk's lee side is drawn inside the trunk the rays meet), so give a moving
   surface's single-sided meshes closed shapes.
+- After 0.44.0: half of the flashes reach the ground (`weather::Strike::ground`), and none starts within
+  `Weather::kFlashApart` (1.5 s) and `Weather::kFlashNear` (20 km) of another. `weather::Weather::stroke(strike, time)`
+  gives a `weather::Stroke`: the light now, the place of the channel, its number (`channel`, -1: none) and
+  how much its side `branches` glow.
 - `windAt` includes the gusts, `meanWindAt` is the profile alone, `windOffset` how far the gusts moved the air.
   `WindDrag` has no torque, lift or shelter: lower the wind a game passes for a body behind a wall.
 - The sound's `WindLight` and `WindStrong` layers and the thunder's `Thunder::Near` and `Far` sounds come with
