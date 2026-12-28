@@ -128,18 +128,27 @@ Texture2D<float4> highTex : QUENCH_TEXTURE(3);
 SamplerState highSampler : QUENCH_SAMPLER(3);
 #endif
 
-// The light of a flash in the storm's bank along a view ray, by what the bank lets through there: brightest inside the
-// cloud around the stroke and in the air of its column.
-float3 stormFlash(float3 dir, float through) {
+// The light of a flash in the storm's bank along a view ray. `seen`: the clouds there, premultiplied, a what they let
+// through. The cloud around the stroke glows from within, its thin edges the most, and the folds of its shaded side
+// show in that light. The gaps stay dark but for the high cloud beyond them (`veil`, 0..1): clear air has nothing to
+// light up. Only a stroke to the ground has a column of lit air under the cloud.
+float3 stormFlash(float3 dir, float4 seen, float veil) {
     const float3 flash = quenchFrame.lightning.xyz;
     const float separation = max(0.0, 1.0 - dot(dir, flash));
     const float around = exp(-separation * 16.0);
-    const float lining = 4.0 * through * (1.0 - through);
-    const float inside = exp(-separation * 54.0) * (0.045 + 1.55 * through + 0.86 * lining);
-    const float column = length(dir.xz - flash.xz);
-    const float air = exp(-column * 9.0 - saturate(dir.y) * 3.0) * (0.38 + 0.62 * through);
-    return quenchFrame.lightningColor.rgb *
-           (quenchFrame.lightning.w * (0.032 + around * (0.26 + through) + 3.2 * inside + 3.0 * air));
+    const float core = exp(-separation * 54.0);
+    const float taken = 1.0 - seen.a;
+    const float3 weigh = float3(0.2126, 0.7152, 0.0722);
+    const float shade = dot(seen.rgb, weigh) / max(taken, 0.05);
+    const float folds = 2.0 * shade / max(shade + dot(quenchFrame.overcast.rgb, weigh), 1e-6);
+    const float lining = 4.0 * seen.a * taken;
+    const float bank = taken * (0.032 + (0.75 * around + 3.0 * core) * lerp(0.15, 1.0, folds * folds * 0.5)) +
+                       lining * (0.3 * around + 1.0 * core);
+    const float gap = seen.a * (0.032 + (0.10 * around + 0.22 * core) * veil * veil);
+    float air = 0.0;
+    [branch] if (quenchFrame.lightningColor.w > 0.0)
+        air = exp(-length(dir.xz - flash.xz) * 9.0 - saturate(dir.y) * 3.0) * (0.12 + 0.88 * seen.a);
+    return quenchFrame.lightningColor.rgb * (quenchFrame.lightning.w * (bank + gap + 1.6 * air));
 }
 
 // The fog in front of a cloud at `distance` (m) along a view ray, rgb its light, a the share of the cloud that it
@@ -2729,7 +2738,7 @@ float3 stormSky(float3 dir, float4 bank, float shafts, float distance) {
     // Add the transient light after cloud accumulation. No stroke in a cached
     // cube face or lingering in the density history on the next frame.
     [branch] if (quenchFrame.lightning.w > 0.0) {
-        col += stormFlash(dir, bank.a);
+        col += stormFlash(dir, bank, veil);
 #if defined(QUENCH_ENTRY_sky_clouds_fs)
         col += float3(1.0, 0.92, 0.97) * (stormBolt(dir, bank.a) * quenchFrame.lightning.w * 52.0);
 #endif
@@ -2961,7 +2970,7 @@ float3 cloudsSeen(float4 clouds, float3 dir, float distance, float high, float4 
     const float taken = 1.0 - clouds.a;
     float3 L = clouds.rgb;
     [branch] if (quenchFrame.lightning.w > 0.0)
-        L += (cloud.ambientTop.w > 0.5 ? stormFlash(dir, clouds.a) : quenchCloudFlash(dir)) * taken;
+        L += cloud.ambientTop.w > 0.5 ? stormFlash(dir, clouds, 0.0) : quenchCloudFlash(dir) * taken;
     [branch] if (quenchFrame.fogParams.x > 0.0) {
         const float4 fog = lerp(cloudFog(dir, distance), haze, high);
         L = lerp(L, fog.rgb * taken, fog.a);

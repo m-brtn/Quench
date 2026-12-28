@@ -687,7 +687,8 @@ acceleration structures and the rays see the plants unbent, and the rays pass th
 (a trunk), whose lee side is drawn inside the trunk the rays meet ([Surface shaders](#surface-shaders)).
 `RenderSettings::lightning` (off by default, with
 clouds) lights the clouds around each of the weather's flashes within 30 km (`Weather::strikes`) and the scene's
-ambient light by their distance; no bolts are drawn, and the thunder is the game's (`audio::WeatherAudio::strike`).
+ambient light by their distance. Bolts are drawn under the storm deck only (`stormSky`, one channel at a time), and the
+thunder is the game's (`audio::WeatherAudio::strike`).
 `RenderStats::lightning` and `lightningFlashes`. Tests `renderer_wind_sways_plants` and
 `renderer_lightning_lights_the_storm` on every backend variant; the costs in [Weather](weather.md#cost).
 

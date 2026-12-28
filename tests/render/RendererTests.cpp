@@ -2825,7 +2825,7 @@ QUENCH_TEST(renderer_lightning_lights_the_storm) {
     storm.wind.speed = 0.0f;
     weather::Weather w(storm);
     w.addCell({.position = {0.0f, 0.0f}, .radius = 3200.0f, .precipitation = 1.0f});
-    // The first flash within 2 km that has none in the 1.5 s before it.
+    // The first flash to the ground within 2 km that has none in the 1.5 s before it.
     std::vector<weather::Strike> strikes;
     const weather::Strike* found = nullptr;
     for (double t = 60.0; t < 3600.0 && !found; t += 60.0) {
@@ -2833,7 +2833,7 @@ QUENCH_TEST(renderer_lightning_lights_the_storm) {
         for (std::size_t i = 0; i < strikes.size() && !found; ++i) {
             const bool alone =
                 i == 0 ? strikes[i].time - (t - 60.0) > 1.5 : strikes[i].time - strikes[i - 1].time > 1.5;
-            if (alone && glm::length(strikes[i].position) < 2000.0f) found = &strikes[i];
+            if (alone && strikes[i].ground && glm::length(strikes[i].position) < 2000.0f) found = &strikes[i];
         }
     }
     REQUIRE(found, "no flash in an hour");

@@ -167,8 +167,8 @@ Link what the game uses beside `quench_add_game()`:
 - **Weather and clouds.** `weather::Weather` (`include/quench/weather/Weather.h`, headless, linked with
   `quench_render`): `Settings` (coverage, cloud type, wind, evolution, precipitation, cirrus), `Cell`s a game places
   (a single raining cloud), `update(dt)` in `Game::update`, then `scene.setWeather(weather)` every frame (a copy).
-  Clouds are off by default: `RenderSettings::clouds = render::Clouds::Volumetric` (or `Layer`, the cheap 2D layer
-  and the fallback), with `cloudResolution`, `cloudSteps`, `cloudShadows` and the sky cube for reflections.
+  Clouds are off by default: `RenderSettings::clouds = render::Clouds::Volumetric`, or `Relief` (after 0.44.0), the
+  same clouds with smoother flanks for less, or `Layer`, the cheapest, a flat sheet and the fallback, with `cloudResolution`, `cloudSteps`, `cloudShadows` and the sky cube for reflections.
   For tactical views set `RenderSettings::cloudsOverScene = false` to see terrain through the cloud layer.
   Adjust `rainShaftDensity` to thin distant rain and snow independently of local precipitation.
   For a low view under a storm deck use volumetric clouds with `RenderSettings::stormSky`. The wind moves the
@@ -194,7 +194,8 @@ Link what the game uses beside `quench_add_game()`:
   across LODs and advance it with `weather::TreeWindResponse` (reference, wind). Use the same wind in shadows.
   `quench::WindDrag` pushes the physics bodies a game adds; `.wind = glm::length(weather.windAt(listener))` gives
   the sound its wind. Lightning: `RenderSettings::lightning = true` lights the storm, and each flash from
-  `weather.strikes(...)` passed once to `WeatherAudio::strike(distance)` thunders later.
+  `weather.strikes(...)` passed once to `WeatherAudio::strike(distance)` thunders later. Flashes within 20 km of each
+  other come one after another; `Weather::stroke(strike, time)` says where the channel stands now.
   [reference.md](reference.md), "Weather and clouds"; `docs/weather.md`.
 - **Particles and trails.** Headless `quench_particles` (linked with `quench_render`): a `particles::ParticleDesc`
   (`include/quench/particles/Particles.h`: slots, rate per second and per metre, a shape or a path, lifetime, speed,

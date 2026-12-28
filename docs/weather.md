@@ -119,8 +119,9 @@ A top-down field over the whole world, `Sample{coverage, type, precipitation, ci
   coverage change between two times one period apart: 0.186). 0 freezes the shapes; the wind still moves them.
 - **Cells** (at most 16): round clouds a game places on top of the field, with lobes that change over time and a
   phase of their own: a single cumulonimbus raining in a blue sky (coverage 0 elsewhere), an overcast region over
-  mountains. A cell drifts with the wind or stays over its position (`drifts = false`); its precipitation falls
-  within about half its radius.
+  mountains. A cell drifts with the wind or stays over its position (`drifts = false`). Its precipitation falls within
+  `reach` of its radius, 0.55 by default, and thins out over the last 0.45 of that. A shower that rains from nearly its
+  whole base has 0.85.
 
 Queries: `sample(xz)`; `precipitation(point)` (the map's below the cloud base, 0 above; no roofs: the renderer's
 rain occlusion map handles cover, [Rain](#rain)); `snowShare(point)` and `temperature(point)` ([Snow](#snow));
@@ -263,6 +264,14 @@ Cover attenuates this light. The Water demo uses the night gradient when the moo
 takes the directional light slot. Try `set sky trades` and `set time_of_day 18.07`.
 An environment with a [twilight](render.md#twilight) lights them by that instead.
 
+### Clouds in relief
+
+`Clouds::Relief` draws the same clouds for less. The march takes at most 24 steps and reads the clouds from their map
+from above alone, without the two volumes (42 MB less), and it is not accumulated at twice its size. The clouds have
+tops, sides, bases and shades and stand in the air, so a camera can fly between them and through them. Their flanks are
+smoother than with `Clouds::Volumetric`. It needs what that needs and falls back to `Clouds::Layer`, the flat sheet, which
+is cheaper still. The costs are in [Cost](#cost).
+
 ### Storms seen from below
 
 For a low camera looking across open water, set `RenderSettings::clouds = Clouds::Volumetric` and
@@ -294,7 +303,9 @@ clouds for a flight through the cloud base. With the two-dimensional fallback th
 and in a grey light, and the light comes back from 350 to 700 m over the base. From the cloud base up the storm's
 marched clouds take over ([next section](#storms-seen-from-above)).
 
-With `lightning` enabled, the brightest active weather strike lights the bank and the air under it. A flash that
+With `lightning` enabled, the brightest active weather strike lights the bank from within (`stormFlash`): the cloud
+around it glows, its thin edges the most, and the folds of its dark side show. Clear gaps stay dark, for there is
+nothing in them to light. The air under it has a lit column only where a stroke comes down. A flash that
 reaches the ground shows one channel at a time (`Weather::stroke`). A seed from its time gives the channel its slant and
 bends, and return strokes retrace it. Its side branches light up with the first stroke and are gone 0.1 s later. Where a
 later stroke opens a channel of its own beside the first, the first has gone dark. The white core is filtered at the
@@ -598,13 +609,15 @@ off with a line; the path tracer's frame has no rain (a line). Every backend has
    camera; a march that stops as opaque gives its last half percent the light of its last step, since 2026-11-10:
    left open it drew faint level lines across an even veil) and of the sun's through the cloud shadow on steps up to 300 m, fading to the share the weather's cover
    lets through by 1200 m (a long step catches a sunlit gap in one pixel and misses it in the next: dotted rays) and
-   past the shadow map's 24 km (whose edge texels, drawn out, would show as stripes), with the rainbow (the primary
-   bow 40.6 to 42.3 degrees from the antisolar point, the secondary 50.4 to 53.4 at a fifth of it, the whole at 0.06
-   of the sun's light). Jittered per pixel by interleaved gradient noise read at a place of its own every frame (TAA
+   past the shadow map's 24 km (whose edge texels, drawn out, would show as stripes), with the rainbow. Its primary bow
+   has red outside at 42.4 degrees from the antisolar point and blue inside at 40.7, the secondary at a fifth of its
+   light is reversed, red at 50.3 and blue at 53.4. Between the two the drops send nothing back, inside the primary a
+   little. Jittered per pixel by interleaved gradient noise read at a place of its own every frame (TAA
    blends the steps); smoothed at the reduced size by a 3x3 tent weighed by depth (in motion TAA keeps less history,
    and the jitter, upsampled into blocks, read as a screen-door over the rays); blended into the HDR image by a
    depth-aware upsample (the four nearest texels' bilinear weights divided by how far their depth is from the
-   pixel's), so a near edge does not take the veil of the distance behind it. For a camera at or above the cloud
+   pixel's), so a near edge does not take the veil of the distance behind it. Over a sea there is more to them, see
+   [Showers over a sea](#showers-over-a-sea). For a camera at or above the cloud
    base the shafts lie under the clouds it looks down on: they are dimmed by the march's transmittance there (since
    0.14.0; before, they veiled the ground under an opaque deck but not a summit standing out of it).
 5. **The streaks and splashes**, after TAA and upscaling in the output-size image (TAA would smear them), tested
@@ -645,6 +658,26 @@ Where the build differs from the agreed plan: the drops are procedural instances
 an indirect draw (the same look without state, on every backend and in the iOS Simulator); the shafts are a pass of
 their own after the HDR pass instead of a part of the cloud march (they veil the scene in front of geometry, which
 the clouds, drawn behind it, do not).
+
+### Showers over a sea
+
+Over a sea (`Environment::hazeDensity`) a shower is seen from outside and as a whole, kilometres away and before a bright
+sky. The shafts pass draws it by the same weather map, with these differences:
+
+- **Where it falls.** Out of the deep parts of its cloud and nowhere else: the clouds' map from above gates it, so no
+  rain stands under a gap. That holds where the field itself is dry and a cell rains. It is one broad, nearly even body.
+  Only its outskirts are uneven, and there light rain dries up on its way down and hangs as a fringe. In photographs a
+  [rain shaft](https://en.wikipedia.org/wiki/Rain_shaft) has neither feathers nor a hard edge.
+- **Its base.** The cloud over it reaches down in rags, so that no straight cut shows between the two.
+- **Its light.** Drops throw most of the light on ahead. The curtain shows the air behind and beside it, dimmed by the cloud
+  over it, and is nearly grey. The moist air in front of it is that of the land at the same distance. Beams through its
+  gaps are blurred by some 260 m to each side, for the rain hands the light on.
+- **Its steps.** The ray first looks for the rain (14 looks) and then spends 1.6 times the steps inside it. The result is
+  smoothed over 5x5 texels instead of 3x3, for grain shows in an even veil.
+- **Its bow.** 1.8 times as bright as over land. Where the shower's own cloud shades the drops, 65 % of the bow is
+  kept, or the arc would break off at the cloud's underside as if that stood in front of it. This is a simplification:
+  shaded drops send no bow back. Under a sky that is more than half closed none of it is kept, and looking down there is
+  no bow.
 
 ## Wetness and puddles
 
@@ -1148,6 +1181,7 @@ All four parts are built (above); where they differ from their plans is said in 
 [Wind](#wind). Footprints in the snow are out of scope unless asked. The user looked at it and listened to it on
 the Mac and the iPhone 17 on 2026-11-08 (fine); what waits is the costs on a phone and the iPhone 18 Pro Max
 ([Limitations](#limitations)).
+
 
 ### Phone budget for the whole stage
 
