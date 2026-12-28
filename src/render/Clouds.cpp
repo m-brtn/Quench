@@ -989,7 +989,10 @@ void CloudRenderer::render(gpu::CommandBuffer& commands, const RenderSettings& s
     fu.seaHazeColor = glm::vec4(glm::mix(glm::vec3(fu.seaHazeColor), deck, closing * 0.9f), fu.seaHazeColor.w);
     const int steps = std::clamp(settings.cloudSteps, 8, mode == Clouds::Relief ? kReliefSteps : 256);
     const int lightSteps = steps >= 64 ? 6 : steps >= 40 ? 5 : 4;
-    u.march = glm::vec4(float(steps), float(lightSteps), kLongestPath, marine ? 1.0f : 0.0f);
+    u.march = glm::vec4(float(steps), float(lightSteps), kLongestPath,
+                        marine                ? 1.0f
+                        : fu.seaHaze.x > 0.0f ? 0.25f
+                                              : 0.0f);
     u.params.x = mode == Clouds::Relief ? kReliefFar : 0.0f;
     u.offset = glm::vec4(0.0f, 0.0f, lightStride(lightSteps));
     u.sea = frame.sea;

@@ -77,7 +77,7 @@ public:
     float cloudBase() const { return m_uniforms.layer.x; }
     // The height (m) at which the rain leaves the clouds: over the base where each cloud stands on a foot of its own
     // (cloudFoot in clouds.hlsl), or there would be a gap between a shower and its cloud.
-    float rainTop() const { return m_uniforms.layer.x + (m_uniforms.march.w > 0.5f ? 260.0f : 0.0f); }
+    float rainTop() const { return m_uniforms.layer.x + (m_uniforms.march.w > 0.1f ? 260.0f : 0.0f); }
     // How high the clouds stand over each place, from above (r: km over their base, below 0 beside them), and where it
     // is read: xy how far the air has moved (m), z 1 / its size (1/m), 0 without it (Clouds::Layer).
     gpu::TextureSamplerBinding heapMap() const { return {m_heapMap, m_noiseSampler}; }

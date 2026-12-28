@@ -257,6 +257,32 @@ QUENCH_TEST(weather_cell_in_clear_sky) {
     CHECK(dry.distanceToPrecipitation({0.0f, 0.0f}, 0.1f, 9000.0f) == 9000.0f, "a dry sky");
 }
 
+// A cell rains as far out as it is told to, and one with a shape asks the renderer for a heap of its own.
+QUENCH_TEST(weather_cells_reach_and_shape) {
+    const auto rain = [](float reach) {
+        Weather w(clearSky());
+        w.addCell({.position = {0.0f, 0.0f}, .radius = 3000.0f, .precipitation = 1.0f, .reach = reach});
+        float sum = 0.0f;
+        for (int i = 0; i < 24; ++i) {
+            const float a = float(i) * 6.2832f / 24.0f;
+            sum += w.precipitation({std::cos(a) * 1800.0f, 0.0f, std::sin(a) * 1800.0f});
+        }
+        return sum / 24.0f;
+    };
+    const float narrow = rain(0.55f), wide = rain(0.85f);
+    std::printf("  rain at 0.6 radii: %.3f with a reach of 0.55, %.3f with 0.85\n", narrow, wide);
+    CHECK(narrow < 0.1f && wide > 0.3f, "rain at 0.6 radii: %.3f and %.3f", narrow, wide);
+
+    Weather w(clearSky());
+    w.addCell({.radius = 3000.0f});
+    w.addCell({.radius = 3000.0f, .shape = 1});
+    w.addCell({.radius = 3000.0f, .shape = 2});
+    const auto& u = w.uniforms();
+    CHECK(u.cells[1].z < QUENCH_CELL_HEAP, "a heap that nobody asked for (%.1f)", u.cells[1].z);
+    CHECK(u.cells[3].z >= QUENCH_CELL_HEAP && u.cells[5].z >= QUENCH_CELL_HEAP, "no heap: %.1f and %.1f", u.cells[3].z,
+          u.cells[5].z);
+}
+
 // Drifting cells move with the air, anchored ones stay; at most kMaxCells.
 QUENCH_TEST(weather_cells_drift_and_anchor) {
     Settings s = clearSky();

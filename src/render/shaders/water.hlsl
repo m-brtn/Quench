@@ -1610,8 +1610,13 @@ float3 waterGaleFoam(float2 rest, float footprint, float heave, float lately, fl
     const float breaker = smoothstep(-soft, 0.08 + soft, front) * (0.62 + 0.38 * smoothstep(0.3, 0.7, tear));
     // The strands: lines where a noise that the wind has drawn out crosses its mean, broken here and there.
     const float left = smoothstep(0.05, 0.28, lately + 0.16 * group);
-    const float wide = 1.0 - abs(2.0 * valueNoise(q * float2(0.022, 0.34) + 5.0) - 1.0);
-    const float a = lerp(smoothstep(0.72, 0.96, wide), 0.22, smoothstep(0.35, 1.3, footprint));
+    // None is a ruled line: they wind, swell and tear, stand close here and far apart there, and few of them are white.
+    const float2 bent = float2(valueNoise(q * float2(0.045, 0.085) + 29.0), valueNoise(q * float2(0.30, 0.55) + 43.0));
+    const float apart = smoothstep(0.15, 0.6, footprint);
+    q.y += 5.0 * (bent.x - 0.5) + lerp(0.9, 0.0, apart) * (bent.y - 0.5);
+    const float swell = lerp(valueNoise(q * float2(0.075, 0.21) + 13.0), 0.5, smoothstep(0.8, 2.4, footprint));
+    const float wide = 1.0 - abs(2.0 * valueNoise(q * float2(0.034, 0.30) + 5.0) - 1.0);
+    const float a = lerp(smoothstep(0.72, 0.96, wide), 0.22, smoothstep(0.35, 1.3, footprint)) * (0.25 + 1.5 * swell);
     // Old foam gathers in long rows downwind, over crest and trough alike: from the air they show where the wind blows.
     const float2 along = float2(q.x * 0.0065, (q.y + 9.0 * (valueNoise(p * 0.011 + 7.0) - 0.5)) * 0.075);
     const float row = 1.0 - abs(2.0 * valueNoise(along + 61.0) - 1.0);
@@ -1619,11 +1624,11 @@ float3 waterGaleFoam(float2 rest, float footprint, float heave, float lately, fl
                        smoothstep(-0.25, 0.25, group + 0.6 * (middle - 0.5)) * (0.25 + 0.75 * tear);
     float strands = 0.42 * rows * (0.4 + 0.9 * a) * open;
     [branch] if (left > 0.0) {
-        const float thin = 1.0 - abs(2.0 * valueNoise(q * float2(0.060, 0.95) + 71.0) - 1.0);
-        const float hair = 1.0 - abs(2.0 * valueNoise(q * float2(0.24, 3.10) + 23.0) - 1.0);
-        const float gaps = smoothstep(0.30, 0.62, 0.6 * valueNoise(q * float2(0.05, 0.16) + 35.0) + 0.4 * middle);
-        const float b = lerp(smoothstep(0.70, 0.96, thin), 0.22, smoothstep(0.10, 0.45, footprint));
-        const float c = lerp(smoothstep(0.70, 0.98, hair), 0.22, smoothstep(0.03, 0.14, footprint));
+        const float thin = 1.0 - abs(2.0 * valueNoise(q * float2(0.095, 0.85) + 71.0) - 1.0);
+        const float hair = 1.0 - abs(2.0 * valueNoise(q * float2(0.34, 2.60) + 23.0) - 1.0);
+        const float gaps = smoothstep(0.30, 0.62, 0.5 * valueNoise(q * float2(0.05, 0.16) + 35.0) + 0.3 * middle + 0.2 * swell);
+        const float b = lerp(smoothstep(0.86 - 0.32 * swell, 1.04 - 0.16 * swell, thin), 0.22, smoothstep(0.10, 0.45, footprint));
+        const float c = lerp(smoothstep(0.86 - 0.32 * swell, 1.06 - 0.16 * swell, hair), 0.22, smoothstep(0.03, 0.14, footprint));
         strands = max(strands, left * gaps * saturate(0.85 * a + 0.62 * b + 0.34 * c));
     }
     float cover = max(breaker, 0.62 * strands);

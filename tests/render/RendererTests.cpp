@@ -2758,6 +2758,51 @@ QUENCH_TEST(renderer_marine_clouds_change_sky_and_reflections) {
     }
 }
 
+// A cell with a shape has one great heap over it, however clear the field is, that grows with its coverage. The marched
+// clouds in relief draw it as well.
+QUENCH_TEST(renderer_cell_has_a_heap_of_its_own) {
+    QUENCH_GPU_DEVICE(device);
+    auto target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    for (const Clouds mode : {Clouds::Volumetric, Clouds::Relief}) {
+        RenderSettings settings = plainSettings();
+        settings.clouds = mode;
+        settings.cloudTemporal = false;
+        auto renderer = Renderer::create(device, settings);
+        REQUIRE(renderer, "%s", renderer.error().c_str());
+        // How much of the view toward a cell 9 km away differs from the clear sky.
+        const auto seen = [&](float coverage, std::uint32_t shape) {
+            Scene scene(device);
+            addSun(scene, glm::normalize(glm::vec3(0.6f, -1.0f, 0.1f)));
+            const glm::vec3 eye(0.0f, 30.0f, 0.0f);
+            const View view = lookAt(eye, eye + skyDirection(16.0f, 0.0f));
+            const glm::vec3 to = skyDirection(0.0f, 0.0f);
+            weather::Weather sky(weather::Settings{.coverage = 0.0f, .cirrus = 0.0f, .cloudBase = 800.0f});
+            scene.setWeather(sky);
+            const auto clear = renderOnce(device, *renderer, scene, view, *target);
+            sky.addCell({.position = glm::vec2(to.x, to.z) * 9000.0f,
+                         .radius = 3400.0f,
+                         .type = weather::CloudType::Towering,
+                         .coverage = coverage,
+                         .shape = shape});
+            scene.setWeather(sky);
+            const auto with = renderOnce(device, *renderer, scene, view, *target);
+            int changed = 0;
+            for (std::size_t i = 0; i < std::min(clear.size(), with.size()); ++i)
+                changed += std::abs(int(clear[i].r) - int(with[i].r)) > 12;
+            return double(changed) / double(kSize * kSize);
+        };
+        const double none = seen(0.0f, 1);
+        if (renderer->stats().clouds != mode) QUENCH_SKIP("volumetric clouds unavailable");
+        const double small = seen(0.35f, 1), great = seen(1.0f, 1);
+        std::printf("  %s: %.3f of the view without cover, %.3f with a third of it, %.3f with all\n",
+                    mode == Clouds::Relief ? "relief" : "volumetric", none, small, great);
+        CHECK(none < 0.005, "a cloud without cover: %.3f of the view", none);
+        CHECK(great > 0.05, "no heap: %.3f of the view", great);
+        CHECK(great > small, "it does not grow: %.3f and %.3f", small, great);
+    }
+}
+
 // A storm is in the air's coordinates. The wind moves the cloud edges even with a fixed
 // camera and light. Its reflection cube is refreshed when the sky changes.
 QUENCH_TEST(renderer_storm_sky_moves_with_the_wind) {

@@ -148,7 +148,7 @@ float3 stormFlash(float3 dir, float4 seen, float veil) {
     const float lining = 4.0 * seen.a * taken;
     const float bank = taken * (0.032 + (0.75 * around + 3.0 * core) * lerp(0.15, 1.0, folds * folds * 0.5)) +
                        lining * (0.3 * around + 1.0 * core);
-    const float gap = veil < 0.0 ? 0.0 : seen.a * (0.032 + (0.10 * around + 0.22 * core) * veil * veil);
+    const float gap = veil < 0.0 ? 0.0 : seen.a * (0.032 + (0.22 * around + 0.7 * core) * veil);
     float air = 0.0;
     [branch] if (quenchFrame.lightningColor.w > 0.0)
         air = exp(-length(dir.xz - flash.xz) * 9.0 - saturate(dir.y) * 3.0) * (0.12 + 0.88 * seen.a);
@@ -659,7 +659,7 @@ float4 cloudColumn(float2 xz, float from) {
     float4 w = cloudWeather(xz, 0.0);
     w.w = cloudFoot(xz - cloud.air.xy);
     // The rain cools and moistens the air under its cloud, whose base comes down there, unevenly.
-    [branch] if (cloud.march.w > 0.5 && w.z > 0.0 && cloud.drift.z <= 0.0) {
+    [branch] if (cloud.march.w > 0.1 && w.z > 0.0 && cloud.drift.z <= 0.0) {
         const float2 sunk = cloudWave((xz - cloud.air.xy) * float2(0.0021, 0.0017) + float2(0.61, 0.09));
         w.w -= saturate(w.z * 1.6) * (42.0 + 24.0 * (sunk.x + sunk.y));
     }
@@ -1676,7 +1676,7 @@ float cloudDensity(inout CloudBody b, bool detail, float distance) {
     // Droplets grow as the air rises: thinner at the base, but who has come fifty metres into it sees the ground no
     // more. Its billows hang down unevenly, and it begins with nothing: seen from its own height an even base is a cut.
     // Over a shower it is looser still: the rain has washed the level edge away, and shreds hang into it.
-    const float rains = cloud.march.w > 0.5 ? (1.0 - cloud.drift.z) * saturate(b.rain * 1.6) : 0.0;
+    const float rains = cloud.march.w > 0.1 ? (1.0 - cloud.drift.z) * saturate(b.rain * 1.6) : 0.0;
     const float hangs = lerp(200.0, 380.0, rains) * (b.swell + 0.28);
     const float wet = lerp(lerp(0.65 * b.heaped, 1.0, saturate(b.ht * b.thickness / 160.0)),
                            pow(saturate((b.low + kCloudRags - hangs) / lerp(150.0, 430.0, rains)), 1.2), b.solid);

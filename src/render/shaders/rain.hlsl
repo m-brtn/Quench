@@ -652,6 +652,7 @@ float4 rain_shafts_fs(FullscreenOut vin) : SV_Target0 {
     const float thin = lerp(0.8, 0.45, down);
     const float3 sky = quenchFrame.skyAmbient.rgb;
     const float3 grey = lerp(float3(1.0, 1.0, 1.0), sky / max(dot(sky, float3(0.2126, 0.7152, 0.0722)), 1e-5), 0.55);
+    const float3 blue = sky / max(dot(sky, float3(0.2126, 0.7152, 0.0722)), 1e-5);
     float apart = 0.0; // 1: the shower stands far away, and even steps through it serve it best
     const float3 around = air * lerp(1.0, 0.45, down);
     [branch] if (marine) {
@@ -766,7 +767,7 @@ float4 rain_shafts_fs(FullscreenOut vin) : SV_Target0 {
         float3 light = rain.light.rgb * ((1.0 - 0.65 * weather.r) / openHere);
         if (marine) {
             const float low = saturate(1.0 - P.y / base);
-            light = 0.45 * light + around * lerp(0.55, lerp(0.25, 0.38, low * low), weather.r);
+            light = 0.45 * light + around * lerp(0.55, lerp(0.15, 0.38, low), weather.r);
         }
         float bowed = 0.0; // how much of the bow the sun leaves here
         [branch] if (sun) {
@@ -791,7 +792,9 @@ float4 rain_shafts_fs(FullscreenOut vin) : SV_Target0 {
         // The light has gone from drop to drop and is nearly grey, with a breath of the sky's own colour. The bow's has
         // met one drop alone.
         if (marine)
-            light = lerp(light, dot(light, float3(0.2126, 0.7152, 0.0722)) * grey, 0.7) + rain.sun.rgb * (bowed * bow);
+            light = lerp(light, dot(light, float3(0.2126, 0.7152, 0.0722)) * lerp(blue, grey, saturate(1.0 - P.y / base)),
+                         0.7) +
+                    rain.sun.rgb * (bowed * bow);
         const float stepT = exp(-sigma * dt);
         color += T * light * (1.0 - stepT);
         away += T * t * (1.0 - stepT);
