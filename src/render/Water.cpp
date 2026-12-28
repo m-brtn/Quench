@@ -923,14 +923,20 @@ bool WaterRenderer::simulateWakes(gpu::CommandBuffer& commands, const WakeFrame&
         ww.wash[count] = glm::vec4(s.planing, std::min(s.speed * 0.29f, 3.6f) / texel, s.speed, s.bowContact);
         ++count;
     }
+    // Blows farther off than the map reaches leave no trace that could be seen from here.
+    std::erase_if(m_strikes, [&](const WaterStrike& blow) {
+        const glm::vec2 from = glm::abs(blow.position - anchor);
+        return std::max(from.x, from.y) > 0.5f * kWakeSide + 2.0f * std::max(blow.halfLength, blow.halfWidth);
+    });
     // Nothing in the water and nothing left of the last wakes: no map. What they left on the water stays longer.
-    bool any = count > 0;
+    const bool stirred = count > 0 || !m_strikes.empty();
+    bool any = stirred;
     for (const WakeStamp& s : stamps) any = any || (active(s) && glm::distance(s.position, eye) < 0.5f * kTrailSide);
     const double since = m_trailHistory ? frame.time - m_trailTime : 0.0;
     if (since < -1e-6 || since > 1.0) m_trailHistory = false;
-    m_wakeQuiet = count > 0 ? 0.0 : m_wakeQuiet + std::max(since, 0.0);
+    m_wakeQuiet = stirred ? 0.0 : m_wakeQuiet + std::max(since, 0.0);
     m_trailQuiet = any ? 0.0 : m_trailQuiet + std::max(since, 0.0);
-    if (count == 0 && (!m_wakeLive || m_wakeQuiet > kWakeRunsOn)) {
+    if (!stirred && (!m_wakeLive || m_wakeQuiet > kWakeRunsOn)) {
         if (m_wake[0]) releaseWakes();
         if ((!any && !m_trailHistory) || m_trailQuiet > kTrailRunsOn) {
             if (m_trail[0]) releaseTrail();
@@ -999,6 +1005,19 @@ bool WaterRenderer::simulateWakes(gpu::CommandBuffer& commands, const WakeFrame&
         const double lag = m_wakeOwed + double(steps - pass - 1) * dt;
         if (m_trailHistory) ww.trail = glm::vec4(m_trailCentre, 1.0f / m_trailSide, 0.0f);
         ww.pulse = glm::vec4(float(std::fmod(frame.time - lag, 128.0)), float(lag), 0.f, 0.f);
+        // A blow falls into the first step after it and into no other: from there on its waves run by themselves.
+        if (dt > 0.0 && !m_strikes.empty()) {
+            for (std::size_t k = 0; k < m_strikes.size(); ++k) {
+                const WaterStrike& blow = m_strikes[k];
+                const glm::vec2 half = glm::max(glm::vec2(blow.halfLength, blow.halfWidth), glm::vec2(1.5f * texel));
+                ww.strikeAt[k] = glm::vec4(blow.position, blow.along);
+                // Struck water swings like a wave as long as the hollow is wide: the speed that takes it `depth` down.
+                ww.strikeHow[k] = glm::vec4(half, blow.depth * std::sqrt(9.81f / std::min(half.x, half.y)), blow.foam);
+            }
+            ww.pulse.z = float(m_strikes.size());
+            stats.waterStrikes += std::uint32_t(m_strikes.size());
+            m_strikes.clear();
+        }
         m_wakeCentre = centre;
         p.bindPipeline(m_wakePipeline);
         const gpu::TextureSamplerBinding sources[] = {

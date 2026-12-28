@@ -22,6 +22,8 @@
 // Bodies whose wakes are stamped into the wake map in one frame.
 #define QUENCH_WATER_WAKES 16
 #define QUENCH_WATER_JETS 4
+// Blows on the water in one step of the wake map (Scene::strikeWater).
+#define QUENCH_WATER_STRIKES 8
 // Steps of a basin's fetch table (also quench/WaterField.h's; water::kFetchSteps).
 #ifndef QUENCH_WATER_FETCH_STEPS
 #define QUENCH_WATER_FETCH_STEPS 12
@@ -170,7 +172,8 @@ struct QUENCH_ALIGN16 WaterWakeUniforms {
     // x: how much of the drives' boil stands over the sea (0..1), y: how white their wash is (1: a screw deep under a
     // hull), z: the hull's draught (m), w: unused
     float4 boils[QUENCH_WATER_WAKES];
-    float4 pulse; // x: time at this step (s, wraps at 128), y: seconds before the current hull pose
+    // x: time at this step (s, wraps at 128), y: seconds before the current hull pose, z: blows in this step
+    float4 pulse;
     // x: what is left after the step of the air a body has beaten into the water, y: the share of its foam and
     // z: of that air a texel takes from its four neighbours in a step, w: four times the water's viscosity (m^2/s)
     float4 churned;
@@ -178,6 +181,10 @@ struct QUENCH_ALIGN16 WaterWakeUniforms {
     // The trail map as it stands: xy: its centre (world xz, m), z: 1 / its side (1/m; 0: none). Water that comes into
     // the wake map brings what it holds of it.
     float4 trail;
+    // Per blow: xy: its middle (world xz, m), zw: the way its long axis points (unit)
+    float4 strikeAt[QUENCH_WATER_STRIKES];
+    // Per blow: xy: half its length and width (m), z: how fast it drives the middle down (m/s), w: the foam it leaves
+    float4 strikeHow[QUENCH_WATER_STRIKES];
 };
 
 // Uniform slot 1 of the trail map's step.

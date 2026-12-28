@@ -252,6 +252,17 @@ struct WakeTransom {
     float depth = 0.0f;     // how far the middle lies under the sea around the hull (m), 0: no hollow
 };
 
+// Something that strikes the water once (Scene::strikeWater): a hull that lands after a jump, what falls into the sea.
+// The water gives way in an ellipse and stands up around it, and the ring runs out as waves of its own.
+struct WaterStrike {
+    glm::vec2 position{0.0f};      // its middle (world xz, m)
+    glm::vec2 along{1.0f, 0.0f};   // the way its long axis points
+    float halfLength = 1.0f;       // m, along it
+    float halfWidth = 1.0f;        // m, across it. The ring stands up to twice as far out
+    float depth = 0.3f;            // about how deep the water gives way (m), 0: only foam
+    float foam = 0.6f;             // the share of the ellipse left white (0..1), torn towards its rim
+};
+
 // Rect, Disk and Tube are area lights: an emitting rectangle, disk or cylinder (a light strip, a neon tube).
 enum class LightType : std::uint8_t { Directional, Point, Spot, Rect, Disk, Tube };
 
@@ -448,6 +459,9 @@ public:
     // the water's surface. The physics of a game does not know them.
     float wakeHollow(const glm::vec2& at) const;
     void removeWake(WakeId wake);
+    // One blow on the water, drawn into the wake map (RenderSettings::waterWakes) with the next frame that steps it. It
+    // needs no wake. Of more than 8 that wait for a frame the oldest are forgotten.
+    void strikeWater(const WaterStrike& strike);
 
     // Particle systems (docs/particles.md). A system spawns at its emitter's place (transform: the emitter's space to
     // world) as its desc says, and the renderer steps it every frame by View::time's change (at most 0.25 s; on the

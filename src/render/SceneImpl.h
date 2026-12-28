@@ -296,6 +296,7 @@ struct SceneImpl {
     SlotMap<ParticleSystemId, ParticleEntry> particleSystems;
     SlotMap<TrailId, TrailEntry> trails;
     SlotMap<WakeId, WakeEntry> wakes;
+    std::vector<WaterStrike> strikes; // since the last frame
     ParticlePool particlePool;
     Environment environment;
     std::optional<weather::Weather> weather;

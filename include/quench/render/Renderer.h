@@ -764,6 +764,7 @@ struct RenderStats {
     // read it or the tracks kept around it (they are left out again some time after the last body stopped).
     std::uint32_t waterWakes = 0;
     std::uint32_t waterWakeSteps = 0;
+    std::uint32_t waterStrikes = 0; // blows that went into the map this frame (Scene::strikeWater)
     bool waterWakeMap = false;
     // What the sea sees behind (RenderSettings::waterNearReach; 0: one image).
     std::uint32_t waterNearInstances = 0;

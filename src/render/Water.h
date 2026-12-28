@@ -174,8 +174,14 @@ public:
     // could not be made (logged once): no wakes.
     bool simulateWakes(gpu::CommandBuffer& commands, const WakeFrame& frame, std::span<const WakeStamp> stamps,
                        const gpu::Sampler& pointClamp, RenderStats& stats);
+    // A blow for the next step of the wake map.
+    void strike(const WaterStrike& strike) {
+        if (m_strikes.size() >= QUENCH_WATER_STRIKES) m_strikes.erase(m_strikes.begin());
+        m_strikes.push_back(strike);
+    }
     // Forgets every wake and its track.
     void dropWakes() {
+        m_strikes.clear();
         releaseWakes();
         releaseTrail();
         m_wakeQuiet = m_trailQuiet = 0.0;
@@ -273,6 +279,7 @@ private:
     float m_wakeTexel = 0.25f;
     double m_wakeTime = 0.0;
     double m_wakeOwed = 0.0;  // time not simulated yet (less than a step)
+    std::vector<WaterStrike> m_strikes; // not stepped yet
     double m_wakeQuiet = 0.0; // time since a body last wrote into it
     bool m_wakeHistory = false;
     bool m_wakeLive = false;

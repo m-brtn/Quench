@@ -2,6 +2,7 @@
 
 #include "SceneImpl.h"
 #include "quench/WaterField.h"
+#include "shaders/WaterUniforms.h"
 
 #include <quench/core/Log.h>
 #include <quench/gpu/Device.h>
@@ -798,6 +799,18 @@ float Scene::wakeHollow(const glm::vec2& at) const {
 
 void Scene::removeWake(WakeId wake) {
     if (lookup(m_impl->wakes, wake, "removeWake: stale or null wake")) m_impl->wakes.remove(wake);
+}
+
+void Scene::strikeWater(const WaterStrike& strike) {
+    if (!(strike.halfLength > 0.0f && strike.halfWidth > 0.0f)) return;
+    auto& waiting = m_impl->strikes;
+    if (waiting.size() >= QUENCH_WATER_STRIKES) waiting.erase(waiting.begin());
+    waiting.push_back(strike);
+    WaterStrike& added = waiting.back();
+    const float length = glm::length(strike.along);
+    added.along = length > 1e-6f ? strike.along / length : glm::vec2(1.0f, 0.0f);
+    added.depth = std::max(strike.depth, 0.0f);
+    added.foam = std::clamp(strike.foam, 0.0f, 1.0f);
 }
 
 bool Scene::contains(WakeId wake) const { return m_impl->wakes.get(wake) != nullptr; }

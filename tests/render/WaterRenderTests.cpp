@@ -2153,6 +2153,65 @@ QUENCH_TEST(renderer_water_keeps_a_wake_behind_a_body) {
 
 // The waves of a hull break into foam where it goes fast for its length. A boat of 6.6 m at 1.8 m/s (a sailing boat at
 // three and a half knots) leaves none, at 5 m/s its waves are white. These hulls churn up nothing themselves.
+// One blow on still water: foam in the ellipse, a ring that runs out of it, and still water far away. It needs no body.
+QUENCH_TEST(renderer_water_takes_a_strike) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::Low));
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    scene.addLight({.type = LightType::Directional,
+                    .color = glm::vec3(2.4f),
+                    // Its image lies 4.5 m from the middle of the picture. The first wave to come by breaks it up.
+                    .direction = glm::normalize(glm::vec3(0.0f, -1.0f, -0.15f))});
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 0.0f;
+    scene.setWater(desc);
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    View view{.view = glm::lookAt(glm::vec3(0.0f, 30.0f, 0.0f), glm::vec3(0.0f), glm::vec3(0, 0, -1)),
+              .fovY = 0.7f,
+              .nearPlane = 0.1f,
+              .time = 1.0};
+    const float perMetre = float(kSize) / 21.9f;
+    const auto at = [&](float metres) { return int(kSize) / 2 + int(std::lround(metres * perMetre)); };
+    const std::vector<Rgba8> still = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(!renderer->stats().waterWakeMap && renderer->stats().waterStrikes == 0, "no map before the blow");
+
+    scene.strikeWater({.position = {600, 0}, .halfLength = 2, .halfWidth = 2});
+    renderOnce(device, *renderer, scene, view, *target);
+    CHECK(renderer->stats().waterStrikes == 0, "a blow 600 m away is left out");
+
+    scene.strikeWater({.position = {0, 0}, .along = {1, 0}, .halfLength = 3, .halfWidth = 1, .depth = .4f, .foam = .9f});
+    std::uint32_t struck = 0;
+    std::vector<Rgba8> image;
+    // The change of the picture against the still water, along a line across the ellipse.
+    const auto moved = [&](float from, float to) {
+        float most = 0.0f;
+        for (float z = from; z <= to; z += 0.1f)
+            most = std::max(most, glm::distance(meanAround(image, at(0), at(z), 1), meanAround(still, at(0), at(z), 1)));
+        return most;
+    };
+    float early = 0.0f, late = 0.0f;
+    for (int frame = 0; frame < 75; ++frame) {
+        view.time += 1.0 / 30.0;
+        image = renderOnce(device, *renderer, scene, view, *target);
+        struck += renderer->stats().waterStrikes;
+        if (frame == 2) early = moved(3.0f, 5.0f);
+        late = std::max(late, moved(3.0f, 5.0f));
+        if (frame == 2) {
+            const glm::vec3 white = meanAround(image, at(0), at(0), 4), before = meanAround(still, at(0), at(0), 4);
+            std::printf("  the struck water %.0f %.0f %.0f, still %.0f %.0f %.0f\n", double(white.r), double(white.g),
+                        double(white.b), double(before.r), double(before.g), double(before.b));
+            CHECK(white.r > before.r + 40.0f, "foam where it struck");
+        }
+    }
+    std::printf("  3 to 5 m from the middle the picture changes by %.1f at first, %.1f later\n", double(early),
+                double(late));
+    CHECK(struck == 1, "one blow goes into one step: %u", struck);
+    CHECK(early < 2.0f && late > 3.0f, "the ring runs outwards: %.1f, then %.1f", double(early), double(late));
+}
+
 QUENCH_TEST(renderer_slow_hulls_leave_smooth_wakes) {
     QUENCH_GPU_DEVICE(device);
     Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::Medium));

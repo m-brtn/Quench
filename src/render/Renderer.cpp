@@ -5459,6 +5459,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                               });
             wakeStamps.resize(std::size_t(WaterRenderer::kMaxWakes));
         }
+        for (const WaterStrike& strike : scene.strikes) water.strike(strike);
         const glm::vec2 forward(-view.view[0][2], -view.view[2][2]);
         const float length = glm::length(forward);
         commands.beginTiming("water_wakes");
@@ -5473,6 +5474,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     } else if (waterMode != Water::Off) {
         water.dropWakes();
     }
+    scene.strikes.clear();
 
     // ---- 2. HDR pass: opaque surfaces, game passes, sky, the water, transparent surfaces
     bool hasLaterPasses = false;

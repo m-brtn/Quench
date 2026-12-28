@@ -661,6 +661,23 @@ float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
             }
         }
     }
+    // Blows on the water. The middle is driven down and the ring around it up by as much water, so that the sea keeps
+    // its level. The white water comes apart towards the rim in patches and streaks.
+    float white = 0.0;
+    const int strikes = int(ww.pulse.z);
+    for (int blow = 0; blow < strikes; ++blow) {
+        const float2 away = world - ww.strikeAt[blow].xy, axis = ww.strikeAt[blow].zw;
+        const float4 how = ww.strikeHow[blow];
+        const float out2 = length(float2(dot(away, axis) / how.x, dot(away, float2(-axis.y, axis.x)) / how.y));
+        if (out2 >= 2.0) continue;
+        const float pit = saturate(1.0 - out2 * out2);
+        const float ring = saturate(1.0 - 4.0 * (out2 - 1.5) * (out2 - 1.5));
+        speed += how.z * (0.2083 * ring * ring - pit * pit);
+        const float torn = 0.42 * valueNoise(waterPos * 0.83 + 53.0) + 0.34 * valueNoise(waterPos * 2.3 + 17.0) +
+                           0.24 * valueNoise(waterPos * 5.9 + 5.0);
+        white = max(white, how.w * smoothstep(0.0, 0.42, 1.18 + 2.1 * (torn - 0.5) - 0.86 * out2) *
+                               (0.55 + 0.45 * uneven));
+    }
     // Crossed shear fields are divergence-free. Only churned water needs the extra transport.
     [branch] if (ww.flow.z > 0.0 && foam + air > 0.0001) {
         drift += ww.flow.z * (0.66 * sin(waterPos.yx * float2(0.43, -0.57)) +
@@ -690,6 +707,8 @@ float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
     air *= 1.0 - clean;
     foam += saturate(dt * spray * 1.65) * (1.0 - foam);
     air += saturate(dt * bubbles) * (1.0 - air);
+    foam += white * (1.0 - foam);
+    air += 0.8 * white * (1.0 - air);
     // A crest too steep to stand spills down its face: white water on it, bubbles under it.
     const float spills = breaking * (1.0 - covered) * smoothstep(0.21, 0.46, steep);
     foam += saturate(dt * 9.0 * spills * (0.35 + uneven)) * (1.0 - foam);

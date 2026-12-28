@@ -93,7 +93,8 @@ endif()
 
 # ------------------------------------------------------------------ physics
 # Headless: Jolt Physics wrapper.
-add_library(quench_physics STATIC src/physics/BoatDynamics.cpp src/physics/Buoyancy.cpp src/physics/JoltJobSystem.cpp
+add_library(quench_physics STATIC src/physics/BoatDynamics.cpp src/physics/Buoyancy.cpp src/physics/HullSlam.cpp
+                                  src/physics/JoltJobSystem.cpp
                                   src/physics/PhysicsWorld.cpp src/physics/WindDrag.cpp)
 quench_configure_target(quench_physics)
 target_link_libraries(quench_physics PUBLIC quench_core quench_glm Jolt)

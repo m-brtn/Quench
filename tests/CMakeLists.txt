@@ -50,6 +50,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT CMAKE_CROSSCOMPILING_EMULATOR)
             core/ThreadTests.cpp
             physics/BoatDynamicsTests.cpp
             physics/BuoyancyTests.cpp
+            physics/HullSlamTests.cpp
             physics/PhysicsWorldTests.cpp
             assets/AssetManagerTests.cpp
             assets/ModelTests.cpp
@@ -195,7 +196,8 @@ quench_add_test_executable(quench_core_tests PREFIX core LABEL core
     LIBS quench_core)
 
 quench_add_test_executable(quench_physics_tests PREFIX physics LABEL physics
-    SOURCES physics/BoatDynamicsTests.cpp physics/BuoyancyTests.cpp physics/PhysicsWorldTests.cpp
+    SOURCES physics/BoatDynamicsTests.cpp physics/BuoyancyTests.cpp physics/HullSlamTests.cpp
+            physics/PhysicsWorldTests.cpp
     LIBS quench_physics)
 
 quench_add_test_executable(quench_assets_tests PREFIX assets LABEL assets
