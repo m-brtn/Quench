@@ -6,8 +6,10 @@ What has run where, the GPU backend and shader format per platform, and the know
 ## Priorities
 
 macOS and iOS first: the available hardware is a Mac with an Apple M4 Pro and two iPhones, an iPhone 18 Pro Max (A20
-Pro) and, since 2026-11-06, an iPhone 17 (A19). Windows, Linux, Android and the web are later targets; the
-portability rules in [AGENTS.md](../AGENTS.md) keep them reachable.
+Pro) and, since 2026-11-06, an iPhone 17 (A19). Windows builds since 2026-11-09 and runs on an NVIDIA card since
+2026-12-24, on a machine rented by the hour ([Windows and Linux](#windows-and-linux)). A build for browsers is
+experimental. Linux and Android are later targets; the portability rules in [AGENTS.md](../AGENTS.md) keep them
+reachable.
 
 ## Status
 
@@ -106,7 +108,7 @@ tunnel phone scenarios, with the same numbers as before ([Performance](performan
 |---|---|---|---|---|
 | macOS | Metal | metallib | tests, hello and the demo (also Vulkan through MoltenVK) | TrailForge and Ashfall |
 | iOS | Metal | metallib (iOS SDK) | tests, hello, the render module and the demo in the Simulator and on the user's iPhone (signed by the user's paid team) | TrailForge in the iOS Simulator; on the user's iPhone (user reports 2026-11-02 and 2026-11-04; on the engine's app shell 2026-11-05) |
-| Windows | D3D12 or Vulkan | DXIL or SPIR-V | builds with MSVC on GitHub's runner; tests and the demo's checks on D3D12 over WARP (software); never on real hardware | TrailForge builds and passes headless tests in CI; never run on real hardware |
+| Windows | D3D12 or Vulkan | DXIL or SPIR-V | builds with MSVC. On an NVIDIA L4 (2026-12-24, 0.38.0): the headless tests and those of the GPU layer and the renderer on D3D12 and Vulkan, with ray tracing. On GitHub's runner (2026-11-09): the demo's checks on D3D12 over WARP (software). No other graphics card yet | Cruiser: Saltbay on the L4, on both drivers with everything traced; TrailForge builds and passes headless tests in CI |
 | Linux | Vulkan | SPIR-V | nothing | TrailForge builds in CI and starts on Mesa lavapipe under Xvfb; never run on real hardware |
 | Android | Vulkan | SPIR-V | nothing | nothing |
 | Web | none: the engine's WebGPU backend (SDL GPU has none) | WGSL | headless tests under Node.js; hello and the demo with their scripted checks in Chrome on the Mac (headless, WebGPU over Metal), experimental | nothing |
@@ -402,7 +404,9 @@ step by compute, the CPU fallback and the draws are `quench_render`'s, chosen by
 - Windows on an NVIDIA card (2026-12-24): a rented machine with an L4 (driver 596.86, Windows Server 2025), driven
   through a remote desktop. Cruiser: Saltbay with everything traced ran offscreen on Direct3D 12 and Vulkan. Ray
   tracing is on by default there since that day ([Windows ray queries](windows-ray-queries.md)); the frame times are in
-  [Performance](performance.md#ray-tracing-on-windows).
+  [Performance](performance.md#ray-tracing-on-windows). On 2026-12-28 the game built there with Quench 0.45.1.
+- Missing on Windows: HTTPS requests and WebSockets ([Network](net.md)), and so the assistant and live speech. Not
+  tried: the microphone, shader hot reload, `tools/new_game.py`, AMD and Intel graphics.
 - What Windows found (2026-11-09): SDL GPU's shader blit, which its Direct3D 12 driver uses for blits and mipmaps,
   pushes uniforms of its own into fragment slot 0 (the SDL GPU backend pushes the engine's again after it); SDL
   GPU took a mip level's size as `size >> level`, 0 for the last levels of a non-square texture (the patch

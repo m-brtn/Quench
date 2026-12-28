@@ -6,7 +6,7 @@
 
 <p align="center">
   A game engine designed for making games entirely with AI coding agents.<br>
-  Version 0.45.1 · macOS, iOS and Windows · MIT
+  Version 0.45.1 · Windows, macOS and iOS · MIT
 </p>
 
 <p align="center">
@@ -78,8 +78,8 @@ flower-lined paths, discover old ruins and glide above the clouds, with animated
 
 - **Graphics:** physically based materials, cascaded sun shadows, sky and atmosphere, fog, bloom, ACES and AgX tone
   mapping, TAA, HDR displays; your own render passes and surface shaders in HLSL.
-- **Ray tracing** on Apple GPUs: shadows, ambient occlusion, reflections, global illumination, a path tracer,
-  denoisers and MetalFX upscaling.
+- **Ray tracing** on Apple GPUs and on NVIDIA cards under Windows: shadows, ambient occlusion, reflections, global
+  illumination, a path tracer and denoisers. MetalFX upscaling on Apple devices.
 - **Lights and materials:** up to 64 lamps lighting a frame, rect, disk and tube area lights with soft shadows,
   brushed metal, glass with tinted shadows, cut-outs; decals for scorches, splats and painted marks on floors and
   walls.
@@ -105,8 +105,8 @@ flower-lined paths, discover old ruins and glide above the clouds, with animated
   retargeting, blend shapes, GPU skinning.
 - **Navigation:** Recast & Detour navmeshes built in the background or cooked ahead, costly areas, jumps and ladders,
   moving obstacles, crowds that walk around each other.
-- **Assets:** a build-time cooker for glTF models and images (BC7 on the Mac, ASTC on the iPhone, or Basis Universal
-  for every device, transcoded at load time), loading in the background, streaming, hot reload.
+- **Assets:** a build-time cooker for glTF models and images (BC7 on Windows and the Mac, ASTC on the iPhone,
+  or Basis Universal for every device, transcoded at load time), loading in the background, streaming, hot reload.
 - **Input and UI:** keyboard, mouse, gamepad and touch through named actions; a game interface kit with your own
   fonts, comic speech bubbles and stickers, buttons, an inventory with drag and drop, and a stick and buttons for
   touch screens; Dear ImGui for tools.
@@ -114,15 +114,19 @@ flower-lined paths, discover old ruins and glide above the clouds, with animated
 - **Testing:** scripted scenarios, runs without a window, screenshot comparison, frame time and memory measurements.
 - **Profiling:** Tracy zones on the CPU and the GPU for the engine and your game, recorded from a scripted run into
   a table of where the frame's time goes.
-- **Platforms:** macOS and iOS, where a game can lower its frame rate and resolution as the phone heats up; Windows
-  on Direct3D 12 and Vulkan with ray tracing on NVIDIA cards, tried on a rented machine; an experimental browser build on WebGPU
-  ([the demo on the web](https://m-brtn.github.io/Quench/)), tried in Chrome and Safari on a Mac only; Linux and
-  Android are planned.
+- **Platforms:** Windows on Direct3D 12 or Vulkan, with ray tracing on NVIDIA cards; macOS and iOS on Metal, where a
+  game can lower its frame rate and resolution as the phone heats up; an experimental browser build on WebGPU
+  ([the demo on the web](https://m-brtn.github.io/Quench/)), tried in Chrome and Safari on a Mac only. Linux and
+  Android are planned. [What ran where](docs/platforms.md#status).
 
 ## Getting started
 
-Quench and its games are C++20 and build on a Mac with Xcode, CMake 3.28 or newer, Ninja and Python 3. The first
-configure downloads the dependencies (a few minutes).
+Quench and its games are C++20 and build on Windows and on a Mac. Both need CMake 3.28 or newer, Ninja and Python 3.
+The first configure downloads the dependencies (a few minutes).
+
+### On a Mac
+
+Install Xcode, then make a new game:
 
 ```sh
 git clone https://github.com/m-brtn/Quench.git && cd Quench
@@ -138,14 +142,31 @@ cmake --preset release && cmake --build --preset release
 build/release/examples/demo/quench-demo
 ```
 
+### On Windows
+
+Install Visual Studio 2022 with its C++ tools and open its **x64 Native Tools** command prompt. Build and run the demo:
+
+```bat
+git clone https://github.com/m-brtn/Quench.git && cd Quench
+cmake --preset windows-release
+cmake --build --preset windows-release --target quench_demo
+build\windows-release\examples\demo\quench-demo.exe
+```
+
+It runs on Direct3D 12. Add `--gpu-driver vulkan` for Vulkan. Ray tracing is available by itself on a graphics card
+that [has what it needs](docs/windows-ray-queries.md). [Cruiser: Saltbay](https://github.com/m-brtn/cruiser#play-on-windows)
+is a whole game that builds and plays there. `tools/new_game.py` has only been run on a Mac so far.
+
+### More
+
 [Serein Baths](examples/squall/README.md) is a standalone scene of a tropical pool court in driving rain.
 Walk along the wet terrace, look up into the palms or watch the raindrops disturb the pool.
 
-iPhone builds, the architecture and every module are in the [documentation](docs/README.md); what comes next is on the
-[roadmap](docs/roadmap.md#what-is-next).
+iPhone builds (they need a Mac), the architecture and every module are in the [documentation](docs/README.md); what
+comes next is on the [roadmap](docs/roadmap.md#what-is-next).
 
-Built on SDL3, Metal, Jolt Physics, Dear ImGui, GLM, enkiTS, meshoptimizer, Basis Universal, miniaudio, ozz-animation,
-Recast & Detour and, for profiling, Tracy ([dependencies](docs/dependencies.md)).
+Built on SDL3, Metal, Direct3D 12, Vulkan, Jolt Physics, Dear ImGui, GLM, enkiTS, meshoptimizer, Basis Universal,
+miniaudio, ozz-animation, Recast & Detour and, for profiling, Tracy ([dependencies](docs/dependencies.md)).
 
 ## Licence
 
