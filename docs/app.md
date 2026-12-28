@@ -280,7 +280,9 @@ on Apple platforms: the memory of the process itself, of a driver and of a valid
 unknown), `memory_unpooled_mb` (`memory_mb` where the GPU driver gives GPU memory back as its resources go; -1 where
 the driver keeps it in blocks of its own, so that a check on its change passes there without saying anything: SDL
 GPU's Vulkan driver, whose 64 MiB blocks come and go as they fragment and move the footprint by hundreds of MB
-without a leak) and `gpu_resources` (`gpu::Device::liveResources`:
+without a leak), `memory_heap_mb` (MiB allocated and not freed in the process's malloc zones, without the free pages
+that the allocator keeps, which move the footprint by tens of MB: the value for a check on leaks; -1 off Apple platforms
+and on SDL GPU's Vulkan driver, whose validation layer keeps its books in the same heap) and `gpu_resources` (`gpu::Device::liveResources`:
 textures, buffers, samplers, pipelines, transfer buffers and fences alive; fences and transfer buffers come and go
 with the frames and uploads in flight), for leak checks with `mark`; `shader_reloads`, `shader_reload_failures` and
 `shader_reload_pipelines` (`gpu::Device::shaderReloadStatus`: [Shader hot reload](#shader-hot-reload));

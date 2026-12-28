@@ -413,7 +413,10 @@ are noted below.
 - **MetalFX** (`Caps::spatialUpscaling`, `temporalUpscaling`, `denoisedUpscaling`; `Upscaler` from `UpscalerDesc`,
   `CommandBuffer::upscale` with an `UpscaleDesc`; the output texture needs `TextureUsage::ShaderWrite`): the
   renderer's `Upscaling::Spatial | Temporal | TemporalDenoised`, with bilinear scaling in tone mapping as the fallback
-  ([Render module](render.md#upscaling)).
+  ([Render module](render.md#upscaling)). On macOS 27.2.1 MetalFX keeps the command queue of every temporal
+  scaler after the scaler is gone (about 9 KB each, measured 2026-12-28 with a program of forty lines that only makes
+  scalers and lets them go; the spatial and the denoised ones leave nothing). The renderer makes one for each new size
+  or format, so a player who drags a window's corner leaves some behind.
 - **Path tracer** (stage 11): a progressive reference in the same fragment-pass form, reusing the hit shading and
   the acceleration structures; not a game feature ([Render module](render.md#path-tracer)).
 - **Verification**: the golden-capture rule: the demo's ray tracing section has its own golden for the native

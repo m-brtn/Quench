@@ -1057,6 +1057,77 @@ QUENCH_TEST(stream_refills_on_jobs) {
     CHECK(audio.stats().underruns == 0, "underruns");
 }
 
+// Counts the asset files that are open for reading in pieces, as streams have them.
+struct CountingBackend final : fs::Backend {
+    struct Counted final : fs::Reader {
+        Counted(std::unique_ptr<fs::Reader> r, std::atomic<int>& n) : inner(std::move(r)), open(n) { ++open; }
+        ~Counted() override { --open; }
+        std::uint64_t size() const override { return inner->size(); }
+        Result<std::size_t> read(std::uint64_t offset, std::span<std::uint8_t> out) override {
+            return inner->read(offset, out);
+        }
+        std::unique_ptr<fs::Reader> inner;
+        std::atomic<int>& open;
+    };
+
+    CountingBackend(const std::filesystem::path& dir, std::atomic<int>& n)
+        : inner(fs::makeStdBackend(dir, {})), count(n) {}
+    Result<fs::Bytes> read(fs::Root root, std::string_view path) override { return inner->read(root, path); }
+    Result<std::unique_ptr<fs::Reader>> open(fs::Root root, std::string_view path) override {
+        Result<std::unique_ptr<fs::Reader>> reader = inner->open(root, path);
+        if (!reader) return Error{reader.error()};
+        return std::unique_ptr<fs::Reader>(std::make_unique<Counted>(std::move(reader).value(), count));
+    }
+    bool exists(fs::Root root, std::string_view path) override { return inner->exists(root, path); }
+    Result<void> writeUser(std::string_view path, std::span<const std::uint8_t> data) override {
+        return inner->writeUser(path, data);
+    }
+
+    std::unique_ptr<fs::Backend> inner;
+    std::atomic<int>& count;
+};
+
+// A stream that ended gives its file, decoder and ring back: one that finished, one that was stopped and one that the
+// audio system still plays when it goes. The job of a stream holds the stream, so each of them once stayed for good.
+QUENCH_TEST(stream_ended_is_freed) {
+    AssetDir assets("audio_stream_ended_is_freed");
+    assets.write("short.wav", encodeWav(patternSamples(kRate / 4), 2, kRate));
+    assets.write("long.wav", encodeWav(patternSamples(kRate * 2), 2, kRate));
+    std::atomic<int> open{0};
+    fs::setBackend(std::make_unique<CountingBackend>(assets.dir, open));
+
+    JobSystem jobs(JobSystemDesc{.workerThreads = QUENCH_TEST_THREADS ? 2 : 0});
+    AudioSettings settings;
+    settings.streamBufferSeconds = 0.05;
+    {
+        AudioSystem audio(jobs, nullptr, settings);
+        std::vector<float> buffer(480 * 2);
+        const auto step = [&] {
+            audio.update();
+            jobs.waitAll();
+            audio.update();
+            audio.render(buffer.data(), 480);
+        };
+        const SoundHandle finishes = audio.playStream("short.wav");
+        const SoundHandle stopped = audio.playStream("long.wav");
+        step();
+        CHECK(open.load() == 2, "%d files open while two streams play", open.load());
+        for (int i = 0; i < 100 && audio.state(finishes) != SoundState::Ended; ++i) step();
+        CHECK(audio.state(finishes) == SoundState::Ended, "the short stream did not end");
+        step();
+        CHECK(open.load() == 1, "%d files open after one of two streams finished", open.load());
+        audio.stop(stopped, 0.0f);
+        for (int i = 0; i < 20 && audio.state(stopped) != SoundState::Ended; ++i) step();
+        step();
+        CHECK(open.load() == 0, "%d files open after both streams ended", open.load());
+
+        audio.playStream("long.wav");
+        step();
+        CHECK(open.load() == 1, "%d files open for the stream that is left playing", open.load());
+    }
+    CHECK(open.load() == 0, "%d files open after the audio system went", open.load());
+}
+
 QUENCH_TEST(stream_loop_is_gapless) {
     AssetDir assets("audio_stream_loop_is_gapless");
     const std::vector<float> pattern = patternSamples(12000);

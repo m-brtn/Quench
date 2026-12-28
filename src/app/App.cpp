@@ -19,6 +19,7 @@
 #if QUENCH_PLATFORM_APPLE
 #include <mach/mach.h>
 #include <mach/mach_time.h>
+#include <malloc/malloc.h>
 #endif
 #if QUENCH_PLATFORM_MACOS
 extern "C" void quench_app_prohibit_activation(void); // ActivationApple.m
@@ -258,6 +259,16 @@ std::optional<std::uint64_t> gpuMemoryFootprint() {
         return std::nullopt;
     if (count < TASK_VM_INFO_REV3_COUNT || info.ledger_tag_graphics_footprint < 0) return std::nullopt;
     return std::uint64_t(info.ledger_tag_graphics_footprint);
+#else
+    return std::nullopt;
+#endif
+}
+
+std::optional<std::uint64_t> heapInUse() {
+#if QUENCH_PLATFORM_APPLE
+    malloc_statistics_t stats{};
+    malloc_zone_statistics(nullptr, &stats); // nullptr: the sum over all zones
+    return std::uint64_t(stats.size_in_use);
 #else
     return std::nullopt;
 #endif

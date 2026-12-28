@@ -112,8 +112,10 @@ reads it in pull mode, which does). A streamed Vorbis loop gives exactly the fra
 every time round (`audio.stream_vorbis_loop`: 3.5 s of a 1 s loop; the largest step between neighbouring frames 0.0587
 within 5 ms of the loop points against 0.0603 elsewhere, 25 ms levels 0.990 to 1.004 of the whole, where 2.5 ms of
 silence at a loop point measures 0.939). Starting over reopens a Vorbis decoder (miniaudio seeks back by opening it
-again), on the stream's job. A stream that runs empty plays silence and counts an underrun. A file that cannot be
-opened or decoded is logged once and ends the sound with `Failed`.
+again), on the stream's job. When a stream ends, its file, decoder and ring go with it
+(`audio.stream_ended_is_freed`; up to 0.44.0 they stayed until the program ended, 384 KB and an open file for each stereo
+track). A stream that runs empty plays silence and counts an underrun. A file that cannot be opened or decoded is logged
+once and ends the sound with `Failed`.
 
 `playMusic(path, {crossfade, volume, loop, bus})` keeps one streamed track: the new one fades in while the playing
 one fades out over `crossfade` seconds (equal power); `stopMusic(fade)` ends the music: the newest track, a track

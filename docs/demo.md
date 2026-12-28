@@ -578,7 +578,7 @@ elements stay where they are what is checked. The menu and the layouts have capt
 | `water` (every batch, after decals) | Water quality, surface sampling on the GPU and CPU, shoaling, bed and reflection passes, underwater views, lights, weather and wake. The scenario also checks the four shore scans, coral growth and switching between three hulls. | `demo_water.png` over the lagoon and `demo_water_sea.png` on the open sea, each held for 48 frames ([Water](water.md#demo-and-tests)) |
 | `music` (every batch, after water; since 2026-12-03) | three tracks, none playing or asked for when the section is entered; Play: the track is asked for and plays once its file is there, one stream, its deck turning clockwise at 33 to 34 turns a minute with the needle at 0.9 to 0.95 of the record's radius (its outer groove) while the second deck's record is at rest with its arm beside it, the section's clock at 1.3 to 1.6 s after 1.5 s, the mix's RMS between 0.02 and 0.2 and the music bus above 0.05 (0.047 and 0.14 on the Mac), silence at volume 0; Next with a crossfade of 1 s: the next track asked for, two streams and both decks turning while they cross, then one; the track's end through `position`: the third track not asked for at 148.7 s and asked for at 149 s (a minute before the crossfade at 209 s), by when the needle has come in to between 0.56 and 0.6 of the radius, the crossfade at 209 s; Next from the last track to the first; Stop: no stream within a second (the fade is 0.5 s), then silence; Stop half a second into a crossfade of 8 s, and Next with Stop in one frame (the next track's stream not yet open): no stream within a second either, silence; Next in the frame of Play (the first track's stream not yet open): that track never starts, no crossfade, one stream; three tracks ready, none failed, no underruns or clipping (102 checks). Every wait for a file is an `until`, so the part holds where the files are in the app (present from the start) and on a page (deferred, each fetched at the step that asks for it) | `demo_music.png` in the pose `still`, 48 frames after its camera cut: the three decks lit, the first track's deck (back left) the brightest with its arm on the record, the fixed row of bars in its colour behind them, the titles beside and under the decks; the same file on SDL GPU's Metal driver, the native backend and Vulkan through MoltenVK |
 | `assistant` (every batch, after music; since 2026-12-03) | the scripted provider only: six tools; Live not allowed in the scripted run and `set assistant_live 1` ignored, no key set; Cube and ball at 80 characters a second: 2 rounds, 2 tool calls, none refused, 2 chat requests, the text grown in more than 5 frames, a red cube at place 0 and a blue ball at place 1; then at 600 characters a second: Evening in 3 rounds with 2 calls, 1 of them refused by the schema check, the hour 19.5 and the sun within a degree of the horizon; Warm lamp in 2 rounds with 1 call, the lamp warm at 0.6; the capture of the workshop (`demo_assistant.png`); a click on a prompt's button (What is there?: 2 rounds, 1 call) and a line typed into the input field and sent with Return (1 round, no tool, the fixed answer); Swap the cube in 3 rounds with 3 calls, a green ring at place 0; a turn cancelled while the model thinks leaves the table as it was; Clear table empties it; 7 turns answered, none failed; the four tabs drawn; New chat empties the transcript and the history; the menu's wrap from Cluster LOD to the first and back, by the keys and by the gamepad's shoulders (here and not in `menu`, where a step more would move the frame clock of the captures after it); no ImGui id conflicts |
-| `cycle` (every batch, the last part on SDL GPU) | every section three times (created or reset, switched, reset), with the live GPU resources, the scene's instances and the error count marked after the first round and the memory after the second: no growth (the GPU resources within 3, fences and transfer buffers come and go; memory in the third round: below 64 MB where the GPU driver does not keep GPU memory in blocks of its own (`memory_unpooled_mb`: the two Metal backends), its CPU side below 128 MB and the whole below 512 MB on every backend; no instance more; no new error); at its end no ImGui ID shared by two items in any frame of the run (`imgui_id_conflicts`, [App](app.md#scenarios); since 2026-11-08, when the Weather section's Cirrus preset and slider shared one). The memory is marked a round later since stage 11: after the first round alone it swung between -24 and +47 MB on the native backend, where the ray tracing section's filter histories come and go. The bound is 64 MB since the tunnel moves (2026-11-06): over 20 rounds the footprint moved within about 60 MB from round to round, with the tunnel's motion and without it, with no trend and the same GPU resources | none |
+| `cycle` (every batch, the last part on SDL GPU) | every section three times (created or reset, switched, reset), with the live GPU resources, the scene's instances and the error count marked after the first round and the memory after the second: no growth (the GPU resources within 3, fences and transfer buffers come and go; memory in the third round: the heap in use below 4 MB (`memory_heap_mb`) and the footprint below 128 MB (`memory_unpooled_mb`) on the two Metal backends, the footprint's CPU side below 128 MB and the whole below 512 MB on every backend; no instance more; no new error); at its end no ImGui ID shared by two items in any frame of the run (`imgui_id_conflicts`, [App](app.md#scenarios); since 2026-11-08, when the Weather section's Cirrus preset and slider shared one). The memory is marked a round later since stage 11: after the first round alone it swung between -24 and +47 MB on the native backend, where the ray tracing section's filter histories come and go | none |
 
 The cycle runs on Vulkan through MoltenVK since 2026-11-06, when the growth there was found in SDL GPU's Vulkan
 driver (a released fence could keep its command buffer and the textures it used in flight; the GPU layer works
@@ -587,7 +587,8 @@ around it, [Platforms](platforms.md)). Over 12 rounds of resets with the validat
 within 671 to 695 MB, the native backend within 957 to 1015 MB. Its first round resets every section, so the
 settings the parts before it changed do not count as growth.
 
-The memory check has three bounds since 2026-12-03. Until then it was one, 64 MB on the footprint, and on Vulkan
+The memory check has four bounds. The one on the heap in use came on 2026-12-28 (below); the other three are of
+2026-12-03. Until then it was one, 64 MB on the footprint, and on Vulkan
 through MoltenVK it failed without a leak (unstable since 0.18.0; with 20 sections the footprint's change at the
 check was over 64 MB in 7 of 15 runs of the batch). Measured that day in the Release build, offscreen, with the
 validation layers the tests set:
@@ -612,7 +613,7 @@ validation layers the tests set:
   resources stays the same.
 - On the Metal backends the footprint at the check moved by +3.9 to +13.8 MB (SDL GPU's Metal driver, 4 runs of the
   batch) and by +0.5, +1.4, +1.7 and +35.3 MB (the native backend, 4 runs; the ray tracing section's filter histories
-  come and go there, as before): the 64 MB stay.
+  come and go there, as before): the 64 MB stayed until 2026-12-28.
 
 With a deliberate leak in the demo (a block of heap memory kept at every `reset_section`, 21 of them in the third
 round; removed again) the batch failed in one run each: at 8 MB a reset (168 MB) on the three backends (Vulkan
@@ -623,6 +624,25 @@ about 64 MB a round on the Metal backends, as before, and on Vulkan through Molt
 the process's own memory or 512 MB of GPU memory; a GPU resource that is not released shows in `gpu_resources` on
 every backend. The same measurements found a leak of the native backend under Metal's validation layer, 5.2 KB a
 frame ([Platforms](platforms.md), "An autorelease pool around every frame").
+
+On 2026-12-28 the native backend's footprint grew by 64.45 MB at the check, against a bound of 64, and by 21 to 32 MB in
+the next three runs. Snapshots of the process after each of nine rounds (`vmmap`, `heap`), with Metal's validation layer
+and without it, told two things apart:
+
+- The heap in use grew by 0.3 MB a round. Nearly all of it was a leak: a stream of `AudioSystem` kept the handle of its
+  last job, and the job's function kept the stream, so its buffer, decoder and open file stayed after the music ended
+  (384 KB for each track, [Audio](audio.md#streams-and-music)). It is fixed, and `stream_ended_is_freed` checks it. What
+  is left is 0.04 MB a round on the native backend, a command queue that MetalFX keeps for each temporal scaler
+  ([Architecture](architecture.md#ray-tracing)), and nothing measurable on SDL GPU's Metal driver.
+- The rest was free memory. The allocator keeps emptied pages for later and gives them back when it likes. They made
+  the jumps, by -48 to +75 MB from one round to another on the same code, and a demo of the day before did the same.
+
+So the footprint cannot show a leak smaller than those jumps. `memory_heap_mb` counts the bytes in use, without the
+kept pages: at the check it read -1.05 to +0.01 MB in the batches of both Metal backends and in the cycle alone. Its bound
+is 4 MB. With 256 KB kept on purpose at every `reset_section` it read 4.4 and 4.8 MB and the check failed on both, while the
+footprint grew by 29 and 31 MB and would have passed. The footprint's own bound is 128 MB now: without a leak
+it read 75 MB once that day. On Vulkan through MoltenVK the validation layer keeps its books in the same heap (+5.6 MB at
+the check, +46 to +154 MB over five rounds of resets), so the value does not exist there and the bounds of 2026-12-03 stand.
 
 The music section's mix, measured apart from its part (2026-12-03, on the Mac, offscreen, the mix on the frame
 clock, `audio_measure`): through the default crossfade of 3 s from "Intro" (0.059 before it) to "Forgotten Station",

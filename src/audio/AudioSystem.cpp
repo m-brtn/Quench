@@ -91,6 +91,15 @@ struct Stream {
         failed.store(true, std::memory_order_release);
     }
 
+    // Lets go of the last job once it is done. A job's function lives as long as a handle to the job, and this one
+    // holds the stream: with the handle kept here, neither the stream nor its ring, decoder and open file would ever
+    // go.
+    bool release() {
+        if (job.valid() && !job.done()) return false;
+        job = {};
+        return true;
+    }
+
     bool needsRefill() const {
         return opened.load(std::memory_order_acquire) && !feed->ended.load(std::memory_order_relaxed) &&
                feed->ring.writable() >= feed->ring.capacity() / 2;
@@ -337,8 +346,10 @@ AudioSystem::AudioSystem(JobSystem& jobs, assets::AssetManager* assets, const Au
 
 AudioSystem::~AudioSystem() {
     for (const auto& list : {&m_impl->streams, &m_impl->retired})
-        for (const std::shared_ptr<Stream>& stream : *list)
+        for (const std::shared_ptr<Stream>& stream : *list) {
             if (stream->job.valid()) m_jobs.wait(stream->job);
+            stream->release();
+        }
     m_impl->slots.clear(); // asset references go before the type
     m_impl->streams.clear();
     m_impl->retired.clear();
@@ -385,7 +396,7 @@ void AudioSystem::endSlot(std::uint32_t index, EndReason reason) {
     const SoundHandle handle{index, slot.generation};
     if (slot.stream) {
         std::erase(s.streams, slot.stream);
-        if (slot.stream->job.valid() && !slot.stream->job.done()) s.retired.push_back(slot.stream);
+        if (!slot.stream->release()) s.retired.push_back(slot.stream);
     }
     slot.asset = {};
     slot.data.reset();
@@ -748,7 +759,7 @@ void AudioSystem::refillStreams() {
         else
             stream->job = m_jobs.run("audio.stream_fill", [st = stream] { st->fill(); }, JobPriority::High);
     }
-    std::erase_if(s.retired, [](const std::shared_ptr<Stream>& stream) { return stream->job.done(); });
+    std::erase_if(s.retired, [](const std::shared_ptr<Stream>& stream) { return stream->release(); });
 }
 
 void AudioSystem::update() {

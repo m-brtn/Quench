@@ -23,8 +23,10 @@ namespace detail {
 struct JobState;
 }
 
-// Handle to a submitted job: cheap to copy, keeps the job's bookkeeping alive (not the job system). An empty handle
-// counts as done.
+// Handle to a submitted job: cheap to copy, keeps the job's bookkeeping alive (not the job system), and with it the
+// function and what it captured, also after the job is done. An object that keeps the handle of a job which captured a
+// shared_ptr to that object is never freed: clear the handle (job = {}) when the job is done. An empty handle counts as
+// done.
 class Job {
 public:
     Job() = default;

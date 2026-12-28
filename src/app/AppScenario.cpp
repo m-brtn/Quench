@@ -625,8 +625,9 @@ std::optional<double> scenarioValue(AppState& s, std::string_view name) {
     if (name == "display_headroom_potential") return double(s.displayPotentialHeadroom);
     if (name == "capture_peak") return s.capturePeak;
     if (name == "imgui_id_conflicts") return double(imguiIdConflicts());
-    if (name == "memory_mb" || name == "memory_cpu_mb" || name == "memory_unpooled_mb") {
-        const std::optional<std::uint64_t> bytes = s.app.memoryFootprint();
+    if (name == "memory_mb" || name == "memory_cpu_mb" || name == "memory_unpooled_mb" || name == "memory_heap_mb") {
+        const bool heap = name == "memory_heap_mb";
+        const std::optional<std::uint64_t> bytes = heap ? heapInUse() : s.app.memoryFootprint();
         if (!bytes) return -1.0;
         const double mib = double(1u << 20);
         if (name == "memory_cpu_mb") {
@@ -634,10 +635,12 @@ std::optional<double> scenarioValue(AppState& s, std::string_view name) {
             const std::optional<std::uint64_t> gpu = gpuMemoryFootprint();
             return gpu ? double(*bytes - std::min(*bytes, *gpu)) / mib : -1.0;
         }
-        if (name == "memory_unpooled_mb") {
+        if (name == "memory_unpooled_mb" || heap) {
             // SDL GPU's Vulkan driver takes GPU memory from the system in blocks of its own (64 MiB; 16 MiB for
             // resources under 2 MiB) and gives a block back when nothing is left in it. As the blocks fragment, the
-            // footprint moves by whole blocks without a leak: no value there, as where the footprint is unknown.
+            // footprint moves by whole blocks without a leak: no value there, as where the footprint is unknown. The
+            // heap has none there either: Khronos' validation layer keeps its books in it, tens of MB for each round of
+            // new resources.
             const gpu::Caps& caps = s.device->caps();
             if (caps.backend == gpu::Backend::SdlGpu && caps.driver == "vulkan") return -1.0;
         }

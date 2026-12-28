@@ -239,6 +239,9 @@ std::optional<ProcessCpuTime> processCpuTime();
 // App.cpp: the part of App::memoryFootprint that is GPU memory: textures, buffers and what a driver keeps for them
 // (Apple platforms: the task's graphics ledger; elsewhere none).
 std::optional<std::uint64_t> gpuMemoryFootprint();
+// App.cpp: the bytes the process has allocated and not freed, in every malloc zone, without the pages the allocator
+// keeps for later (Apple platforms; elsewhere none).
+std::optional<std::uint64_t> heapInUse();
 
 // App.cpp, web builds: the CSS size of the window's canvas in points, which SDL follows (its "external size"); 0 x 0
 // fills the page.
