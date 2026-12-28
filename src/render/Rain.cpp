@@ -573,7 +573,7 @@ void RainRenderer::drawShafts(gpu::CommandBuffer& commands, const Shafts& shafts
             {*shafts.depth, pointSampler},
             {m_shaftsSmooth, pointSampler},
             behind ? shafts.cloudsInFront : gpu::TextureSamplerBinding{m_shaftsSmooth, pointSampler}};
-        m_uniforms.behind.x = behind ? 1.0f : 0.0f;
+        m_uniforms.behind.x = behind ? shafts.cloudsInFrontShare : 0.0f;
         pass.bindPipeline(m_shaftsUpPipeline);
         pass.pushUniforms(kFragment, 0, fu);
         pass.pushUniforms(kFragment, 1, m_uniforms);

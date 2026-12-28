@@ -142,8 +142,8 @@ enum class Clouds : std::uint8_t {
     // by the sun and the sky (sunsets tint them), at cloudResolution and accumulated over frames. Needs sampled 3D
     // textures of Rgb10a2Unorm and R16Float (drawn as 2D textures and copied) and Rgba16Float targets; else Layer.
     Volumetric,
-    // The same clouds at a fraction of Volumetric's price: marched in a third of the steps, and from their map from
-    // above alone. They have tops, sides, bases and shades, but smoother flanks. Needs what Volumetric does; else
+    // The same clouds at a fraction of Volumetric's price: marched in coarser steps, and from their map from above
+    // alone. They have tops, sides, bases and shades, but smoother flanks. Needs what Volumetric does; else
     // Layer.
     Relief,
 };
@@ -480,8 +480,9 @@ struct ActiveEffects {
     AntiAliasing antiAliasing = AntiAliasing::None;
     Upscaling upscaling = Upscaling::Bilinear;
     bool bloom = false;
-    // Volumetric falls back to Relief and that to Layer (Clouds::Volumetric); clouds need RenderSettings::sky. Drawn in
-    // frames whose scene has a weather.
+    // Volumetric and Relief fall back to Layer where the device lacks a format (Clouds::Volumetric); clouds need
+    // RenderSettings::sky. Drawn in frames whose scene has a weather. What a frame drew is in RenderStats::clouds:
+    // there Volumetric also gives way to Relief, and that to Layer, when there is no memory for their textures.
     Clouds clouds = Clouds::Off;
     bool skyCube = false; // needs an Rgba16Float cube the device can render to and sample
     // Rain and snow need Rgba16Float targets the device can sample (the weather maps) and a depth texture to sample

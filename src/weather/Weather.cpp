@@ -25,9 +25,10 @@ glm::vec2 unitOr(glm::vec2 v, glm::vec2 fallback) {
 Sample toSample(glm::vec4 v) { return {v.x, v.y, v.z, v.w}; }
 
 // A per-cell phase of the evolution, so two cells never have the same lobes. From QUENCH_CELL_HEAP on it asks for a
-// heap of the cell's own.
+// heap of the cell's own, for 1024 numbers a different one each.
 float cellPhase(CellId id, std::uint32_t shape) {
-    return float((id + 23u * (shape % 64u)) % 64u) * 7.31f + (shape > 0 ? QUENCH_CELL_HEAP : 0.0f);
+    const std::uint32_t lobes = (id + 23u * (shape % 64u)) % 64u + 64u * (shape / 64u % 16u);
+    return float(lobes) * 7.31f + (shape > 0 ? QUENCH_CELL_HEAP : 0.0f);
 }
 
 // The wetness estimate: steps over the weather's past, as far back as soaked ground and full puddles take to dry

@@ -470,7 +470,7 @@ A gain of 2.6 makes up for an exposure that is set for daylight.
 
 - Leave texture 3 unset. Do not combine it with `waterSlopes` or an emissive colour, which use the same places.
 - A custom surface gets it through `quenchShade`. `quench/WaterLight.hlsli` has the functions for one that wants the
-  net itself, while `quenchMaterial.coat.w` is 1.
+  net itself, while `quenchMaterial.coat.w` is over 0.5.
 - The water that the light came from has to lie in the sun by the clouds' shadow and the shadow maps, so a pier's
   shade sends no net. With `IndirectLight::Gather` the screen's probes answer instead: how much of the way down to
   sunlit water is free. A hull gets no net inside then, and none on the side that shades its own water.
@@ -549,10 +549,11 @@ With a `weather::Weather` in the scene:
   to 19 m/s of weather wind at 10 m open water changes over to foam of its own (`waterGaleFoam`). It breaks where the waves
   of some metres and more press the water together now: in ragged fronts on their crests, in groups, with dark sea
   between them. Where they did so in the last seconds thin strands are left along the wind, over water that the
-  bubbles make paler. A sea lower than half a metre, shallows and basins keep the foam of the marks. Old foam lies in long rows downwind over crest and trough alike, and from the air these show where
-  the wind blows. Each of the patterns fades to its average as its lines get narrower than a pixel. Near the camera the
-  foam is the froth of the wakes. The pattern drifts with the wind. It approximates the appearance of foam and does not
-  transport it. Wake advection and boat physics are unchanged. The photographs of forces 8 to 10 in the
+  bubbles make paler. A sea lower than half a metre and basins keep the foam of the marks. Over shallows only what the bed
+  leaves of these waves breaks, the rows fade out with the longest of them, and the surf adds its own foam. Old foam lies
+  in long rows downwind over crest and trough alike, and from the air these show where the wind blows. Each of the
+  patterns fades to its average as its lines get narrower than a pixel. Near the camera the foam is the froth of the
+  wakes. The pattern drifts with the wind. It approximates the appearance of foam and does not transport it. Wake advection and boat physics are unchanged. The photographs of forces 8 to 10 in the
   [Beaufort scale](https://en.wikipedia.org/wiki/Beaufort_scale) show the fronts and the strands from a ship. See also
   [Holthuijsen et al., figure 1](https://doi.org/10.1029/2012JC007983) and
   [Callaghan et al.](https://doi.org/10.1029/2012JC008147) for observations.

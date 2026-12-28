@@ -4,7 +4,7 @@
 // The light that the waves of an open sea throw back at what stands over them (docs/water.md, "The light the waves
 // throw back"): the moving net on a hull, a quay or the underside of a bridge. A material asks for it with
 // MaterialDesc::waterLight and quenchShade adds it. The frame's map is the material's texture 3, with params[3] beside
-// it; a custom surface can read them too while quenchMaterial.coat.w is 1 (0 in a frame without the map: no water, a
+// it; a custom surface can read them too while quenchMaterial.coat.w is over 0.5 (0 in a frame without the map: no water, a
 // basin, caustics off).
 //
 // The map holds how many times denser than on flat water the sunlight is that the waves send past a place. The

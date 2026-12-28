@@ -99,7 +99,8 @@ private:
     bool ensureTargets(std::uint32_t width, std::uint32_t height, std::uint32_t fullWidth, std::uint32_t fullHeight);
     bool ensureCube(std::uint32_t size);
     bool ensureHeaps(bool solids);
-    bool drawHeaps(gpu::CommandBuffer& commands, const shader::WeatherUniforms& wu, glm::vec2 camXz);
+    // `tallest`: the height (m) that the highest of them can reach.
+    bool drawHeaps(gpu::CommandBuffer& commands, const shader::WeatherUniforms& wu, glm::vec2 camXz, float tallest);
     bool createTexture(gpu::Texture& out, const gpu::TextureDesc& desc);
 
     gpu::Device* m_device = nullptr;

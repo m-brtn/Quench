@@ -623,13 +623,14 @@ bool CloudRenderer::ensureHeaps(bool solids) {
 
 // Draws what is due of the heaps: a strip of their map from above and of a level of each solid, more while the weather
 // or the camera moves fast. What a change of the weather or a jump of the camera has made useless is drawn anew.
-bool CloudRenderer::drawHeaps(gpu::CommandBuffer& commands, const shader::WeatherUniforms& wu, glm::vec2 camXz) {
+bool CloudRenderer::drawHeaps(gpu::CommandBuffer& commands, const shader::WeatherUniforms& wu, glm::vec2 camXz,
+                              float tallest) {
     shader::CloudUniforms& u = m_uniforms;
     const glm::vec2 centre = camXz - glm::vec2(wu.air);
     const bool storm = u.drift.z > 0.0f;
     // In steps: a height that followed the weather would have all of it drawn again every frame.
     const float height =
-        std::clamp(std::ceil((u.params.w - wu.layer.x) / 600.0f) * 600.0f, 600.0f, storm ? kStormHeight : kSolidHeight);
+        std::clamp(std::ceil((tallest - wu.layer.x) / 600.0f) * 600.0f, 600.0f, storm ? kStormHeight : kSolidHeight);
     u.heaps = glm::vec4(centre, 1.0f / kHeapExtent, 0.0f);
     u.heapSolid = glm::vec4(1.0f / kSolids[0].extent, 1.0f / kSolids[1].extent, height, 0.0f);
     // How far the heaps have changed since the last frame, as a share of what may lie between the first strip of them
@@ -905,7 +906,8 @@ void CloudRenderer::render(gpu::CommandBuffer& commands, const RenderSettings& s
 
     shader::CloudUniforms& u = m_uniforms;
     const bool marine = settings.marineClouds && !settings.stormSky && marchedClouds(mode);
-    const bool changeSky = stormSky != (u.ambientTop.w > 0.5f) || marine != (u.march.w > 0.5f);
+    const bool changeSky =
+        stormSky != (u.ambientTop.w > 0.5f) || marine != (u.march.w > 0.5f) || settings.stormSky != (u.drift.z > 0.5f);
     u = {};
     u.invViewProjStable = glm::inverse(frame.viewProjStable);
     u.prevViewProjStable = frame.prevViewProjStable;
@@ -937,8 +939,15 @@ void CloudRenderer::render(gpu::CommandBuffer& commands, const RenderSettings& s
     // through the layer's 7.5 km): each cloud stands on a base of its own (cloudFoot), and the heads of a heap rise
     // over its height. A cumulonimbus reaches the layer's top.
     const float highest = weather.highestType();
-    const float heads = glm::mix(250.0f, 600.0f, glm::smoothstep(0.08f, 0.26f, highest));
-    u.params.w = highest > 0.8f ? wu.layer.y : std::min(weather.cloudTop(highest) + heads, wu.layer.y);
+    const auto topOf = [&](float type) {
+        const float heads = glm::mix(250.0f, 600.0f, glm::smoothstep(0.08f, 0.26f, type));
+        return type > 0.8f ? wu.layer.y : std::min(weather.cloudTop(type) + heads, wu.layer.y);
+    };
+    u.params.w = topOf(highest);
+    // The solids have room for every placed cell from the start, also for one that has no cover yet. Another height has
+    // all of them drawn again, and the whole sky would show it when a shower begins to grow.
+    float tallestType = highest;
+    for (int i = 0; i < int(wu.layer.w); ++i) tallestType = std::max(tallestType, wu.cells[2 * i + 1].x);
     u.air = wu.air;
     u.shape = glm::vec4(kShapeScale, kDetailScale, wu.shape.y, kExtinction);
     // A marine cloud still sees the setting sun after it drops below the waterline.
@@ -1037,7 +1046,7 @@ void CloudRenderer::render(gpu::CommandBuffer& commands, const RenderSettings& s
         commands.generateMipmaps(m_weatherMap);
         m_weatherValid = true;
     }
-    if (marchedClouds(mode) && !drawHeaps(commands, wu, camXz)) mode = Clouds::Layer;
+    if (marchedClouds(mode) && !drawHeaps(commands, wu, camXz, topOf(tallestType))) mode = Clouds::Layer;
     const bool solids = mode == Clouds::Volumetric; // without them nothing is read there (cloudSolid)
     // What the volumetric clouds are read from, for the march, the sky cube and, without the high clouds, their shadow.
     const gpu::TextureSamplerBinding volume[] = {weatherBinding,

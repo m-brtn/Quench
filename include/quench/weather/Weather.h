@@ -107,8 +107,9 @@ struct Cell {
     // temperature; below 0: by the temperature (Settings::temperature).
     float snow = -1.0f;
     // Marched clouds (render::Clouds) put one great heap into a cell with towering clouds that grows with its coverage,
-    // instead of leaving the cloud over a shower to the chances of the field. Each number gives it another shape. 0:
-    // none. Change it while the cell has no coverage, or the cloud jumps.
+    // instead of leaving the cloud over a shower to the chances of the field. Each number up to 1023 gives it another
+    // shape, together with the cell's id. 0: none. Change it while the cell has no coverage, or the cloud jumps. The
+    // heap is 0.6 of `radius` wide and ends at 3 km. RenderSettings::stormSky, whose bank is closed, draws none.
     std::uint32_t shape = 0;
     bool operator==(const Cell&) const = default;
 };

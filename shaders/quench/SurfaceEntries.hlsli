@@ -134,7 +134,8 @@ float4 QUENCH_SURFACE_FS(QuenchVaryings v, bool front : SV_IsFrontFace) : SV_Tar
         seen -= quenchCloudsTaken(clouds, distance(v.world, quenchFrame.cameraPos.xyz));
     }
     // An additive one brings no fog of its own: the fog in front of it is in the image.
-    if (quenchMaterial.coat.w < 0.0) return float4(lit * ((1.0 - fog.a) * seen), cover);
+    // coat.w: 0 or 1, for an additive material -1 or 2 (over 0.5: with the light that waves throw on it).
+    if (abs(quenchMaterial.coat.w - 0.5) > 1.0) return float4(lit * ((1.0 - fog.a) * seen), cover);
     return float4(lerp(lit, fog.rgb, fog.a), cover * seen);
 }
 #endif

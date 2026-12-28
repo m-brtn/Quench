@@ -6,12 +6,18 @@ people who want to make games: what the engine does and where it runs; verificat
 
 ## Project overview
 
-**Current release (2026-12-27) · [0.44.0](docs/releases/v0.44.0.md).** Games can vary the weight of highlights
+**Current release (2026-12-28) · [0.45.0](docs/releases/v0.45.0.md).** Clouds are built of thermals and lit as vapour, and
+they hide the land behind them. New for games: `Clouds::Relief` (the marched clouds for less), `MaterialDesc::onSurface` for
+blended marks on the ground, `weather::Cell::reach` and `shape` for showers with a tower of their own, one flash of
+lightning at a time, storm foam in crests and rows. Lamp shadows stay connected under thin casters. Finished music tracks are
+freed. The notes list what ran where.
+
+**Previous release (2026-12-27) · [0.44.0](docs/releases/v0.44.0.md).** Games can vary the weight of highlights
 in the exposure meter with `RenderSettings::eyeHighlightWeight`. It helps when looking out of a dark room into
 daylight. The default preserves existing exposure. The maintainer requested this release without another test run.
 The notes give the measurements made during development.
 
-**Previous release (2026-12-27) · [0.43.0](docs/releases/v0.43.0.md).** The waves of a wake travel at the speed of their
+**Earlier release (2026-12-27) · [0.43.0](docs/releases/v0.43.0.md).** The waves of a wake travel at the speed of their
 length, the hollow behind a transom closes as measured behind a model, and the track of foam stays for hundreds of
 metres. `WakeDesc::planing` takes effect by the speed over the hull's length. A game started in the terminal of another
 app on macOS raises its window, but does not always get the keyboard. Released without tests at the maintainer's request;

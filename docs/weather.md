@@ -119,13 +119,14 @@ A top-down field over the whole world, `Sample{coverage, type, precipitation, ci
   coverage change between two times one period apart: 0.186). 0 freezes the shapes; the wind still moves them.
 - **Cells** (at most 16): round clouds a game places on top of the field, with lobes that change over time and a
   phase of their own: a single cumulonimbus raining in a blue sky (coverage 0 elsewhere), an overcast region over
-  mountains. A cell drifts with the wind or stays over its position (`drifts = false`). Its precipitation falls within
-  `reach` of its radius, 0.55 by default, and thins out over the last 0.45 of that. A shower that rains from nearly its
+  mountains. A cell drifts with the wind or stays over its position (`drifts = false`). Its precipitation reaches
+  as far as `reach` of its radius (0.45 to 1, 0.55 by default): in full up to 0.45 of the radius less than that, thinner
+  from there on. A shower that rains from nearly its
   whole base has 0.85. What stands over a cell is left to the field: its marched clouds come and go by themselves, and
   now and then only scraps of them hang over a shower. With `shape` above 0 a cell with towering clouds has one great
-  heap of its own as well, 0.6 of its radius wide, that grows and shrinks with its coverage. The small clouds beside it
-  are kept down, as in the air that sinks around a real one. Each number gives it another shape. Change it while the cell
-  has no coverage.
+  heap of its own as well, 0.6 of its radius wide and at most 3 km, that grows and shrinks with its coverage. The small
+  clouds beside it are kept down, as in the air that sinks around a real one. Each number up to 1023 gives it another
+  shape, together with the cell's id. Change it while the cell has no coverage. The closed bank of `stormSky` draws none.
 
 Queries: `sample(xz)`; `precipitation(point)` (the map's below the cloud base, 0 above; no roofs: the renderer's
 rain occlusion map handles cover, [Rain](#rain)); `snowShare(point)` and `temperature(point)` ([Snow](#snow));
@@ -150,14 +151,15 @@ sample costs about 0.2 µs with 16 cells (M4 Pro, Release).
 | `stormSky` | A storm: from below a wind-driven deck, from the cloud base up a closed bank with towers (both in `Volumetric` and `Relief`). It also closes the gaps of the 2D layer and greys its light (off by default) |
 | `cloudResolution` | Volumetric: the march's share of the render size per side, 0.25 to 1 (0.5 by default) |
 | `cloudTemporal` | Volumetric: each frame's march blended into the previous ones', reprojected (on by default) |
-| `cloudSteps` | Volumetric: how fine the steps along a view ray are, 8 to 256 (64); a ray takes up to about four times as many. `Relief` takes 24 at most |
+| `cloudSteps` | Volumetric: how fine the steps along a view ray are, 8 to 256 (64); a ray takes up to about four times as many. `Relief` marches at 24 near the camera and 40 far off at most |
 | `cloudShadows` | the clouds shade the sun's light on surfaces (on) |
 | `cloudAdaptation` | how far the exposure follows a closed cover, 0 to 1 (0.35; [Light under the clouds](#light-under-the-clouds)) |
 | `cloudsOverScene` | Composite clouds between the camera and surfaces (on). Turn off for tactical views while keeping clouds in the sky and reflections, and their lighting. |
 | `cloudShadowHeight` | the height of the plane the cloud shadow map lies on (0 m): only the clouds above it shade, so a game over a sea of clouds sets it to its ground's height |
 | `skyCubeSize`, `skyCubeFacesPerFrame` | the sky cube with the clouds that surfaces reflect: texels per side (64; 0: none, surfaces reflect the sky without its clouds; 256 with one face per frame where glass and lacquer are close) and faces drawn again per frame (6) |
 
-`Renderer::effects().clouds` and `.skyCube` say what runs after the fallbacks; `RenderStats::clouds`, `cloudWidth`,
+`Renderer::effects().clouds` and `.skyCube` say what runs after the fallbacks by the device; `RenderStats::clouds` (also
+after those for lack of memory), `cloudWidth`,
 `cloudHeight`, `cloudCover`, `skyCubeFaces` and `cloudsOverScene` (the clouds were also drawn over the scene's
 surfaces, [below](#clouds-in-front-of-the-scene)) what a frame drew.
 
@@ -273,11 +275,11 @@ An environment with a [twilight](render.md#twilight) lights them by that instead
 
 ### Clouds in relief
 
-`Clouds::Relief` draws the same clouds for less. The march takes at most 24 steps and reads the clouds from their map
-from above alone, without the two volumes (42 MB less), and it is not accumulated at twice its size. The clouds have
-tops, sides, bases and shades and stand in the air, so a camera can fly between them and through them. Their flanks are
-smoother than with `Clouds::Volumetric`. It needs what that needs and falls back to `Clouds::Layer`, the flat sheet, which
-is cheaper still. The costs are in [Cost](#cost).
+`Clouds::Relief` draws the same clouds for less. The march is as coarse as with 24 `cloudSteps` near the camera and 40 far
+off, up to 112 steps along a ray. It reads the clouds from their map from above alone, without the two volumes (42 MB
+less), and is not accumulated at twice its size. The clouds have tops, sides, bases and shades and stand in the air, so a
+camera can fly between them and through them. Their flanks are smoother than with `Clouds::Volumetric`. It needs what
+that needs and falls back to `Clouds::Layer`, the flat sheet, which is cheaper still. The costs are in [Cost](#cost).
 
 ### Storms seen from below
 
@@ -1286,7 +1288,8 @@ without missed intervals with the thermal reaction on.
   than they are). The lamps' light on the drops and the flakes has no shadows, area lights do not light them, and
   a lamp under a sea lights them through a flat sea at its rest level (its light is not bent at the surface, and on
   high waves the share of the way in the water is off by the waves' height). The ripples are rings of a procedural rain,
-  not a simulation; no drips from roofs, no runoff, no wet footprints. Ray hits do not apply the rain (traced reflections and the probe grid see dry surfaces), the streaks
+  not a simulation; no drips from roofs, no runoff, no wet footprints. Ray hits do not wet their
+  surfaces (traced reflections and the probe grid see them dry, in the sun that the rain over a sea leaves), the streaks
   are not in any reflection, and the path tracer's frame has no rain.
 - The snow: the cover is the weather's open ground, as the wetness is, a whitening of the surface, not geometry (no
   depth, no drifts against walls, no footprints); beyond 64 m of the camera floors under roofs whiten too (the

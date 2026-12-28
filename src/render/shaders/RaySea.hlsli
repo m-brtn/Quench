@@ -174,7 +174,7 @@ float3 rtSeaSeen(float3 P, float3 direction, float4 spread, int lights, out floa
     [branch] if (quenchFrame.sunDir.w > 0.0 && sun.y > 0.0) {
         const float3 arrives = rtVisibility(P + float3(0.0, 0.03, 0.0), sun, rtHit.params.z);
         sunlit = max(arrives.x, max(arrives.y, arrives.z));
-        const float3 E = quenchFrame.sunColor.rgb * quenchOvercastSun() * arrives;
+        const float3 E = quenchFrame.sunColor.rgb * quenchOvercastSun(P) * arrives;
         lit += E * ((0.25 + 0.75 * saturate(dot(n, sun))) / QUENCH_PI);
         const float3 H = normalize(sun + V);
         const float glint = ggxSpec(saturate(dot(n, H)), NdotV, saturate(dot(n, sun)), s.roughness) * saturate(dot(n, sun));

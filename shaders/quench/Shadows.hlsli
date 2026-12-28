@@ -129,8 +129,12 @@ float quenchLocalShadow(Texture2DArray<float> maps, SamplerState s, LocalLight l
     // small offset there so the receiver does not rise through low casters.
     const float facing = dot(toP, N);
     const float sin2 = saturate(1.0 - facing * facing / max(dot(toP, toP) * dot(N, N), 1e-10));
-    const float bias = quenchFrame.localShadows.z * sqrt(max(sin2, 0.01));
-    const float3 v = toP + N * (2.0 * max(depth, 0.0) * tanHalf * quenchFrame.localShadows.y * bias);
+    // Far from the origin a world position is rounded, and the map's own depth magnifies that by depth / near. The offset
+    // covers it, up to the full one of a slanting surface.
+    const float3 far3 = max(abs(P), abs(light.positionRange.xyz));
+    const float full = 2.0 * max(depth, 0.0) * tanHalf * quenchFrame.localShadows.y * quenchFrame.localShadows.z;
+    const float rounding = 2.4e-7 * max(far3.x, max(far3.y, far3.z)) * depth / max(light.shape.z, 1e-3);
+    const float3 v = toP + N * min(max(full * sqrt(max(sin2, 0.01)), rounding), full);
     float3 forward = light.direction.xyz;
     float3 up = abs(forward.y) < 0.99 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
     float layer = light.shape.x - 1.0;

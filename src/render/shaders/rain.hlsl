@@ -873,9 +873,10 @@ Texture2D<float4> cloudsTex : QUENCH_TEXTURE(2);
 SamplerState cloudsSampler : QUENCH_SAMPLER(2);
 
 // The shafts at the target's size: the four nearest shaft texels, bilinear, each weighed by its depth. Blended as
-// color + destination * transmittance. The rain falls under the cloud base: seen from the height where it leaves them or from above it lies
-// behind the clouds along the ray, whose transmittance (the volumetric clouds' march, a) dims it; without that the
-// rain under a closed deck veiled the deck from above.
+// color + destination * transmittance. The rain falls under the cloud base: seen from the height where it leaves them or
+// from above it lies behind the clouds along the ray, whose transmittance (the volumetric clouds' march, a) dims it;
+// without that the rain under a closed deck veiled the deck from above. Over a sea the clouds' feet reach below that
+// height: a camera that climbs in one has the shafts dimmed by and by (rain.behind.x).
 float4 rain_shafts_up_fs(FullscreenOut vin) : SV_Target0 {
     const float scale = rain.rainbow.w;
     const float2 shaftSize = ceil(rain.target.xy / scale);
@@ -893,7 +894,7 @@ float4 rain_shafts_up_fs(FullscreenOut vin) : SV_Target0 {
     }
     float4 shafts = weights > 0.0 ? sum / weights : float4(0.0, 0.0, 0.0, 1.0);
     [branch] if (rain.behind.x > 0.0) {
-        const float through = cloudsTex.SampleLevel(cloudsSampler, vin.uv, 0.0).a;
+        const float through = lerp(1.0, cloudsTex.SampleLevel(cloudsSampler, vin.uv, 0.0).a, rain.behind.x);
         shafts = float4(shafts.rgb * through, 1.0 - (1.0 - shafts.a) * through);
     }
     return shafts;

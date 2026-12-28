@@ -525,15 +525,17 @@ const float rain = m_weather.precipitation(playerPosition);                 // 0
 const float far = m_weather.distanceToPrecipitation({playerPosition.x, playerPosition.z}); // m, for distant rain
 ```
 
-`m_renderer->effects().clouds` says what is drawn (Volumetric falls back to Layer by `gpu::Caps`; clouds need
-`RenderSettings::sky`), `stats().cloudCover` how overcast it is above the camera. The sun's light on surfaces goes
+`m_renderer->effects().clouds` says what the device allows (Volumetric falls back to Layer by `gpu::Caps`; clouds need
+`RenderSettings::sky`), `stats().clouds` what the frame drew (also Relief or Layer for lack of memory),
+`stats().cloudCover` how overcast it is above the camera. The sun's light on surfaces goes
 through the clouds' shadow (`cloudShadows`; `cloudShadowHeight`: the plane its map lies on, the ground's height
 for a world above the clouds; a surface above its column's clouds is in the sun either way), the clouds are drawn
 in front of surfaces that reach into them or lie under a camera above them (`stats().cloudsOverScene`; transparent
 surfaces and particles are thinned by the clouds in front of them, marks on a surface need `MaterialDesc::onSurface`,
-and a game's Transparent-stage pass then runs in a render pass of its own after them, with the frame's bindings bound as
-before), no rain or snow falls at or above the cloud base, the
-sky's ambient light and the fog grey with the cover, and surfaces
+and a game's Transparent-stage pass then runs in a render pass of its own after them, with the bindings of the blended
+surfaces: what it draws hides the clouds unless it multiplies its color and cover by `1 - quenchCloudsTaken(...)`, whose
+map is at fragment sampler 9 while bit 1024 of `quenchFrame.options.w` is set, as in `quench/SurfaceEntries.hlsli`), no
+rain or snow falls at or above the cloud base, the sky's ambient light and the fog grey with the cover, and surfaces
 reflect a cube of the sky with its clouds (`skyCubeSize`, `skyCubeFacesPerFrame`). A closed cover lets a third of a
 clear day's light through, a storm a tenth: `cloudAdaptation` (0.35) says how far the exposure follows. Raise it to
 about 0.6 for snow, lower it to 0.1 or less for a storm that shall stay dark. A game that sets its sky and sun by the
@@ -615,7 +617,8 @@ m_rainSound->update({.precipitation = m_weather.precipitation(listener),
   `Cell::reach` (after 0.44.0; 0.55): the share of a cell's radius that its rain covers, 0.85 for one that rains from
   nearly its whole base.
   `Cell::shape` (after 0.44.0; 0: none): any other number gives a cell a great heap of its own over a sky of heaps, a
-  different one for each number. It rises and falls with the cell's coverage, so a shower comes out of a tower.
+  different one for each number up to 1023. It rises and falls with the cell's coverage, so a shower comes out of a
+  tower. Change the number while the cell has no coverage. None is drawn under `stormSky`.
 - `MaterialDesc::snow = 0` keeps a material bare (a warm roof, a moving vehicle); `QUENCH_SURFACE_NO_SNOW` before
   `quench/SurfaceEntries.hlsli` keeps a surface file bare. Floors under roofs stay bare through the rain occlusion
   map; walls never take snow.

@@ -2803,6 +2803,51 @@ QUENCH_TEST(renderer_cell_has_a_heap_of_its_own) {
     }
 }
 
+// A shower's cell stands in the sky without cover and begins to grow. The other clouds stay what they are: making room
+// for a taller one, the renderer once drew all of them anew, from their map from above until the solids were back.
+QUENCH_TEST(renderer_growing_cell_keeps_the_sky) {
+    QUENCH_GPU_DEVICE(device);
+    auto target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    RenderSettings settings = plainSettings();
+    settings.clouds = Clouds::Volumetric;
+    settings.cloudTemporal = false;
+    auto renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    addSun(scene, glm::normalize(glm::vec3(0.3f, -1.0f, 0.1f)));
+    // Low cumulus without variation: the field alone needs 4200 m of room, a cumulonimbus 4800.
+    weather::Weather sky(weather::Settings{.coverage = 0.45f,
+                                           .type = weather::CloudType::Cumulus,
+                                           .typeVariation = 0.0f,
+                                           .cirrus = 0.0f,
+                                           .cloudBase = 800.0f});
+    weather::Cell cell{
+        .position = {60000.0f, 0.0f}, .radius = 3000.0f, .type = weather::CloudType::Cumulonimbus, .coverage = 0.0f};
+    const weather::CellId id = sky.addCell(cell);
+    scene.setWeather(sky);
+    const View view = lookAt({0, 60, 0}, {4000, 1500, 600});
+    std::vector<Rgba8> before, after;
+    for (int i = 0; i < 90; ++i) before = renderOnce(device, *renderer, scene, view, *target);
+    if (renderer->stats().clouds != Clouds::Volumetric) QUENCH_SKIP("volumetric clouds unavailable");
+    cell.coverage = 0.01f;
+    sky.setCell(id, cell);
+    scene.setWeather(sky);
+    after = renderOnce(device, *renderer, scene, view, *target);
+    REQUIRE(before.size() == kSize * kSize && after.size() == before.size(), "two frames");
+    std::vector<Rgba8> later;
+    for (int i = 0; i < 90; ++i) later = renderOnce(device, *renderer, scene, view, *target);
+    // The march ends higher now and takes its steps at other places: that stays. What comes back later is the jump.
+    int atOnce = 0, lasting = 0;
+    for (std::size_t i = 0; i < before.size(); ++i) {
+        atOnce += std::abs(int(before[i].r) - int(after[i].r)) > 16;
+        lasting += std::abs(int(before[i].r) - int(later[i].r)) > 16;
+    }
+    std::printf("  a cell 60 km away took on cover: %d of %zu pixels changed at once, %d for good\n", atOnce,
+                before.size(), lasting);
+    CHECK(atOnce <= lasting + int(before.size()) / 100, "%d pixels jumped, %d of them for good", atOnce, lasting);
+}
+
 // A storm is in the air's coordinates. The wind moves the cloud edges even with a fixed
 // camera and light. Its reflection cube is refreshed when the sky changes.
 QUENCH_TEST(renderer_storm_sky_moves_with_the_wind) {
@@ -5799,6 +5844,64 @@ QUENCH_TEST(renderer_spot_shadow_footprint) {
     REQUIRE(contact.size() == kSize * kSize, "ground below the step");
     const int dark = sum(at(contact, {int(kSize / 2), int(kSize / 2)}));
     CHECK(dark * 4 < open, "the step shades the ground: %d, open %d", dark, open);
+}
+
+// Kilometres from the origin a world position is good to a fraction of a millimetre only, and near the end of a lamp's
+// range its map turns that into centimetres of depth. A bare wall square to a lamp, where the light comes along the
+// normal and the filter asks for the least offset, stays as bright there as without shadows.
+QUENCH_TEST(renderer_local_shadows_far_from_origin) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    settings.localLightShadows = 1;
+    settings.localShadowMapsOnly = true;
+    settings.localShadowMapSize = 1024;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    if (!renderer->effects().localShadowMaps) QUENCH_SKIP("no shadow array");
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    for (const glm::vec3 place :
+         {glm::vec3(0.0f), glm::vec3(1500.3f, 2.1f, -900.7f), glm::vec3(4100.3f, 2.1f, -3900.7f)})
+        for (const float turn : {0.0f, 0.6f, 1.2f, 1.8f}) {
+            const LightType type = turn == 0.0f ? LightType::Point : LightType::Spot;
+            const glm::mat4 frame = glm::translate(glm::mat4(1.0f), place) *
+                                    glm::rotate(glm::mat4(1.0f), turn, glm::vec3(0, 1, 0)) *
+                                    glm::rotate(glm::mat4(1.0f), glm::half_pi<float>(), glm::vec3(0, 0, 1));
+            const auto at = [&](glm::vec3 p) { return glm::vec3(frame * glm::vec4(p, 1.0f)); };
+            Scene scene(device);
+            scene.setEnvironment(sunOnly());
+            const MaterialId grey =
+                scene.addMaterial({.baseColor = glm::vec4(0.7f, 0.7f, 0.7f, 1.0f), .roughness = 1.0f});
+            scene.addInstance(
+                {.mesh = addMesh(scene, planeMesh(glm::vec2(12.0f))), .material = grey, .transform = frame});
+            LightDesc lamp{.type = type,
+                           .color = glm::vec3(1.0f),
+                           .intensity = 260.0f,
+                           .position = at({0.4f, 12.0f, 0.3f}),
+                           .direction = -glm::vec3(frame[1]),
+                           .range = 16.0f,
+                           .innerAngle = 0.55f,
+                           .outerAngle = 0.7f};
+            const LightId id = scene.addLight(lamp);
+            const View view = lookAt(at({0, 9, 0}), place, glm::vec3(frame[2]));
+            const auto mapped = renderOnce(device, *renderer, scene, view, *target);
+            REQUIRE(mapped.size() == kSize * kSize && renderer->stats().localShadowMaps > 0, "shadow maps");
+            lamp.castsShadows = false;
+            scene.setLight(id, lamp);
+            const auto open = renderOnce(device, *renderer, scene, view, *target);
+            REQUIRE(open.size() == mapped.size(), "the wall without shadows");
+            int dark = 0, lit = 0;
+            for (std::size_t i = 0; i < open.size(); ++i) {
+                if (sum(open[i]) < 60) continue;
+                ++lit;
+                dark += sum(mapped[i]) < sum(open[i]) - 6;
+            }
+            std::printf("  %s turned %.1f at %.0f %.0f: %d of %d lit pixels darkened\n",
+                        type == LightType::Point ? "point" : "spot", double(turn), double(place.x), double(place.z),
+                        dark, lit);
+            CHECK(lit > int(kSize * kSize / 4), "%d lit pixels", lit);
+            CHECK(dark * 1000 <= lit, "the wall shades itself: %d of %d pixels", dark, lit);
+        }
 }
 
 // Indirect light: the sun lights a red wall and the ground; the ground in front of the wall turns red with the probe

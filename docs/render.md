@@ -1537,7 +1537,8 @@ for the rays. `ActiveEffects::localShadowMaps` is that count; `RenderStats::loca
   `QUENCH_SURFACE_LOCAL_SHADOWS` 1) reads each mapped light's map once per pixel before the light loop
   (`quenchLocalShadows` in `Surface.hlsli`, `quenchLocalShadow` in `Shadows.hlsli`): a normal offset of 0.15 to 1.5 texels at its
   depth, scaled by the sine of the incidence angle with a 0.1 floor. This keeps the receiver close to low
-  casters under a high lamp. Four adjacent 2 x 2 gathers cover a 4 x 4 square. A smooth separable kernel
+  casters under a high lamp. Kilometres from the origin the offset also covers the rounding of world positions, which the
+  map's depth magnifies, up to the same 1.5 texels (`render.renderer_local_shadows_far_from_origin`). Four adjacent 2 x 2 gathers cover a 4 x 4 square. A smooth separable kernel
   weights all sixteen comparisons by distance to their texel centres, so a narrow caster stays darkest on
   its axis throughout a texel crossing. The result goes into the light's
   channel as the traced shadows have (`LocalLight::cone.y`; `shape`: x the first layer + 1, y the spot map's

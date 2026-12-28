@@ -121,6 +121,11 @@ float3 quenchCloudySky(float3 dir) {
 // average (the hits do not read the cloud shadow map, which covers the ground near the camera only).
 float quenchOvercastSun() { return 1.0 - quenchFrame.overcast.w; }
 
+// The same for a hit at P, with what the rain on the way takes, as on the surfaces that the camera sees.
+float quenchOvercastSun(float3 P) {
+    return quenchOvercastSun() * (quenchFrame.cloudShadow.w > 0.0 ? quenchRainOnSun(P) : 1.0);
+}
+
 // The sky a surface reflects along R, without the sun's disc (surface sampler 15): the cube of the sky with its
 // clouds, blurred by its mips as wide as the roughness spreads the image, or the clear sky's. A device that can draw neither has the sky's
 // gradient under the cover: the formulas of the whole sky here would cost every pixel time, also where the cube is read.

@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <set>
 #include <vector>
 
 using namespace quench;
@@ -281,6 +282,15 @@ QUENCH_TEST(weather_cells_reach_and_shape) {
     CHECK(u.cells[1].z < QUENCH_CELL_HEAP, "a heap that nobody asked for (%.1f)", u.cells[1].z);
     CHECK(u.cells[3].z >= QUENCH_CELL_HEAP && u.cells[5].z >= QUENCH_CELL_HEAP, "no heap: %.1f and %.1f", u.cells[3].z,
           u.cells[5].z);
+    // A shower that takes the next number each time it forms never looks as it did before.
+    Weather one(clearSky());
+    const CellId id = one.addCell({.radius = 3000.0f, .shape = 1});
+    std::set<float> phases;
+    for (std::uint32_t shape = 1; shape <= 1000; ++shape) {
+        one.setCell(id, {.radius = 3000.0f, .shape = shape});
+        phases.insert(one.uniforms().cells[1].z);
+    }
+    CHECK(phases.size() == 1000, "%zu shapes for 1000 numbers", phases.size());
 }
 
 // Drifting cells move with the air, anchored ones stay; at most kMaxCells.

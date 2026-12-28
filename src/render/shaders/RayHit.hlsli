@@ -486,7 +486,7 @@ float3 rtShadeDiffuse(RtSurface s, float3 V, float3 at) {
     float3 color = s.emissive;
     [branch] if (quenchFrame.sunDir.w > 0.0 && any(sent > 0.0)) {
         const float3 from = s.position + s.normal * (sunSide > 0.0 ? offset : -offset);
-        color += sent * quenchFrame.sunColor.rgb * quenchOvercastSun() *
+        color += sent * quenchFrame.sunColor.rgb * quenchOvercastSun(s.position) *
                  rtVisibility(from, quenchFrame.sunDir.xyz, rtHit.params.z) * (abs(sunSide) / QUENCH_PI);
     }
     [branch] if (rtLights.count.z > 0.0) color += rtPunctualLights(s, V, true, int(rtLights.count.z));
@@ -520,7 +520,7 @@ float3 rtShadeLit(RtSurface s, float3 V, bool indirectRay, float mirror, int lig
     if (quenchFrame.sunDir.w > 0.0 && (sunSide > 0.0 || thin)) {
         const float3 from = s.position + s.normal * (sunSide > 0.0 ? offset : -offset);
         const float3 visibility = rtVisibility(from, quenchFrame.sunDir.xyz, rtHit.params.z);
-        const float3 sunLight = quenchFrame.sunColor.rgb * quenchOvercastSun();
+        const float3 sunLight = quenchFrame.sunColor.rgb * quenchOvercastSun(s.position);
         color += sunSide > 0.0 ? rtDirectLight(s, V, quenchFrame.sunDir.xyz, sunLight * visibility)
                                : s.through * sunLight * visibility * (-sunSide / QUENCH_PI);
     }

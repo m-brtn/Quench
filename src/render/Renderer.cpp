@@ -3508,9 +3508,8 @@ void RendererImpl::bindMaterial(gpu::RenderPass& pass, const SceneImpl& scene, c
                           m.water ? 0.0f : std::clamp(m.snow, 0.0f, 1.0f));
     u.coat = glm::vec4(std::clamp(m.clearCoat, 0.0f, 1.0f), std::clamp(m.clearCoatRoughness, 0.03f, 1.0f),
                        std::clamp(m.clearCoatReflectance, 0.0f, 1.0f),
-                       m.blend == BlendMode::Additive ? -1.0f
-                       : lit                          ? 1.0f
-                                                      : 0.0f);
+                       // Over 0.5: the light waves throw on it. -1 and 2: additive (SurfaceEntries.hlsli).
+                       m.blend == BlendMode::Additive ? (lit ? 2.0f : -1.0f) : (lit ? 1.0f : 0.0f));
     pass.pushUniforms(kFragment, 2, u);
     pass.bindSamplers(kFragment, 1, bindings);
 }
@@ -5816,23 +5815,28 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     // ---- 2b. The rain's shafts and rainbow over the HDR image (they read the clouds' weather map)
     if (raining && !pathFrame && !cameraInWater && effects.rainShafts && clouds.drawsSky()) {
         commands.beginTiming("rain_shafts");
-        rain.drawShafts(
-            commands,
-            {.hdr = hdr,
-             .width = rw,
-             .height = rh,
-             .depth = &depth,
-             .weatherMap = clouds.weatherMap(),
-             .weatherMapUv = clouds.weatherMapPlace(),
-             .cloudMap = clouds.heapMap(),
-             .cloudMapPlace = clouds.heapPlace(),
-             .cloudBase = clouds.rainTop(),
-             .density = std::max(0.f, settings.rainShaftDensity),
-             .rainbow = settings.rainbow,
-             .sequence = sequenceIndex,
-             .seaLevel = scene.water ? scene.water->level : -1e6f,
-             .cloudsInFront = cameraPos.y >= clouds.rainTop() ? clouds.through() : gpu::TextureSamplerBinding{}},
-            weatherMaps, pointClamp, linearClamp, fu);
+        // How far the camera has come from the clouds' base to where the rain leaves them. The clouds dim the shafts by
+        // as much: a switch at either height would show.
+        const float rainBase = clouds.cloudBase(), rainTop = clouds.rainTop();
+        const float inClouds = rainTop > rainBase + 1.0f ? glm::smoothstep(rainBase, rainTop, cameraPos.y)
+                                                         : (cameraPos.y >= rainTop ? 1.0f : 0.0f);
+        rain.drawShafts(commands,
+                        {.hdr = hdr,
+                         .width = rw,
+                         .height = rh,
+                         .depth = &depth,
+                         .weatherMap = clouds.weatherMap(),
+                         .weatherMapUv = clouds.weatherMapPlace(),
+                         .cloudMap = clouds.heapMap(),
+                         .cloudMapPlace = clouds.heapPlace(),
+                         .cloudBase = clouds.rainTop(),
+                         .density = std::max(0.f, settings.rainShaftDensity),
+                         .rainbow = settings.rainbow,
+                         .sequence = sequenceIndex,
+                         .seaLevel = scene.water ? scene.water->level : -1e6f,
+                         .cloudsInFront = inClouds > 0.0f ? clouds.through() : gpu::TextureSamplerBinding{},
+                         .cloudsInFrontShare = inClouds},
+                        weatherMaps, pointClamp, linearClamp, fu);
         commands.endTiming();
         stats.rainShafts = true;
         stats.rainbow = settings.rainbow;

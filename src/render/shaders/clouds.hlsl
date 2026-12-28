@@ -1024,7 +1024,7 @@ void heapsAt(float2 at, inout HeapField f) {
                 float top = max(peak * share * lerp(0.8, 1.05, pulse), 0.9 * r);
                 // Its head and the puffs on it end under the highest level of the solids: cut off there, the tallest
                 // of them would be tables.
-                const float highest = cloud.heapSolid.z * 0.001 - (tower ? 0.6 : 0.95 * r + 0.1);
+                const float highest = max(cloud.heapSolid.z * 0.001 - (tower ? 0.6 : 0.95 * r + 0.1), 0.1);
                 top /= pow(1.0 + pow(top / highest, 8.0), 0.125);
                 // A thermal is a chain of round heads, one under the other, as many as it is high. The lower ones are
                 // wider and stand farther out: a cloud is a heap. Each is covered with puffs that stand half out of it.

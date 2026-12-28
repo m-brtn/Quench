@@ -76,9 +76,10 @@ public:
         bool rainbow = false;
         std::uint64_t sequence = 0;
         float seaLevel = -1e6f; // m: the water that the drops beat; far below everything without one
-        // What the clouds of either kind let through (in a) when the camera is at `cloudBase` or higher: the shafts lie
-        // behind the clouds and are dimmed by it. No texture: not dimmed.
+        // What the clouds of either kind let through (in a) when the camera is at their base or higher: the shafts lie
+        // behind the clouds and are dimmed by it, by a share that grows to 1 at `cloudBase`. No texture: not dimmed.
         gpu::TextureSamplerBinding cloudsInFront{};
+        float cloudsInFrontShare = 1.0f;
     };
     // Outside passes, after the HDR pass: the shafts and the rainbow, marched at a reduced size and blended over the
     // HDR image.
