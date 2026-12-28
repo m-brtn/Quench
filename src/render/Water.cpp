@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstring>
 #include <span>
+#include <tuple>
 
 namespace quench::render::detail {
 namespace {
@@ -1231,8 +1232,21 @@ bool WaterRenderer::draw(gpu::CommandBuffer& commands, const gpu::Texture& hdr, 
         wd.hullWidths = glm::vec4(w[1], w[2], w[3], w[4]);
         // Upright sides are a vee as wide at the bottom as at the top.
         const auto& keel = hull.veeHeight > 0 ? hull.keelWidths : hull.halfWidths;
-        wd.hullVee = glm::vec4(keel[0], hull.veeHeight > 0 ? 1.f / hull.veeHeight : 0.f, 0.f, 0.f);
+        wd.hullVee = glm::vec4(keel[0], hull.veeHeight > 0 ? 1.f / hull.veeHeight : 0.f, hull.halfLength, 0.f);
         wd.hullKeel = glm::vec4(keel[1], keel[2], keel[3], keel[4]);
+        static_assert(std::tuple_size_v<decltype(hull.shelves)> == glm::vec4::length());
+        for (int i = 0; i < glm::vec4::length(); ++i) {
+            const auto& shelf = hull.shelves[i];
+            if (shelf.outer <= 0 || shelf.stern <= shelf.bow) continue;
+            wd.hullVee.z = std::max({wd.hullVee.z, -shelf.bow, shelf.stern});
+            wd.hullVee.w = std::max(wd.hullVee.w, shelf.outer);
+            wd.shelfInner[i] = shelf.inner;
+            wd.shelfSlope[i] = shelf.innerSlope;
+            wd.shelfOuter[i] = shelf.outer;
+            wd.shelfBottom[i] = shelf.bottom;
+            wd.shelfBow[i] = shelf.bow;
+            wd.shelfStern[i] = shelf.stern;
+        }
     }
     // On the open sea only the way the wind blows, for the ripples.
     const float windLength = glm::length(desc.sea.windDirection);

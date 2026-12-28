@@ -401,6 +401,33 @@ QUENCH_TEST(renderer_water_dry_hull_draws_in_to_the_keel) {
     CHECK(matches(middle, dry, 58, 48) && matches(middle, wet, 64, 48), "wider halfway up");
     CHECK(matches(high, dry, 64, 48) && matches(high, dry, 32, 48) && matches(high, wet, 70, 48), "full over the vee");
     CHECK(matches(upright, dry, 64, 48), "upright sides without a vee");
+
+    // A wide deck over a narrow vee and two steps aft of the transom. Leave water in the widening gap between them.
+    auto& hull = desc.dryHull;
+    hull = {.halfLength = 1.5f,
+            .halfHeight = 1.f,
+            .halfWidths = {2.f, 2.f, 2.f, 2.f, 2.f},
+            .keelWidths = {.2f, .2f, .2f, .2f, .2f},
+            .veeHeight = 2.f};
+    hull.shelves[0] = {.outer = 2.2f, .bottom = -.2f, .bow = -1.f, .stern = 1.f};
+    hull.shelves[3] = {.inner = .3f, .outer = 2.8f, .bottom = -.1f, .bow = 1.1f, .stern = 3.8f, .innerSlope = .7f};
+    scene.setWater(desc);
+    const auto steps = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(matches(steps, dry, 66, 48) && matches(steps, wet, 72, 48), "wide deck stops at its outer edge");
+    CHECK(matches(steps, dry, 61, 67) && matches(steps, dry, 34, 67), "both steps dry beyond the transom");
+    CHECK(matches(steps, wet, 48, 67) && matches(steps, wet, 61, 79) && matches(steps, dry, 70, 79),
+          "the gap between the steps opens astern");
+    CHECK(matches(steps, wet, 70, 88), "water behind the steps");
+    hull.transform[3].y = .4f;
+    scene.setWater(desc);
+    const auto under = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(matches(under, wet, 66, 48) && matches(under, wet, 61, 67) && matches(under, dry, 48, 48),
+          "water remains under the shelves while the keel is immersed");
+    hull.transform[3].y = 0.f;
+    hull.halfLength = 0.f;
+    scene.setWater(desc);
+    const auto disabled = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(matches(disabled, wet, 66, 48) && matches(disabled, wet, 61, 67), "disabling the hull disables its shelves");
 }
 
 // A lamp under the water at night: the water around it scatters its light toward the viewer, in the water's colour

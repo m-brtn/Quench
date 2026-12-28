@@ -234,6 +234,15 @@ the volume, and `veeHeight`, the height in metres over which the sides open from
 The cut is made at the height of each drawn point, so it also fits the waves of the wake, which the
 CPU's queries do not know.
 
+For a deck wider than the vee or steps on either side of an engine well, add up to four pairs of
+`DryHull::Shelf` in `shelves`. Each uses the same local coordinates in metres from the centre of the
+volume. Between `bow` and `stern` the pair keeps both sides dry from `bottom` to the hull cut's top.
+It can extend beyond the transom. Leave `outer` at zero to disable a pair. With a positive `outer`,
+the dry strip runs from `inner` to `outer` on each side. Set `inner` to zero for a continuous deck.
+For a widening gap, `innerSlope` moves the inner edge outwards by that many metres per metre aft of
+`bow`. Keep the underside of each cut within the solid part of the hull and check both steps, the
+water beneath them and the gap in between while turning.
+
 The renderer clips displaced surface points and the underwater lens against one such volume per scene.
 This leaves buoyancy, wakes, CPU height queries and `contains()` unchanged. The open sea uses
 `water_hull_fs` while the volume is enabled. Its discard can cost early depth rejection on tile GPUs.

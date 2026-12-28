@@ -221,7 +221,8 @@ Link what the game uses beside `quench_add_game()`:
   Use `scene.setWakeWithBowContact(id, position, forwardXz, speed, contact)` to scale the bow wave
   with immersion (0 clear, 1 fully engaged). The ordinary `setWake` call assumes full contact.
   Use `Scene::setWakeWithLoads` for asymmetric foam. For a cockpit use `WaterDesc::dryHull`
-  (0.24.7) with the interpolated visual pose. It clips the rendered water only. See
+  (0.24.7) with the interpolated visual pose. It clips the rendered water only. For a vee add
+  `keelWidths` and `veeHeight`. Use `DryHull::shelves` for wide decks and paired steps. See
   [Water](reference.md#water) for dimensions and wake limits.
   A shore: mark the ground under the water (`InstanceDesc{.waterBed = true}`: a seabed, an island, rocks; not a pier
   or a boat) and the waves fade over the shallows and surf washes up the beach. At `Medium` and `High` the water

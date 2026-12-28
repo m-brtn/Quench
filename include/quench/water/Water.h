@@ -105,6 +105,14 @@ struct DryHull {
     std::array<float, 5> halfWidths{};
     std::array<float, 5> keelWidths{};
     float veeHeight = 0.f;
+    // Optional raised decks, mirrored across X = 0. All coordinates are metres from the same centre as the hull.
+    // Between bow and stern, from bottom to the hull's top, also cut from inner to outer on either side. The
+    // inboard edge starts at inner and moves out by innerSlope metres per metre aft. Zero outer disables a shelf.
+    struct Shelf {
+        float inner = 0.f, outer = 0.f, bottom = 0.f, bow = 0.f, stern = 0.f, innerSlope = 0.f;
+        bool operator==(const Shelf&) const = default;
+    };
+    std::array<Shelf, 4> shelves{};
     bool operator==(const DryHull&) const = default;
 };
 

@@ -923,8 +923,12 @@ m_sea.stir = 0.0f;           // ripples of decimetres that pumps and eddies keep
   `Scene::setWater` each frame. Its rigid transform follows the interpolated visual pose with
   pitch and roll, centred on the interior, X across, Y up, Z aft. Give half length and half height
   in metres and five `halfWidths` evenly spaced from bow to stern. For a vee add `keelWidths` at the
-  bottom and `veeHeight` (after 0.45.1), over which the sides open. Keep the volume inside the hull
-  and clear of open platforms. Reset it to `{}` when switching boats. Test in turns and on crests.
+  bottom and `veeHeight` (after 0.45.1), over which the sides open. Add up to four pairs of
+  `DryHull::Shelf` in `shelves` for raised decks or steps. In metres from that same centre, each runs
+  from `bow` to `stern` and from `bottom` to the top of the cut. The strip spans `inner` to `outer` on
+  both sides (zero inner spans the centreline, zero outer disables it). `innerSlope` moves the inner
+  edge out by that many metres per metre aft from `bow`. Keep the cut inside the skin. Check beneath
+  the steps and between them in turns and on crests. Reset the hull to `{}` when switching boats.
   This clips water and the underwater lens. CPU queries, buoyancy and wakes stay unchanged.
 - **Buoyancy** floats the bodies a game adds, by the shape's volume and the body's mass (`BodyDesc::buoyancy = 0`),
   or by a factor the game names (2 floats half under). Give a hull a `footprint` of about half its length and some
