@@ -359,6 +359,50 @@ QUENCH_TEST(renderer_water_dry_hull_follows_pose) {
     CHECK(matches(raised, wet, 69, 67), "water remains under the raised hull");
 }
 
+// The same deck under a level cut two metres wide each way. The sea meets it at three heights of its vee.
+QUENCH_TEST(renderer_water_dry_hull_draws_in_to_the_keel) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::Low));
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    Result<MeshId> deck = scene.addMesh(planeMesh(glm::vec2(10.f)).desc());
+    REQUIRE(deck, "%s", deck.error().c_str());
+    const MaterialId red = scene.addMaterial({.emissive = glm::vec3(1.f, 0.f, 0.f)});
+    scene.addInstance(
+        {.mesh = *deck, .material = red, .transform = glm::translate(glm::mat4(1.f), glm::vec3(0, -2, 0))});
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const View view{.view = glm::lookAt(glm::vec3(0, 10, 0), glm::vec3(0), glm::vec3(0, 0, -1)),
+                    .fovY = 2.f * std::atan(0.5f),
+                    .nearPlane = 0.1f,
+                    .time = 1.0};
+    const auto dry = renderOnce(device, *renderer, scene, view, *target);
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 0;
+    desc.look.absorption = glm::vec3(3.f);
+    scene.setWater(desc);
+    const auto wet = renderOnce(device, *renderer, scene, view, *target);
+    const auto matches = [](const auto& a, const auto& b, int x, int y) {
+        return glm::distance(meanAround(a, x, y, 1), meanAround(b, x, y, 1)) < 4.f;
+    };
+    // The bottom of the cut `deep` metres under the sea. 9.6 pixels to the metre: 1.7 m and 1 m abeam.
+    const auto at = [&](float deep, float vee) {
+        desc.dryHull = {.transform = glm::translate(glm::mat4(1.f), glm::vec3(0, 1.f - deep, 0)),
+                        .halfLength = 3.f,
+                        .halfHeight = 1.f,
+                        .halfWidths = {2.f, 2.f, 2.f, 2.f, 2.f},
+                        .keelWidths = {.2f, .2f, .2f, .2f, .2f},
+                        .veeHeight = vee};
+        scene.setWater(desc);
+        return renderOnce(device, *renderer, scene, view, *target);
+    };
+    const auto low = at(.1f, 1.f), middle = at(.6f, 1.f), high = at(1.2f, 1.f), upright = at(.1f, 0.f);
+    CHECK(matches(low, dry, 48, 48) && matches(low, wet, 58, 48) && matches(low, wet, 38, 48), "narrow at the keel");
+    CHECK(matches(middle, dry, 58, 48) && matches(middle, wet, 64, 48), "wider halfway up");
+    CHECK(matches(high, dry, 64, 48) && matches(high, dry, 32, 48) && matches(high, wet, 70, 48), "full over the vee");
+    CHECK(matches(upright, dry, 64, 48), "upright sides without a vee");
+}
+
 // A lamp under the water at night: the water around it scatters its light toward the viewer, in the water's colour
 // (green in a coastal sea, whose water takes the red and some of the blue), less the farther the line of sight
 // passes it; a lamp over the water lights the water under it too.

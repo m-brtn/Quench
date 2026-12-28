@@ -922,7 +922,8 @@ m_sea.stir = 0.0f;           // ripples of decimetres that pumps and eddies keep
 - **Dry cockpit.** From 0.24.7, fill `WaterDesc::dryHull` with one `water::DryHull` before
   `Scene::setWater` each frame. Its rigid transform follows the interpolated visual pose with
   pitch and roll, centred on the interior, X across, Y up, Z aft. Give half length and half height
-  in metres and five `halfWidths` evenly spaced from bow to stern. Keep the volume inside the hull
+  in metres and five `halfWidths` evenly spaced from bow to stern. For a vee add `keelWidths` at the
+  bottom and `veeHeight` (after 0.45.1), over which the sides open. Keep the volume inside the hull
   and clear of open platforms. Reset it to `{}` when switching boats. Test in turns and on crests.
   This clips water and the underwater lens. CPU queries, buoyancy and wakes stay unchanged.
 - **Buoyancy** floats the bodies a game adds, by the shape's volume and the body's mass (`BodyDesc::buoyancy = 0`),

@@ -228,6 +228,12 @@ with local X across, Y up and Z aft. Give its half length and half height in met
 run at equal intervals from bow to stern. Keep this volume inside the hull skin and stop it before any
 exposed boarding platform. Reset it to `{}` when switching away from the boat.
 
+The sides stand upright. A hull with a vee and soles under the waterline needs more: a box as wide as
+the soles shows as a hole beside the keel. Give it `keelWidths`, the five half widths at the bottom of
+the volume, and `veeHeight`, the height in metres over which the sides open from there to `halfWidths`.
+The cut is made at the height of each drawn point, so it also fits the waves of the wake, which the
+CPU's queries do not know.
+
 The renderer clips displaced surface points and the underwater lens against one such volume per scene.
 This leaves buoyancy, wakes, CPU height queries and `contains()` unchanged. The open sea uses
 `water_hull_fs` while the volume is enabled. Its discard can cost early depth rejection on tile GPUs.

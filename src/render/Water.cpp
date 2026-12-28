@@ -1229,6 +1229,10 @@ bool WaterRenderer::draw(gpu::CommandBuffer& commands, const gpu::Texture& hdr, 
         wd.hullUp = glm::vec4(glm::vec3(pose[1]), hull.halfHeight);
         wd.hullAft = glm::vec4(glm::vec3(pose[2]), 2.f / hull.halfLength);
         wd.hullWidths = glm::vec4(w[1], w[2], w[3], w[4]);
+        // Upright sides are a vee as wide at the bottom as at the top.
+        const auto& keel = hull.veeHeight > 0 ? hull.keelWidths : hull.halfWidths;
+        wd.hullVee = glm::vec4(keel[0], hull.veeHeight > 0 ? 1.f / hull.veeHeight : 0.f, 0.f, 0.f);
+        wd.hullKeel = glm::vec4(keel[1], keel[2], keel[3], keel[4]);
     }
     // On the open sea only the way the wind blows, for the ripples.
     const float windLength = glm::length(desc.sea.windDirection);

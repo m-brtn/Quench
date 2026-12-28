@@ -97,10 +97,14 @@ struct WaterLook {
 // A sealed interior in the rendered surface only. Rigid frame at its centre, +X across,
 // +Y up, +Z aft. Half widths in metres at the bow, quarter, middle, three quarters and
 // stern. Keep the edges inside the hull skin. Zero dimensions disable the cutout.
+// The sides stand upright by default. For the vee of a hull, let them draw in over the lowest `veeHeight` metres,
+// straight from `halfWidths` to `keelWidths` at the bottom.
 struct DryHull {
     glm::mat4 transform{1.f};
     float halfLength = 0.f, halfHeight = 0.f;
     std::array<float, 5> halfWidths{};
+    std::array<float, 5> keelWidths{};
+    float veeHeight = 0.f;
     bool operator==(const DryHull&) const = default;
 };
 

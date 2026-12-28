@@ -110,6 +110,8 @@ struct QUENCH_ALIGN16 WaterDrawUniforms {
     float4 hullUp;     // w: half height
     float4 hullAft;    // w: reciprocal spacing of stations
     float4 hullWidths;
+    float4 hullVee;  // x: half width of the bottom at the bow, y: 1 / the height over which the sides draw in (1/m)
+    float4 hullKeel; // half widths of the bottom at the four stations after the bow
     // Per cascade: how much of a cat's paw its waves follow (water::Basin::paws)
     float4 pawShares;
     // The sheet of water behind the dry transom nearest to the camera (Scene::setWakeTransom): xy: the middle of the

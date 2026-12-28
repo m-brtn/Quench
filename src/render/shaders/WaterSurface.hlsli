@@ -20,8 +20,12 @@ bool waterOutside(float2 xz) { return wd.bounds.z > 0.0 && any(abs(xz - wd.bound
 bool waterInHull(float3 world) {
     const float3 p = world - wd.hullCentre.xyz;
     const float z = dot(p, wd.hullAft.xyz);
-    if (abs(z) >= wd.hullCentre.w || abs(dot(p, wd.hullUp.xyz)) >= wd.hullUp.w) return false;
+    const float y = dot(p, wd.hullUp.xyz);
+    if (abs(z) >= wd.hullCentre.w || abs(y) >= wd.hullUp.w) return false;
+    const float up = saturate((y + wd.hullUp.w) * wd.hullVee.y);
+    const float bow = lerp(wd.hullVee.x, wd.hullRight.w, up);
+    const float4 widths = lerp(wd.hullKeel, wd.hullWidths, up);
     const float4 t = saturate(z * wd.hullAft.w + float4(2.0, 1.0, 0.0, -1.0));
-    const float width = wd.hullRight.w + dot(t, wd.hullWidths - float4(wd.hullRight.w, wd.hullWidths.xyz));
+    const float width = bow + dot(t, widths - float4(bow, widths.xyz));
     return abs(dot(p, wd.hullRight.xyz)) < width;
 }
