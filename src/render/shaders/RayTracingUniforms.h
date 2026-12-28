@@ -6,6 +6,7 @@
 
 #include "quench/SceneUniforms.h"
 #include "quench/Shared.h"
+#include "quench/WaterOptics.h"
 
 #define QUENCH_RT_ALPHA_TEXTURES 8
 #define QUENCH_RT_LOCAL_SHADOWS 4
@@ -102,16 +103,16 @@ struct QUENCH_ALIGN16 RayHitUniforms {
     // The scene's water as the rays meet it (RaySea.hlsli): x: its level (world y, m), y: how many cascades of waves
     // the textures hold (0: none yet), z: the mean square slope of the waves no texture holds, w: 1 when there is one
     float4 sea;
-    float4 seaPatches;    // per cascade: 1 / its patch's length (1/m; 0: none)
-    float4 seaSlopes;     // per cascade: the mean square slope of its waves
-    float4 seaShoal;      // per cascade: 1 / the depth from which its waves are whole over a bed (1/m)
-    float4 seaBody;       // rgb: the share of the light that a deep water sends back, w: modes per side of a cascade
-    float4 seaExtinction; // rgb: what a metre of the water takes from the light (1/m), w: 1 when the bed map is read
-    float4 seaBounds;     // a water with an end: xy: the centre (world xz, m), zw: the half extents (0: the open sea)
-    float4 seaBed[2];     // the bed map's squares, the finest first: xy: the centre, z: 1 / the side (0: none)
-    float4 seaNear;       // the water close to the camera (water_near_fs): xy: the centre, z: 1 / the side (0: none),
-                          // w: how high its crests stand over the level (m)
-    float4 seaFoam;       // rgb: the foam's colour
+    float4 seaPatches; // per cascade: 1 / its patch's length (1/m; 0: none)
+    float4 seaSlopes;  // per cascade: the mean square slope of its waves
+    float4 seaShoal;   // per cascade: 1 / the depth from which its waves are whole over a bed (1/m)
+    QuenchWaterMap seaOptics;
+    float4 seaGrid;   // x: modes per side of a cascade, y: 1 when the bed map is read
+    float4 seaBounds; // a water with an end: xy: the centre (world xz, m), zw: the half extents (0: the open sea)
+    float4 seaBed[2]; // the bed map's squares, the finest first: xy: the centre, z: 1 / the side (0: none)
+    float4 seaNear;   // the water close to the camera (water_near_fs): xy: the centre, z: 1 / the side (0: none),
+                      // w: how high its crests stand over the level (m)
+    float4 seaFoam;   // rgb: the foam's colour
     // The rays of the screen's probes (rt_gather_fs): x: 1 when the last frame's image is there: a hit that the screen
     // shows takes its light from it, y: how long the rays are (m), zw: unused
     float4 gather;

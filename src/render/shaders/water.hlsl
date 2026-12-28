@@ -1119,9 +1119,16 @@ struct WaterVeil {
     float3 kept;
     float3 added;
 };
-WaterVeil waterVeil(float3 eye, float3 ray, float distance, float3 sun, float3 ambient) {
-    const float3 extinction = wd.absorption.rgb + wd.scattering.rgb;
-    const float3 deep = 0.33 * wd.scattering.rgb / max(extinction, 1e-6);
+// The analytic veil assumes a uniform column. Sample the middle of the visible part for submerged rays.
+// Very long rays see mostly the water nearest the lens, even with no geometry in front of them.
+QuenchWaterOptics waterAlong(float3 origin, float3 ray, float distance) {
+    const float2 mid = origin.xz + ray.xz * min(0.5 * distance, 10.0);
+    return quenchWaterAt(wd.optics, mid.x, mid.y);
+}
+
+WaterVeil waterVeil(float3 eye, float3 ray, float distance, float3 sun, float3 ambient, QuenchWaterOptics medium) {
+    const float3 extinction = medium.absorption.rgb + medium.scattering.rgb;
+    const float3 deep = 0.33 * medium.scattering.rgb / max(extinction, 1e-6);
     const float3 L = quenchFrame.sunDir.xyz;
     const float slant = waterSunSlant();
     const float depth = max(wd.place.x - eye.y, 0.0);
@@ -2482,6 +2489,8 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
     variance = clamp(variance, 1e-5, 0.6);
     float3 N = normalize(float3(-steep.x, 1.0, -steep.y));
 
+    const QuenchWaterOptics medium = quenchWaterAt(wd.optics, i.world.x, i.world.z);
+
     // The surface from below, for an eye in the water. Light leaves the water only within about 48.6 degrees of the
     // surface's normal (Snell's window): there the eye sees the sky and what stands over the water, bent together
     // into that cone; outside it the surface mirrors the water under it. Then the water between the surface and the
@@ -2517,21 +2526,22 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
         }
         float3 down = reflect(-V, inward);
         down = normalize(float3(down.x, -abs(down.y) - 0.02, down.z));
-        float3 depths = waterVeil(i.world, down, 1e4, sunAbove, skyLight).added;
+        float3 depths = waterVeil(i.world, down, 1e4, sunAbove, skyLight, medium).added;
         // Where the mirrored line meets something in the image (the bed of a shallow, a post), the surface mirrors
         // it: lit through the water over it and seen through the water on the way down and back up.
         [branch] if (wd.effects.x > 0.5) {
             const float4 met = waterReflectScene(i.world, down, int(wd.effects.x), waterMarchDither(i.position.xy));
             [branch] if (met.a > 0.0) {
                 const float deepHere = clamp(bedUnder, 0.0, 200.0);
-                const float3 extinction = wd.absorption.rgb + wd.scattering.rgb;
-                const WaterVeil back = waterVeil(i.world, down, deepHere / max(-down.y, 0.05), sunAbove, skyLight);
+                const float3 extinction = medium.absorption.rgb + medium.scattering.rgb;
+                const WaterVeil back = waterVeil(i.world, down, deepHere / max(-down.y, 0.05), sunAbove, skyLight, medium);
                 depths = lerp(depths, met.rgb * exp(-extinction * (deepHere * waterSunSlant())) * back.kept + back.added,
                               met.a);
             }
         }
         float3 seen = lerp(window, depths, mirrored);
-        const WaterVeil veil = waterVeil(camera, -V, length(toCamera), sunAbove, skyLight);
+        const WaterVeil veil = waterVeil(camera, -V, length(toCamera), sunAbove, skyLight,
+                                         waterAlong(camera, -V, length(toCamera)));
         seen = seen * veil.kept + veil.added;
         return float4(seen, 1.0);
     }
@@ -2785,7 +2795,7 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
 #endif
     const float below = max(i.world.y - sunk - bed.y, 0.0); // the bed under the surface (m)
     if (sunk > 0.0) path *= saturate(below / max(i.world.y - bed.y, 1e-4));
-    const float3 extinction = wd.absorption.rgb + wd.scattering.rgb;
+    const float3 extinction = medium.absorption.rgb + medium.scattering.rgb;
     // The sun's light went down to the bed along its refracted direction before it came up along the view.
     const float sunSlant = waterSunSlant();
     const float3 through = exp(-extinction * (path + below * sunSlant));
@@ -2808,14 +2818,14 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
     float3 under = behind * through;
     // The water's own colour: the light it scatters back, all of it where no bed shows (the reflectance of deep
     // water, a third of scattering / extinction, times the light that enters).
-    const float3 deep = 0.33 * wd.scattering.rgb / max(extinction, 1e-6);
+    const float3 deep = 0.33 * medium.scattering.rgb / max(extinction, 1e-6);
     const float3 entering = sun * (saturate(L.y) / QUENCH_PI) + ambient;
     under += deep * entering * (1.0 - exp(-extinction * (path + below)));
     // The sun through a crest between it and the viewer: thin water lit from behind glows in the water's colour.
     const float crest = saturate((i.world.y - i.open.y - wd.place.x) / max(wd.waves.y, 0.05) * 1.6 + 0.15);
     const float back = pow(saturate(dot(L, -V)), 4.0) * pow(saturate(0.5 - 0.5 * dot(L, N)), 2.0);
-    const float3 tint = wd.scattering.rgb / max(max(wd.scattering.r, max(wd.scattering.g, wd.scattering.b)), 1e-6);
-    under += tint * exp(-wd.absorption.rgb * 1.5) * sun * (crest * back * 0.35);
+    const float3 tint = medium.scattering.rgb / max(max(medium.scattering.r, max(medium.scattering.g, medium.scattering.b)), 1e-6);
+    under += tint * exp(-medium.absorption.rgb * 1.5) * sun * (crest * back * 0.35);
 
     // The point and spot lights that reach this pixel's tile of the screen. On the surface: their glint and their
     // light on the foam, for the lights on its outer side (no shadows). In the water: the light it scatters toward
@@ -2881,7 +2891,7 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
                 }
             }
         }
-        const float3 upwelling = glow * wd.scattering.rgb * kWaterGlowPhase;
+        const float3 upwelling = glow * medium.scattering.rgb * kWaterGlowPhase;
         under += upwelling;
         // Foam over water that glows is lit from below: about half of that light comes through it.
         localLit += 0.5 * upwelling;
@@ -3027,13 +3037,13 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
     }
     const float3 lit = sun * ((0.25 + 0.75 * NdotL) / QUENCH_PI) + ambient + localLit;
     [branch] if (wd.foam.w > 0.0 && wakeAir > 0.01)
-        under = wakeScatter(under, wd.absorption.rgb, wd.foam.rgb * lit, wakeAir, V.y);
+        under = wakeScatter(under, medium.absorption.rgb, wd.foam.rgb * lit, wakeAir, V.y);
     float3 color = lerp(under, sky, saturate(fresnel)) + glint;
 
     // The foam: where the surface is, or lately was, folded (the mark), broken up by bubbles that travel with the
     // water; where the pixel no longer resolves the waves that break, the share of the sea they whiten on average.
     const float amount = wd.foam.w;
-    const float caps = amount * wd.scattering.w * (1.0 + 0.31 * squall);
+    const float caps = amount * wd.optics.scattering.w * (1.0 + 0.31 * squall);
     const float compression = -mark * min(caps, 4.0);
     const float broken = saturate((kWaterFoamStart + compression) / (kWaterFoamStart - kWaterFoamFull));
     float gale = 0.0;
@@ -3268,10 +3278,11 @@ float4 water_under_fs(FullscreenOut i) : SV_Target0 {
     }
     const float3 ambient = quenchFrame.skyAmbient.rgb;
     const float3 L = quenchFrame.sunDir.xyz;
-    const float3 extinction = wd.absorption.rgb + wd.scattering.rgb;
     const float depth = wd.lens.z / max(underDepthTex.SampleLevel(underDepthSampler, i.uv, 0.0), 1e-7);
     const float distance = min(depth, 2e4) / cosine;
     const float3 P = camera + ray * distance;
+    const QuenchWaterOptics medium = waterAlong(camera, ray, distance);
+    const float3 extinction = medium.absorption.rgb + medium.scattering.rgb;
     float3 color = underBehindTex.SampleLevel(underBehindSampler, i.uv, 0.0).rgb;
     // What lies under the water was lit as in air: the water over it took its share of the sun's light on the way
     // down, and the waves gathered the rest into caustics.
@@ -3291,7 +3302,7 @@ float4 water_under_fs(FullscreenOut i) : SV_Target0 {
         }
         color *= light * exp(-extinction * (below * waterSunSlant()));
     }
-    const WaterVeil veil = waterVeil(camera, ray, distance, sun, ambient);
+    const WaterVeil veil = waterVeil(camera, ray, distance, sun, ambient, medium);
     color = color * veil.kept + veil.added;
     // The waterline on the lens: a dark rim a few pixels wide where the water's skin clings to it.
     const float pixel = wd.lens.z * quenchFrame.screen.w / max(wd.lens.y, 1e-6);

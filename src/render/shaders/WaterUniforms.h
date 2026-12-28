@@ -4,6 +4,7 @@
 // Uniform blocks of the water (src/render/shaders/water.hlsl), filled by src/render/Water.cpp.
 
 #include "quench/Shared.h"
+#include "quench/WaterOptics.h"
 
 // Mip levels in WaterDrawUniforms::slopes (a cascade of 512 modes has 10).
 #define QUENCH_WATER_SLOPE_LEVELS 10
@@ -53,10 +54,9 @@ struct QUENCH_ALIGN16 WaterDrawUniforms {
     float4 place;   // x: the water's level (world y, m), y: cascades, z: modes per side, w: the textures' last mip
     float4 patches; // per cascade: 1 / its patch's length (1/m; 0: none)
     // lens.w: 0 shadow maps, 1 hard traced visibility, 2 soft traced visibility
-    float4 lens;       // xy: half the projection's scale (uv per unit of x / depth, y / depth), z: the near plane (m)
-    float4 absorption; // rgb: what a metre of water takes from light (1/m)
-    float4 scattering; // rgb: what a metre of water scatters back (1/m), w: whitecap scale
-    float4 foam;       // rgb: the foam's colour, w: its amount (WaterLook::foam)
+    float4 lens; // xy: half the projection's scale (uv per unit of x / depth, y / depth), z: the near plane (m)
+    QuenchWaterMap optics;
+    float4 foam; // rgb: the foam's colour, w: its amount (WaterLook::foam)
     // x: the mean square slope of the waves shorter than any texture shows, y: the significant wave height (m),
     // z: the share of the sea the breaking waves whiten on average (0..1), w: how high over the level the water runs
     // up a shore, the wash's reach (m; 0 without a bed map)

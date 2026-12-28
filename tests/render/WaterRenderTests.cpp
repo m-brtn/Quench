@@ -209,6 +209,41 @@ QUENCH_TEST(renderer_water_colours_the_bed_by_depth) {
           double(shallow.b));
 }
 
+// Two columns in the same frame and a second view from higher up, with the bank now at the centre.
+QUENCH_TEST(renderer_water_patch_stays_on_the_bed) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::Low));
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    auto target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    auto bed = scene.addMesh(planeMesh(glm::vec2(40.f)).desc());
+    REQUIRE(bed, "%s", bed.error().c_str());
+    const MaterialId pale = scene.addMaterial({.emissive = glm::vec3(0.65f)});
+    scene.addInstance(
+        {.mesh = *bed, .material = pale, .transform = glm::translate(glm::mat4(1.f), glm::vec3(0, -2, 0))});
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 0.f;
+    const auto sample = [&](float x, float height) {
+        const View view{.view = glm::lookAt(glm::vec3(x, height, 0), glm::vec3(x, 0, 0), glm::vec3(0, 0, -1)),
+                        .fovY = 2.f * std::atan(0.5f),
+                        .nearPlane = 0.1f,
+                        .time = 1.0};
+        scene.setWater(desc);
+        return renderOnce(device, *renderer, scene, view, *target);
+    };
+    const auto clear = sample(0, 16);
+    desc.look.patches[0] = {{-4, 0}, {3, 5}, {0, 0, 1.6f}, {}};
+    const auto low = sample(0, 16);
+    const auto high = sample(-4, 32);
+    const float ref = meanAround(clear, 24, 48, 2).b;
+    const float left = meanAround(low, 24, 48, 2).b, centre = meanAround(high, 48, 48, 2).b;
+    CHECK(ref - left > 40.f && ref - centre > 40.f, "blue absorbed over bank: %.1f -> %.1f and %.1f", ref, left,
+          centre);
+    CHECK(glm::distance(meanAround(low, 72, 48), meanAround(clear, 72, 48)) < 2.f, "clear water in the same view");
+    CHECK(glm::distance(meanAround(high, 72, 48), meanAround(clear, 72, 48)) < 2.f, "same clear column from above");
+}
+
 // What stands above the water keeps its pixels: the water is drawn behind it, and what it shows of the scene is
 // what lies under it, not what stands in front.
 QUENCH_TEST(renderer_water_leaves_what_is_above_it) {

@@ -104,6 +104,33 @@ defaults are clear sea water, where red goes within a few metres and blue last),
 A change of the sea state makes the waves anew (see [Cost](#cost)): a game changes it in steps, as the weather turns,
 not every frame.
 
+### Local colour and visibility
+
+A single sea can hold up to six overlapping patches of suspended matter. Give each
+`WaterPatch` a centre in world xz, two radii along the axes in metres and the extra
+absorption and backscatter per metre at its centre. Both additions are nonnegative.
+Leave either radius at zero to disable the patch. For example, for a green inlet:
+
+```cpp
+water::WaterDesc sea;
+sea.look.patches[0] = {{120, -40}, {350, 240}, {.05f, .01f, .06f}, {.01f, .02f, .005f}};
+scene.setWater(sea);
+const auto inlet = sea.look.at({120, -40});
+```
+
+With x and z measured from the centre in units of their respective radii, the weight is
+`max(0, 1 - x*x - z*z)²`. It meets the surrounding water with zero slope. Contributions
+add where patches overlap. The first three components of `at(xz).absorption` and
+`at(xz).scattering` give the local totals for game effects. The CPU and shaders share
+[the evaluation](../shaders/quench/WaterOptics.h). No patch changes waves, currents or buoyancy.
+
+Use broad patches compared with the sight distance in water. The renderer approximates
+a column by its surface sample. Submerged viewing rays use the midpoint of the first
+20 m or the midpoint of the ray if shorter. Traced reflections sample the surface hit.
+The distant sea in the sky and precipitation passes retain the base look. This static
+field has no sediment transport. The tests `water_optics_in_world_space` and
+`renderer_water_patch_stays_on_the_bed` cover overlaps and two views of the same bank.
+
 ## The waves
 
 The field is a sum of plane waves in four cascades: square patches that repeat over the plane, each 4.87 times

@@ -3,6 +3,7 @@
 #include <quench/core/Assert.h>
 #include <quench/core/Profile.h>
 
+#include <glm/common.hpp>
 #include <glm/geometric.hpp>
 
 #include <algorithm>
@@ -11,6 +12,21 @@
 #include <utility>
 
 namespace quench::water {
+
+shader::QuenchWaterMap WaterLook::opticalMap() const {
+    shader::QuenchWaterMap map{};
+    int count = 0;
+    for (const auto& patch : patches) {
+        if (patch.radii.x <= 0.0f || patch.radii.y <= 0.0f) continue;
+        auto& dst = map.patches[count++];
+        dst.ellipse = glm::vec4(patch.centre, 1.0f / patch.radii);
+        dst.absorption = glm::vec4(glm::max(patch.absorption, glm::vec3(0)), 0.0f);
+        dst.scattering = glm::vec4(glm::max(patch.scattering, glm::vec3(0)), 0.0f);
+    }
+    map.absorption = glm::vec4(glm::max(absorption, glm::vec3(0)), float(count));
+    map.scattering = glm::vec4(glm::max(scattering, glm::vec3(0)), std::max(whitecaps, 0.0f));
+    return map;
+}
 
 namespace {
 

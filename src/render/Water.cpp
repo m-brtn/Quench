@@ -1139,12 +1139,9 @@ WaterRenderer::RayView WaterRenderer::describeToRays(const water::WaterDesc& des
     const bool waves = m_wavesMade && m_derivatives && m_modes > 0;
     uniforms.sea = glm::vec4(desc.level, waves ? float(m_waves.drawnCascades()) : 0.0f,
                              waves ? m_waves.subgridSlopes() : 0.002f, 1.0f);
-    const glm::vec3 absorption = glm::max(desc.look.absorption, glm::vec3(0.0f));
-    const glm::vec3 scattering = glm::max(desc.look.scattering, glm::vec3(0.0f));
-    const glm::vec3 extinction = absorption + scattering;
-    uniforms.seaBody = glm::vec4(deepReflectance(desc.look), float(m_modes));
+    uniforms.seaOptics = desc.look.opticalMap();
     const bool bed = bedLayers() > 0;
-    uniforms.seaExtinction = glm::vec4(extinction, bed ? 1.0f : 0.0f);
+    uniforms.seaGrid = glm::vec4(float(m_modes), bed ? 1.0f : 0.0f, 0.0f, 0.0f);
     if (desc.bounded()) uniforms.seaBounds = glm::vec4(desc.centre, desc.halfExtent);
     if (waves) {
         for (int c = 0; c < kCascades; ++c) {
@@ -1177,8 +1174,7 @@ bool WaterRenderer::draw(gpu::CommandBuffer& commands, const gpu::Texture& hdr, 
     shader::WaterDrawUniforms wd{};
     placeSurface(wd, desc);
     wd.lens = glm::vec4(0.5f * draw.proj[0][0], 0.5f * draw.proj[1][1], draw.nearPlane, 0.0f);
-    wd.absorption = glm::vec4(glm::max(desc.look.absorption, glm::vec3(0.0f)), 0.0f);
-    wd.scattering = glm::vec4(glm::max(desc.look.scattering, glm::vec3(0.0f)), std::max(desc.look.whitecaps, 0.0f));
+    wd.optics = desc.look.opticalMap();
     // The share of the sea that breaking waves whiten for a wind (Monahan and O'Muircheartaigh 1980).
     const float whitecaps =
         std::min(3.84e-6f * std::pow(std::max(desc.sea.windSpeed, 0.0f), 3.41f), 0.3f) * desc.sea.choppiness;

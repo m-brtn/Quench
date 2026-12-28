@@ -50,6 +50,25 @@ std::vector<glm::vec2> lattice(int side, float spacing) {
 
 // The waves a sea state gives are as high as its spectrum says: the modes drawn add up to the spectrum's integral,
 // the evaluated surface to the modes, and a 10 m/s wind over 150 km of water raises a sea of 2 to 3 m.
+QUENCH_TEST(water_optics_in_world_space) {
+    WaterLook look;
+    const glm::vec2 bank(-2200, 170);
+    CHECK(glm::vec3(look.at(bank).absorption) == look.absorption, "empty map keeps the original look");
+    const glm::vec3 dye(0.02f, 0.06f, 0.1f), silt(0.01f, 0.09f, 0.04f);
+    look.patches[1] = {bank, {400, 200}, dye, silt};
+    look.patches[2] = {bank, {0, 100}, dye, silt};
+    const auto at = [&](float x, float z) { return look.at(bank + glm::vec2(x, z)); };
+    CHECK(glm::distance(glm::vec3(at(0, 0).absorption), look.absorption + dye) < 1e-6f, "peak at centre");
+    CHECK(glm::vec3(at(400, 0).scattering) == look.scattering, "back to open water at rim");
+    CHECK(glm::vec3(at(0, -201).scattering) == look.scattering, "inactive and outside patches add nothing");
+    CHECK(glm::distance(glm::vec3(at(0, -100).scattering), look.scattering + 0.5625f * silt) < 1e-6f, "soft edge");
+    CHECK(at(200, 0).scattering == at(0, -100).scattering, "normalised by the two radii");
+    look.patches.back() = {bank + glm::vec2(200, 0), {150, 100}, dye, silt};
+    CHECK(glm::distance(glm::vec3(at(200, 0).scattering), look.scattering + 1.5625f * silt) < 1e-6f,
+          "overlap sums the contributions");
+    CHECK(look.opticalMap().scattering.w == look.whitecaps, "foam stays independent");
+}
+
 QUENCH_TEST(water_current_independent_targets) {
     WaterDesc sea;
     auto& flow = sea.current;

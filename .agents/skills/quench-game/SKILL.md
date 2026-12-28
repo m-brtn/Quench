@@ -217,7 +217,9 @@ Link what the game uses beside `quench_add_game()`:
   depth of what is under it: give the seabed a mesh. The scene's point and spot lights light it (a glint, the
   foam), and one under the water makes the water around it glow in its own colour: a lamp on a seabed or under a
   hull needs nothing else. `RenderSettings::water` is `Off`, `Low`, `Medium` or `High`. `WaterLook::whitecaps`
-  tunes crest foam separately from the wake. Set `WakeDesc::planing` to 1 for a fast boat's spreading wash.
+  tunes crest foam separately from the wake. Use `WaterLook::patches` for smooth local changes of water
+  absorption and scattering in world xz. Sample `WaterLook::at` at the object for matching game effects.
+  Set `WakeDesc::planing` to 1 for a fast boat's spreading wash.
   Use `scene.setWakeWithBowContact(id, position, forwardXz, speed, contact)` to scale the bow wave
   with immersion (0 clear, 1 fully engaged). The ordinary `setWake` call assumes full contact.
   Use `Scene::setWakeWithLoads` for asymmetric foam. For a cockpit use `WaterDesc::dryHull`

@@ -31,7 +31,7 @@ float3 rtSeaNear(float2 xz, float width) {
         const float2 uv = (xz - rtHit.seaNear.xy) * rtHit.seaNear.z + 0.5;
         const float2 edge = min(uv, 1.0 - uv);
         const float inside = saturate(min(edge.x, edge.y) * 12.0);
-        const float lod = log2(max(width * rtHit.seaNear.z * rtHit.seaBody.w, 1.0));
+        const float lod = log2(max(width * rtHit.seaNear.z * rtHit.seaGrid.x, 1.0));
         [branch] if (inside > 0.0)
             near = rtWaves.SampleLevel(rtWavesSampler, float3(uv, float(QUENCH_WATER_NEAR_LAYER)), lod).xyz * inside;
     }
@@ -93,7 +93,7 @@ bool rtSeaMet(float3 origin, float3 direction, bool image, out float way) {
 // The water's depth at a place (m; the bed map's deepest where there is no bed).
 float rtSeaDepth(float2 xz) {
     float depth = QUENCH_WATER_BED_RANGE - QUENCH_WATER_BED_ABOVE;
-    [branch] if (rtHit.seaExtinction.w > 0.5) {
+    [branch] if (rtHit.seaGrid.y > 0.5) {
         for (int layer = QUENCH_WATER_BED_LAYERS - 1; layer >= 0; --layer) {
             const float4 place = rtHit.seaBed[layer];
             const float2 uv = (xz - place.xy) * place.z + 0.5;
@@ -122,7 +122,7 @@ float3 rtSeaSeen(float3 P, float3 direction, float4 spread, int lights, out floa
     const float3 V = -direction;
     const float depth = rtSeaDepth(P.xz);
     const int held = int(rtHit.sea.y);
-    const float modes = rtHit.seaBody.w;
+    const float modes = rtHit.seaGrid.x;
     const float2 edges = float2(length(spread.xy), length(spread.zw));
     const float longer = max(edges.x, edges.y);
     const float shorter = max(min(edges.x, edges.y), longer / kRtSeaAnisotropy);
@@ -131,7 +131,7 @@ float3 rtSeaSeen(float3 P, float3 direction, float4 spread, int lights, out floa
     for (int c = 0; c < 4; ++c) {
         const float scale = rtHit.seaPatches[c];
         if (scale <= 0.0) continue;
-        const float share = rtHit.seaExtinction.w > 0.5 ? quenchWaterShoal(depth, rtHit.seaShoal[c]) : 1.0;
+        const float share = rtHit.seaGrid.y > 0.5 ? quenchWaterShoal(depth, rtHit.seaShoal[c]) : 1.0;
         // The waves along the piece's length are lost sooner than those across it.
         const float2 lod = log2(max(float2(shorter, longer) * (scale * modes), 1.0));
         const float2 seen = c < held ? saturate(1.0 - lod / log2(modes)) : float2(0.0, 0.0);
@@ -154,13 +154,15 @@ float3 rtSeaSeen(float3 P, float3 direction, float4 spread, int lights, out floa
     up.y = max(up.y, 0.0) + 0.5 * sigma + 0.01;
     const float3 mirrored = rtSkyAt(normalize(up), sqrt(sqrt(rough)));
     // The light that goes in: the sun's and the sky's. Some of it comes back from the water, some from the bed.
-    const float3 kept = exp(-2.0 * rtHit.seaExtinction.rgb * max(depth, 0.0));
+    const QuenchWaterOptics medium = quenchWaterAt(rtHit.seaOptics, P.x, P.z);
+    const float3 extinction = medium.absorption.rgb + medium.scattering.rgb;
+    const float3 kept = exp(-2.0 * extinction * max(depth, 0.0));
     const float3 bed = float3(0.40, 0.36, 0.27);
     RtSurface s;
     s.position = P;
     s.normal = n;
     s.back = false;
-    s.albedo = lerp(rtHit.seaBody.rgb, bed, kept);
+    s.albedo = lerp(0.33 * medium.scattering.rgb / max(extinction, 1e-6), bed, kept);
     s.opacity = 1.0;
     s.roughness = sqrt(sqrt(rough + 0.0008));
     s.metallic = 0.0;
@@ -186,7 +188,7 @@ float3 rtSeaSeen(float3 P, float3 direction, float4 spread, int lights, out floa
     // A wake: milky with fine bubbles, white where its foam lies (water_fs).
     const float3 near = rtSeaNear(P.xz, sqrt(shorter * longer));
     [branch] if (near.z > 0.01)
-        color = wakeScatter(color, rtHit.seaExtinction.rgb, rtHit.seaFoam.rgb * lit, near.z, V.y);
+        color = wakeScatter(color, extinction, rtHit.seaFoam.rgb * lit, near.z, V.y);
     color = lerp(color + shine, mirrored, fresnel);
     return lerp(color, 0.94 * rtHit.seaFoam.rgb * lit, near.y);
 }

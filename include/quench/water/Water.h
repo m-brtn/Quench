@@ -14,6 +14,7 @@
 // while nothing changes it.
 
 #include <quench/WaterField.h>
+#include <quench/WaterOptics.h>
 
 #include <glm/mat4x4.hpp>
 #include <glm/vec2.hpp>
@@ -79,6 +80,14 @@ struct WaveSettings {
     bool operator==(const WaveSettings&) const = default;
 };
 
+struct WaterPatch {
+    glm::vec2 centre{};     // world xz (m)
+    glm::vec2 radii{};      // along x and z (m), inactive if either is nonpositive
+    glm::vec3 absorption{}; // extra absorption and backscatter at the centre (1/m), nonnegative
+    glm::vec3 scattering{};
+    bool operator==(const WaterPatch&) const = default;
+};
+
 // How the water looks: what it does to the light that enters it. The defaults are clear sea water.
 struct WaterLook {
     // What a metre of water takes from light passing through it, per colour (1/m): red goes within a few metres,
@@ -91,6 +100,10 @@ struct WaterLook {
     float foamDecay = 0.5f; // 1/s: how fast it fades
     glm::vec3 foamColor{0.92f, 0.95f, 0.96f};
     float whitecaps = 1.0f; // scales crest foam independently of wakes and surf
+    // Broad, overlapping plumes. Added after the base look, independent of waves, foam and currents.
+    std::array<WaterPatch, QUENCH_WATER_PATCHES> patches{};
+    shader::QuenchWaterMap opticalMap() const;
+    shader::QuenchWaterOptics at(glm::vec2 xz) const { return shader::quenchWaterAt(opticalMap(), xz.x, xz.y); }
     bool operator==(const WaterLook&) const = default;
 };
 

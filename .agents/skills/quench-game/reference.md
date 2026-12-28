@@ -934,6 +934,14 @@ m_sea.stir = 0.0f;           // ripples of decimetres that pumps and eddies keep
   or by a factor the game names (2 floats half under). Give a hull a `footprint` of about half its length and some
   damping of its own (the water's drag is quadratic and leaves a slow bobbing). Thrust, keel and rudder are the
   game's forces. `submerged(body)` says how much of it is under water.
+- **Water that varies across a scene.** In engines with `WaterLook::patches`, set up to six overlapping
+  ellipses, e.g. `m_sea.look.patches[0] = {{120, -40}, {350, 240}, {.05f, .01f, .06f}, {.01f, .02f, .005f}};`.
+  Each `water::WaterPatch` gives its centre and `radii` along world xz in metres. The last two vectors add
+  RGB absorption and backscatter per metre. `WaterLook::opticalMap` packs active patches for the shader.
+  Leave radii zero to disable a patch. Query `m_sea.look.at(xz)` for the local coefficients in the first
+  three channels. Set the patch once per place and keep its centre fixed when the eye moves. Check two
+  columns together from sea level and from the air. Include a submerged view and a change of weather.
+  Waves and buoyancy are independent of this map.
 - **A pond or a lake**: `WaterDesc::centre` and `halfExtent`; the edge is a straight cut that should lie in the
   banks, which are its bed. `desc.contains(xz)` before floating something. One water per scene.
 - **Under water** needs nothing: when the camera goes under the surface the frame shows the water's fog, the
