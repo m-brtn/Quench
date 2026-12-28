@@ -284,17 +284,25 @@ float4 gather_resolve_fs(FullscreenOut vin) : SV_Target0 {
     const float3 n = other ? (leaf ? -N : reflect(-V, N)) : N;
     const QuenchGatherAround a = quenchGather(lightTex, pixel, P, N, leaf);
     float3 light = quenchGatherToward(a, n);
+    float2 water = float2(a.found * a.water.x, a.water.y);
     [branch] if (a.found < 1.0) {
-        float3 rest = quenchAmbient(n), behind = rest;
-        // Few pixels, alone among others: two probes drawn anew every frame, and the frames' mean smooths them.
-        [branch] if (gather.history.x > 0.5) {
-            uint seed = rtSeed(uint2(p), uint(quenchFrame.options.y), 0x7a21u);
-            const float3 at = float3(rtRandom(seed), rtRandom(seed), rtRandom(seed));
-            quenchProbeDrawn(irradianceTex, distanceTex, irradianceSampler, P, n, V, at, rest, behind);
+        QuenchGatherAround close = a;
+        if (!leaf) close = quenchGatherClose(lightTex, pixel, P, N);
+        float3 rest = quenchGatherToward(close, n);
+        [branch] if (leaf || close.found < 1.0) {
+            float3 grid = quenchAmbient(n), behind = grid;
+            // Few pixels, alone among others: two probes drawn anew every frame, and the frames' mean smooths them.
+            [branch] if (gather.history.x > 0.5) {
+                uint seed = rtSeed(uint2(p), uint(quenchFrame.options.y), 0x7a21u);
+                const float3 at = float3(rtRandom(seed), rtRandom(seed), rtRandom(seed));
+                quenchProbeDrawn(irradianceTex, distanceTex, irradianceSampler, P, n, V, at, grid, behind);
+            }
+            rest = leaf ? grid : lerp(grid, rest, close.found);
         }
         light = lerp(rest, light, a.found);
+        if (!leaf) water = lerp(float2(close.found * close.water.x, close.water.y), water, a.found);
     }
-    float4 result = float4(light, other ? a.found * a.water.x / (a.water.y + 0.005) : 1.0);
+    float4 result = float4(light, other ? water.x / (water.y + 0.005) : 1.0);
     // The probes stand on other pixels every frame. On a bent surface or at an edge that changes which of them a pixel
     // finds: its light is the mean of the last frames.
     float older = 1.0;

@@ -1461,8 +1461,10 @@ by default until measured on the iPhone, and each runs from the prepass at the r
   A probe keeps the light per colour channel as a mean and a direction, not as one value. So it shades normal maps,
   comes through a leaf from behind (`QUENCH_SURFACE_BACKLIGHT`), and gives rough reflections their share of the
   sky. Its light is averaged with that of like probes around it and over up to 32 frames. Then every pixel takes what
-  its own surface gets from the four probes around it, by plane and normal. Where none fits (a thin stem) it asks two
-  more at random. Timed ranges `gather` with `gather_rays` and `gather_resolve` in it. Sources:
+  its own surface gets from the four probes around it, by plane and normal. Where none fits (a narrow
+  strip along a seam, the edge of a panel) it asks the sixteen around it: first those on the same surface, then what
+  stands within some 20 cm, whichever way it is turned. Only what has none of them (a thin stem) asks two probes of
+  the grid at random. Timed ranges `gather` with `gather_rays` and `gather_resolve` in it. Sources:
   `RayTracing::gatherLight`, `src/render/shaders/gather.hlsl`, `rt_gather_fs` in `raylight.hlsl`, `quench/Gather.hlsli`.
 
   - *Steady light.* A probe stands on another pixel in every frame. So its past is the mean of all the last frame's

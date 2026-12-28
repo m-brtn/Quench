@@ -122,6 +122,53 @@ QuenchGatherAround quenchGather(Texture2D<float4> atlas, float2 pixel, float3 P,
     return g;
 }
 
+// Where none of the four fits, in the narrow strips along a seam or behind an edge: like probes one tile farther out, and
+// then what stands close by, whichever way it is turned. That light went through the same gap. The probe grid stands
+// farther apart than a wall is thick and would bring in the light from behind it.
+QuenchGatherAround quenchGatherClose(Texture2D<float4> atlas, float2 pixel, float3 P, float3 N) {
+    QuenchGatherAround g;
+    g.mean = g.red = g.green = g.blue = float3(0.0, 0.0, 0.0);
+    g.water = float2(0.0, 0.0);
+    const int2 tiles = quenchGatherTiles();
+    const float2 at = pixel / float(QUENCH_GATHER_TILE) - 0.5;
+    const int2 base = int2(floor(at));
+    const float z = max(quenchViewDepth(P), 1e-3);
+    const float reach = 0.05 * z + 0.2;
+    float total = 0.0;
+    [loop] for (int k = 0; k < 16; ++k) {
+        const int2 tile = base + int2(k & 3, k >> 2) - 1;
+        if (any(tile < 0) || any(tile >= tiles)) continue;
+        const float4 m = atlas.Load(int3(tile, 0));
+        if (m.x < 0.5) continue;
+        const QuenchGatherPlace p = quenchGatherUnpack(tile, m);
+        if (p.leaf) continue;
+        const float3 d = quenchGatherPoint(p.pixel, p.depth) - P;
+        const float2 off = (float2(tile) - at) * 0.5;
+        const float plane = abs(dot(d, N)) / (0.01 * z + 0.02 + 0.3 * length(d));
+        const float turned = saturate(dot(p.normal, N));
+        const float like = saturate(1.0 - plane * plane) * turned * turned;
+        const float w = (like + 0.05) * saturate(1.0 - dot(d, d) / (reach * reach)) * exp2(-2.0 * dot(off, off));
+        if (w <= 1e-5) continue;
+        const float4 r = atlas.Load(int3(tile.x + tiles.x, tile.y, 0));
+        const float4 gr = atlas.Load(int3(tile.x, tile.y + tiles.y, 0));
+        const float4 b = atlas.Load(int3(tile + tiles, 0));
+        g.mean += float3(r.x, gr.x, b.x) * w;
+        g.red += r.yzw * w;
+        g.green += gr.yzw * w;
+        g.blue += b.yzw * w;
+        g.water += atlas.Load(int3(tile.x + 2 * tiles.x, tile.y, 0)).xy * w;
+        total += w;
+    }
+    const float scale = total > 0.0 ? 1.0 / total : 0.0;
+    g.mean *= scale;
+    g.red *= scale;
+    g.green *= scale;
+    g.blue *= scale;
+    g.water *= scale;
+    g.found = saturate(total * 100.0);
+    return g;
+}
+
 // How far a place is within the range of the screen's probes (RenderSettings::indirectRange): 0 beyond it.
 float quenchGatherNear(float3 P) {
     return saturate(5.0 - 5.0 * quenchFrame.rayLighting.z * length(P - quenchFrame.cameraPos.xyz));
