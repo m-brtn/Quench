@@ -603,19 +603,21 @@ float2 showerFoot(float3 P) { return P.xz - field.air.zw * (kShaftLean * P.y); }
 // enough where the cloud is deep. Its low flanks stay dry, and under a gap there is nothing. `up` is the height, 0 on
 // the water .. 1 at the cloud: light rain dries up on its way down, so at its edge a shower hangs under the cloud as a
 // fringe and only its middle reaches the water.
-float showerColumn(float2 foot, float p, float up) {
+float showerColumn(float2 foot, float p, float up, int turn) {
     const float2 at = (foot - field.air.xy) / 760.0;
-    const float bundle = 0.65 * valueNoise(at + 3.1) + 0.35 * valueNoise(at * 2.7 + 11.9);
+    const float bundle = lerp(valueNoise(at * 1.4 + 3.1), 0.5, 0.15);
     p = saturate(p - lerp(0.62, 0.04, saturate(up)) * (1.0 - p) * (0.35 + bundle)) * (0.8 + 0.4 * bundle);
     [branch] if (rain.cloudMap.z > 0.0 && field.field.w <= 0.0 && p > 0.0) {
         const float2 above = foot + field.air.zw * (kShaftLean * rain.shafts.y);
         // The cloud as a whole, not the turret right above: its rain is as wide as the towers around it.
         float deep = 0.0;
-        for (int i = 0; i < 4; ++i) {
-            const float2 aside = (i < 2 ? 1.0 : -1.0) * ((i & 1) != 0 ? float2(350.0, 148.0) : float2(-148.0, 350.0));
+        // Two of the four places around it, the other two at the next step.
+        const float2 beside = (turn & 1) != 0 ? float2(350.0, 148.0) : float2(-148.0, 350.0);
+        for (int i = 0; i < 2; ++i) {
+            const float2 aside = i == 0 ? beside : -beside;
             const float high =
                 cloudMapTex.SampleLevel(cloudMapSampler, (above + aside - rain.cloudMap.xy) * rain.cloudMap.z, 0.0).r;
-            deep += 0.25 * saturate(high + 0.35);
+            deep += 0.5 * saturate(high + 0.35);
         }
         p *= smoothstep(0.05, 0.6, deep);
     }
@@ -644,7 +646,6 @@ float4 rain_shafts_fs(FullscreenOut vin) : SV_Target0 {
     // Snow falls as over land.
     const bool snowy = field.climate.z > 0.0 || field.climate.x - field.climate.y * base < QUENCH_RAIN_ABOVE;
     const bool marine = quenchFrame.seaHaze.x > 0.0 && !snowy;
-    const int steps = int(rain.shafts.x * (marine ? 1.6 : 1.0));
     const float3 air = marine ? quenchHazeLight(dir) : float3(0.0, 0.0, 0.0);
     float sea = 0.0; // the rain on the water where the ray meets it
     // Looked down on, the drops have the dark sea behind them instead of the bright air, and are a thin veil over it.
@@ -665,7 +666,7 @@ float4 rain_shafts_fs(FullscreenOut vin) : SV_Target0 {
             const float2 there = camera.xz + dir.xz * sceneDistance;
             const float2 at = (there - rain.weatherMap.xy) * rain.weatherMap.z;
             sea = weatherTex.SampleLevel(weatherSampler, at, 1.0).b;
-            sea = showerColumn(there, sea, 0.0);
+            sea = 0.5 * (showerColumn(there, sea, 0.0, 0) + showerColumn(there, sea, 0.0, 1));
             sea = met * smoothstep(0.05, 0.7, sea);
         }
         const int looks = 14;
@@ -686,6 +687,8 @@ float4 rain_shafts_fs(FullscreenOut vin) : SV_Target0 {
         t1 = min(t1, last);
         apart = 1.0 - smoothstep(1.0, 4.0, (t1 - t0) / max(t0, 1.0));
     }
+    // With fewer of them the dark middle of a curtain is grainy.
+    const int steps = int(rain.shafts.x * (marine ? 1.6 : 1.0));
     // The march's noise read at a place of its own every frame: TAA then averages frames whose patterns do not line
     // up (one pattern shifted a little each frame lines up with itself along the camera's motion).
     const float2 noiseAt = floor(frac(rain.rainbow.z * float2(0.7548776662, 0.5698402910)) * 256.0);
@@ -760,7 +763,7 @@ float4 rain_shafts_fs(FullscreenOut vin) : SV_Target0 {
                                        : lerp(0.25, 1.75, streaks);
             density = lerp(falls, density, snow);
         }
-        [branch] if (marine) p = showerColumn(from, p, P.y / base) * thin;
+        [branch] if (marine) p = showerColumn(from, p, P.y / base, i) * thin;
         const float3 phase = lerp(sunShare + (marine ? float3(0.0, 0.0, 0.0) : bow), (float3)(sunShare * 1.5), snow);
         p *= lerp(rain.flakeLight.w, rain.snowFall.w, snow);
         const float sigma = rain.shafts.z * p * density * saturate((base - P.y) / 150.0);
@@ -802,7 +805,7 @@ float4 rain_shafts_fs(FullscreenOut vin) : SV_Target0 {
         // Beyond this the rest adds less than one part in 200 (a heavy snowfall's veil is opaque within kilometres):
         // taken to go on as it is here. Left open, that part came and went with the step the march stopped at: faint
         // level lines across an even veil.
-        if (T < 0.005) {
+        if (T < (marine ? 0.03 : 0.005)) {
             color += T * light;
             away += T * t;
             T = 0.0;

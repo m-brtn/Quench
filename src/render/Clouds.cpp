@@ -170,6 +170,21 @@ float heapsApart(const shader::WeatherUniforms& now, const shader::WeatherUnifor
     return apart;
 }
 
+// The cells with a heap of their own (cellHeap in clouds.hlsl) alone: most skies have none, and each texel of the heaps
+// asks for them.
+shader::WeatherUniforms heapCells(const shader::WeatherUniforms& wu) {
+    shader::WeatherUniforms own = wu;
+    int count = 0;
+    for (int i = 0; i < 2 * int(wu.layer.w); i += 2) {
+        if (wu.cells[i + 1].z < QUENCH_CELL_HEAP || wu.cells[i].w <= 0.0f || wu.cells[i].z <= 300.0f) continue;
+        own.cells[2 * count] = wu.cells[i];
+        own.cells[2 * count + 1] = wu.cells[i + 1];
+        ++count;
+    }
+    own.layer.w = float(count);
+    return own;
+}
+
 // The index-th number of the Halton sequence (from 1) in a base, 0..1.
 float halton(int index, int base) {
     float value = 0.0f;
@@ -620,6 +635,7 @@ bool CloudRenderer::drawHeaps(gpu::CommandBuffer& commands, const shader::Weathe
     // How far the heaps have changed since the last frame, as a share of what may lie between the first strip of them
     // and the last.
     const float changed = heapsApart(wu, m_heapWeather);
+    const shader::WeatherUniforms own = heapCells(wu);
     const glm::vec2 kind(u.march.w, u.drift.z);
     const bool other = !m_heapValid || !(changed < 1.0f) || kind != m_heapKind || height != m_heapHeight;
     const float went = most(centre - m_heapCentre), evolved = std::abs(wu.shape.y - m_heapWeather.shape.y);
@@ -646,7 +662,7 @@ bool CloudRenderer::drawHeaps(gpu::CommandBuffer& commands, const shader::Weathe
             pass.bindPipeline(m_heapPipeline);
             pass.bindSamplers(kFragment, 0, bindings);
             pass.pushUniforms(kFragment, 1, u);
-            pass.pushUniforms(kFragment, 2, wu);
+            pass.pushUniforms(kFragment, 2, own);
             // Past the last row they go on at the first.
             constexpr std::uint32_t rows = kHeapMapSize / kHeapStrips;
             const std::uint32_t before = std::min(strips, kHeapStrips - m_heapStrip);
@@ -675,7 +691,7 @@ bool CloudRenderer::drawHeaps(gpu::CommandBuffer& commands, const shader::Weathe
         pass.bindPipeline(m_solidPipeline);
         pass.bindSamplers(kFragment, 0, bindings);
         pass.pushUniforms(kFragment, 1, u);
-        pass.pushUniforms(kFragment, 2, wu);
+        pass.pushUniforms(kFragment, 2, own);
         pass.draw(3);
         pass.end();
         return true;
