@@ -6,13 +6,17 @@ people who want to make games: what the engine does and where it runs; verificat
 
 ## Project overview
 
-**Current release (2026-12-28) · [0.45.0](docs/releases/v0.45.0.md).** Clouds are built of thermals and lit as vapour, and
+**Current release (2026-12-28) · [0.45.1](docs/releases/v0.45.1.md).** Relinking the host tool leaves cooked
+assets in place. Bump the relevant revision in `cmake/QuenchCook.cmake` when changing conversion or validation
+rules, codec behavior or file formats. Desktop games can stage their assets separately.
+
+**Previous release (2026-12-28) · [0.45.0](docs/releases/v0.45.0.md).** Clouds are built of thermals and lit as vapour, and
 they hide the land behind them. New for games: `Clouds::Relief` (the marched clouds for less), `MaterialDesc::onSurface` for
 blended marks on the ground, `weather::Cell::reach` and `shape` for showers with a tower of their own, one flash of
 lightning at a time, storm foam in crests and rows. Lamp shadows stay connected under thin casters. Finished music tracks are
 freed. The notes list what ran where.
 
-**Previous release (2026-12-27) · [0.44.0](docs/releases/v0.44.0.md).** Games can vary the weight of highlights
+**Earlier release (2026-12-27) · [0.44.0](docs/releases/v0.44.0.md).** Games can vary the weight of highlights
 in the exposure meter with `RenderSettings::eyeHighlightWeight`. It helps when looking out of a dark room into
 daylight. The default preserves existing exposure. The maintainer requested this release without another test run.
 The notes give the measurements made during development.
