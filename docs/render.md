@@ -619,7 +619,7 @@ sky samples it once per direction. The engine does not track the date or rotate 
 Since 2026-11-07 (stage 13, part 1; [Weather](weather.md)): `Scene::setWeather(const weather::Weather&)` gives the
 scene a weather (a copy, set again after each `Weather::update`; `clearWeather()` removes it), and
 `RenderSettings::clouds` draws its clouds: `Off` (the default), `Layer` (a 2D layer 400 m over the cloud base, the fallback
-and the cheap setting) or `Volumetric` (raymarched cumulus, towering cumulus, cumulonimbus, stratus and cirrus after
+and the cheapest setting), `Relief` (the marched clouds with less detail, for less) or `Volumetric` (raymarched cumulus, towering cumulus, cumulonimbus, stratus and cirrus after
 Nubis, at `cloudResolution` of the render size, accumulated over frames with `cloudTemporal`, `cloudSteps` along a
 ray). A closed cover lets a third of a clear day's light through under stratus and a tenth under a storm;
 `cloudAdaptation` (0.35 by default) says how far the exposure follows

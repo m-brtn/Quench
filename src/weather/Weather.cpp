@@ -24,8 +24,11 @@ glm::vec2 unitOr(glm::vec2 v, glm::vec2 fallback) {
 
 Sample toSample(glm::vec4 v) { return {v.x, v.y, v.z, v.w}; }
 
-// A per-cell phase of the evolution, so two cells never have the same lobes.
-float cellPhase(CellId id) { return float(id % 64u) * 7.31f; }
+// A per-cell phase of the evolution, so two cells never have the same lobes. From QUENCH_CELL_HEAP on it asks for a
+// heap of the cell's own.
+float cellPhase(CellId id, std::uint32_t shape) {
+    return float((id + 23u * (shape % 64u)) % 64u) * 7.31f + (shape > 0 ? QUENCH_CELL_HEAP : 0.0f);
+}
 
 // The wetness estimate: steps over the weather's past, as far back as soaked ground and full puddles take to dry
 // after wetting (at most two hours).
@@ -298,8 +301,8 @@ void Weather::refresh() {
         const float snow = e.cell.snow < 0.0f ? -1.0f : std::min(e.cell.snow, 1.0f);
         ownSnow = ownSnow || snow >= 0.0f;
         u.cells[i * 2] = {p.x, p.y, std::max(e.cell.radius, 1.0f), std::clamp(e.cell.coverage, 0.0f, 1.0f)};
-        u.cells[i * 2 + 1] = {typeValue(e.cell.type), std::clamp(e.cell.precipitation, 0.0f, 1.0f), cellPhase(e.id),
-                              snow};
+        u.cells[i * 2 + 1] = {typeValue(e.cell.type), std::clamp(e.cell.precipitation, 0.0f, 1.0f),
+                              cellPhase(e.id, e.cell.shape), snow};
         u.reaches[i / 4][int(i % 4)] = std::clamp(e.cell.reach, 0.45f, 1.0f);
     }
     u.climate = {s.temperature, std::max(s.lapseRate, 0.0f), ownSnow ? 1.0f : 0.0f, 0.0f};

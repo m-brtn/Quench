@@ -121,7 +121,11 @@ A top-down field over the whole world, `Sample{coverage, type, precipitation, ci
   phase of their own: a single cumulonimbus raining in a blue sky (coverage 0 elsewhere), an overcast region over
   mountains. A cell drifts with the wind or stays over its position (`drifts = false`). Its precipitation falls within
   `reach` of its radius, 0.55 by default, and thins out over the last 0.45 of that. A shower that rains from nearly its
-  whole base has 0.85.
+  whole base has 0.85. What stands over a cell is left to the field: its marched clouds come and go by themselves, and
+  now and then only scraps of them hang over a shower. With `shape` above 0 a cell with towering clouds has one great
+  heap of its own as well, 0.6 of its radius wide, that grows and shrinks with its coverage. The small clouds beside it
+  are kept down, as in the air that sinks around a real one. Each number gives it another shape. Change it while the cell
+  has no coverage.
 
 Queries: `sample(xz)`; `precipitation(point)` (the map's below the cloud base, 0 above; no roofs: the renderer's
 rain occlusion map handles cover, [Rain](#rain)); `snowShare(point)` and `temperature(point)` ([Snow](#snow));
@@ -141,12 +145,12 @@ sample costs about 0.2 µs with 16 cells (M4 Pro, Release).
 
 | Setting | |
 |---|---|
-| `clouds` | `Off`, `Layer` (a 2D layer 400 m over the cloud base: the fallback and the cheap setting), `Volumetric` (raymarched) |
-| `marineClouds` | Clouds in streets drawn out by the wind, with stronger aerial perspective and a warm light from the horizon under a low sun (volumetric only, off by default) |
-| `stormSky` | A storm: from below a wind-driven deck, from the cloud base up a closed bank with towers (both volumetric only). It also closes the gaps of the 2D layer and greys its light (off by default) |
+| `clouds` | `Off`, `Layer` (a 2D layer 400 m over the cloud base: the fallback and the cheapest setting), `Relief` ([the marched clouds in relief](#clouds-in-relief), for less), `Volumetric` (raymarched) |
+| `marineClouds` | Clouds in streets drawn out by the wind, with stronger aerial perspective and a warm light from the horizon under a low sun (`Volumetric` and `Relief`, off by default) |
+| `stormSky` | A storm: from below a wind-driven deck, from the cloud base up a closed bank with towers (both in `Volumetric` and `Relief`). It also closes the gaps of the 2D layer and greys its light (off by default) |
 | `cloudResolution` | Volumetric: the march's share of the render size per side, 0.25 to 1 (0.5 by default) |
 | `cloudTemporal` | Volumetric: each frame's march blended into the previous ones', reprojected (on by default) |
-| `cloudSteps` | Volumetric: how fine the steps along a view ray are, 8 to 256 (64); a ray takes up to about four times as many |
+| `cloudSteps` | Volumetric: how fine the steps along a view ray are, 8 to 256 (64); a ray takes up to about four times as many. `Relief` takes 24 at most |
 | `cloudShadows` | the clouds shade the sun's light on surfaces (on) |
 | `cloudAdaptation` | how far the exposure follows a closed cover, 0 to 1 (0.35; [Light under the clouds](#light-under-the-clouds)) |
 | `cloudsOverScene` | Composite clouds between the camera and surfaces (on). Turn off for tactical views while keeping clouds in the sky and reflections, and their lighting. |
@@ -159,7 +163,8 @@ surfaces, [below](#clouds-in-front-of-the-scene)) what a frame drew.
 
 **Fallbacks by `gpu::Caps` and formats**, never by platform: `Volumetric` needs sampled Rgb10a2Unorm and R16Float 3D
 textures (drawn into 2D targets and copied in: MoltenVK's portability subset has no 2D views of a 3D image), renderable
-Rgb10a2Unorm 2D arrays, R16Float and Rgba16Float targets, else `Layer` with a line in `Renderer::fallbacks()`; the
+Rgb10a2Unorm 2D arrays, R16Float and Rgba16Float targets, and so does `Relief`, else `Layer` with a line in
+`Renderer::fallbacks()`. Where there is no memory for the clouds' two volumes, `Volumetric` is drawn as `Relief`. The
 sky cube needs a renderable Rgba16Float cube, else surfaces reflect the sky's gradient. Every backend has them
 today (SDL GPU's Metal and Vulkan through MoltenVK, the native Metal backend, the iOS Simulator).
 
@@ -227,7 +232,9 @@ today (SDL GPU's Metal and Vulkan through MoltenVK, the native Metal backend, th
    farther it passes from the pixel. Counted alike, one outlier drew the square of its nine neighbours at the edge of
    thin vapour. Vapour around the camera hardly moves the picture: it has no shape, and with the picture following it, a
    cloud broke into streaks and squares on the way out. A cut, a change of mode or a jump of the air by 100 m or more
-   from one frame to the next starts it again. The first 10 frames are marched at the full `cloudResolution`, after that
+   from one frame to the next starts it again. Over a sea (`Environment::hazeDensity`) thin vapour nearer than 1.5 km
+   takes a wider and softer filter: up to 14 rays alike, and a history without limits, for its lone rays showed as grain.
+   The first 10 frames are marched at the full `cloudResolution`, after that
    half of it a side is enough to keep the picture.
 5. **The sky cube** (with `skyCubeSize`): the sky with its clouds (24 steps, four light steps) into an Rgba16Float cube,
    `skyCubeFacesPerFrame` faces per frame in turns (all six on the first frame, a cut or a change of mode), with mips
@@ -311,7 +318,8 @@ bends, and return strokes retrace it. Its side branches light up with the first 
 later stroke opens a channel of its own beside the first, the first has gone dark. The white core is filtered at the
 render resolution. Two wider falloffs model the light scattered near it. An opaque shelf can hide part of a discharge below the lit cloud top. The channels
 project down to the horizon with approximate occlusion by the cloud layer. They are sky shading, with no
-ground intersection. The water reflects a broadened column in the direction of the flash. Both evaluate the
+ground intersection. The water reflects a broadened column in the direction of the flash, and of one that stays in the
+cloud a wide, faint glow. Both evaluate the
 flash each frame outside the clouds' history and the sky cube.
 
 ### Storms seen from above
@@ -671,13 +679,19 @@ sky. The shafts pass draws it by the same weather map, with these differences:
 - **Its base.** The cloud over it reaches down in rags, so that no straight cut shows between the two.
 - **Its light.** Drops throw most of the light on ahead. The curtain shows the air behind and beside it, dimmed by the cloud
   over it, and is nearly grey. The moist air in front of it is that of the land at the same distance. Beams through its
-  gaps are blurred by some 260 m to each side, for the rain hands the light on.
+  gaps are blurred by some 260 m to each side, for the rain hands the light on. For a camera in the rain it also dims the
+  sun on the water and the land around (`quenchRainOnSun`): a low sun shines in under the cloud, and would have laid its
+  glitter on the sea in the middle of a downpour.
+- **The water under it.** The drops beat it to a pale, matt grey, from 20 to 300 m on, by the height of what the ray meets.
+  Land less than 3 m over the sea takes some of that too.
 - **Its steps.** The ray first looks for the rain (14 looks) and then spends 1.6 times the steps inside it. The result is
   smoothed over 5x5 texels instead of 3x3, for grain shows in an even veil.
-- **Its bow.** 1.8 times as bright as over land. Where the shower's own cloud shades the drops, 65 % of the bow is
+- **Its bow.** 1.2 times as bright as over land, and the curtain's grey does not take its colours. Where the shower's own cloud shades the drops, 65 % of the bow is
   kept, or the arc would break off at the cloud's underside as if that stood in front of it. This is a simplification:
-  shaded drops send no bow back. Under a sky that is more than half closed none of it is kept, and looking down there is
-  no bow.
+  shaded drops send no bow back. From half a cover on less of it is kept, and none from 80 % on. Looking down there is no
+  bow.
+
+Snow over a sea falls as over land.
 
 ## Wetness and puddles
 
@@ -901,13 +915,13 @@ occlusion map's direction) carry the mean wind, not the gusts.
   ([Poelman et al. 2021](https://nhess.copernicus.org/articles/21/1909/2021/)). A third of them have a single stroke, the
   others three or four with 85 ms between them on average, and the whole flash takes 0.37 s. In more than half of these
   a stroke, mostly the second, strikes a new place, after a pause somewhat longer than between the strokes of one
-  channel. Here a quarter of the flashes with several strokes do so, 1.2 to 3.2 km from the first place (the distance
-  is an estimate), and the pause is 0.22 to 0.38 s: at the usual one the eye takes the two for one flash with two
+  channel. Here a third of the flashes with several strokes do so, a quarter of all that come down, 1.2 to 3.2 km from
+  the first place (the distance is an estimate), and the pause is 0.22 to 0.38 s: at the usual one the eye takes the two for one flash with two
   channels. Until 0.44.0 a flash drew up to three channels at the same moment.
   The rate is per storm area: a field that is a storm everywhere flashed all over it, about 700 times a minute
   within 25 km at rate 1 (Serein Baths' thunderstorm preset, 2026-12-09: 344 in 30 s, 708 in 60 s; the user: "like
-  a strobe at a disco"). `kFlashApart` now caps that at some thirty a minute there. A game with such a sky lowers the rate: Serein Baths' 0.016 gives 26 flashes in 5 minutes
-  within 15 km.
+  a strobe at a disco"). `kFlashApart` now caps that at some thirty a minute there. A game with such a sky lowers the rate: Serein Baths'
+  0.016 gives 17 flashes in 5 minutes within 15 km (counted over two hours, 2026-12-28).
 - **The lightning's light** (`RenderSettings::lightning`, off by default, with clouds): the flashes within 30 km
   light the scene's ambient light from the sky (and a third of it from the ground), halving at 2 km, and glow in
   the clouds around the brightest of them, halving at 6 km, 800 m above the cloud base. Only [the storm deck](#storms-seen-from-below)
@@ -1142,7 +1156,7 @@ and the white ground, the shelter's floor bare; `demo_snow_building.png`: from o
 on the ground, the roof and the crates; `demo_snow_thaw.png`: patches left on wet paving; `demo_snow_sky.png`:
 the snow showers' white curtains); `wind` checks the meadow's plants, the calm's silence, the windy storm's mean
 and gusting wind at 10 m and its sound layers, a flash's light and its thunder heard after the sound's delay,
-thunder after thunder without clipping at six times the preset's lightning, and the lightning off, with four
+thunder after thunder without clipping with the lightning as frequent as it can be, and the lightning off, with four
 captures (`demo_wind_calm.png`: the meadow upright under a low sun; `demo_wind.png` and `demo_wind_gust.png`: the
 grass and the crowns bent downwind in a lull and two seconds later, the rain slanting; `demo_wind_flash.png`: five
 milliseconds after a flash within 3 km); `physics_wind` checks the wind near the floor (4.8 m/s at a 20 m/s

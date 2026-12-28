@@ -57,7 +57,7 @@ Full keeps every plant whole (12.3 million triangles), High, Ultra's choice, dra
 views at 1080p and Low 3 to 4. A
 window of far more pixels than a 1080p frame (a Retina screen's) starts at the render scale that gives about as many
 pixels as 1080p, with MetalFX's temporal upscaling, where the device has it and no render scale was given. Six weather presets (the
-evening squall, a thunderstorm with lightning and thunder, about one flash in 12 s within 15 km, rain, overcast,
+evening squall, a thunderstorm with lightning and thunder, about one flash in 18 s within 15 km, rain, overcast,
 fair and clear) and four times of day
 (dawn, day, dusk and night under the moon). The wind over the pool is the weather's (21 m/s in the squall, 2 m/s
 under a clear sky). Under a closed deck the sun is dimmed to a twentieth and the camera opens up for the deck's

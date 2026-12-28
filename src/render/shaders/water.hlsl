@@ -1587,11 +1587,12 @@ float4 waterFroth(float2 at, float body, float level, float footprint, float tim
 // A gale's white water. The long waves break at their crests, in ragged fronts across the wind; what they leave is drawn
 // out into thin strands along it, over water that the bubbles make paler. The short waves fold all the time and
 // everywhere: foam by their marks is an even scatter of white spots. `rest`: a place that travels with the water (m),
-// `heave`: how far the long waves press the water together now, `lately`: how far they did in the last seconds. x: the
-// cover, y: the bubbles under and around it, z: how much of the light around reaches it.
+// `heave`: how far the long waves press the water together now, `lately`: how far they did in the last seconds, `open`:
+// how much a shore leaves of them (0..1). x: the cover, y: the bubbles under and around it, z: how much of the light
+// around reaches it.
 static const float kWaterGaleBreaks = 0.235;
 
-float3 waterGaleFoam(float2 rest, float footprint, float heave, float lately, float level, float time) {
+float3 waterGaleFoam(float2 rest, float footprint, float heave, float lately, float open, float level, float time) {
     const float2 wind = quenchFrame.windAir.zw;
     // Drift with the accumulated wind displacement, including when time is paused.
     const float2 p = rest - quenchFrame.windAir.xy * (0.035 * quenchWindProfile(10.0, quenchFrame.windSpeed.y));
@@ -1600,10 +1601,11 @@ float3 waterGaleFoam(float2 rest, float footprint, float heave, float lately, fl
     // The front of a breaker, torn along the wind.
     const float small = lerp(valueNoise(q * float2(2.4, 4.6) + 83.0), 0.5, smoothstep(0.06, 0.25, footprint));
     const float middle = lerp(valueNoise(q * float2(0.7, 1.7) + 47.0), 0.5, smoothstep(0.25, 0.9, footprint));
-    const float tear = 0.50 * valueNoise(q * float2(0.22, 0.50) + 3.0) + 0.32 * middle + 0.18 * small;
+    const float broad = lerp(valueNoise(q * float2(0.22, 0.50) + 3.0), 0.5, smoothstep(0.8, 2.6, footprint));
+    const float tear = 0.50 * broad + 0.32 * middle + 0.18 * small;
     // Not every crest breaks: they do in groups, some of them hard, and between the groups the sea stays dark.
     const float group = valueNoise(p * 0.0125 + 17.0) + 0.6 * valueNoise(p * 0.034 + 51.0) - 0.8;
-    const float front = heave - kWaterGaleBreaks + 0.34 * (tear - 0.5) + 0.20 * group;
+    const float front = heave - kWaterGaleBreaks + (0.34 * (tear - 0.5) + 0.20 * group) * open;
     const float soft = 0.05 + 0.10 * saturate(footprint);
     const float breaker = smoothstep(-soft, 0.08 + soft, front) * (0.62 + 0.38 * smoothstep(0.3, 0.7, tear));
     // The strands: lines where a noise that the wind has drawn out crosses its mean, broken here and there.
@@ -1615,7 +1617,7 @@ float3 waterGaleFoam(float2 rest, float footprint, float heave, float lately, fl
     const float row = 1.0 - abs(2.0 * valueNoise(along + 61.0) - 1.0);
     const float rows = lerp(smoothstep(0.62, 0.97, row), 0.25, smoothstep(1.2, 4.0, footprint)) *
                        smoothstep(-0.25, 0.25, group + 0.6 * (middle - 0.5)) * (0.25 + 0.75 * tear);
-    float strands = 0.42 * rows * (0.4 + 0.9 * a);
+    float strands = 0.42 * rows * (0.4 + 0.9 * a) * open;
     [branch] if (left > 0.0) {
         const float thin = 1.0 - abs(2.0 * valueNoise(q * float2(0.060, 0.95) + 71.0) - 1.0);
         const float hair = 1.0 - abs(2.0 * valueNoise(q * float2(0.24, 3.10) + 23.0) - 1.0);
@@ -1628,7 +1630,9 @@ float3 waterGaleFoam(float2 rest, float footprint, float heave, float lately, fl
     float light = 1.0;
     // From close by all of it is froth: heaps in the breaker, nets of bubbles in the strands.
     [branch] if (cover > 0.01 && footprint < 0.4) {
-        const float4 froth = waterFroth(rest, saturate(0.95 * breaker + 0.55 * strands), level, footprint, time);
+        // Of a thin body the froth covers little. With this one it covers as much on average as the pattern farther out.
+        const float body = saturate(max(0.95 * breaker, strands > 0.0 ? 0.74 * pow(strands, 0.45) : 0.0));
+        const float4 froth = waterFroth(rest, body, level, footprint, time);
         const float far = smoothstep(0.12, 0.4, footprint);
         cover = lerp(froth.x, cover, far);
         light = lerp(0.35 + 0.65 * froth.y, 1.0, far);
@@ -2881,15 +2885,17 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
     float3 sky = quenchSkyReflection(waterSkyCube, waterSkyCubeSampler, R, rough);
     // A transient column of light, too narrow and short-lived for the sky cube.
     // The resolved slopes break up its image and the missing slopes broaden it.
-    [branch] if (quenchFrame.lightning.w > 0.0 && quenchFrame.lightningColor.w > 0.0) {
+    [branch] if (quenchFrame.lightning.w > 0.0 && quenchFrame.lightningColor.w != 0.0) {
         const float3 strike = quenchFrame.lightning.xyz;
         const float2 axis = strike.xz / max(0.01, length(strike.xz));
         const float azimuth = dot(R.xz, float2(-axis.y, axis.x));
         const float excess = max(0.0, R.y - strike.y);
-        const float spread = 0.038 + 0.56 * sigma;
+        // A flash that stays in the cloud is a wide glow without a column.
+        const bool within = quenchFrame.lightningColor.w < 0.0;
+        const float spread = (within ? 0.22 : 0.038) + 0.56 * sigma;
         const float glint = exp(-(azimuth * azimuth + excess * excess * 0.074) / (spread * spread));
         sky += quenchFrame.lightningColor.rgb * (quenchFrame.lightning.w * glint *
-                                                saturate(dot(R.xz, axis)) * (1.34 / spread));
+                                                saturate(dot(R.xz, axis)) * (within ? 1.2 : 1.34 / spread));
     }
     float mirrorMet = 1e9, mirrorShown = 0.0;
     // What stands over the water is mirrored in it: where the reflected ray meets something drawn before the water.
@@ -3028,8 +3034,9 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
     float gale = 0.0;
 #if !defined(QUENCH_WATER_BOUNDED)
     [branch] if (wd.effects.w > 0.5 && wd.waves.z > 0.0)
+        // A sea of short waves alone, on a lake or in the lee of a coast, keeps the foam of the marks.
         gale = smoothstep(13.5, 19.0, quenchFrame.windSpeed.x * quenchWindProfile(10.0, quenchFrame.windSpeed.y)) *
-               saturate(4.0 * caps);
+               saturate(4.0 * caps) * smoothstep(0.5, 1.5, wd.waves.y);
 #endif
     float surf = 0.0;
     [branch] if (wd.shore.w > 0.5 && amount > 0.0) {
@@ -3047,8 +3054,8 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
 #if !defined(QUENCH_WATER_BOUNDED)
         [branch] if (gale > 0.0) {
             const float gain = pow(min(caps, 4.0), 0.35) * wavesLeft;
-            const float3 torn = waterGaleFoam(i.rest.xy, longSide, heave * gain, lately * gain, N.y,
-                                              quenchFrame.cameraPos.w);
+            const float3 torn = waterGaleFoam(i.rest.xy, longSide, heave * gain, lately * gain,
+                                              saturate(shares[0]) * wavesLeft, N.y, quenchFrame.cameraPos.w);
             cover = lerp(cover, torn.x, gale);
             relief = lerp(1.0, torn.z, gale);
             aerated = lerp(aerated, torn.y, gale);

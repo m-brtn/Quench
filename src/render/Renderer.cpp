@@ -5821,7 +5821,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
              .density = std::max(0.f, settings.rainShaftDensity),
              .rainbow = settings.rainbow,
              .sequence = sequenceIndex,
-             .cloudsInFront = cameraPos.y >= clouds.cloudBase() ? clouds.through() : gpu::TextureSamplerBinding{}},
+             .seaLevel = scene.water ? scene.water->level : -1e6f,
+             .cloudsInFront = cameraPos.y >= clouds.rainTop() ? clouds.through() : gpu::TextureSamplerBinding{}},
             weatherMaps, pointClamp, linearClamp, fu);
         commands.endTiming();
         stats.rainShafts = true;

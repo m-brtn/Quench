@@ -106,6 +106,10 @@ struct Cell {
     // The share of its precipitation that falls as snow (0 rain .. 1 snow) within its cloud, whatever the
     // temperature; below 0: by the temperature (Settings::temperature).
     float snow = -1.0f;
+    // Marched clouds (render::Clouds) put one great heap into a cell with towering clouds that grows with its coverage,
+    // instead of leaving the cloud over a shower to the chances of the field. Each number gives it another shape. 0:
+    // none. Change it while the cell has no coverage, or the cloud jumps.
+    std::uint32_t shape = 0;
     bool operator==(const Cell&) const = default;
 };
 

@@ -125,7 +125,7 @@ private:
     std::uint32_t m_heapStrip = 0; // the next one
     float m_heapOwed = 0.0f;       // the strips that are due
     bool m_heapValid = false;
-    bool m_heapsFailed = false;
+    bool m_heapsFailed = false, m_solidsFailed = false;
     std::array<HeapSolid, 2> m_heapSolids;
     // The middle of the wide solid, which is drawn more often than the rest of it.
     struct HeapMiddle {

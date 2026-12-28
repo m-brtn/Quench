@@ -64,9 +64,20 @@ float quenchCloudShadow(Texture2D<float4> maps, SamplerState s, float3 P, float 
     return quenchCloudShadow(maps, s, P, outside, false);
 }
 
+// What rain leaves of the sun on its way to a surface. A low sun shines in under a shower's cloud, and yet has kilometres
+// of rain to come through. Over a sea (quenchFrame.seaHaze), by the rain at the camera, so for the surfaces around it.
+float quenchRainOnSun(float3 P) {
+    const float falls = quenchFrame.rain.z * (1.0 - quenchFrame.snow.y);
+    if (quenchFrame.seaHaze.x <= 0.0 || falls <= 0.0) return 1.0;
+    const float below = quenchFrame.rainGrid.w > 0.0 ? max(quenchFrame.rainGrid.w - P.y, 0.0) : 1000.0;
+    const float way = min(below / max(quenchFrame.sunDir.y, 0.05), 3000.0);
+    const float near = 1.0 - smoothstep(1000.0, 3000.0, length(P.xz - quenchFrame.cameraPos.xz));
+    return exp(-0.0012 * falls * way * near);
+}
+
 // On a surface, fading to the share of the sun's light that the cover around the camera lets through.
 float quenchCloudShadow(Texture2D<float4> maps, SamplerState s, float3 P) {
-    return quenchCloudShadow(maps, s, P, 1.0 - quenchFrame.overcast.w, true);
+    return quenchCloudShadow(maps, s, P, 1.0 - quenchFrame.overcast.w, true) * quenchRainOnSun(P);
 }
 
 // The clouds in front of what is drawn after them. The volumetric clouds say of every view ray where on it they are

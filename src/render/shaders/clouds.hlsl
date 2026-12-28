@@ -14,7 +14,7 @@
 // light and the sky's come from the scene's sky (FrameUniforms), so sunsets tint the clouds.
 //
 // Bindings: fragment uniform slot 0 FrameUniforms (quench/Frame.hlsli), slot 1 CloudUniforms (CloudUniforms.h), slot
-// 2 WeatherUniforms (weather_map_fs only); textures per entry below.
+// 2 WeatherUniforms (weather_map_fs and the maps of the heaps); textures per entry below.
 
 #include "quench/Bindings.hlsli"
 #include "quench/Brdf.hlsli"
@@ -36,11 +36,14 @@ cbuffer CloudBlock : QUENCH_UNIFORM(1) {
 
 // ---------------------------------------------------------------- the weather map
 
-#if defined(QUENCH_ENTRY_weather_map_fs)
+#if defined(QUENCH_ENTRY_weather_map_fs) || defined(QUENCH_ENTRY_cloud_heaps_fs) || \
+    defined(QUENCH_ENTRY_cloud_heap_solid_fs)
 cbuffer WeatherBlock : QUENCH_UNIFORM(2) {
     WeatherUniforms weather;
 };
+#endif
 
+#if defined(QUENCH_ENTRY_weather_map_fs)
 // One texel of the weather map: the field of quench_weather at its world position (row 0 at the map's smallest z).
 float4 weather_map_fs(FullscreenOut vin) : SV_Target0 {
     return quenchWeatherSample(weather, cloud.weatherMap.xy + vin.uv * cloud.weatherMap.w);
@@ -130,8 +133,9 @@ SamplerState highSampler : QUENCH_SAMPLER(3);
 
 // The light of a flash in the storm's bank along a view ray. `seen`: the clouds there, premultiplied, a what they let
 // through. The cloud around the stroke glows from within, its thin edges the most, and the folds of its shaded side
-// show in that light. The gaps stay dark but for the high cloud beyond them (`veil`, 0..1): clear air has nothing to
-// light up. Only a stroke to the ground has a column of lit air under the cloud.
+// show in that light. The gaps stay dark but for the high cloud beyond them (`veil`, 0..1; below 0: there is something
+// of the scene behind them, and they are left out): clear air has nothing to light up. Only a stroke to the ground has
+// a column of lit air under the cloud.
 float3 stormFlash(float3 dir, float4 seen, float veil) {
     const float3 flash = quenchFrame.lightning.xyz;
     const float separation = max(0.0, 1.0 - dot(dir, flash));
@@ -144,7 +148,7 @@ float3 stormFlash(float3 dir, float4 seen, float veil) {
     const float lining = 4.0 * seen.a * taken;
     const float bank = taken * (0.032 + (0.75 * around + 3.0 * core) * lerp(0.15, 1.0, folds * folds * 0.5)) +
                        lining * (0.3 * around + 1.0 * core);
-    const float gap = seen.a * (0.032 + (0.10 * around + 0.22 * core) * veil * veil);
+    const float gap = veil < 0.0 ? 0.0 : seen.a * (0.032 + (0.10 * around + 0.22 * core) * veil * veil);
     float air = 0.0;
     [branch] if (quenchFrame.lightningColor.w > 0.0)
         air = exp(-length(dir.xz - flash.xz) * 9.0 - saturate(dir.y) * 3.0) * (0.12 + 0.88 * seen.a);
@@ -736,6 +740,8 @@ static const float2 kHeapShares[4] = {float2(0.0, 1.0), float2(1.0, 1.0), float2
 static const float4 kStormShares = float4(0.34, 0.75, 0.6, 0.0);
 // How many lives the clouds of a size live through per unit of the weather's evolution.
 static const float4 kHeapLives = float4(0.35, 0.55, 0.9, 1.6);
+// The share of its radius that the heap of a weather's cell fills.
+static const float kCellHeap = 0.6;
 // The air that folds the outlines of a size: the tile it is read from (m).
 static const float4 kHeapFolds = float4(9000.0, 4300.0, 1900.0, 800.0);
 
@@ -838,9 +844,20 @@ float2 heapBent(float2 at, float height, int s) {
                   cloudDeviations(shapeTex.SampleLevel(shapeSampler, fold.yzx + 0.37, 1.0).b));
 }
 
+// How far the heap of a weather's cell has grown, 0..1.
+float cellHeap(int i) {
+    const float4 its = weather.cells[i * 2];
+    const float4 kind = weather.cells[i * 2 + 1];
+    if (kind.z < QUENCH_CELL_HEAP) return 0.0;
+    return its.w * smoothstep(0.42, 0.62, kind.x) * smoothstep(300.0, 1200.0, its.z);
+}
+
 void heapsAt(float2 at, inout HeapField f) {
     const float2 wind = cloud.air.zw;
     const float2 side = float2(-wind.y, wind.x);
+    // A cell with towering clouds can have one heap of its own (weather::Cell::shape) that grows and shrinks with it.
+    // Left to the chances of the field, a shower would now and then fall out of a few scraps.
+    const int placedCells = cloud.drift.z <= 0.0 ? int(weather.layer.w) : 0;
     for (int s = 0; s < kHeapSizes; ++s) {
         const float4 size = kHeaps[s];
         const bool dome = cloud.drift.z > 0.0 && s > 0;
@@ -859,12 +876,22 @@ void heapsAt(float2 at, inout HeapField f) {
         const float height = (tower ? 1.5 : 0.3) * size.z;
 #endif
         const float2 bent = heapBent(at, height, s);
-        for (int c = 0; c < 9; ++c) {
-            const int2 cell = middle + int2(c % 3 - 1, c / 3 - 1);
-            const float cycle = heapHash(cell, s, 0).x + cloud.shape.z * kHeapLives[s];
-            const int life = int(floor(cycle)) * 4 + s;
-            const float3 a = heapHash(cell, life, 1);
-            const float2 centre = (float2(cell) + 0.5 + (a.xy - 0.5) * 0.7) * size.x;
+        for (int c = 0; c < 9 + (s == 0 ? placedCells : 0); ++c) {
+            const bool placed = c >= 9;
+            int2 cell = middle + int2(c % 3 - 1, c / 3 - 1);
+            float cycle = heapHash(cell, s, 0).x + cloud.shape.z * kHeapLives[s];
+            int life = int(floor(cycle)) * 4 + s;
+            float3 a = heapHash(cell, life, 1);
+            float2 centre = (float2(cell) + 0.5 + (a.xy - 0.5) * 0.7) * size.x;
+            float held = 0.0; // how far the heap of a cell has grown
+            [branch] if (placed) {
+                held = cellHeap(c - 9);
+                if (held <= 0.02) continue;
+                cell = int2(1000, int(weather.cells[(c - 9) * 2 + 1].z * 64.0));
+                life = s;
+                a = heapHash(cell, life, 1);
+                centre = weather.cells[(c - 9) * 2].xy - cloud.air.xy;
+            }
             float2 off = at - centre;
             if (dot(off, off) > reach * reach) continue;
             const float4 w = cloudColumn(centre + cloud.air.xy, 0.002);
@@ -884,19 +911,32 @@ void heapsAt(float2 at, inout HeapField f) {
                                       cloud.drift.z);
             // Whether it lives is drawn once a life, and it lives all of it: a cloud of a thin field takes as long to
             // grow and to dissolve as any other. Where the weather leaves it, it shrinks.
-            const float room = saturate((used - heapHash(cell, life, 4).x * 0.9) * 10.0);
+            // The air that sinks around the heap of a cell keeps the small ones down there. Before its shaded side they
+            // would be white crumbs.
+            float still = 0.0;
+            [branch] if (s >= 2)
+                for (int i = 0; i < placedCells; ++i) {
+                    const float4 its = weather.cells[i * 2];
+                    still = max(still, cellHeap(i) *
+                                           (1.0 - smoothstep(0.7, 1.4, length(centre + cloud.air.xy - its.xy) / its.z)));
+                }
+            const float room =
+                placed ? 1.0 : saturate((used * (1.0 - still) - heapHash(cell, life, 4).x * 0.9) * 10.0);
             if (room <= 0.0) continue;
-            const float old = frac(cycle);
-            const float grown = smoothstep(0.0, 0.3, old) * (1.0 - 0.75 * smoothstep(0.68, 1.0, old));
+            const float old = placed ? 0.5 : frac(cycle);
+            const float grown =
+                placed ? held : smoothstep(0.0, 0.3, old) * (1.0 - 0.75 * smoothstep(0.68, 1.0, old));
             // It comes out of nothing and goes into nothing: so small at either end that the billows leave none of it.
-            const float there = smoothstep(0.0, 0.10, old) * (1.0 - smoothstep(0.88, 1.0, old)) * room;
+            const float there =
+                placed ? smoothstep(0.02, 0.3, held)
+                       : smoothstep(0.0, 0.10, old) * (1.0 - smoothstep(0.88, 1.0, old)) * room;
             // The domes of a storm differ more: a few great ones, and small ones around them.
             const float girth =
                 dome ? lerp(size.y, 1.45 * size.z, pow(a.z, 3.0)) : lerp(size.y, size.z, pow(a.z, 1.7));
-            const float radius = min(0.9 * girth * (0.35 + 0.65 * grown) *
-                                         lerp(0.2, 1.0, there) * (1.0 + 0.95 * clamp(want - 1.0, 0.0, 0.55)),
-                                     0.42 * reach) *
-                                 0.001;
+            const float plenty = placed ? 1.0 : 1.0 + 0.95 * clamp(want - 1.0, 0.0, 0.55);
+            const float whole = placed ? kCellHeap * weather.cells[max(c - 9, 0) * 2].z : 0.9 * girth;
+            const float radius =
+                min(whole * (0.35 + 0.65 * grown) * lerp(0.2, 1.0, there) * plenty, 0.42 * reach) * 0.001;
             const float dying = smoothstep(0.6, 0.95, old);
             const float3 k = heapHash(cell, life, 2);
             const float3 m = heapHash(cell, life, 3);
@@ -905,6 +945,7 @@ void heapsAt(float2 at, inout HeapField f) {
             float peak =
                 radius * (dome ? 1.4 : (tower ? 1.2 : 1.0) * cloudStature(w.y)) * tall * lerp(0.75, 1.35, m.x) *
                 (1.0 - 0.45 * dying);
+            if (placed) peak *= 0.8;
             peak /= sqrt(1.0 + peak * peak / (most * most));
             const float stands = dome ? stormBank(centre) - 0.5 * radius : 0.0;
             // A tower of a storm goes with the air as a whole for the most part: drawn out by it, its head would be a
@@ -2111,9 +2152,8 @@ float4 marchClouds(float3 dir, float jitter, float lightJitter, int steps, int l
     steady = float2(kPast, 1.0) * past;
     if (seg.y <= seg.x)
         return cloudAerial(cloudTops(dot(dir, quenchFrame.sunDir.xyz)) * past, 1.0 - past, kPast * 1000.0, dir);
-    // With few steps (Clouds::Relief) the far ones are no longer than with 40, or towers on the horizon would be
-    // sliced.
-    const float rate = 0.36 / float(max(steps, 40));
+    // In relief, with few steps, the far ones are no longer than with 40, or towers on the horizon would be sliced.
+    const float rate = 0.36 / max(float(steps), cloud.params.x);
     const float finest = 1200.0 / float(steps);
     const CloudLobes lobes = cloudLobes(dot(dir, quenchFrame.sunDir.xyz));
     const float sigma = cloud.shape.w;
@@ -2904,8 +2944,8 @@ CloudTemporalOut cloud_temporal_fs(FullscreenOut vin) {
     // and the next one in the shade behind it. The range of nine of them is as noisy as they are, and a history kept
     // within it was drawn to each frame's noise: a grain that stayed however many rays a pixel held or steps a ray had.
     // There the history goes by its own, twice as long, read smoothly (read sharply, its noise would be sharpened in
-    // every frame), and a pixel takes all nine rays.
-    const float close = 1.0 - smoothstep(500.0, 1500.0, distance);
+    // every frame), and a pixel takes all nine rays. Over a sea only, whose heaps an aircraft flies among.
+    const float close = quenchFrame.seaHaze.x > 0.0 ? 1.0 - smoothstep(500.0, 1500.0, distance) : 0.0;
     const float share = lerp(saturate(near), 0.7, close);
     const float4 direct = lerp(sharp / near, wide, close);
     const float4 whereDirect = lerp(whereSharp / near, where, close);
@@ -2970,7 +3010,7 @@ float3 cloudsSeen(float4 clouds, float3 dir, float distance, float high, float4 
     const float taken = 1.0 - clouds.a;
     float3 L = clouds.rgb;
     [branch] if (quenchFrame.lightning.w > 0.0)
-        L += cloud.ambientTop.w > 0.5 ? stormFlash(dir, clouds, 0.0) : quenchCloudFlash(dir) * taken;
+        L += cloud.ambientTop.w > 0.5 ? stormFlash(dir, clouds, -1.0) : quenchCloudFlash(dir) * taken;
     [branch] if (quenchFrame.fogParams.x > 0.0) {
         const float4 fog = lerp(cloudFog(dir, distance), haze, high);
         L = lerp(L, fog.rgb * taken, fog.a);

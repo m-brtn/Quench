@@ -102,6 +102,8 @@ constexpr std::uint32_t kFreshFrames = 10;
 constexpr float kSettledShare = 0.5f;
 // Clouds::Relief: the steps of its march at most.
 constexpr int kReliefSteps = 24;
+// Its far steps are as fine as with so many.
+constexpr float kReliefFar = 40.0f;
 constexpr int kCubeSteps = 24;
 constexpr int kCubeLightSteps = 4;
 // A face of the sky cube that is drawn again takes this share of the new picture at least (the first few times more:
@@ -160,9 +162,10 @@ float heapsApart(const shader::WeatherUniforms& now, const shader::WeatherUnifor
                             std::abs((now.layer.y - now.layer.x) - (was.layer.y - was.layer.x)) / 200.0f});
     for (int i = 0; i < 2 * int(now.layer.w); i += 2) {
         const glm::vec4 place = now.cells[i] - was.cells[i], kind = now.cells[i + 1] - was.cells[i + 1];
-        apart =
-            std::max({apart, most(glm::vec2(place) - glm::vec2(now.air - was.air)) / 200.0f, std::abs(place.z) / 200.0f,
-                      std::abs(place.w) / 0.04f, std::abs(kind.x) / 0.04f, std::abs(kind.z) / 0.04f});
+        apart = std::max({apart, most(glm::vec2(place) - glm::vec2(now.air - was.air)) / 200.0f,
+                          std::abs(place.z) / 200.0f, std::abs(place.w) / 0.04f, std::abs(kind.x) / 0.04f});
+        // Another shape (weather::Cell::shape): of a cell without a cloud nobody sees it change.
+        if (now.cells[i].w > 0.0f || was.cells[i].w > 0.0f) apart = std::max(apart, std::abs(kind.z) / 0.04f);
     }
     return apart;
 }
@@ -550,8 +553,10 @@ void CloudRenderer::release() {
     m_shadows = m_weatherValid = m_shadowValid = false;
 }
 
-// The textures that the heaps are drawn into. Where the device has no room for them the 2D layer stands for the clouds.
+// The textures that the heaps are drawn into. Where the device has no room for the solids the map from above alone
+// stands for them (Clouds::Relief), and without that the 2D layer.
 bool CloudRenderer::ensureHeaps(bool solids) {
+    if (m_heapsFailed || (solids && m_solidsFailed)) return false;
     if (!solids && m_heapMiddle.level) {
         // The map from above is enough: 42 MB less.
         m_heapSolids = {};
@@ -559,8 +564,17 @@ bool CloudRenderer::ensureHeaps(bool solids) {
         m_heapValid = false;
     }
     if (m_heapMap && (!solids || m_heapMiddle.level)) return true;
-    if (m_heapsFailed) return false;
     m_heapValid = false;
+    if (!m_heapMap && !createTexture(m_heapMap, {.format = kCloudFormat,
+                                                 .usage = kTargetSampled,
+                                                 .width = kHeapMapSize,
+                                                 .height = kHeapMapSize,
+                                                 .name = "render cloud heaps"})) {
+        m_heapMap = {};
+        m_heapsFailed = true;
+        log::error("render", "marched clouds: no texture for the heaps (logged); the 2D cloud layer");
+        return false;
+    }
     bool made = true;
     for (std::size_t i = 0; solids && i < kSolids.size(); ++i) {
         HeapSolid& solid = m_heapSolids[i];
@@ -584,17 +598,11 @@ bool CloudRenderer::ensureHeaps(bool solids) {
                                                                   .width = kMiddleTexels,
                                                                   .height = kMiddleTexels,
                                                                   .name = "render cloud heaps (3D) middle"}));
-    made = made && (m_heapMap || createTexture(m_heapMap, {.format = kCloudFormat,
-                                                           .usage = kTargetSampled,
-                                                           .width = kHeapMapSize,
-                                                           .height = kHeapMapSize,
-                                                           .name = "render cloud heaps"}));
     if (made) return true;
-    m_heapMap = {};
     m_heapSolids = {};
     m_heapMiddle = {};
-    m_heapsFailed = true;
-    log::error("render", "volumetric clouds: no textures for the heaps (logged); the 2D cloud layer");
+    m_solidsFailed = true;
+    log::error("render", "volumetric clouds: no textures for the heaps in 3D (logged); the clouds in relief");
     return false;
 }
 
@@ -638,6 +646,7 @@ bool CloudRenderer::drawHeaps(gpu::CommandBuffer& commands, const shader::Weathe
             pass.bindPipeline(m_heapPipeline);
             pass.bindSamplers(kFragment, 0, bindings);
             pass.pushUniforms(kFragment, 1, u);
+            pass.pushUniforms(kFragment, 2, wu);
             // Past the last row they go on at the first.
             constexpr std::uint32_t rows = kHeapMapSize / kHeapStrips;
             const std::uint32_t before = std::min(strips, kHeapStrips - m_heapStrip);
@@ -666,6 +675,7 @@ bool CloudRenderer::drawHeaps(gpu::CommandBuffer& commands, const shader::Weathe
         pass.bindPipeline(m_solidPipeline);
         pass.bindSamplers(kFragment, 0, bindings);
         pass.pushUniforms(kFragment, 1, u);
+        pass.pushUniforms(kFragment, 2, wu);
         pass.draw(3);
         pass.end();
         return true;
@@ -789,8 +799,9 @@ void CloudRenderer::render(gpu::CommandBuffer& commands, const RenderSettings& s
     const shader::WeatherUniforms& wu = weather.uniforms();
     Clouds mode = frame.mode;
     if (!ensureHigh(commands)) return;
-    if (marchedClouds(mode) && !(ensureNoise(commands) && ensureHeaps(mode == Clouds::Volumetric)))
-        mode = Clouds::Layer;
+    if (marchedClouds(mode) && !ensureNoise(commands)) mode = Clouds::Layer;
+    if (mode == Clouds::Volumetric && !ensureHeaps(true)) mode = Clouds::Relief;
+    if (mode == Clouds::Relief && !ensureHeaps(false)) mode = Clouds::Layer;
     if (!m_weatherMap && !createTexture(m_weatherMap, {.format = kWeatherFormat,
                                                        .usage = kTargetSampled,
                                                        .width = kWeatherMapSize,
@@ -979,6 +990,7 @@ void CloudRenderer::render(gpu::CommandBuffer& commands, const RenderSettings& s
     const int steps = std::clamp(settings.cloudSteps, 8, mode == Clouds::Relief ? kReliefSteps : 256);
     const int lightSteps = steps >= 64 ? 6 : steps >= 40 ? 5 : 4;
     u.march = glm::vec4(float(steps), float(lightSteps), kLongestPath, marine ? 1.0f : 0.0f);
+    u.params.x = mode == Clouds::Relief ? kReliefFar : 0.0f;
     u.offset = glm::vec4(0.0f, 0.0f, lightStride(lightSteps));
     u.sea = frame.sea;
     // Where the march's rows of steps begin moves on by the golden ratio with every ray that passes through the same
@@ -1192,10 +1204,13 @@ void CloudRenderer::render(gpu::CommandBuffer& commands, const RenderSettings& s
             if (glow > brightest) {
                 brightest = glow;
                 // The channel's own number, and in its fraction how much its side branches glow.
+                // Below 0: the flash stays in the cloud.
                 channel = 0.0f;
-                if (stormSky && marchedClouds(mode) && stroke.channel >= 0)
-                    channel = 1.0f + float(std::fmod(std::floor(s.time * 64.0) + 1543.0 * stroke.channel, 8192.0)) +
-                              0.95f * stroke.branches;
+                if (stormSky && marchedClouds(mode)) {
+                    double key = std::fmod(std::floor(s.time * 64.0) + 1543.0 * stroke.channel, 8192.0);
+                    if (key < 0.0) key += 8192.0;
+                    channel = stroke.channel < 0 ? -1.0f : 1.0f + float(key) + 0.95f * stroke.branches;
+                }
                 toward =
                     glm::normalize(glm::vec3(stroke.position.x, wu.layer.x + kFlashAboveBase, stroke.position.y) - cam);
             }
