@@ -22,6 +22,7 @@
 #include "quench/Bindings.hlsli"
 #include "quench/Clouds.hlsli"
 #include "quench/Common.hlsli"
+#include "quench/Fog.hlsli"
 #include "quench/Frame.hlsli"
 #include "quench/Fullscreen.hlsli"
 #include "quench/Rain.hlsli"
@@ -580,6 +581,21 @@ float3 rainbow(float theta) {
 // snow off) is left out. Drawn at a reduced size (rain.rainbow.w target pixels per texel), each texel for the target
 // pixel at its block's centre; rain_shafts_blur_fs smooths it and rain_shafts_up_fs blends it as color + destination
 // * transmittance.
+//
+// Over a sea (quenchFrame.seaHaze) a shower is seen from outside, against bright air. Its drops throw nearly all of the
+// light on ahead, so the curtain shows the air behind and beside it, dimmed by the cloud over it: pale and grey, darker
+// toward the cloud's base and the middle than low over the water. It leans, for the wind is weaker below than in the cloud
+// that carries it, and hangs in strands. Where it meets the water the drops beat that to a pale, matt grey.
+static const float kShaftLean = 0.32; // metres to the side per metre of height, an estimate
+
+// How much rain falls through a column of a shower whose weather asks for p there: it hangs in bundles some hundreds of
+// metres wide, with thin rain between them, and its edge breaks up into tatters.
+float showerColumn(float2 column, float p) {
+    const float2 at = column / 560.0;
+    const float bundle = 0.6 * valueNoise(at + 3.1) + 0.4 * valueNoise(at * 2.9 + 11.9);
+    return p * smoothstep(0.34, 0.86, bundle + 0.42 * p) * (0.45 + 1.1 * bundle);
+}
+
 float4 rain_shafts_fs(FullscreenOut vin) : SV_Target0 {
     const float2 pixel = shaftPixel(floor(vin.position.xy));
     const float2 uv = pixel * rain.target.zw;
@@ -597,7 +613,44 @@ float4 rain_shafts_fs(FullscreenOut vin) : SV_Target0 {
     }
     if (t1 <= t0) return float4(0.0, 0.0, 0.0, 1.0);
 
-    const int steps = int(rain.shafts.x);
+    // Over a sea a shower stands by itself, kilometres away. It is looked for first, so that all of the steps fall into
+    // it: with a few of them its curtains ran together into one even slab.
+    const bool marine = quenchFrame.seaHaze.x > 0.0;
+    const int steps = int(rain.shafts.x * (marine ? 1.6 : 1.0));
+    const float3 air = marine ? quenchHazeLight(dir) : float3(0.0, 0.0, 0.0);
+    float sea = 0.0; // the rain on the water where the ray meets it
+    // Looked down on, the drops have the dark sea behind them instead of the bright air, and are a thin veil over it.
+    const float down = smoothstep(0.02, 0.45, -dir.y);
+    const float thin = lerp(0.8, 0.45, down);
+    const float3 sky = quenchFrame.skyAmbient.rgb;
+    const float3 grey = lerp(float3(1.0, 1.0, 1.0), sky / max(dot(sky, float3(0.2126, 0.7152, 0.0722)), 1e-5), 0.55);
+    float apart = 0.0; // 1: the shower stands far away, and even steps through it serve it best
+    const float3 around = air * lerp(1.0, 0.45, down);
+    [branch] if (marine) {
+        const float surface = dir.y < -1e-4 ? (camera.y - 0.5) / -dir.y : kShaftFar;
+        const float2 at = (camera.xz + dir.xz * surface - rain.weatherMap.xy) * rain.weatherMap.z;
+        if (surface < min(sceneDistance * 1.01 + 5.0, kShaftFar)) {
+            sea = weatherTex.SampleLevel(weatherSampler, at, 1.0).b;
+            sea = showerColumn(camera.xz + dir.xz * surface - field.air.xy, sea);
+        }
+        const int looks = 14;
+        const float every = (t1 - t0) / float(looks);
+        const float level = max(log2(every * rain.weatherMap.w) - 1.0, 0.0);
+        float first = t1, last = t0;
+        for (int i = 0; i < looks; ++i) {
+            const float t = t0 + (float(i) + 0.5) * every;
+            const float3 P = camera + dir * t;
+            const float2 at = (P.xz + field.air.zw * (kShaftLean * P.y) - rain.weatherMap.xy) * rain.weatherMap.z;
+            if (weatherTex.SampleLevel(weatherSampler, at, level).b > 0.004) {
+                first = min(first, t - every);
+                last = max(last, t + every);
+            }
+        }
+        if (last <= first) return float4(0.0, 0.0, 0.0, 1.0);
+        t0 = max(t0, first);
+        t1 = min(t1, last);
+        apart = 1.0 - smoothstep(1.0, 4.0, (t1 - t0) / max(t0, 1.0));
+    }
     // The march's noise read at a place of its own every frame: TAA then averages frames whose patterns do not line
     // up (one pattern shifted a little each frame lines up with itself along the camera's motion).
     const float2 noiseAt = floor(frac(rain.rainbow.z * float2(0.7548776662, 0.5698402910)) * 256.0);
@@ -614,17 +667,19 @@ float4 rain_shafts_fs(FullscreenOut vin) : SV_Target0 {
     const bool snowy = field.climate.z > 0.0 || field.climate.x - field.climate.y * base < QUENCH_RAIN_ABOVE;
     float3 color = float3(0.0, 0.0, 0.0);
     float T = 1.0;
+    float away = 0.0; // how far the veil is (m), by how much of it is there
     float previous = t0;
     for (int i = 0; i < steps; ++i) {
         // Steps growing with the distance (with the square of the step's number): the rain near the camera in
         // more detail, still a few steps through a shaft kilometres away.
         const float u = (float(i) + jitter) / float(steps), uEnd = (float(i) + 1.0) / float(steps);
-        const float t = t0 + (t1 - t0) * u * u;
-        const float tEnd = t0 + (t1 - t0) * uEnd * uEnd;
+        const float t = t0 + (t1 - t0) * lerp(u * u, u, apart);
+        const float tEnd = t0 + (t1 - t0) * lerp(uEnd * uEnd, uEnd, apart);
         const float dt = tEnd - previous;
         previous = tEnd;
         const float3 P = camera + dir * t;
-        const float2 uv = (P.xz - rain.weatherMap.xy) * rain.weatherMap.z;
+        const float2 from = P.xz + (marine ? field.air.zw * (kShaftLean * P.y) : float2(0.0, 0.0));
+        const float2 uv = (from - rain.weatherMap.xy) * rain.weatherMap.z;
         // The precipitation over a part of the step's length (the map's mips): far steps are long, a point would miss
         // a shaft; the jitter over frames covers the rest.
         const float4 weather =
@@ -646,18 +701,26 @@ float4 rain_shafts_fs(FullscreenOut vin) : SV_Target0 {
             const float2 column = P.xz - field.air.xy + field.air.zw * (P.y * 0.21);
             float large = 0.5;
             [branch] if (largeMean < 1.0) large = lerp(valueNoise(column / 220.0), 0.5, largeMean);
-            const float fineMean = saturate(dt * (1.0 / 105.0) - (1.0 / 3.0));
+            const float fineMean = saturate(marine ? dt * (1.0 / 160.0) - 0.45 : dt * (1.0 / 105.0) - (1.0 / 3.0));
             float fine = 0.5;
             const float fall = P.y + 4800.0 * field.shape.y;
             [branch] if (fineMean < 1.0)
                 fine = lerp(valueNoise(column / 70.0 + 7.3 + float2(0.003, -0.005) * fall), 0.5, fineMean);
             const float streaks = large * 0.65 + fine * 0.35;
-            density = lerp(lerp(0.25, 1.75, streaks), density, snow);
+            // Over a sea heavy strands among light ones: even ones would add up to an even veil across a shower.
+            const float falls = marine ? lerp(0.42 + 2.0 * smoothstep(0.46, 0.8, streaks), 0.85, largeMean)
+                                       : lerp(0.25, 1.75, streaks);
+            density = lerp(falls, density, snow);
         }
+        [branch] if (marine && snow < 1.0) p = lerp(showerColumn(from - field.air.xy, p) * thin, p, snow);
         const float3 phase = lerp(sunShare + bow, (float3)(sunShare * 1.5), snow);
         p *= lerp(rain.flakeLight.w, rain.snowFall.w, snow);
         const float sigma = rain.shafts.z * p * density * saturate((base - P.y) / 150.0);
         float3 light = rain.light.rgb * ((1.0 - 0.65 * weather.r) / openHere);
+        if (marine) {
+            const float low = saturate(1.0 - P.y / base);
+            light = lerp(light, 0.45 * light + around * lerp(0.62, lerp(0.16, 0.5, low * low), weather.r), 1.0 - snow);
+        }
         [branch] if (sun) {
             // The clouds' shadow at the step's point, on short steps only: a step longer than the shadows' gaps
             // catches a sunlit gap in one pixel and misses it in the next (dotted rays), so long steps, and the air
@@ -667,21 +730,42 @@ float4 rain_shafts_fs(FullscreenOut vin) : SV_Target0 {
             float shadow = mean;
             const float detail = saturate((1.0 / 0.75) - dt * (1.0 / 900.0));
             [branch] if (detail > 0.0) {
-                shadow = lerp(mean, quenchCloudShadow(mapsTex, mapsSampler, P, mean), detail);
+                // Rain hands the light on from drop to drop, so a beam in it has no edge.
+                const float2 side = marine ? 520.0 * (float2(frac(jitter * 7.13 + 0.618 * float(i)),
+                                                             frac(jitter * 3.71 + 0.755 * float(i))) - 0.5)
+                                           : float2(0.0, 0.0);
+                const float3 lit = P + float3(side.x, 0.0, side.y);
+                shadow = lerp(mean, quenchCloudShadow(mapsTex, mapsSampler, lit, mean), detail);
             }
             light += rain.sun.rgb * shadow * phase;
         }
+        // The light has gone from drop to drop and is nearly grey, with a breath of the sky's own colour.
+        if (marine) light = lerp(light, dot(light, float3(0.2126, 0.7152, 0.0722)) * grey, 0.7 * (1.0 - snow));
         const float stepT = exp(-sigma * dt);
         color += T * light * (1.0 - stepT);
+        away += T * t * (1.0 - stepT);
         T *= stepT;
         // Beyond this the rest adds less than one part in 200 (a heavy snowfall's veil is opaque within kilometres):
         // taken to go on as it is here. Left open, that part came and went with the step the march stopped at: faint
         // level lines across an even veil.
         if (T < 0.005) {
             color += T * light;
+            away += T * t;
             T = 0.0;
             break;
         }
+    }
+    [branch] if (sea > 0.0) {
+        const float beaten = lerp(0.42, 0.2, down) * smoothstep(0.05, 0.7, sea);
+        color += T * beaten * around * 0.7;
+        away += T * beaten * sceneDistance;
+        T *= 1.0 - beaten;
+    }
+    // The moist air over a sea lies in front of a shower as it does in front of the land behind it. Without it a
+    // shower some kilometres off was a dark slab before pale hills.
+    [branch] if (marine && T < 1.0) {
+        const float3 through = quenchHazeThrough(dir, away / (1.0 - T));
+        color = color * through + air * (1.0 - through) * (1.0 - T);
     }
     return float4(color, T);
 }

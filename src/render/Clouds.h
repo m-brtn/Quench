@@ -75,6 +75,9 @@ public:
     gpu::TextureSamplerBinding weatherMap() const { return {m_weatherMap, m_weatherSampler}; }
     glm::vec4 weatherMapPlace() const;
     float cloudBase() const { return m_uniforms.layer.x; }
+    // The height (m) at which the rain leaves the clouds: over the base where each cloud stands on a foot of its own
+    // (cloudFoot in clouds.hlsl), or there would be a gap between a shower and its cloud.
+    float rainTop() const { return m_uniforms.layer.x + (m_uniforms.march.w > 0.5f ? 260.0f : 0.0f); }
     // For what is drawn after drawOver() (no texture without it, but for the volumetric clouds): the clouds along each
     // view ray. marched(): the volumetric ones' light (premultiplied radiance, transmittance in a; none for a storm's
     // bank from below, which stormSky lights). where(): at what distances they are (quenchCloudsTaken in
@@ -91,7 +94,7 @@ private:
     // The march's size and the accumulated clouds'.
     bool ensureTargets(std::uint32_t width, std::uint32_t height, std::uint32_t fullWidth, std::uint32_t fullHeight);
     bool ensureCube(std::uint32_t size);
-    bool ensureHeaps();
+    bool ensureHeaps(bool solids);
     bool drawHeaps(gpu::CommandBuffer& commands, const shader::WeatherUniforms& wu, glm::vec2 camXz);
     bool createTexture(gpu::Texture& out, const gpu::TextureDesc& desc);
 

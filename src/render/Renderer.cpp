@@ -1363,7 +1363,7 @@ void RendererImpl::applySettings() {
         fallbacks.push_back(
             std::format("translucent shadows: no {} texture array to render to; dithered into the depth map",
                         gpu::formatInfo(transmittanceFormat).name));
-    if (settings.sky && settings.clouds == Clouds::Volumetric && next.clouds == Clouds::Layer)
+    if (settings.sky && marchedClouds(settings.clouds) && next.clouds == Clouds::Layer)
         fallbacks.emplace_back(
             "volumetric clouds: no Rgb10a2Unorm and R16Float 3D textures to sample or no Rgba16Float "
             "targets, or their pipelines failed; the 2D cloud layer");
@@ -5815,7 +5815,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
              .depth = &depth,
              .weatherMap = clouds.weatherMap(),
              .weatherMapUv = clouds.weatherMapPlace(),
-             .cloudBase = clouds.cloudBase(),
+             .cloudBase = clouds.rainTop(),
              .density = std::max(0.f, settings.rainShaftDensity),
              .rainbow = settings.rainbow,
              .sequence = sequenceIndex,

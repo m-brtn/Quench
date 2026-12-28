@@ -2396,7 +2396,7 @@ QUENCH_TEST(renderer_view_rays_far_from_the_origin) {
         return frames(clouds,
                       {.view = glm::lookAt(eye, eye + ahead, glm::vec3(0, 1, 0)), .fovY = 0.3f, .nearPlane = 0.1f});
     };
-    for (const Clouds mode : {Clouds::Layer, Clouds::Volumetric}) {
+    for (const Clouds mode : {Clouds::Layer, Clouds::Volumetric, Clouds::Relief}) {
         settings.clouds = mode;
         const auto [largest, mean, strong] = compare(cloudsFrom(3000.0f), cloudsFrom(3000.001f));
         std::printf("  clouds %d from 3 km, the camera a millimetre higher: largest difference %d, mean %.3f, %.2f%% "
@@ -2410,8 +2410,8 @@ QUENCH_TEST(renderer_view_rays_far_from_the_origin) {
     }
 }
 
-// A raining cumulonimbus overhead (a weather cell in a clear sky): its shadow takes the sun off the ground in both
-// cloud modes, the sky cube is drawn whole on the first frame and in turns after it, and with clouds off (the
+// A raining cumulonimbus overhead (a weather cell in a clear sky): its shadow takes the sun off the ground in every
+// cloud mode, the sky cube is drawn whole on the first frame and in turns after it, and with clouds off (the
 // default) the weather changes nothing.
 QUENCH_TEST(renderer_clouds_shadow_the_ground) {
     QUENCH_GPU_DEVICE(device);
@@ -2438,7 +2438,7 @@ QUENCH_TEST(renderer_clouds_shadow_the_ground) {
           "clouds are off by default: mode %d, ground %.3f and %.3f", int(renderer->stats().clouds),
           double(sceneValue(at(off, centre)).g), double(sunlit));
 
-    for (const Clouds mode : {Clouds::Volumetric, Clouds::Layer}) {
+    for (const Clouds mode : {Clouds::Volumetric, Clouds::Relief, Clouds::Layer}) {
         settings.clouds = mode;
         settings.skyCubeFacesPerFrame = 2;
         renderer->setSettings(settings);
@@ -2663,7 +2663,7 @@ QUENCH_TEST(renderer_clouds_cover_what_is_blended) {
     e.fogFalloff = 1e-5f;
     scene.setEnvironment(e);
     scene.setWeather(deck);
-    for (const Clouds mode : {Clouds::Volumetric, Clouds::Layer}) {
+    for (const Clouds mode : {Clouds::Volumetric, Clouds::Relief, Clouds::Layer}) {
         settings.clouds = mode;
         renderer->setSettings(settings);
         const int under[4] = {change(low[0], above), change(low[1], above), change(low[2], above),
@@ -2677,7 +2677,7 @@ QUENCH_TEST(renderer_clouds_cover_what_is_blended) {
             "glow %d; over it from the ground a pane %d, a glow %d\n",
             int(mode), under[0], under[1], under[2], under[3], over[0], over[1], beyond[0], beyond[1]);
         // Of the 765 a picture has. The flat sheet lets a little more through, and a glow of nine times white the most.
-        const int most = mode == Clouds::Volumetric ? 12 : 60;
+        const int most = marchedClouds(mode) ? 12 : 60;
         CHECK(std::max({under[0], under[1], under[2], under[3]}) <= most, "clouds %d: nothing shows through the deck",
               int(mode));
         CHECK(std::max(beyond[0], beyond[1]) <= 12, "clouds %d: nor from the ground", int(mode));

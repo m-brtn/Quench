@@ -749,17 +749,31 @@ void heapJoin(inout float3 sum, inout float age, float3 ball, float soft, float 
     sum.z -= soft * g * (1.0 - g) * 0.6;
 }
 
+// Where a storm's bank boils (1) and where it lies calm (0), over tens of kilometres.
+float stormBoils(float2 at) {
+    const float where =
+        cloudDeviations(shapeTex.SampleLevel(shapeSampler, float3(at.yx / 47000.0 + 0.71, 0.09), 1.0).r);
+    return smoothstep(-0.5, 0.9, where);
+}
+
 // The bank of cloud that lies between the towers of a storm: how high it stands over the clouds' base (km). Long
-// swells, and on them round heads a kilometre wide with soft valleys between.
+// swells, and on them round heads with soft valleys between. The air does not boil alike everywhere: here great heads
+// stand together, two kilometres wide with small ones between them, there the bank lies calm for miles. Heads of one
+// size all over it would be a cobbled street from above.
 float stormBank(float2 at) {
     const float2 p = float2(dot(at, cloud.air.zw) * 1.5, dot(at, float2(-cloud.air.w, cloud.air.z)));
     const float slow = cloud.shape.z * 0.03;
     const float wide = shapeTex.SampleLevel(shapeSampler, float3(p / 30000.0, 0.31 + slow), 1.0).b;
     const float less = shapeTex.SampleLevel(shapeSampler, float3(p.yx / 13000.0 + 0.4, 0.66 + slow), 1.0).b;
-    const float heads =
-        cloudDeviations(shapeTex.SampleLevel(shapeSampler, float3(p.yx / 8600.0 + 0.17, 0.83 - slow), 0.0).g);
-    return kStormBankMean + 0.24 * cloudDeviations(wide) + 0.11 * cloudDeviations(less) +
-           0.085 * heads / (1.0 + 0.35 * abs(heads));
+    const float boils = stormBoils(at);
+    // Round heads with level cloud between them: whatever lies below the mean is flat.
+    float2 heads = float2(
+        cloudDeviations(shapeTex.SampleLevel(shapeSampler, float3(at / 19000.0 + 0.29, 0.47 - slow), 0.0).g),
+        cloudDeviations(shapeTex.SampleLevel(shapeSampler, float3(at.yx / 7400.0 + 0.17, 0.83 - slow), 0.0).g));
+    heads = log(1.0 + exp(2.4 * heads)) / 2.4;
+    heads /= 1.0 + 0.3 * heads;
+    return kStormBankMean + lerp(0.13, 0.2, boils) * cloudDeviations(wide) + 0.09 * cloudDeviations(less) +
+           dot(heads - 0.25, lerp(float2(0.03, 0.03), float2(0.36, 0.13), boils));
 }
 
 // The heaps over a place, as they gather ball by ball.
@@ -851,7 +865,7 @@ void heapsAt(float2 at, inout HeapField f) {
             const float crowd = cloudEven(shapeTex.SampleLevel(shapeSampler, float3(centre / 52000.0, 0.23), 0.0).b);
             const float used =
                 min(want, 1.0) * lerp(lerp(kHeapShares[s].x, kHeapShares[s].y, towers),
-                                      kStormShares[s] * (dome ? lerp(0.15, 1.5, smoothstep(0.35, 0.7, group))
+                                      kStormShares[s] * (dome ? lerp(0.04, 1.6, stormBoils(centre) * smoothstep(0.2, 0.6, group))
                                                               : lerp(0.35, 1.9, smoothstep(0.35, 0.75, crowd))),
                                       cloud.drift.z);
             // Whether it lives is drawn once a life, and it lives all of it: a cloud of a thin field takes as long to
@@ -862,7 +876,10 @@ void heapsAt(float2 at, inout HeapField f) {
             const float grown = smoothstep(0.0, 0.3, old) * (1.0 - 0.75 * smoothstep(0.68, 1.0, old));
             // It comes out of nothing and goes into nothing: so small at either end that the billows leave none of it.
             const float there = smoothstep(0.0, 0.10, old) * (1.0 - smoothstep(0.88, 1.0, old)) * room;
-            const float radius = min(0.9 * lerp(size.y, size.z, pow(a.z, 1.7)) * (0.35 + 0.65 * grown) *
+            // The domes of a storm differ more: a few great ones, and small ones around them.
+            const float girth =
+                dome ? lerp(size.y, 1.45 * size.z, pow(a.z, 3.0)) : lerp(size.y, size.z, pow(a.z, 1.7));
+            const float radius = min(0.9 * girth * (0.35 + 0.65 * grown) *
                                          lerp(0.2, 1.0, there) * (1.0 + 0.95 * clamp(want - 1.0, 0.0, 0.55)),
                                      0.42 * reach) *
                                  0.001;
@@ -1347,7 +1364,8 @@ CloudBody cloudBody(float2 xz, float alt, float4 w) {
         // size all over it from above it would be a field of cobbles.
         const float calm =
             lerp(0.8, 1.0, smoothstep(40.0 * min(b.size, 0.7), 40.0 + 320.0 * min(b.size, 0.7), up)) *
-            lerp(1.0, lerp(0.25, 1.0, smoothstep(-0.05, 0.4, top - kStormBankMean)), solid * cloud.drift.z);
+            lerp(1.0, lerp(0.25, 1.0, smoothstep(0.0, 0.85, top - kStormBankMean)),
+                 lerp(0.75, 1.0, solid) * cloud.drift.z);
         b.age = saturate(heap.b) * lerp(0.85, 0.35, smoothstep(0.3, 1.0, b.size));
         b.torn = saturate(max(max(1.0 - up / 170.0, 1.0 - smoothstep(0.06, 0.32, b.size)) * 0.7, 1.7 * b.age - 0.4));
         const float2 most = lerp(float2(lerp(0.42, 0.30, solid), 0.30), float2(0.46, 0.69), b.torn);
@@ -2076,7 +2094,9 @@ float4 marchClouds(float3 dir, float jitter, float lightJitter, int steps, int l
     steady = float2(kPast, 1.0) * past;
     if (seg.y <= seg.x)
         return cloudAerial(cloudTops(dot(dir, quenchFrame.sunDir.xyz)) * past, 1.0 - past, kPast * 1000.0, dir);
-    const float rate = 0.36 / float(steps);
+    // With few steps (Clouds::Relief) the far ones are no longer than with 40, or towers on the horizon would be
+    // sliced.
+    const float rate = 0.36 / float(max(steps, 40));
     const float finest = 1200.0 / float(steps);
     const CloudLobes lobes = cloudLobes(dot(dir, quenchFrame.sunDir.xyz));
     const float sigma = cloud.shape.w;
@@ -2850,30 +2870,36 @@ CloudTemporalOut cloud_temporal_fs(FullscreenOut vin) {
             hi = max(hi, pulled);
             // Beyond the picture's edge there is no ray: the one at the edge stands in there for the wide filter only.
             const bool there = k.x == p.x + x - 1 && k.y == p.y + y - 1;
-            const float close = there ? closeX[x] * closeY[y] : 0.0;
+            const float own = there ? closeX[x] * closeY[y] : 0.0;
             const float broad = broadX[x] * broadY[y];
-            sharp += n * close;
-            near += close;
+            sharp += n * own;
+            near += own;
             wide += n * broad;
             where += w * broad;
-            whereSharp += w * close;
+            whereSharp += w * own;
             all += broad;
             passing += w.a > 0.0 ? float2(w.a, 1.0) * (counted * max(w.b, 0.002) / (w.a * w.a)) : float2(0.0, 0.0);
         }
     wide /= all;
     where /= all;
-    const float share = saturate(near);
-    const float4 direct = sharp / near;
-    const float4 whereDirect = whereSharp / near;
-    CloudTemporalOut o;
-    o.color = lerp(wide, direct, share);
-    o.where = float4(lerp(where, whereDirect, share).rgb, share);
-    if (cloud.temporal.y <= 0.0) return o;
     // The distance that the history is followed at: of all the clouds around, the nearer the more. The nearest alone
     // changes with every row of steps and from one pixel to the next: in thin cloud the history then moved to and fro
     // along the view's motion and drew hatching there, and squares where vapour near the camera ends. No nearer than
     // 150 m: vapour before the camera is a blur in any case, and followed there it would come from outside the picture.
     const float distance = max(passing.y > 0.0 ? passing.x / passing.y : 50.0, 0.15) * 1000.0;
+    // Vapour close by has no detail as fine as the way from ray to ray, but its rays differ most: one ends in a lit wisp
+    // and the next one in the shade behind it. The range of nine of them is as noisy as they are, and a history kept
+    // within it was drawn to each frame's noise: a grain that stayed however many rays a pixel held or steps a ray had.
+    // There the history goes by its own, twice as long, read smoothly (read sharply, its noise would be sharpened in
+    // every frame), and a pixel takes all nine rays.
+    const float close = 1.0 - smoothstep(500.0, 1500.0, distance);
+    const float share = lerp(saturate(near), 0.7, close);
+    const float4 direct = lerp(sharp / near, wide, close);
+    const float4 whereDirect = lerp(whereSharp / near, where, close);
+    CloudTemporalOut o;
+    o.color = lerp(wide, direct, share);
+    o.where = float4(lerp(where, whereDirect, share).rgb, share);
+    if (cloud.temporal.y <= 0.0) return o;
     const float3 world = quenchFrame.cameraPos.xyz + cloudViewRay(vin.uv) * distance;
     const float4 clip = mul(cloud.prevViewProjStable, float4(world - float3(cloud.drift.x, 0.0, cloud.drift.y), 1.0));
     const float2 ndc = clip.xy / max(clip.w, 1e-6);
@@ -2883,8 +2909,9 @@ CloudTemporalOut cloud_temporal_fs(FullscreenOut vin) {
     float4 history = lo;
     float beyond = 0.0;
     [branch] if (any(hi - lo > 0.0004)) {
-        const float4 before = cloudHistoryAt(prevUv);
-        history = clamp(before, lo, hi);
+        float4 before = cloudHistoryAt(prevUv);
+        [branch] if (close > 0.0) before = lerp(before, historyTex.SampleLevel(historySampler, prevUv, 0.0), close);
+        history = lerp(clamp(before, lo, hi), before, close);
         const float4 off = abs(before - history) / (hi - lo + 0.03);
         beyond = max(max(off.r, off.g), max(off.b, off.a));
     }
@@ -2895,7 +2922,7 @@ CloudTemporalOut cloud_temporal_fs(FullscreenOut vin) {
     const float sum = held + share + beside;
     o.color = (history * held + direct * share + wide * beside) / sum;
     o.where = float4((whereBefore.rgb * held + whereDirect.rgb * share + where.rgb * beside) / sum,
-                     min(sum, cloud.temporal.x));
+                     min(sum, cloud.temporal.x * (1.0 + close)));
     return o;
 }
 #endif

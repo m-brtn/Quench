@@ -84,7 +84,7 @@ ActiveEffects selectEffects(const RenderSettings& settings, const DeviceSupport&
     }
     e.bloom = settings.bloom && settings.bloomStrength > 0.0f;
     if (settings.sky && settings.clouds != Clouds::Off && support.cloudLayer)
-        e.clouds = settings.clouds == Clouds::Volumetric && support.cloudVolume ? Clouds::Volumetric : Clouds::Layer;
+        e.clouds = marchedClouds(settings.clouds) && support.cloudVolume ? settings.clouds : Clouds::Layer;
     e.skyCube = e.clouds != Clouds::Off && settings.skyCubeSize > 0 && support.skyCube;
     // The path tracer's frame has no rain or snow: it is the reference of the real-time lighting.
     if (support.rain && !e.pathTracer) {

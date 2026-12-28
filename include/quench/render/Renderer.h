@@ -142,7 +142,13 @@ enum class Clouds : std::uint8_t {
     // by the sun and the sky (sunsets tint them), at cloudResolution and accumulated over frames. Needs sampled 3D
     // textures of Rgb10a2Unorm and R16Float (drawn as 2D textures and copied) and Rgba16Float targets; else Layer.
     Volumetric,
+    // The same clouds at a fraction of Volumetric's price: marched in a third of the steps, and from their map from above
+    // alone. They have tops, sides, bases and shades, but smoother flanks. Needs what Volumetric does; else Layer.
+    Relief,
 };
+
+// Whether clouds of a mode stand in the air as bodies, rather than as one sheet.
+constexpr bool marchedClouds(Clouds clouds) { return clouds == Clouds::Volumetric || clouds == Clouds::Relief; }
 
 // The rain of the scene's weather (Scene::setWeather; docs/weather.md, "Rain"), where its precipitation falls: streaks
 // near the camera with splashes on what they hit, the rain occlusion map that keeps them and the wetness from under
