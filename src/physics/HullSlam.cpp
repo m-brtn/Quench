@@ -28,9 +28,9 @@ const std::array<HullSlam::Impact, 2>& HullSlam::step(float dt, const Hull& hull
         for (std::size_t i = 0; i < 4; ++i) {
             // The keel sweeps up to the stem, and the bow is narrower.
             const float fore = glm::smoothstep(.05f, .5f, -kStations[i]);
-            arm[i] = body.rotation * (hull.centre + glm::vec3(side * half * (.5f - .2f * fore),
-                                                              rise - hull.draft * (1.f - .8f * fore),
-                                                              kStations[i] * hull.length));
+            arm[i] = body.rotation *
+                     (hull.centre + glm::vec3(side * half * (.5f - .2f * fore), rise - hull.draft * (1.f - .8f * fore),
+                                              kStations[i] * hull.length));
             at[i] = body.position + arm[i];
             water[i] = waterAt(at[i]);
         }
@@ -53,7 +53,8 @@ const std::array<HullSlam::Impact, 2>& HullSlam::step(float dt, const Hull& hull
             // From the touch of the keel to the full width of the bottom. A bow's flare goes on for a while after it.
             const float wetted =
                 glm::smoothstep(-rise, .4f * rise, depth) * (1.f - glm::smoothstep(2.5f * rise, 5.f * rise, depth));
-            thrown[i] = std::max(met[i], 0.f) * glm::smoothstep(quiet, hard, met[i]) * wetted * half * kPart * hull.length;
+            thrown[i] =
+                std::max(met[i], 0.f) * glm::smoothstep(quiet, hard, met[i]) * wetted * half * kPart * hull.length;
             flow += thrown[i];
         }
         const float begins = kBegins * hull.beam * hull.beam;

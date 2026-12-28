@@ -2182,14 +2182,16 @@ QUENCH_TEST(renderer_water_takes_a_strike) {
     renderOnce(device, *renderer, scene, view, *target);
     CHECK(renderer->stats().waterStrikes == 0, "a blow 600 m away is left out");
 
-    scene.strikeWater({.position = {0, 0}, .along = {1, 0}, .halfLength = 3, .halfWidth = 1, .depth = .4f, .foam = .9f});
+    scene.strikeWater(
+        {.position = {0, 0}, .along = {1, 0}, .halfLength = 3, .halfWidth = 1, .depth = .4f, .foam = .9f});
     std::uint32_t struck = 0;
     std::vector<Rgba8> image;
     // The change of the picture against the still water, along a line across the ellipse.
     const auto moved = [&](float from, float to) {
         float most = 0.0f;
         for (float z = from; z <= to; z += 0.1f)
-            most = std::max(most, glm::distance(meanAround(image, at(0), at(z), 1), meanAround(still, at(0), at(z), 1)));
+            most =
+                std::max(most, glm::distance(meanAround(image, at(0), at(z), 1), meanAround(still, at(0), at(z), 1)));
         return most;
     };
     float early = 0.0f, late = 0.0f;

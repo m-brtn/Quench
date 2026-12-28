@@ -909,6 +909,14 @@ m_sea.stir = 0.0f;           // ripples of decimetres that pumps and eddies keep
   clear and smooth, and closes 0.61 times the root of the beam over gravity later into a ridge and two crests.
   Put what lies on the drawn water `Scene::wakeHollow(xz)` metres lower. Physics ignores the hollow.
   Keep airborne spray separate. Check takeoff, reverse and decay after stopping.
+- **Blows on the water.** `Scene::strikeWater(WaterStrike{position, along, halfLength, halfWidth, depth, foam})` strikes
+  the sea once: a pit with a ring that runs out in the wake map, and torn foam. `depth` 0 leaves foam alone. It needs
+  no wake, only `RenderSettings::waterWakes`. Check `RenderStats::waterStrikes`. For a boat step one
+  `quench::HullSlam` (`quench/physics/HullSlam.h`) per hull and physics tick with
+  `HullSlam::Hull{centre, length, beam, draft, deadrise}`, the `BoatDynamics::Motion` and the water at a point. Its two
+  `Impact`s (port, starboard) give `count` (a new number is a new blow), `running`, `age`, `speed` in m/s, `volume` in
+  m³ pushed aside, `place` and `halfLength`. It applies no force. Calm running reports nothing. Call `reset()` after a
+  teleport. The water in the air is the game's to draw.
 - **Bow spray.** With `quench/render/BowSpray.h`, register `render::BowSpray::addSurface(renderer)`
   once and call `spray.create(scene, surface)` per hull. Choose `BowSprayProfile::Runabout`,
   `Planing` or `Displacement` for 6.4, 14.6 or 40 m reference hulls. Pass matching `scale`

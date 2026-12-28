@@ -278,9 +278,9 @@ private:
     glm::dvec2 m_wakeTravel{0.0};               // integrated flow, independent of camera scrolling
     float m_wakeTexel = 0.25f;
     double m_wakeTime = 0.0;
-    double m_wakeOwed = 0.0;  // time not simulated yet (less than a step)
+    double m_wakeOwed = 0.0;            // time not simulated yet (less than a step)
     std::vector<WaterStrike> m_strikes; // not stepped yet
-    double m_wakeQuiet = 0.0; // time since a body last wrote into it
+    double m_wakeQuiet = 0.0;           // time since a body last wrote into it
     bool m_wakeHistory = false;
     bool m_wakeLive = false;
     bool m_wakeFailed = false;

@@ -821,6 +821,47 @@ Displacement and surface slope fade over the last 24 m at each edge of the wake 
 over to the trail map. The track beyond lies on the sea's own waves.
 Buoyancy reads the underlying sea, so none of these waves lift what floats.
 
+### A blow on the water
+
+`Scene::strikeWater` strikes the sea once: a hull that lands after a jump, or anything that falls in. It needs no wake
+and no body.
+
+```cpp
+scene.strikeWater({.position = {at.x, at.z}, .along = {bow.x, bow.z}, .halfLength = 3.f, .halfWidth = 1.f,
+                   .depth = .25f, .foam = .7f});
+```
+
+The water gives way in an ellipse and stands up in a ring around it, so that nothing is added to the sea. The waves of
+the wake map carry the ring outwards. `foam` whitens the ellipse, torn towards its rim, and leaves some air under it. With
+`depth` 0 the blow leaves foam alone, for thrown water that falls back. The blow goes into the map with the next frame
+that steps it, up to eight in a frame (`RenderStats::waterStrikes`). Of more that wait the oldest are forgotten. A blow
+outside the wake map (64 m to each side of its centre) is not seen. It needs `RenderSettings::waterWakes`. Buoyancy does
+not read these waves.
+
+[`quench::HullSlam`](../include/quench/physics/HullSlam.h) in `quench_physics` says when and how hard a hull strikes.
+It is headless and applies no force: the hull's own model already has it. Step it once per physics tick with the hull's
+length, beam, draft and deadrise, the `BoatDynamics::Motion` of the body and the function that gives the water at a
+point. The bottom is a V at four stations, each side by itself. While a section goes in, from the touch of its keel
+until its chine is under, the wetted width sinks through the water and pushes it aside
+(H. Wagner's entry of a wedge, 1932, compared with measured
+[wedge-slamming pressures](https://arxiv.org/abs/2011.10378)).
+
+| `HullSlam::Impact` | |
+| --- | --- |
+| `count` | the blows of this side so far. A new number is a new blow |
+| `running`, `age` | the bottom is still going in, and since when. The fields below grow until it ends |
+| `speed` | m/s at which bottom and water met |
+| `volume` | m³ pushed aside |
+| `place`, `halfLength` | the middle of the struck line at the chine, on the water, and half its length |
+
+Below 1.6 m/s (`quiet`) bottom and water part softly and nothing is reported, and from 2.6 m/s (`hard`) every litre
+counts. A boat that runs in calm water or heaves slowly gives no blow. Call `reset()` after moving the body to
+another place. The volume follows from the geometry of the V and holds for a hull that goes in with nothing under it to
+slow it. It leaves out the water that piles up beside the section, which Wagner's theory adds.
+
+The engine draws the pit, the ring and the foam. The water in the air is the game's: launch it in proportion to `speed`
+and as much of it as `volume` says.
+
 ### Bow spray
 
 [`render::BowSpray`](../include/quench/render/BowSpray.h) in `quench_render` draws a

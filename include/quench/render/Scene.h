@@ -255,12 +255,12 @@ struct WakeTransom {
 // Something that strikes the water once (Scene::strikeWater): a hull that lands after a jump, what falls into the sea.
 // The water gives way in an ellipse and stands up around it, and the ring runs out as waves of its own.
 struct WaterStrike {
-    glm::vec2 position{0.0f};      // its middle (world xz, m)
-    glm::vec2 along{1.0f, 0.0f};   // the way its long axis points
-    float halfLength = 1.0f;       // m, along it
-    float halfWidth = 1.0f;        // m, across it. The ring stands up to twice as far out
-    float depth = 0.3f;            // about how deep the water gives way (m), 0: only foam
-    float foam = 0.6f;             // the share of the ellipse left white (0..1), torn towards its rim
+    glm::vec2 position{0.0f};    // its middle (world xz, m)
+    glm::vec2 along{1.0f, 0.0f}; // the way its long axis points
+    float halfLength = 1.0f;     // m, along it
+    float halfWidth = 1.0f;      // m, across it. The ring stands up to twice as far out
+    float depth = 0.3f;          // about how deep the water gives way (m), 0: only foam
+    float foam = 0.6f;           // the share of the ellipse left white (0..1), torn towards its rim
 };
 
 // Rect, Disk and Tube are area lights: an emitting rectangle, disk or cylinder (a light strip, a neon tube).
