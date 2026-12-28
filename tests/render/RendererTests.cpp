@@ -5699,6 +5699,56 @@ QUENCH_TEST(renderer_local_light_shadow_maps) {
     CHECK(named, "the fallback names the unshadowed lights");
 }
 
+// A rail occupies a single column of a coarse spot map. Look at its shadow from below the rail. A filter
+// with holes between its taps splits the shadow in two, with a bright line exactly where it should be darkest.
+QUENCH_TEST(renderer_spot_shadow_footprint) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    settings.localLightShadows = 1;
+    settings.localShadowMapsOnly = true;
+    settings.localShadowMapSize = 64;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    if (!renderer->effects().localShadowMaps) QUENCH_SKIP("no shadow array");
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    const MaterialId grey = scene.addMaterial({.baseColor = glm::vec4(0.7f, 0.7f, 0.7f, 1.0f), .roughness = 1.0f});
+    scene.addInstance({.mesh = addMesh(scene, planeMesh(glm::vec2(12.0f))), .material = grey});
+    const auto box = [&](glm::vec3 extent, glm::vec3 p) {
+        scene.addInstance({.mesh = addMesh(scene, boxMesh(extent)),
+                           .material = grey,
+                           .transform = glm::translate(glm::mat4(1.0f), p)});
+    };
+    // A ground texel is about 12 cm wide. The rail is halfway between the light and floor.
+    box({0.022f, 0.01f, 0.56f}, {0.031f, 2.0f, 0.0f});
+    scene.addLight({.type = LightType::Spot,
+                    .color = glm::vec3(1.0f),
+                    .intensity = 24.0f,
+                    .position = {0, 4, 0},
+                    .direction = {0, -1, 0},
+                    .range = 6.0f,
+                    .innerAngle = 0.55f,
+                    .outerAngle = std::atan(0.9f)});
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const View view = lookAt({0, 0.9f, 0}, {0, 0, 0}, {0, 0, -1});
+    const auto under = renderOnce(device, *renderer, scene, view, *target);
+    REQUIRE(under.size() == kSize * kSize && renderer->stats().localShadowMaps == 1, "one spot map");
+    const auto sample = [&](float x) { return sum(at(under, pixelOf(view, {x, 0, 0}))); };
+    const int left = sample(-0.062f), middle = sample(0.062f), right = sample(0.185f), open = sample(0.36f);
+    CHECK(middle + 12 < std::min(left, right) && std::max(left, right) + 10 < open,
+          "one dark centre with two softer shoulders: %d %d %d, open %d", left, middle, right, open);
+
+    // From under a step 9 cm off the floor. A fixed normal offset can lift the receiver through the step.
+    box({0.65f, 0.01f, 0.65f}, {0, 0.09f, 0});
+    View close = lookAt({0, 0.05f, 0}, {0, 0, 0}, {0, 0, -1});
+    close.nearPlane = 0.01f;
+    const auto contact = renderOnce(device, *renderer, scene, close, *target);
+    REQUIRE(contact.size() == kSize * kSize, "ground below the step");
+    const int dark = sum(at(contact, {int(kSize / 2), int(kSize / 2)}));
+    CHECK(dark * 4 < open, "the step shades the ground: %d, open %d", dark, open);
+}
+
 // Indirect light: the sun lights a red wall and the ground; the ground in front of the wall turns red with the probe
 // grid and with traced indirect light, not with the sky's (zero) ambient light.
 QUENCH_TEST(renderer_indirect_light_bounces) {

@@ -1533,8 +1533,11 @@ for the rays. `ActiveEffects::localShadowMaps` is that count; `RenderStats::loca
   skinned instances are posed. Game passes of `PassStage::Shadow` draw into the cascades only.
 - **Lookup.** `surface_local_shadows_fs` (`SurfaceDesc::localShadowFragmentShader`: `surface_fs` with
   `QUENCH_SURFACE_LOCAL_SHADOWS` 1) reads each mapped light's map once per pixel before the light loop
-  (`quenchLocalShadows` in `Surface.hlsli`, `quenchLocalShadow` in `Shadows.hlsli`): the point moved along its normal
-  by 1.5 texels at its depth, four bilinear comparisons two texels apart (`Gather`, 4 x 4 texels), into the light's
+  (`quenchLocalShadows` in `Surface.hlsli`, `quenchLocalShadow` in `Shadows.hlsli`): a normal offset of 0.15 to 1.5 texels at its
+  depth, scaled by the sine of the incidence angle with a 0.1 floor. This keeps the receiver close to low
+  casters under a high lamp. Four adjacent 2 x 2 gathers cover a 4 x 4 square. A smooth separable kernel
+  weights all sixteen comparisons by distance to their texel centres, so a narrow caster stays darkest on
+  its axis throughout a texel crossing. The result goes into the light's
   channel as the traced shadows have (`LocalLight::cone.y`; `shape`: x the first layer + 1, y the spot map's
   tangent of half its angle or 0 for six maps, z the near plane). Fragment texture and sampler 13,
   `FrameUniforms::localShadows` (texels, their inverse, the normal offset, the cube faces' tangent). The renderer

@@ -101,7 +101,22 @@ float quenchLocalShadowTap(Texture2DArray<float> maps, SamplerState s, float2 uv
     return lerp(lerp(lit.w, lit.z, f.x), lerp(lit.x, lit.y, f.x), f.y);
 }
 
-// 1 = lit: four bilinear taps two texels apart (4 x 4 texels). P and N in world space.
+// Separable smooth tent of radius two. On either axis the two alternating
+// pairs each sum to one half, including at the boundary between texels.
+float4 quenchLocalShadowWeights(float f) {
+    const float2 a = 0.5 * float2(2.0 - f, 1.0 + f);
+    const float2 w = 0.5 * a * a * (3.0 - 2.0 * a);
+    return float4(0.5 - w.y, w.x, w.y, 0.5 - w.x);
+}
+
+float quenchLocalShadowQuad(Texture2DArray<float> maps, SamplerState s, float2 centre, float layer, float z,
+                            float2 wx, float2 wy) {
+    const float4 d = maps.Gather(s, float3(centre * quenchFrame.localShadows.y, layer));
+    return dot(step(z, d), wx.xyyx * wy.yyxx);
+}
+
+// 1 = lit. Compare all sixteen depths before weighting them. At the centre
+// of a texel the four gathers must still include that texel. P and N in world space.
 float quenchLocalShadow(Texture2DArray<float> maps, SamplerState s, LocalLight light, float3 P, float3 N) {
     const bool cube = light.shape.y <= 0.0;
     const float tanHalf = cube ? quenchFrame.localShadows.w : light.shape.y;
@@ -110,8 +125,12 @@ float quenchLocalShadow(Texture2DArray<float> maps, SamplerState s, LocalLight l
     if (dot(toP, toP) >= light.positionRange.w * light.positionRange.w) return 1.0;
     const float3 a = abs(toP);
     const float depth = cube ? max(a.x, max(a.y, a.z)) : dot(toP, light.direction.xyz);
-    const float3 v =
-        toP + N * (2.0 * max(depth, 0.0) * tanHalf * quenchFrame.localShadows.y * quenchFrame.localShadows.z);
+    // At normal incidence the footprint is almost flat in depth. Keep only a
+    // small offset there so the receiver does not rise through low casters.
+    const float facing = dot(toP, N);
+    const float sin2 = saturate(1.0 - facing * facing / max(dot(toP, toP) * dot(N, N), 1e-10));
+    const float bias = quenchFrame.localShadows.z * sqrt(max(sin2, 0.01));
+    const float3 v = toP + N * (2.0 * max(depth, 0.0) * tanHalf * quenchFrame.localShadows.y * bias);
     float3 forward = light.direction.xyz;
     float3 up = abs(forward.y) < 0.99 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
     float layer = light.shape.x - 1.0;
@@ -141,11 +160,14 @@ float quenchLocalShadow(Texture2DArray<float> maps, SamplerState s, LocalLight l
     if (any(abs(ndc) >= 1.0)) return 1.0;
     const float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
     const float ref = zFar * (z - zNear) / (z * (zFar - zNear));
-    const float o = quenchFrame.localShadows.y;
-    return 0.25 * (quenchLocalShadowTap(maps, s, uv + float2(-o, -o), layer, ref) +
-                   quenchLocalShadowTap(maps, s, uv + float2(o, -o), layer, ref) +
-                   quenchLocalShadowTap(maps, s, uv + float2(-o, o), layer, ref) +
-                   quenchLocalShadowTap(maps, s, uv + float2(o, o), layer, ref));
+    const float2 t = uv * quenchFrame.localShadows.x - 0.5;
+    const float2 p = floor(t);
+    const float4 x = quenchLocalShadowWeights(t.x - p.x);
+    const float4 y = quenchLocalShadowWeights(t.y - p.y);
+    return quenchLocalShadowQuad(maps, s, p, layer, ref, x.xy, y.xy) +
+           quenchLocalShadowQuad(maps, s, p + float2(2, 0), layer, ref, x.zw, y.xy) +
+           quenchLocalShadowQuad(maps, s, p + float2(0, 2), layer, ref, x.xy, y.zw) +
+           quenchLocalShadowQuad(maps, s, p + 2.0, layer, ref, x.zw, y.zw);
 }
 
 // Area lights (rect, disk, tube) with shadow maps: a cube of maps around the light's center in the light's own frame
