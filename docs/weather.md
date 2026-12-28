@@ -1029,7 +1029,7 @@ cube ranges together. "Before" is the build of 2026-12-27. Its `Clouds::Layer`, 
 | A storm from above | 3.3 -> 3.4 to 4.0 | 2.1, 0.3 to 0.5, 0.3 to 0.4 | 2.7 to 2.9 |
 
 Two runs each, the lowest quarter of some sixteen short regions, with another program on the GPU part of the time. The
-shafts of a shower over a sea (`rain_shafts`) went from 1.45 to 2.2 ms within the rain and from 0.5 to 1.7 at 4 km, where
+shafts of a shower over a sea (`rain_shafts`) went from 1.45 to 3.4 ms within the rain and from 0.5 to 2.2 at 4 km, where
 the wider curtain now fills most of the picture. With the camera turned away from it they take 0.6. The foam of a gale adds 1.0 ms to the water
 from 6 m over it and 0.4 from 260 m.
 
