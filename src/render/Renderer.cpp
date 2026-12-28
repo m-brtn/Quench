@@ -5815,6 +5815,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
              .depth = &depth,
              .weatherMap = clouds.weatherMap(),
              .weatherMapUv = clouds.weatherMapPlace(),
+             .cloudMap = clouds.heapMap(),
+             .cloudMapPlace = clouds.heapPlace(),
              .cloudBase = clouds.rainTop(),
              .density = std::max(0.f, settings.rainShaftDensity),
              .rainbow = settings.rainbow,

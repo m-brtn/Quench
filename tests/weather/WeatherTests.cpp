@@ -684,8 +684,9 @@ QUENCH_TEST(weather_wind_offset_and_period) {
     CHECK(seam < 0.05f && ordinary < 0.05f, "the wind jumps: %.4f at the period, %.4f elsewhere", seam, ordinary);
 }
 
-// Lightning: flashes only where a cumulonimbus rains, within its core, at about the rate asked for; the same flashes
-// however a span is cut and from a later time; none at lightning 0 or from a shower that is not a storm.
+// Lightning: flashes only where a cumulonimbus rains, within its core, at about the rate asked for, one over before the
+// next begins; the same flashes however a span is cut and from a later time; none at lightning 0 or from a shower that
+// is not a storm. A flash has one channel at a time.
 QUENCH_TEST(weather_lightning) {
     Settings s = clearSky();
     s.wind = {.direction = {1.0f, 0.0f}, .speed = 5.0f};
@@ -727,28 +728,82 @@ QUENCH_TEST(weather_lightning) {
     CHECK(same, "later: %zu flashes in the last minute, %zu before", out.size(), expected);
     w.strikes({30000.0f, 0.0f}, 5000.0f, 940.0, 1000.0, out);
     CHECK(out.empty(), "%zu flashes far from the storm", out.size());
-    // The flicker of a flash: dark before it, two to four strokes, dark again after kFlashLength.
+    double closest = 1e9;
+    int grounded = 0;
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        grounded += all[i].ground ? 1 : 0;
+        if (i > 0) closest = std::min(closest, all[i].time - all[i - 1].time);
+    }
+    std::printf("  %d of %zu reach the ground, the closest two are %.2f s apart\n", grounded, all.size(), closest);
+    CHECK(closest >= Weather::kFlashApart, "two flashes %.3f s apart", closest);
+
+    // The flicker of a flash: dark before it, one to five strokes, dark again after kFlashLength. While a channel is
+    // bright no other one is: the second opens when the first has faded.
     REQUIRE(!all.empty(), "no flashes");
-    int fewest = 9, most = 0;
-    for (const Strike& k : all) {
-        int strokes = 0;
-        float previous = Weather::flash(k, k.time - 0.001), rising = 0.0f;
+    int fewest = 9, most = 0, single = 0, strokesInAll = 0, forked = 0, flickered = 0;
+    float overlap = 0.0f, nearest = 1e9f, widest = 0.0f;
+    for (int k = 0; k < 600; ++k) {
+        const Strike strike{.time = 100.0 + 1.37 * double(k), .brightness = 0.8f, .ground = k % 3 != 0};
+        int strokes = 0, channel = strike.ground ? 0 : -1;
+        float previous = Weather::flash(strike, strike.time - 0.001), rising = 0.0f;
+        bool wrong = false;
         for (double age = 0.0; age < Weather::kFlashLength; age += 0.001) {
-            const float light = Weather::flash(k, k.time + age);
-            if (light > previous + 0.05f && rising <= 0.0f) ++strokes;
-            rising = light - previous;
-            previous = light;
+            const Stroke now = Weather::stroke(strike, strike.time + age);
+            if (now.light > previous + 0.05f && rising <= 0.0f) ++strokes;
+            if (now.channel != channel) {
+                wrong |= channel != 0 || now.channel != 1;
+                channel = now.channel;
+                overlap = std::max(overlap, previous / strike.brightness);
+                const float aside = glm::length(now.position - strike.position);
+                nearest = std::min(nearest, aside);
+                widest = std::max(widest, aside);
+                ++forked;
+            }
+            rising = now.light - previous;
+            previous = now.light;
         }
         fewest = std::min(fewest, strokes);
         most = std::max(most, strokes);
-        CHECK(Weather::flash(k, k.time - 0.01) == 0.0f &&
-                  Weather::flash(k, k.time + Weather::kFlashLength + 1e-6) == 0.0f &&
-                  Weather::flash(k, k.time) >= k.brightness,
-              "a flash at %.3f s: %.3f before, %.3f at, %.3f after", k.time, double(Weather::flash(k, k.time - 0.01)),
-              double(Weather::flash(k, k.time)), double(Weather::flash(k, k.time + Weather::kFlashLength + 1e-6)));
+        single += strokes == 1 ? 1 : 0;
+        strokesInAll += strokes;
+        ++flickered;
+        CHECK(!wrong, "a flash at %.3f s went from one channel to another out of turn", strike.time);
+        const float before = Weather::flash(strike, strike.time - 0.01), at = Weather::flash(strike, strike.time),
+                    after = Weather::flash(strike, strike.time + Weather::kFlashLength + 1e-6);
+        CHECK(before == 0.0f && after == 0.0f && at >= strike.brightness,
+              "a flash at %.3f s: %.3f before, %.3f at, %.3f after", strike.time, double(before), double(at),
+              double(after));
     }
-    std::printf("  strokes per flash: %d to %d\n", fewest, most);
-    CHECK(fewest >= 2 && most <= 4, "%d to %d strokes", fewest, most);
+    std::printf(
+        "  strokes per flash: %d to %d, %.2f on average, %d %% with one; %d of 400 open a second channel, %.0f to "
+        "%.0f m aside, over what is left of the first (%.2f)\n",
+        fewest, most, double(strokesInAll) / double(flickered), 100 * single / flickered, forked, double(nearest),
+        double(widest), double(overlap));
+    CHECK(fewest == 1 && most <= 5 && single * 5 > flickered && single * 2 < flickered, "%d to %d strokes", fewest,
+          most);
+    CHECK(forked > 60 && forked < 160 && overlap < 0.2f && nearest > 1000.0f && widest < 3500.0f,
+          "%d second channels, the first still at %.2f", forked, double(overlap));
+
+    // A sky that is a storm everywhere: many candidates, and still one flash at a time.
+    Settings everywhere;
+    everywhere.coverage = 1.0f;
+    everywhere.type = CloudType::Cumulonimbus;
+    everywhere.typeVariation = 0.0f;
+    everywhere.precipitation = 1.0f;
+    Weather front(everywhere);
+    front.setTime(600.0);
+    front.strikes({0.0f, 0.0f}, 0.5f * Weather::kFlashNear, 540.0, 600.0, part);
+    front.strikes({0.0f, 0.0f}, 1.5f * Weather::kFlashNear, 540.0, 600.0, out);
+    double least = 1e9;
+    for (std::size_t i = 0; i < out.size(); ++i)
+        for (std::size_t k = i + 1; k < out.size(); ++k)
+            if (glm::length(out[i].position - out[k].position) < Weather::kFlashNear)
+                least = std::min(least, out[k].time - out[i].time);
+    std::printf("  a front: %zu flashes a minute within 10 km, %zu within 30 km, neighbours at least %.2f s apart\n",
+                part.size(), out.size(), least);
+    CHECK(part.size() >= 2 && part.size() <= 12 && out.size() >= 25 && out.size() <= 70 &&
+              least >= Weather::kFlashApart,
+          "%zu and %zu flashes, %.3f s apart", part.size(), out.size(), least);
 
     // A frame's query: 30 km around, 1/60 s.
     const auto start = std::chrono::steady_clock::now();

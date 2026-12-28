@@ -78,6 +78,10 @@ public:
     // The height (m) at which the rain leaves the clouds: over the base where each cloud stands on a foot of its own
     // (cloudFoot in clouds.hlsl), or there would be a gap between a shower and its cloud.
     float rainTop() const { return m_uniforms.layer.x + (m_uniforms.march.w > 0.5f ? 260.0f : 0.0f); }
+    // How high the clouds stand over each place, from above (r: km over their base, below 0 beside them), and where it
+    // is read: xy how far the air has moved (m), z 1 / its size (1/m), 0 without it (Clouds::Layer).
+    gpu::TextureSamplerBinding heapMap() const { return {m_heapMap, m_noiseSampler}; }
+    glm::vec4 heapPlace() const;
     // For what is drawn after drawOver() (no texture without it, but for the volumetric clouds): the clouds along each
     // view ray. marched(): the volumetric ones' light (premultiplied radiance, transmittance in a; none for a storm's
     // bank from below, which stormSky lights). where(): at what distances they are (quenchCloudsTaken in

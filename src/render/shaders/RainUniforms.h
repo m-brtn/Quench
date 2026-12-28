@@ -27,6 +27,7 @@ struct QUENCH_ALIGN16 RainUniforms {
     float4 sun;        // rgb: the sun's irradiance (0: none), w: the share a drop sends forward toward the camera
     float4 shafts;     // x: steps, y: the cloud base (m), z: extinction at precipitation 1 (1/m), w: nearest (m)
     float4 weatherMap; // the clouds' weather map: xy its corner (world xz, m), z: 1 / its size (1/m), w: texels / m
+    float4 cloudMap;   // the clouds from above: xy how far the air has moved (m), z: 1 / its size (1/m), 0 without it
     float4 rainbow;    // x: 1 to draw it, y: its strength, z: the frame's number (mod 4096: where the shafts' march
                        // reads its noise), w: the shafts' scale (target pixels per shaft texel along each axis)
     float4 target;     // xy: the size of the target drawn (pixels), zw: 1 / it; for the shafts the HDR image's

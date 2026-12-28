@@ -645,6 +645,11 @@ float cloudFoot(float2 pa) {
 float4 cloudColumn(float2 xz, float from) {
     float4 w = cloudWeather(xz, 0.0);
     w.w = cloudFoot(xz - cloud.air.xy);
+    // The rain cools and moistens the air under its cloud, whose base comes down there, unevenly.
+    [branch] if (cloud.march.w > 0.5 && w.z > 0.0 && cloud.drift.z <= 0.0) {
+        const float2 sunk = cloudWave((xz - cloud.air.xy) * float2(0.0021, 0.0017) + float2(0.61, 0.09));
+        w.w -= saturate(w.z * 1.6) * (42.0 + 24.0 * (sunk.x + sunk.y));
+    }
     [branch] if (cloud.march.w > 0.5 && (w.x > from || (w.x > 0.002 && w.y < 0.27))) {
         // Over a warm sea the wind draws the clouds out and lines them up in streets, with stretches of open water
         // between them.
@@ -1620,8 +1625,11 @@ float cloudDensity(inout CloudBody b, bool detail, float distance) {
     d *= lerp(1.0, lerp(0.35, 1.0, smoothstep(0.12, 0.7, b.size)), b.solid);
     // Droplets grow as the air rises: thinner at the base, but who has come fifty metres into it sees the ground no
     // more. Its billows hang down unevenly, and it begins with nothing: seen from its own height an even base is a cut.
+    // Over a shower it is looser still: the rain has washed the level edge away, and shreds hang into it.
+    const float rains = cloud.march.w > 0.5 ? (1.0 - cloud.drift.z) * saturate(b.rain * 1.6) : 0.0;
+    const float hangs = lerp(200.0, 380.0, rains) * (b.swell + 0.28);
     const float wet = lerp(lerp(0.65 * b.heaped, 1.0, saturate(b.ht * b.thickness / 160.0)),
-                           pow(saturate((b.low + kCloudRags - 200.0 * (b.swell + 0.28)) / 150.0), 1.2), b.solid);
+                           pow(saturate((b.low + kCloudRags - hangs) / lerp(150.0, 430.0, rains)), 1.2), b.solid);
     return d * wet * (1.0 - 0.6 * b.age);
 }
 
@@ -2600,33 +2608,30 @@ float channelBend(float y, float seed) {
 }
 
 // Tangent plane of the flash. Heights and lateral offsets in units of its
-// height above the horizon. Close forks are bright, failed leaders taper off.
+// height above the horizon.
 float stormBolt(float3 dir, float transmission) {
     const float3 flash = quenchFrame.lightning.xyz;
     const float width = length(flash.xz);
     if (dir.y < 0.0 || width < 0.01 || dot(dir.xz, flash.xz) <= 0.0) return 0.0;
+    if (quenchFrame.lightningColor.w <= 0.0) return 0.0; // it stays in the cloud
     const float2 axis = flash.xz / width;
     const float x = dot(dir.xz, float2(-axis.y, axis.x));
     const float y = dir.y / max(0.01, flash.y);
     if (abs(x) > 0.65 * flash.y || y > 1.15) return 0.0;
-    const float seed = quenchFrame.lightningColor.w;
+    const float key = floor(quenchFrame.lightningColor.w);
+    const float branches = frac(quenchFrame.lightningColor.w) / 0.95;
     // A subpixel core filtered by the pixel footprint. Keep scattered light
     // separate so that increasing flash energy barely widens the white line.
     const float footprint = quenchFrame.screen.w * 0.41;
     const float sigma = sqrt(footprint * footprint + 0.00019 * 0.00019);
-    const float multi = hash12(float2(seed, 8.0));
-    float glow = 0.0;
-    for (int k = 0; k < 3; ++k) {
-        if ((k == 1 && multi < 0.35) || (k == 2 && multi < 0.69)) break;
-        const float key = seed + float(k) * 67.0;
-        const float2 shape = hash22(float2(key, 0.27));
-        const float offset = (k == 0 ? 0.0 : (k == 1 ? 1.0 : -1.0)) * (0.13 + 0.16 * shape.x);
-        const float lean = (shape.y - 0.5) * 0.24;
-        const float bend = channelBend(y, key);
-        const float lateral = x - (offset + lean * y) * flash.y;
-        const float d = abs(lateral - bend * flash.y);
-        const float r = d / sigma;
-        float stroke = exp(-0.5 * r * r) + 0.024 * exp(-d * 285.0) + 0.0026 * exp(-d * 57.0);
+    // One channel. Another one beside it belongs to a later stroke (Weather::stroke), when this one is dark.
+    const float lean = (hash12(float2(key, 0.27)) - 0.5) * 0.24;
+    const float lateral = x - lean * y * flash.y;
+    const float d = abs(lateral - channelBend(y, key) * flash.y);
+    const float r = d / sigma;
+    float glow = exp(-0.5 * r * r) + 0.024 * exp(-d * 285.0) + 0.0026 * exp(-d * 57.0);
+    // The leader that found the way to the ground had tried others. They light up with the first stroke only.
+    [branch] if (branches > 0.01) {
         for (int j = 0; j < 6; ++j) {
             const float2 split = hash22(float2(key, float(j) + 0.43));
             const float root = 0.085 + (float(j) + split.x) * 0.126;
@@ -2638,9 +2643,8 @@ float stormBolt(float3 dir, float transmission) {
                                channelBend(t * 3.7, key + 41.0 + j) * (0.38 * saturate(t * 70.0));
             const float dist = (lateral - twig * flash.y) / sigma;
             const float taper = 1.0 - t / reach;
-            stroke += (0.082 * exp(-0.82 * dist * dist) + 0.004 * exp(-0.38 * abs(dist))) * taper * taper;
+            glow += branches * (0.082 * exp(-0.82 * dist * dist) + 0.004 * exp(-0.38 * abs(dist))) * taper * taper;
         }
-        glow += stroke * (k == 0 ? 1.0 : (k == 1 ? 0.58 : 0.34));
     }
     // A low shelf in front hides the channel. Below the base the cloud
     // image belongs to the storm *behind* the stroke.

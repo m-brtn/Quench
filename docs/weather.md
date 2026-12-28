@@ -294,10 +294,11 @@ clouds for a flight through the cloud base. With the two-dimensional fallback th
 and in a grey light, and the light comes back from 350 to 700 m over the base. From the cloud base up the storm's
 marched clouds take over ([next section](#storms-seen-from-above)).
 
-With `lightning` enabled, the brightest active weather strike lights the bank and the air under it. A seed from
-its time gives one to three channels with independent slants, bends and tapering branches. Return strokes
-follow the same paths. The white core is filtered at the render resolution. Two wider falloffs model the
-light scattered near it. An opaque shelf can hide part of a discharge below the lit cloud top. The channels
+With `lightning` enabled, the brightest active weather strike lights the bank and the air under it. A flash that
+reaches the ground shows one channel at a time (`Weather::stroke`). A seed from its time gives the channel its slant and
+bends, and return strokes retrace it. Its side branches light up with the first stroke and are gone 0.1 s later. Where a
+later stroke opens a channel of its own beside the first, the first has gone dark. The white core is filtered at the
+render resolution. Two wider falloffs model the light scattered near it. An opaque shelf can hide part of a discharge below the lit cloud top. The channels
 project down to the horizon with approximate occlusion by the cloud layer. They are sky shading, with no
 ground intersection. The water reflects a broadened column in the direction of the flash. Both evaluate the
 flash each frame outside the clouds' history and the sky cube.
@@ -854,13 +855,25 @@ occlusion map's direction) carry the mean wind, not the gusts.
   cumulonimbus raining heavily, in the field or as a cell. Candidates on a lattice of 2 km squares in the air's
   coordinates (the flashes drift with their storms) and whole seconds, each with a chance of 0.04 times the rate,
   kept by how stormy the weather is there and then; so a flash is a pure function of the weather and its time, and
-  every query of a span gives the same flashes, however the span is cut. Measured: 2.3 flashes a minute from a
-  raining cumulonimbus cell of 3.2 km radius at rate 1; a frame's query 0.001 to 0.002 ms. `Weather::flash(strike,
-  time)` is its light: two to four return strokes 40 to 120 ms apart, each fading in 30 ms, and the channel's glow,
-  dark again after 1.2 s.
-  The rate is per storm area: a field that is a storm everywhere flashes all over it, about 700 times a minute
+  every query of a span gives the same flashes, however the span is cut. Two flashes within `kFlashNear` (20 km) of
+  each other are at least `kFlashApart` (1.5 s) apart, so that one is over before the next begins: of two candidates
+  that are closer the one with the lower rank of its own goes ahead. `Weather::stroke(strike, time)` is what a flash
+  shows at a moment: its light (one to five return strokes, each fading in 30 ms, and the channel's glow, dark again
+  after 1.2 s; `Weather::flash` is this alone), where the channel that glows now meets the ground, its number and how
+  much its side branches glow. Half of the flashes reach the ground (`Strike::ground`), the others light the cloud from
+  inside. In nature five to ten times as many stay in the cloud as come down
+  ([NSSL](https://www.nssl.noaa.gov/education/svrwx101/lightning/types/)): a simplification.
+
+  The strokes follow measurements of 1174 flashes
+  ([Poelman et al. 2021](https://nhess.copernicus.org/articles/21/1909/2021/)). A third of them have a single stroke, the
+  others three or four with 85 ms between them on average, and the whole flash takes 0.37 s. In more than half of these
+  a stroke, mostly the second, strikes a new place, after a pause somewhat longer than between the strokes of one
+  channel. Here a quarter of the flashes with several strokes do so, 1.2 to 3.2 km from the first place (the distance
+  is an estimate), and the pause is 0.22 to 0.38 s: at the usual one the eye takes the two for one flash with two
+  channels. Until 0.44.0 a flash drew up to three channels at the same moment.
+  The rate is per storm area: a field that is a storm everywhere flashed all over it, about 700 times a minute
   within 25 km at rate 1 (Serein Baths' thunderstorm preset, 2026-12-09: 344 in 30 s, 708 in 60 s; the user: "like
-  a strobe at a disco"). A game with such a sky lowers the rate: Serein Baths' 0.016 gives 26 flashes in 5 minutes
+  a strobe at a disco"). `kFlashApart` now caps that at some thirty a minute there. A game with such a sky lowers the rate: Serein Baths' 0.016 gives 26 flashes in 5 minutes
   within 15 km.
 - **The lightning's light** (`RenderSettings::lightning`, off by default, with clouds): the flashes within 30 km
   light the scene's ambient light from the sky (and a third of it from the ground), halving at 2 km, and glow in
@@ -1168,7 +1181,8 @@ without missed intervals with the thermal reaction on.
   afar a snow shower's shaft still reads as a band with a flat top (its column has vertical sides and ends at the
   flat cloud base), and in a dark storm the streaks are hard to see, as real rain is.
 - The wind: the plants sway in their vertex shader only (motion vectors, acceleration structures and rays see them
-  upright); no slowdowns behind terrain or buildings; bolts only under the storm deck, no flash in the sky cube; thunder is
+  upright); no slowdowns behind terrain or buildings; bolts only under the storm deck, no flash in the sky cube; a flash
+  that starts beyond 20 km from another can still fall on the same moment; thunder is
   one sound per flash, not echoes from the terrain; `WindDrag` has no torque, lift or shelter.
 - The traced effects see an overcast amount, not the clouds (above); the probe grid does not pick up single clouds.
 - Cloud shadows are a 24 km map on one plane (`cloudShadowHeight`, 0 by default): a surface far above or below it

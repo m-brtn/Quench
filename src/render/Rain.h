@@ -69,6 +69,8 @@ public:
         const gpu::Texture* depth = nullptr;
         gpu::TextureSamplerBinding weatherMap; // the clouds' (precipitation in b)
         glm::vec4 weatherMapUv{0.0f};          // xy: its corner (world xz), z: 1 / its size, w: texels per metre
+        gpu::TextureSamplerBinding cloudMap;   // the clouds from above (CloudRenderer::heapMap)
+        glm::vec4 cloudMapPlace{0.0f};
         float cloudBase = 1500.0f;
         float density = 1.f;
         bool rainbow = false;

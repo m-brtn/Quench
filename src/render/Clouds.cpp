@@ -580,15 +580,15 @@ bool CloudRenderer::ensureHeaps(bool solids) {
                                            .name = "render cloud heaps (3D) level"});
     }
     made = made && (!solids || createTexture(m_heapMiddle.level, {.format = kSolidFormat,
-                                                      .usage = TextureUsage::ColorTarget,
-                                                      .width = kMiddleTexels,
-                                                      .height = kMiddleTexels,
-                                                      .name = "render cloud heaps (3D) middle"}));
+                                                                  .usage = TextureUsage::ColorTarget,
+                                                                  .width = kMiddleTexels,
+                                                                  .height = kMiddleTexels,
+                                                                  .name = "render cloud heaps (3D) middle"}));
     made = made && (m_heapMap || createTexture(m_heapMap, {.format = kCloudFormat,
-                                             .usage = kTargetSampled,
-                                             .width = kHeapMapSize,
-                                             .height = kHeapMapSize,
-                                             .name = "render cloud heaps"}));
+                                                           .usage = kTargetSampled,
+                                                           .width = kHeapMapSize,
+                                                           .height = kHeapMapSize,
+                                                           .name = "render cloud heaps"}));
     if (made) return true;
     m_heapMap = {};
     m_heapSolids = {};
@@ -789,7 +789,8 @@ void CloudRenderer::render(gpu::CommandBuffer& commands, const RenderSettings& s
     const shader::WeatherUniforms& wu = weather.uniforms();
     Clouds mode = frame.mode;
     if (!ensureHigh(commands)) return;
-    if (marchedClouds(mode) && !(ensureNoise(commands) && ensureHeaps(mode == Clouds::Volumetric))) mode = Clouds::Layer;
+    if (marchedClouds(mode) && !(ensureNoise(commands) && ensureHeaps(mode == Clouds::Volumetric)))
+        mode = Clouds::Layer;
     if (!m_weatherMap && !createTexture(m_weatherMap, {.format = kWeatherFormat,
                                                        .usage = kTargetSampled,
                                                        .width = kWeatherMapSize,
@@ -1181,16 +1182,22 @@ void CloudRenderer::render(gpu::CommandBuffer& commands, const RenderSettings& s
         float light = 0.0f, brightest = 0.0f, channel = 0.0f;
         glm::vec3 toward(0.0f, 1.0f, 0.0f);
         for (const weather::Strike& s : m_strikes) {
-            const float flash = weather::Weather::flash(s, now);
+            const weather::Stroke stroke = weather::Weather::stroke(s, now);
+            const float flash = stroke.light;
             if (flash <= 0.0f) continue;
             ++stats.lightningFlashes;
-            const float distance = glm::length(s.position - camXz);
+            const float distance = glm::length(stroke.position - camXz);
             light += flash / (1.0f + distance * distance / (kFlashNear * kFlashNear));
             const float glow = flash / (1.0f + distance * distance / (kGlowNear * kGlowNear));
             if (glow > brightest) {
                 brightest = glow;
-                if (stormSky && marchedClouds(mode)) channel = 4097.0f + float(std::fmod(s.time, 4096.0));
-                toward = glm::normalize(glm::vec3(s.position.x, wu.layer.x + kFlashAboveBase, s.position.y) - cam);
+                // The channel's own number, and in its fraction how much its side branches glow.
+                channel = 0.0f;
+                if (stormSky && marchedClouds(mode) && stroke.channel >= 0)
+                    channel = 1.0f + float(std::fmod(std::floor(s.time * 64.0) + 1543.0 * stroke.channel, 8192.0)) +
+                              0.95f * stroke.branches;
+                toward =
+                    glm::normalize(glm::vec3(stroke.position.x, wu.layer.x + kFlashAboveBase, stroke.position.y) - cam);
             }
         }
         if (brightest > 0.0f) {
@@ -1298,6 +1305,11 @@ gpu::TextureSamplerBinding CloudRenderer::where() const {
 gpu::TextureSamplerBinding CloudRenderer::through() const {
     if (!marchedClouds(m_skyMode)) return where();
     return {m_historyValid ? m_history[std::size_t(m_historyIndex)] : m_march, m_linearSampler};
+}
+
+glm::vec4 CloudRenderer::heapPlace() const {
+    return glm::vec4(m_uniforms.air.x, m_uniforms.air.y,
+                     m_heapMap && marchedClouds(m_lastMode) ? m_uniforms.heaps.z : 0.0f, 0.0f);
 }
 
 glm::vec4 CloudRenderer::weatherMapPlace() const {
