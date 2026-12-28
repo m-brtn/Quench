@@ -246,17 +246,26 @@ ShadowMode shadowModeOf(const MaterialDesc& m) {
     return ShadowMode::Solid;
 }
 
+enum class DepthPass { Cascade, Occluder, Local, Count };
+
+const char* depthPassName(DepthPass pass) {
+    if (pass == DepthPass::Occluder) return "rain occluder";
+    return pass == DepthPass::Local ? "local shadow" : "shadow";
+}
+
 // Casters in the cascades' depth: standard depth with a slope bias; with depth clamp, casters in front of the
 // cascade are flattened onto its near plane instead of clipped. The rain's occluders take no bias: the splashes stand
 // on the depth they leave, which a slope bias would sink by decimetres under slanted rain (surfaces look the map up
 // off themselves, so they need none against their own depth).
-gpu::RasterizerState shadowRasterizer(const gpu::Caps& caps, bool biased = true) {
-    if (!biased) return {.depthClip = !caps.depthClamp};
+// A local lamp has a real near plane. Clamping a bezel inside the source radius to that plane hides
+// everything the lamp should light. Clip it even on devices which can clamp the sun's casters.
+gpu::RasterizerState shadowRasterizer(const gpu::Caps& caps, DepthPass pass) {
+    if (pass == DepthPass::Occluder) return {.depthClip = !caps.depthClamp};
     return {.depthBias = true,
             .depthBiasConstant = 1.0f,
             .depthBiasSlope = 1.75f,
             .depthBiasClamp = caps.depthBiasClamp ? 0.01f : 0.0f,
-            .depthClip = !caps.depthClamp};
+            .depthClip = pass == DepthPass::Local || !caps.depthClamp};
 }
 
 struct SurfaceEntry {
@@ -273,11 +282,11 @@ struct SurfaceEntry {
     std::string name;
     std::array<FramePipeline, kVariants> pipelines;
     std::array<bool, kVariants> failed{};
-    // With shadowVertex: single / double sided, then the same for the rain's occluders.
-    std::array<FramePipeline, 4> shadowPipelines;
-    std::array<bool, 4> shadowFailed{};
-    std::array<FramePipeline, 2> maskPipelines; // cut-out and dithered casters in the depth; the rain's
-    std::array<bool, 2> maskFailed{};
+    // Each depth pass may need a different rasterizer. A shadow vertex has both single and double sided draws.
+    std::array<FramePipeline, 2 * std::size_t(DepthPass::Count)> shadowPipelines;
+    std::array<bool, 2 * std::size_t(DepthPass::Count)> shadowFailed{};
+    std::array<FramePipeline, std::size_t(DepthPass::Count)> maskPipelines;
+    std::array<bool, std::size_t(DepthPass::Count)> maskFailed{};
     std::array<FramePipeline, 2> transmittancePipelines; // single / double sided
     std::array<bool, 2> transmittanceFailed{};
     // The ray tracing prepass (camera depth): [doubleSided]; with shadowVertex, and of cut-out materials.
@@ -604,9 +613,9 @@ struct RendererImpl {
     std::vector<PassId> passOrder;
     std::uint32_t pipelineCount = 0;
 
-    FramePipeline shadowPipeline, rainOccluderPipeline, skyPipeline, velocityPipeline, velocityFrontPipeline,
-        velocityObjPipeline, velocitySkinPipeline, velocityCutoutPipeline, velocitySkinCutoutPipeline, taaPipeline,
-        bloomDownPipeline, bloomUpPipeline, depthCopyPipeline;
+    FramePipeline shadowPipeline, localCasterPipeline, rainOccluderPipeline, skyPipeline, velocityPipeline,
+        velocityFrontPipeline, velocityObjPipeline, velocitySkinPipeline, velocityCutoutPipeline,
+        velocitySkinCutoutPipeline, taaPipeline, bloomDownPipeline, bloomUpPipeline, depthCopyPipeline;
     std::array<FramePipeline, 2> depthPipelines; // the ray tracing prepass of plain surfaces: [doubleSided]
     std::array<bool, 2> depthFailed{};
     gpu::ComputePipeline skinPipeline;      // empty: skinned instances are drawn in their bind pose (logged at init)
@@ -900,8 +909,13 @@ struct RendererImpl {
     void applySettings();
     Result<FramePipeline> createPipeline(const gpu::GraphicsPipelineDesc& desc);
     const FramePipeline* surfacePipeline(SurfaceEntry& surface, std::uint32_t variant);
-    const FramePipeline* surfaceShadowPipeline(SurfaceEntry& surface, bool doubleSided, bool rainOccluder = false);
-    const FramePipeline* surfaceMaskPipeline(SurfaceEntry& surface, bool rainOccluder = false);
+    FramePipeline& plainCaster(DepthPass pass) {
+        if (pass == DepthPass::Occluder) return rainOccluderPipeline;
+        return pass == DepthPass::Local ? localCasterPipeline : shadowPipeline;
+    }
+    const FramePipeline* surfaceShadowPipeline(SurfaceEntry& surface, bool doubleSided,
+                                               DepthPass pass = DepthPass::Cascade);
+    const FramePipeline* surfaceMaskPipeline(SurfaceEntry& surface, DepthPass pass = DepthPass::Cascade);
     const FramePipeline* surfaceTransmittancePipeline(SurfaceEntry& surface, bool doubleSided);
     const FramePipeline* surfaceDepthPipeline(SurfaceEntry& surface, bool doubleSided, bool cutOut);
     const FramePipeline* surfaceGbufferPipeline(SurfaceEntry& surface, bool doubleSided);
@@ -1127,28 +1141,21 @@ Result<void> RendererImpl::init() {
         return {};
     };
     if (support.shadowArray) {
-        if (Result<void> r =
-                make(shadowPipeline, {.vertexShader = frame.find("shadow_vs"),
-                                      .fragmentShader = frame.find("shadow_fs"),
-                                      .vertexBuffers = {&kVertexLayout, 1},
-                                      .vertexAttributes = kPositionAttribute,
-                                      .rasterizer = shadowRasterizer(caps),
-                                      .depth = {.test = true, .write = true, .compare = gpu::CompareOp::LessOrEqual},
-                                      .depthFormat = shadowFormat,
-                                      .name = "render shadow"});
-            !r)
-            return r;
-        if (Result<void> r = make(rainOccluderPipeline,
-                                  {.vertexShader = frame.find("shadow_vs"),
-                                   .fragmentShader = frame.find("shadow_fs"),
-                                   .vertexBuffers = {&kVertexLayout, 1},
-                                   .vertexAttributes = kPositionAttribute,
-                                   .rasterizer = shadowRasterizer(caps, false),
-                                   .depth = {.test = true, .write = true, .compare = gpu::CompareOp::LessOrEqual},
-                                   .depthFormat = shadowFormat,
-                                   .name = "render rain occluder"});
-            !r)
-            return r;
+        for (const auto pass : {DepthPass::Cascade, DepthPass::Occluder, DepthPass::Local}) {
+            if (pass == DepthPass::Local && !caps.depthClamp) continue;
+            const auto name = std::format("render {}", depthPassName(pass));
+            if (Result<void> r = make(plainCaster(pass),
+                                      {.vertexShader = frame.find("shadow_vs"),
+                                       .fragmentShader = frame.find("shadow_fs"),
+                                       .vertexBuffers = {&kVertexLayout, 1},
+                                       .vertexAttributes = kPositionAttribute,
+                                       .rasterizer = shadowRasterizer(caps, pass),
+                                       .depth = {.test = true, .write = true, .compare = gpu::CompareOp::LessOrEqual},
+                                       .depthFormat = shadowFormat,
+                                       .name = name});
+                !r)
+                return r;
+        }
     }
     const ShaderBlob* fullscreen = frame.find("fullscreen_vs");
     if (Result<void> r = make(skyPipeline, {.vertexShader = fullscreen,
@@ -1459,44 +1466,44 @@ const FramePipeline* RendererImpl::surfacePipeline(SurfaceEntry& surface, std::u
     return &surface.pipelines[variant];
 }
 
-const FramePipeline* RendererImpl::surfaceShadowPipeline(SurfaceEntry& surface, bool doubleSided, bool rainOccluder) {
-    if (!surface.shadowVertex) return rainOccluder ? &rainOccluderPipeline : &shadowPipeline;
-    const int i = (rainOccluder ? 2 : 0) + (doubleSided ? 1 : 0);
-    if (surface.shadowPipelines[std::size_t(i)]) return &surface.shadowPipelines[std::size_t(i)];
-    if (surface.shadowFailed[std::size_t(i)]) return nullptr;
+const FramePipeline* RendererImpl::surfaceShadowPipeline(SurfaceEntry& surface, bool doubleSided, DepthPass pass) {
+    if (!surface.shadowVertex) return &plainCaster(pass);
+    const std::size_t i = std::size_t(pass) * 2 + std::size_t(doubleSided);
+    if (surface.shadowPipelines[i]) return &surface.shadowPipelines[i];
+    if (surface.shadowFailed[i]) return nullptr;
     const gpu::Caps& caps = device->caps();
-    const std::string name = std::format("surface {} {}", surface.name, rainOccluder ? "rain occluder" : "shadow");
+    const std::string name = std::format("surface {} {}", surface.name, depthPassName(pass));
     Result<FramePipeline> p = createPipeline({
         .vertexShader = surface.shadowVertex,
         .fragmentShader = shaders::render_frame.find("shadow_fs"),
         .vertexBuffers = {&kVertexLayout, 1},
         .vertexAttributes = kVertexAttributes,
-        .rasterizer = shadowRasterizer(caps, !rainOccluder),
+        .rasterizer = shadowRasterizer(caps, pass),
         .depth = {.test = true, .write = true, .compare = gpu::CompareOp::LessOrEqual},
         .depthFormat = shadowFormat,
         .name = name,
     });
     if (!p) {
         log::error("render", "pipeline '{}': {}", name, p.error());
-        surface.shadowFailed[std::size_t(i)] = true;
+        surface.shadowFailed[i] = true;
         return nullptr;
     }
-    surface.shadowPipelines[std::size_t(i)] = std::move(*p);
-    return &surface.shadowPipelines[std::size_t(i)];
+    surface.shadowPipelines[i] = std::move(*p);
+    return &surface.shadowPipelines[i];
 }
 
 // Cut-out and dithered casters: the surface function runs to discard, so they take the full vertex and the material.
-const FramePipeline* RendererImpl::surfaceMaskPipeline(SurfaceEntry& surface, bool rainOccluder) {
-    const std::size_t i = rainOccluder ? 1 : 0;
+const FramePipeline* RendererImpl::surfaceMaskPipeline(SurfaceEntry& surface, DepthPass pass) {
+    const std::size_t i = std::size_t(pass);
     if (surface.maskPipelines[i]) return &surface.maskPipelines[i];
     if (surface.maskFailed[i]) return nullptr;
-    const std::string name = std::format("surface {} {} mask", surface.name, rainOccluder ? "rain occluder" : "shadow");
+    const std::string name = std::format("surface {} {} mask", surface.name, depthPassName(pass));
     Result<FramePipeline> p = createPipeline({
         .vertexShader = surface.vertex,
         .fragmentShader = surface.shadowFragment ? surface.shadowFragment : standard.shadowFragment,
         .vertexBuffers = {&kVertexLayout, 1},
         .vertexAttributes = kVertexAttributes,
-        .rasterizer = shadowRasterizer(device->caps(), !rainOccluder),
+        .rasterizer = shadowRasterizer(device->caps(), pass),
         .depth = {.test = true, .write = true, .compare = gpu::CompareOp::LessOrEqual},
         .depthFormat = shadowFormat,
         .name = name,
@@ -3963,6 +3970,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     const bool hardLocalShadows = ownShadows == 0 && channels > 0;
     // Without ray tracing: shadow maps for the nearest lights that cast shadows.
     localMaps.clear();
+    // Without depth clamp the sun's pipeline already clips to the near plane.
+    const auto localPass = device->caps().depthClamp ? DepthPass::Local : DepthPass::Cascade;
     const int mapLights = pathTracing ? 0 : effects.localShadowMaps;
     const std::uint32_t mapSize = std::clamp(settings.localShadowMapSize, 64u, 4096u);
     const float cubeTan = 1.0f + 2.0f * kLocalShadowEdge / float(mapSize);
@@ -4407,11 +4416,11 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             Item item{0, 0.0f, i, nullptr, true};
             const std::uint64_t bedMesh = std::uint64_t(inst->desc.mesh.index & 0xffffff);
             if (m.alphaCutoff > 0.0f) {
-                item.pipeline = surfaceMaskPipeline(*surface, true);
+                item.pipeline = surfaceMaskPipeline(*surface, DepthPass::Occluder);
                 item.key = (std::uint64_t(1) << 62) | (std::uint64_t(surfaceIndex & 0xfff) << 48) |
                            (std::uint64_t(inst->desc.material.index & 0xffffff) << 24) | bedMesh;
             } else {
-                item.pipeline = surfaceShadowPipeline(*surface, m.doubleSided, true);
+                item.pipeline = surfaceShadowPipeline(*surface, m.doubleSided, DepthPass::Occluder);
                 item.key = (std::uint64_t(surface->shadowVertex ? surfaceIndex : 0) << 49) |
                            (std::uint64_t(m.doubleSided ? 1 : 0) << 48) | bedMesh;
                 item.material = false;
@@ -4446,11 +4455,11 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             // The local lights' maps have no transmittance: translucent casters are dithered into them.
             Item local{0, 0.0f, i, nullptr, true};
             if (translucent || m.alphaCutoff > 0.0f) {
-                local.pipeline = surfaceMaskPipeline(*surface);
+                local.pipeline = surfaceMaskPipeline(*surface, localPass);
                 local.key =
                     (std::uint64_t(1) << 62) | (std::uint64_t(surfaceIndex & 0xfff) << 48) | materialKey | meshKey;
             } else {
-                local.pipeline = surfaceShadowPipeline(*surface, m.doubleSided);
+                local.pipeline = surfaceShadowPipeline(*surface, m.doubleSided, localPass);
                 local.key = (std::uint64_t(surface->shadowVertex ? surfaceIndex : 0) << 49) |
                             (std::uint64_t(m.doubleSided ? 1 : 0) << 48) | meshKey;
                 local.material = false;
@@ -4466,11 +4475,11 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         if (raining && !rain.idle() && sphereVisible(rainPlanes, center, radius)) {
             Item item{0, 0.0f, i, nullptr, true};
             if (m.alphaCutoff > 0.0f) {
-                item.pipeline = surfaceMaskPipeline(*surface, true);
+                item.pipeline = surfaceMaskPipeline(*surface, DepthPass::Occluder);
                 item.key =
                     (std::uint64_t(1) << 62) | (std::uint64_t(surfaceIndex & 0xfff) << 48) | materialKey | meshKey;
             } else {
-                item.pipeline = surfaceShadowPipeline(*surface, m.doubleSided, true);
+                item.pipeline = surfaceShadowPipeline(*surface, m.doubleSided, DepthPass::Occluder);
                 item.key = (std::uint64_t(surface->shadowVertex ? surfaceIndex : 0) << 49) |
                            (std::uint64_t(m.doubleSided ? 1 : 0) << 48) | meshKey;
                 item.material = false;

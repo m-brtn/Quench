@@ -5611,6 +5611,13 @@ QUENCH_TEST(renderer_local_light_shadow_maps) {
     place(plate, {-2.5f, 0.75f, 0.0f});
     place(box, 0.5f * (pointAt + minusZ));
     place(box, 0.5f * (spotAt + spotted));
+    if (maps) {
+        // Recessed fittings lie entirely before the near plane (35 and 50 mm). Clamping these casters onto
+        // the near plane blacks out the open ground as well as the shadows of the four boxes above.
+        const MeshId bezel = addMesh(scene, boxMesh(glm::vec3(0.012f, 0.002f, 0.012f)));
+        place(bezel, pointAt + 0.016f * glm::normalize(glm::vec3(-1.5f, -1.0f, 0.0f)));
+        place(bezel, spotAt + 0.024f * spotDir);
+    }
     scene.addLight(
         {.type = LightType::Point, .color = glm::vec3(1.0f), .intensity = 10.0f, .position = pointAt, .range = 3.5f});
     scene.addLight({.type = LightType::Spot,

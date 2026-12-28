@@ -1528,7 +1528,8 @@ for the rays. `ActiveEffects::localShadowMaps` is that count; `RenderStats::loca
   near plane 1 % of it (`QUENCH_AREA_SHADOW_NEAR`); `LocalLight::cone.w` is its first layer + 1. The tunnel's four
   nearest lamps at 512 are 21 layers, 21 MB.
 - **Casters** (timed range `local_shadows`, after the cascades): every instance with `castsShadows` whose bounds meet
-  a map's frustum, drawn with the cascades' shadow pipelines and depth bias. Cut-out casters keep their holes
+  a map's frustum, drawn with the cascades' depth bias. The rasterizer clips to the local map's near plane even
+  where the cascades use depth clamp. This keeps hardware inside the lamp from covering the map. Cut-out casters keep their holes
   (`surface_shadow_fs`), translucent ones are dithered into the depth (no transmittance map for local lights),
   skinned instances are posed. Game passes of `PassStage::Shadow` draw into the cascades only.
 - **Lookup.** `surface_local_shadows_fs` (`SurfaceDesc::localShadowFragmentShader`: `surface_fs` with
