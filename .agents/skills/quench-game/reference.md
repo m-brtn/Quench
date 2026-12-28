@@ -614,6 +614,8 @@ m_rainSound->update({.precipitation = m_weather.precipitation(listener),
   `Cell::snow` (0..1) gives a cell its own share whatever the temperature (a snow shower on a mild day).
   `Cell::reach` (after 0.44.0; 0.55): the share of a cell's radius that its rain covers, 0.85 for one that rains from
   nearly its whole base.
+  `Cell::shape` (after 0.44.0; 0: none): any other number gives a cell a great heap of its own over a sky of heaps, a
+  different one for each number. It rises and falls with the cell's coverage, so a shower comes out of a tower.
 - `MaterialDesc::snow = 0` keeps a material bare (a warm roof, a moving vehicle); `QUENCH_SURFACE_NO_SNOW` before
   `quench/SurfaceEntries.hlsli` keeps a surface file bare. Floors under roofs stay bare through the rain occlusion
   map; walls never take snow.

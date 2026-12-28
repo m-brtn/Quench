@@ -248,7 +248,7 @@ today (SDL GPU's Metal and Vulkan through MoltenVK, the native Metal backend, th
 
 ### Marine clouds
 
-Set `RenderSettings::marineClouds` with `Clouds::Volumetric` for broken banks over warm water.
+Set `RenderSettings::marineClouds` with `Clouds::Volumetric` or `Clouds::Relief` for broken banks over warm water.
 The weather map still supplies the coverage and cloud type. A broad noise field breaks the cover into
 streets. The wind stretches them and shears their tops. The march, the sky cube and the ground shadow map
 all use the same deformation. 
@@ -281,8 +281,8 @@ is cheaper still. The costs are in [Cost](#cost).
 
 ### Storms seen from below
 
-For a low camera looking across open water, set `RenderSettings::clouds = Clouds::Volumetric` and
-`stormSky = true`. The scene needs weather and a directional light. For moonlight, give the light a cool colour
+For a low camera looking across open water, set `RenderSettings::clouds` to `Clouds::Volumetric` or
+`Clouds::Relief` and `stormSky = true`. The scene needs weather and a directional light. For moonlight, give the light a cool colour
 and a low elevation. The [Water demo](water.md#demo-and-tests) uses 16 degrees. The wind moves the cloud field
 past the camera. The light direction affects scattering and leaves the shape of the gaps alone.
 
