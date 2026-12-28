@@ -8,6 +8,7 @@
 #          enough for the Simulator).
 #   iOS, Xcode generator (device): Xcode bundles and signs (Automatic signing with QUENCH_IOS_TEAM).
 
+option(QUENCH_STAGE_DESKTOP_ASSETS "Stage assets when building a desktop executable target" ON)
 set(QUENCH_IOS_SIGN_IDENTITY "-" CACHE STRING "codesign identity for iOS bundles built with Ninja (- = ad-hoc)")
 set(QUENCH_IOS_TEAM "" CACHE STRING "Apple development team id for Xcode Automatic signing (empty: choose in Xcode)")
 if(CMAKE_GENERATOR STREQUAL "Xcode")
@@ -193,7 +194,9 @@ namespace {
                      $<TARGET_FILE_DIR:${target}>/assets)
             endforeach()
             add_custom_target(${target}_assets ALL ${_copies} COMMENT "Copying the assets of ${target}" VERBATIM)
-            add_dependencies(${target} ${target}_assets)
+            if(QUENCH_STAGE_DESKTOP_ASSETS)
+                add_dependencies(${target} ${target}_assets)
+            endif()
             if(arg_COOKED_ASSETS)
                 add_dependencies(${target}_assets ${arg_COOKED_ASSETS})
             endif()

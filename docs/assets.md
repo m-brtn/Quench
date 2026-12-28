@@ -217,7 +217,7 @@ budget for the extra cells that can be active along the path.
   (`KHR_materials_clearcoat`: its factor and roughness, not its textures, which the cook notes) sits in two bytes of
   version 4 that were 0 before, so older files read as uncoated. Versions 1 and 2 are
   rejected with an error that says to cook the source again (they have no tangents; a cooked file is rebuilt from
-  its source by `quench_cook_assets()` whenever the cook changes, so only files cooked by hand need it). At most
+  its source by `quench_cook_assets()` when the model recipe revision changes). At most
   256 targets per mesh.
 - **Tangents**: the cook keeps a glTF's `TANGENT` (turned with the node transform, w flipped under a mirroring
   transform) and otherwise generates MikkTSpace tangents (`assets::generateTangents`, `include/quench/assets/
@@ -362,6 +362,24 @@ The cook is built from source in host builds. Cross builds (iOS) take it from th
 `QUENCH_HOST_COOK` (the iOS presets set it; build `host-tools` first). The web build cooks nothing. The cook's own
 dependencies (fastgltf with its bundled simdjson and simdutf, stb) are fetched at configure time in host builds and
 built only when the cook is (`EXCLUDE_FROM_ALL`).
+
+### Incremental cooking
+
+The build system tracks the source file, the dependencies listed by the cook and a recipe for each output.
+The recipe records the arguments, converter revision and `QUENCH_COOK_GENERATION`. Relinking the host executable
+alone leaves the recipes intact. When a rule runs, `CookAsset.cmake` compares SHA-256 hashes of the recipe,
+inputs and outputs with the last successful conversion. A timestamp change with identical bytes leaves the cooked
+file untouched. Receipts stay in the build tree under `quench_cook/<target>`. The first run creates them.
+
+When changing a converter, its validation rules, a codec or a file format, bump the corresponding
+`revision_*` in `cmake/QuenchCook.cmake`. Texture revisions also affect models and skeleton revisions affect
+animations. Rebuild external host tools before using a new converter in a cross build. To force a fresh cook,
+configure with a new value such as `-DQUENCH_COOK_GENERATION=1` and build. The value persists until changed again.
+This also restores missing model textures when the main model output is still up to date.
+
+Build a named cook target to prepare that group alone. On desktop, `-DQUENCH_STAGE_DESKTOP_ASSETS=OFF` lets an
+explicit executable target reuse an already staged directory. The default build and the explicit `<game>_assets`
+target still stage all groups. The option has no effect on iOS bundles or web packages.
 
 ### Deferred assets
 

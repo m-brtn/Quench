@@ -8,6 +8,7 @@
 # Emscripten build (`wasm-node`) cooks nothing.
 
 set(QUENCH_HOST_COOK "" CACHE FILEPATH "quench_cook built for the host (required for cross builds that cook assets)")
+set(QUENCH_COOK_GENERATION "0" CACHE STRING "Change this value to recook all converted assets once")
 if(NOT QUENCH_HOST_COOK AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
     include(${CMAKE_CURRENT_LIST_DIR}/CookToolchain.cmake)
 endif()
@@ -58,7 +59,8 @@ function(quench_cook_assets name)
         endif()
         set(cook ${QUENCH_HOST_COOK})
     elseif(TARGET quench_cook)
-        set(cook quench_cook)
+        # TARGET_FILE orders the tool before the command without depending on its link time.
+        set(cook "$<TARGET_FILE:quench_cook>")
     else()
         message(FATAL_ERROR "Quench: cross builds need QUENCH_HOST_COOK (cmake --preset host-tools && "
                             "cmake --build --preset host-tools)")
@@ -118,6 +120,16 @@ function(quench_cook_assets name)
         set(animation_suffix .${target_name})
     endif()
 
+    # Bump the relevant revision for changes to conversion, validation, codecs or disk formats.
+    # Models encode textures as well. A skeleton change also affects clips bound to that skeleton.
+    set(revision_TEXTURES 1)
+    set(revision_DATA_TEXTURES "${revision_TEXTURES}")
+    set(revision_MODELS "1-${revision_TEXTURES}")
+    set(revision_SOUNDS 1)
+    set(revision_SKELETONS 1)
+    set(revision_ANIMATIONS "1-${revision_SKELETONS}")
+    set(revision_NAVMESHES 1)
+    set(driver "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/CookAsset.cmake")
     set(outputs "")
     foreach(kind TEXTURES DATA_TEXTURES MODELS SOUNDS SKELETONS ANIMATIONS NAVMESHES)
         foreach(file IN LISTS arg_${kind})
@@ -127,7 +139,7 @@ function(quench_cook_assets name)
             set(input ${source_dir}/${file})
             set(depends ${input})
             cmake_path(REMOVE_EXTENSION file LAST_ONLY OUTPUT_VARIABLE stem)
-            string(MAKE_C_IDENTIFIER ${kind}_${file} dep_name)
+            string(SHA256 dep_name "${kind}/${file}")
             if(kind STREQUAL "SOUNDS")
                 set(output ${output_dir}/${file})
                 set(args sound ${input} ${output})
@@ -151,12 +163,17 @@ function(quench_cook_assets name)
                     list(APPEND args --linear)
                 endif()
             endif()
+            # A stable file dependency tracks option changes even with Make. Keep all metadata
+            # outside the directory staged into a game. One argument per line preserves spaces.
+            set(recipe "${dep_dir}/${dep_name}.recipe")
+            list(JOIN args "\n" lines)
+            file(GENERATE OUTPUT "${recipe}" CONTENT "${QUENCH_COOK_GENERATION}/${revision_${kind}}\n${lines}\n")
             add_custom_command(
                 OUTPUT ${output}
-                COMMAND ${cook} ${args} --depfile ${dep_dir}/${dep_name}.d
-                DEPENDS ${depends} ${cook}
-                DEPFILE ${dep_dir}/${dep_name}.d
-                COMMENT "Cooking ${file}"
+                COMMAND "${CMAKE_COMMAND}" "-DCOOK=${cook}" "-DRECIPE=${recipe}" -P "${driver}"
+                DEPENDS ${depends} "${recipe}" "${driver}"
+                DEPFILE "${recipe}.d"
+                COMMENT "Preparing ${file}"
                 VERBATIM)
             list(APPEND outputs ${output})
         endforeach()

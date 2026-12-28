@@ -159,6 +159,9 @@ Link what the game uses beside `quench_add_game()`:
   again. Textures are BC7 on the Mac and ASTC 4x4 in iOS builds by default (`TEXTURE_FORMAT auto`);
   `TEXTURE_FORMAT basis` cooks one Basis Universal set for every device, transcoded at load time (smaller with
   `BASIS_CODEC etc1s`, lower quality; slower to cook). `docs/assets.md`, "Basis Universal".
+  With the incremental cook in `cmake/QuenchCook.cmake`, change `QUENCH_COOK_GENERATION` to force a fresh cook.
+  A named cook target prepares only its own files. On desktop, `QUENCH_STAGE_DESKTOP_ASSETS=OFF` lets an explicit
+  executable target reuse staged assets. Build `<game>_assets` to refresh them. Default builds still stage assets.
   For moving loads, `assets::StreamingGrid::updateAhead` (from `3eae311`) anticipates the path.
   Budget extra active cells and keep processing uploads asynchronously.
   For procedural rigid meshes, check for `quench/render/MeshStream.h` (after 0.24.12).
