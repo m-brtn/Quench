@@ -359,7 +359,7 @@ private:
     gpu::GraphicsPipeline m_mirrorMaskPipeline, m_paneFillPipeline;
     HitVariants m_reflectPipelines, m_indirectPipelines, m_probeTracePipelines, m_waterPipelines, m_gatherPipelines;
     gpu::GraphicsPipeline m_gatherPlacePipeline, m_gatherProjectPipeline, m_gatherTemporalPipeline,
-        m_gatherResolvePipeline;
+        m_gatherSpatialPipeline, m_gatherResolvePipeline;
     gpu::ComputePipeline m_solidPipeline;
     bool m_normalMaps = false; // an instance in this frame's tables has a normal map
     const ShaderTable* m_surfaceTable = nullptr;

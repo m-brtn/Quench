@@ -8038,7 +8038,13 @@ QUENCH_TEST(renderer_screen_probes_find_hidden_light) {
     view.probeCenter = glm::vec3(0, .5f, 0);
     REQUIRE(pixelOf(view, {1.25f - .32f, 0, 0}).x > int(kSize), "the panel is visible");
     const glm::ivec2 near = pixelOf(view, {.36f, 0, 0}), far = pixelOf(view, {-.52f, 0, 0});
-    const std::vector<Rgba8> lit = settle(device, *renderer, scene, view, *target, 24);
+    // Even while the spatial filter has its widest reach the panel must light this end more than the other.
+    const auto first = renderOnce(device, *renderer, scene, view, *target);
+    REQUIRE(first.size() == kSize * kSize, "first view of the floor");
+    const Rgba8 start = at(first, near), end = at(first, far);
+    std::printf("  first view of the hidden panel: near %d, far %d\n", start.r, end.r);
+    CHECK(start.r > end.r + 10, "lost the falloff from the panel: %d, %d", start.r, end.r);
+    const std::vector<Rgba8> lit = settle(device, *renderer, scene, view, *target, 23);
     const Rgba8 a = at(lit, near), b = at(lit, far);
     std::printf("  hidden panel: near %d %d %d, far %d, %u rays\n", a.r, a.g, a.b, b.r, renderer->stats().gatherRays);
     CHECK(renderer->stats().gatherRays > 0, "no rays");
@@ -8147,6 +8153,61 @@ QUENCH_TEST(renderer_screen_probes_hold_still) {
     std::printf("  under the roof %.4f, its change from frame to frame %.2f%%\n", mean / count, 100.0 * step / mean);
     CHECK(mean / count > 0.05, "it has the sky's light: %.4f", mean / count);
     CHECK(step < 0.01 * mean, "it jumps from frame to frame by %.2f%%", 100.0 * step / mean);
+}
+
+// Turn from the underside of a black roof to the smooth floor below. Only sky past the edges lights it.
+// The first view of the floor has no screen history. It must not be covered in spots until the rays add up.
+QUENCH_TEST(renderer_screen_probes_after_turn) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    settings.indirectLight = IndirectLight::Gather;
+    settings.probeSpacing = 0.5f;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    if (renderer->effects().indirectLight != IndirectLight::Gather) QUENCH_SKIP("requires ray tracing");
+    Scene scene(device);
+    Environment e = sunOnly();
+    e.skyZenith = e.skyHorizon = e.skyGround = glm::vec3(1);
+    e.fogColor = glm::vec3(1.0f / 0.85f);
+    scene.setEnvironment(e);
+    scene.addInstance({.mesh = addMesh(scene, planeMesh(glm::vec2(20))),
+                       .material = scene.addMaterial({.baseColor = {.8f, .8f, .8f, 1}, .roughness = 1})});
+    scene.addInstance({.mesh = addMesh(scene, boxMesh({3, .05f, 3})),
+                       .material = scene.addMaterial({.baseColor = {0, 0, 0, 1}, .roughness = 1}),
+                       .transform = glm::translate(glm::mat4(1), {0, 1.2f, 0})});
+    constexpr int kSide = 128;
+    auto target = device.createTexture({.format = gpu::TextureFormat::Rgba8Unorm,
+                                        .usage = gpu::TextureUsage::ColorTarget,
+                                        .width = kSide,
+                                        .height = kSide,
+                                        .name = "floor under a roof"});
+    REQUIRE(target, "%s", target.error().c_str());
+    View roof = lookAt({0, 1, 0}, {0, 2, 0}, {0, 0, 1});
+    View floor = lookAt({0, 1, 0}, {0, 0, 0}, {0, 0, -1});
+    roof.probeCenter = floor.probeCenter = glm::vec3(0, .5f, 0);
+    settle(device, *renderer, scene, roof, *target, 8);
+    const auto first = renderOnce(device, *renderer, scene, floor, *target);
+    const auto still = settle(device, *renderer, scene, floor, *target, 64);
+    REQUIRE(first.size() == kSide * kSide && still.size() == first.size(), "floor captures");
+    // Difference the error across one probe spacing in both directions. A shift in the mean disappears,
+    // as does the real gradient toward the edge of the roof. Measure the remaining contrast relative to the light.
+    const auto error = [&](int i) { return double(first[i].g) - double(still[i].g); };
+    double start = 0, settled = 0, squares = 0;
+    int count = 0;
+    for (int y = 8; y < kSide - 8; ++y)
+        for (int x = 8; x < kSide - 8; ++x, ++count) {
+            const int i = y * kSide + x;
+            start += first[i].g;
+            settled += still[i].g;
+            const double dx = error(i + 8) - error(i), dy = error(i + 8 * kSide) - error(i);
+            squares += dx * dx + dy * dy;
+        }
+    REQUIRE(settled > 40 * count && settled < 180 * count, "floor in partial shade: %.2f", settled / count);
+    const double noise = std::sqrt(squares / (2 * count)) / (settled / count);
+    std::printf("  floor after turn %.2f, settled %.2f, local noise %.2f%%\n", start / count, settled / count,
+                100 * noise);
+    CHECK(std::abs(start - settled) < .15 * settled, "first light %.2f, settled %.2f", start / count, settled / count);
+    CHECK(noise < .04, "spots on the newly visible floor: %.2f%%", 100 * noise);
 }
 
 // A glowing panel behind a leaf, darkness in front of it: the probes keep the direction of their light, so it comes

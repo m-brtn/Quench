@@ -1486,6 +1486,12 @@ by default until measured on the iPhone, and each runs from the prepass at the r
   the grid at random. Timed ranges `gather` with `gather_rays` and `gather_resolve` in it. Sources:
   `RayTracing::gatherLight`, `src/render/shaders/gather.hlsl`, `rt_gather_fs` in `raylight.hlsl`, `quench/Gather.hlsli`.
 
+  - *During a turn.* Newly visible opaque surfaces have too few rays to give even light. For the first 12
+    frames of a probe's history, `gather_spatial_fs` averages its colour and direction over a 5 × 5 neighbourhood.
+    Samples start three tiles apart and move to two after the third frame. Both tangent planes, the normals and
+    the contrast in mean light limit how far it reaches across a surface. The weight falls to zero by frame 13.
+    The pass reuses the projection atlas for the pixel resolve. The probe history keeps its original footprint.
+    Leaf lighting, water visibility and the ray count stay the same.
   - *Steady light.* A probe stands on another pixel in every frame. So its past is the mean of all the last frame's
     probes near its place, not of the nearest one alone, and every pixel also keeps the mean of its own light over up
     to 12 frames. Light that changes for good comes through sooner: a probe also keeps the mean of its last 6 frames

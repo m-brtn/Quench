@@ -500,7 +500,7 @@ if(NOT QUENCH_HEADLESS)
                 rt_pane_fill_fs:fragment)
     quench_add_shaders(quench_render NAME render_gather SOURCE src/render/shaders/gather.hlsl
         ENTRIES gather_place_fs:fragment gather_project_fs:fragment gather_temporal_fs:fragment
-                gather_resolve_fs:fragment)
+                gather_spatial_fs:fragment gather_resolve_fs:fragment)
     # The leaves of cut-out meshes as solid triangles, for the rays that gather diffuse light.
     quench_add_shaders(quench_render NAME render_rthin SOURCE src/render/shaders/rthin.hlsl
         ENTRIES ray_thin_cs:compute)

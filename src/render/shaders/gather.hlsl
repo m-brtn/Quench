@@ -1,7 +1,8 @@
 // The screen's probes of quench::render::Renderer (IndirectLight::Gather; docs/render.md, "Screen probes"), around the
 // pass that traces their rays (rt_gather_fs in raylight.hlsl): where they stand this frame (gather_place_fs), the light
 // of their rays as a mean and a direction (gather_project_fs), and that light smoothed among the probes on the same
-// surface and over the frames (gather_temporal_fs), and what each pixel's surface takes from the probes around it
+// surface and over the frames (gather_temporal_fs), smoothed again for newly seen surfaces (gather_spatial_fs),
+// and what each pixel's surface takes from the probes around it
 // (gather_resolve_fs), which is what the surfaces read (quench/Gather.hlsli).
 
 #include "quench/Bindings.hlsli"
@@ -210,6 +211,55 @@ float4 gather_temporal_fs(FullscreenOut vin) : SV_Target0 {
                       lerp(went.w, l * l, 1.0 / older));
     }
     return lerp(before, light, 1.0 / older);
+}
+#endif
+
+#if defined(QUENCH_ENTRY_gather_spatial_fs)
+Texture2D<float4> lightTex : QUENCH_TEXTURE(0);
+SamplerState lightSampler : QUENCH_SAMPLER(0);
+
+// A turn exposes whole patches with only nine rays per probe. Borrow the means and directions of nearby
+// probes for display while their own rays accumulate. Never write the wider footprint back to probe history.
+float4 gather_spatial_fs(FullscreenOut vin) : SV_Target0 {
+    const int2 texel = int2(vin.position.xy);
+    const int2 tiles = quenchGatherTiles();
+    const int2 part = texel / tiles;
+    const int2 tile = texel - part * tiles;
+    const float4 local = lightTex.Load(int3(texel, 0));
+    // Keep placement, water visibility and the statistics intact.
+    if (all(part == 0) || part.x == 2) return local;
+    const int2 course = int2(2, 1) * tiles;
+    const float4 history = lightTex.Load(int3(tile + course, 0));
+    const float age = history.z;
+    [branch] if (age < 1.0 || age >= 13.0) return local;
+    const QuenchGatherPlace own = quenchGatherUnpack(tile, lightTex.Load(int3(tile, 0)));
+    if (own.leaf) return local;
+    const float3 P = quenchGatherPoint(own.pixel, own.depth);
+    const float thickness = quenchGatherThickness(own.depth);
+    float4 sum = local;
+    float total = 1.0;
+    // Overlap the neighbourhoods of gather_temporal_fs as they shrink from five to three tiles.
+    const int stride = age < 4.0 ? 3 : 2;
+    [loop] for (int k = 0; k < 25; ++k) {
+        const int2 offset = int2(k % 5, k / 5) - 2;
+        const int2 t = tile + stride * offset;
+        if (k == 12 || any(t < 0) || any(t >= tiles)) continue;
+        const QuenchGatherPlace p = quenchGatherUnpack(t, lightTex.Load(int3(t, 0)));
+        if (!p.placed || p.leaf) continue;
+        const float3 d = quenchGatherPoint(p.pixel, p.depth) - P;
+        // Test both tangent planes. Unlike the near filter, keep the tolerance bounded across the whole patch.
+        const float plane = max(abs(dot(d, own.normal)), abs(dot(d, p.normal))) / thickness;
+        const float like = saturate(1.0 - plane * plane) * saturate(10.0 * dot(own.normal, p.normal) - 9.0);
+        if (like <= 0.0) continue;
+        // Two coplanar patches can face very different light on opposite sides of a partition.
+        // Use the same luminance for all three channels so the filter preserves their balance.
+        const float other = lightTex.Load(int3(t + course, 0)).y;
+        const float contrast = abs(other - history.y) / max(max(other, history.y), 1e-5);
+        const float w = like * (1.0 - smoothstep(0.5, 0.8, contrast)) * exp2(-0.18 * dot(float2(offset), float2(offset)));
+        sum += lightTex.Load(int3(t + part * tiles, 0)) * w;
+        total += w;
+    }
+    return lerp(sum / total, local, smoothstep(1.0, 13.0, age));
 }
 #endif
 

@@ -183,6 +183,8 @@ bool RayTracing::init(gpu::Device& device, std::uint32_t& pipelines, const RaySa
              "render gather light") &&
         make(m_gatherTemporalPipeline, shaders::render_gather.find("gather_temporal_fs"), {&light, 1},
              "render gather mean") &&
+        make(m_gatherSpatialPipeline, shaders::render_gather.find("gather_spatial_fs"), {&light, 1},
+             "render gather spatial") &&
         make(m_gatherResolvePipeline, shaders::render_gather.find("gather_resolve_fs"), {&light, 1},
              "render gather resolve") &&
         m_reflectionFilter.init(device, kLightFormat, "ray reflections", pipelines, true) &&
@@ -1546,6 +1548,11 @@ std::uint32_t RayTracing::gatherLight(gpu::CommandBuffer& commands, shader::RayH
             {m_gatherPlace, point}, {m_gatherLight, point}, {last, point}, {inputs.velocity, point}};
         ok = fullscreen(m_gather[std::size_t(m_gatherIndex)], m_gatherTemporalPipeline, mean, block);
     }
+    if (ok) {
+        // The projection is consumed. Reuse its atlas and keep the probes' history at its original resolution.
+        const gpu::TextureSamplerBinding probes[] = {{m_gather[std::size_t(m_gatherIndex)], point}};
+        ok = fullscreen(m_gatherLight, m_gatherSpatialPipeline, probes);
+    }
     commands.beginTiming("gather_resolve");
     if (ok) {
         const gpu::Texture& kept = m_gathered[std::size_t(m_gatheredIndex)];
@@ -1555,7 +1562,7 @@ std::uint32_t RayTracing::gatherLight(gpu::CommandBuffer& commands, shader::RayH
         const gpu::TextureSamplerBinding pixels[] = {
             {depth(), point},
             {m_gbufferNormal, point},
-            {m_gather[std::size_t(m_gatherIndex)], point},
+            {m_gatherLight, point},
             {grid ? gpu::TextureRef(probeIrradiance()) : gpu::TextureRef(*m_samplers.white), linear},
             {grid ? gpu::TextureRef(probeDistance()) : gpu::TextureRef(*m_samplers.white), linear},
             {kept, point},
