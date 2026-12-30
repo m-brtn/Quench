@@ -819,6 +819,8 @@ struct RendererImpl {
     std::vector<shader::VelocityInstance> velocityData;
     std::vector<glm::mat4> normalMatrices;
     std::vector<std::uint8_t> drawable;
+    std::vector<Item> pathMarks;
+    std::vector<Batch> pathMarkBatches;
     std::vector<Item> opaque, laid, transparent, moved; // laid: blended, on a surface (MaterialDesc::onSurface)
     std::array<std::vector<Item>, kMaxCascades> shadowItems, transmittanceItems;
     struct LodRange {
@@ -4672,6 +4674,17 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     const bool needDepth = stats.clusterLodCommands || (pages.roots && drivenZ);
     stats.clusterDepthTemporal = temporal && !stats.clusterDepthBypassed && needDepth;
     if (!stats.clusterDepthTemporal) stats.clusterDepthReused = false;
+    // Projected marks such as a distant crown's shadow need their vertex shader. Keep the
+    // order of the transparent pass and never draw a mark twice if rays can already meet it.
+    pathMarks.clear();
+    if (pathTracing && hdrFormat == TextureFormat::Rgba16Float) {
+        for (const Item& item : laid) {
+            const auto& d = scene.instances.slot(item.slot)->desc;
+            const auto& m = scene.materials.get(d.material)->desc;
+            if (!d.rayTraced && m.blend == BlendMode::AlphaBlend && m.softness == 0.0f) pathMarks.push_back(item);
+        }
+    }
+    buildBatches(scene, pathMarks, pathMarkBatches);
     buildBatches(scene, laid, laidBatches);
     buildBatches(scene, transparent, transparentBatches);
     const auto byKey = [](const Item& a, const Item& b) { return a.key < b.key; };
@@ -4777,7 +4790,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                                  .probeData = probes && probeFlags != 0,
                                  .temporal = rayTemporal,
                                  .denoiseInputs = denoisedUpscale,
-                                 .path = livePath};
+                                 .path = livePath,
+                                 .pathMarks = !pathMarks.empty()};
         commands.beginTiming("accel");
         rayMask = rayTracing.ensureTargets(rw, rh, depthFormat, targets);
         if (rayMask) {
@@ -4800,7 +4814,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         stats.rayHitSurfaces = rs.surfaceHits;
     }
     const bool pathFrame = pathTracing && rayMask && (livePath || pathTracer.ensureTargets(rw, rh));
-    std::uint32_t rayBits = 0;
+    std::uint32_t rayBits = pathFrame ? 2048u : 0u;
     if (nearLight) fu.rayLighting.z = 1.0f / std::max(settings.indirectRange, .1f);
     if (settings.reflectionRange > 0.0f) fu.rayLighting.w = 1.0f / settings.reflectionRange;
     if (rayMask && !pathFrame) {
@@ -5142,7 +5156,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     if (rayMask && !pathFrame) {
         WaterRenderer::RayView sea;
         if (scene.water && effects.water != Water::Off) sea = water.describeToRays(*scene.water, hu);
-        rayTracing.setSurroundings({reflectedSky, sea.waves, sea.bed});
+        rayTracing.setSurroundings({reflectedSky, sea.waves, sea.bed, sea.displacement});
     }
     const gpu::Texture* sceneZ = nullptr;
     bool denoiseInputs = false; // the denoising upscaler's G-buffer inputs are written
@@ -5628,6 +5642,43 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             h.add(m.clearCoatReflectance);
             h.add(m.doubleSided);
         }
+        // No sun mask in a path frame. Use its storage for what lies on the opaque prepass,
+        // with that pass's depth. The path shader applies it only when the eye meets that surface.
+        if (!pathMarkBatches.empty()) {
+            const gpu::ColorTarget color{.texture = rayTracing.mask(), .clear = {0, 0, 0, 0}, .cycle = true};
+            const gpu::DepthTarget z{
+                .texture = rayTracing.depth(), .load = gpu::LoadOp::Load, .store = gpu::StoreOp::Store};
+            if (auto pass = commands.beginRenderPass(color, &z)) {
+                pass.bindStorageBuffers(kVertex, 0, {&instances, 1});
+                bindPrepassFrame(pass);
+                pass.bindSampler(kFragment, 15, reflectedSky);
+                pass.pushUniforms(kVertex, 0, fu);
+                pass.pushUniforms(kFragment, 0, fu);
+                pass.pushUniforms(kFragment, 1, lu);
+                drawBatches(pass, pathMarkBatches, -1, stats.draws);
+                pass.end();
+                hu.path.w = 1.0f;
+            }
+        }
+        h.add(hu.path.w);
+        if (!livePath) {
+            for (const Item& item : pathMarks) {
+                const auto& d = scene.instances.slot(item.slot)->desc;
+                h.add(item.slot);
+                h.add(d.transform);
+                h.add(d.color);
+                h.add(d.custom);
+                h.add(d.mesh);
+                h.add(d.material);
+                const auto& m = scene.materials.get(d.material)->desc;
+                h.add(m.baseColor);
+                h.add(m.emissive);
+                h.add(m.metallic);
+                h.add(m.roughness);
+                h.add(m.params);
+                h.add(m.textures);
+            }
+        }
         shader::PathWaterUniforms pw{};
         WaterRenderer::RayView sea;
         const float pixelAngle = 2.0f / (std::abs(proj[1][1]) * float(rh));
@@ -5639,6 +5690,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             h.add(view.time);
             h.add(hu.sea);
             h.add(hu.seaNear);
+            h.add(hu.seaGrid);
             h.add(hu.seaPatches);
             h.add(hu.seaSlopes);
             h.add(hu.seaBounds);
@@ -5652,7 +5704,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         }
         h.add(fu.fogParams);
         h.add(fu.fogColor);
-        rayTracing.setSurroundings({reflectedSky, sea.waves, sea.bed});
+        rayTracing.setSurroundings({reflectedSky, sea.waves, sea.bed, sea.displacement});
         if (livePath)
             denoiseInputs = pathTracer.renderLive(commands, rayTracing, hu, lu, pw, settings.pathBounces, sequenceIndex,
                                                   hdr, hdrFormat, depth, depthFormat, pointClamp, starMap);

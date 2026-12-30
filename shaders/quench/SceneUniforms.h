@@ -112,7 +112,8 @@ struct QUENCH_ALIGN16 FrameUniforms {
     // screen-space diffuse light (rgb cosine-weighted radiance, alpha the share of the hemisphere covered), bit 8: in
     // the transparent surfaces' uniforms: sampler 7 holds the mirror image of each pixel's nearest pane, bit 9: sampler
     // 8 holds the screen's probes (quench/Gather.hlsli), bit 10: in the transparent surfaces' uniforms: sampler 9 says
-    // where the clouds that lie over the image are (quenchCloudsTaken in quench/Clouds.hlsli).
+    // where the clouds that lie over the image are (quenchCloudsTaken in quench/Clouds.hlsli). Bit 11 selects
+    // the path tracer's cutout visibility encoding in the G-buffer.
     float4 options;
     // Translucent casters (render::ShadowMode::Translucent) in the transmittance maps: x: the cascades that have them
     // (bit n: cascade n; 0: none, the maps are not read), y: 1 / transmittance map size. z: 1 / the distance from the

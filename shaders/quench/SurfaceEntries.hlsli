@@ -190,6 +190,17 @@ QuenchGbuffer surface_gbuffer_fs(QuenchVaryings v, bool front : SV_IsFrontFace) 
     if (QUENCH_SURFACE_BACKLIGHT > 0.0) o.normal.w += 2.0;
 #endif
     o.albedo = float4(saturate(s.albedo), saturate(s.metallic));
+#if defined(QUENCH_SURFACE_TRACED_SUN) && defined(QUENCH_SURFACE_BACKLIGHT)
+    // A nonmetallic cutout can represent an entire crown. During path tracing, carry its sun exposure
+    // in the unused metallic channel and sky exposure in the normal length. The tag is local to this
+    // prepass, so ordinary reflections, shadow maps and temporal upscaling still see the usual layout.
+    if ((uint(quenchFrame.options.w) & 2048u) != 0u && o.normal.w > 1.5 && s.metallic == 0.0 &&
+        quenchMaterial.surface.z > 0.0) {
+        o.normal.w += 2.0;
+        o.normal.xyz = normalize(s.normal) * (1.0 + saturate(s.occlusion));
+        o.albedo.a = saturate(luminance(QUENCH_SURFACE_TRACED_SUN(i, float3(1.0, 1.0, 1.0))));
+    }
+#endif
     return o;
 }
 #endif

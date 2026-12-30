@@ -84,14 +84,16 @@ const gpu::Texture& PathTracer::render(gpu::CommandBuffer& commands, RayTracing&
     }
     if (m_samples >= std::uint32_t(std::max(maxSamples, 1))) return m_accumulation[std::size_t(m_index)];
     const int write = m_index ^ 1;
-    uniforms.path = glm::vec4(float(std::clamp(bounces, 1, 16)), float(m_samples), m_samples == 0 ? 1.0f : 0.0f, 0.0f);
+    uniforms.path =
+        glm::vec4(float(std::clamp(bounces, 1, 16)), float(m_samples), m_samples == 0 ? 1.0f : 0.0f, uniforms.path.w);
     const bool surfaces = rays.surfaceHits() && ensureSurfacePipelines(rays);
     commands.beginTiming("path");
     const gpu::ColorTarget color{
         .texture = m_accumulation[std::size_t(write)], .load = gpu::LoadOp::DontCare, .cycle = true};
     if (gpu::RenderPass pass = commands.beginRenderPass(color)) {
         pass.bindPipeline(m_pipelines[surfaces ? 1 : 0][rays.normalMaps() ? 1 : 0]);
-        rays.bindHits(pass, false, {}, true);
+        rays.bindPathHits(pass);
+        if (uniforms.path.w > 0.0f) pass.bindSampler(ShaderStage::Fragment, 4, {rays.mask(), point});
         pass.bindSampler(ShaderStage::Fragment, 10, {m_accumulation[std::size_t(m_index)], point});
         pass.bindSampler(ShaderStage::Fragment, 12, {rays.gbufferAlbedo(), point});
         pass.bindSampler(ShaderStage::Fragment, 11, {stars, point});
@@ -133,7 +135,7 @@ bool PathTracer::renderLive(gpu::CommandBuffer& commands, RayTracing& rays, shad
     };
     const std::size_t set = rays.surfaceHits() && ready(1) ? 1 : 0;
     if (!ready(set)) return false;
-    uniforms.path = glm::vec4(float(std::clamp(bounces, 1, 16)), float(frame), 0.0f, 0.0f);
+    uniforms.path = glm::vec4(float(std::clamp(bounces, 1, 16)), float(frame), 0.0f, uniforms.path.w);
     const gpu::ColorTarget colors[] = {{.texture = image, .load = gpu::LoadOp::DontCare, .cycle = true},
                                        {.texture = rays.diffuseAlbedo(), .load = gpu::LoadOp::DontCare, .cycle = true},
                                        {.texture = rays.specularAlbedo(), .load = gpu::LoadOp::DontCare, .cycle = true},
@@ -144,7 +146,8 @@ bool PathTracer::renderLive(gpu::CommandBuffer& commands, RayTracing& rays, shad
     gpu::RenderPass pass = commands.beginRenderPass(colors, &target);
     if (pass) {
         pass.bindPipeline(m_live[set][rays.normalMaps() ? 1 : 0]);
-        rays.bindHits(pass, false, {}, true);
+        rays.bindPathHits(pass);
+        if (uniforms.path.w > 0.0f) pass.bindSampler(ShaderStage::Fragment, 4, {rays.mask(), point});
         pass.bindSampler(ShaderStage::Fragment, 10, {stars, point}); // the mean's place
         pass.bindSampler(ShaderStage::Fragment, 12, {rays.gbufferAlbedo(), point});
         pass.bindSampler(ShaderStage::Fragment, 11, {stars, point});

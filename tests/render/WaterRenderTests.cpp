@@ -3005,6 +3005,26 @@ QUENCH_TEST(renderer_path_tracer_water) {
     later.time = 5.1;
     traced(later, 1);
     CHECK(renderer->stats().pathSamples == 1, "restarted: %u samples", renderer->stats().pathSamples);
+
+    // Keep both the clock and the random sequence fixed over the distant, unbounded sea.
+    // The wind field alone must change the picture, and changing it must restart the mean.
+    desc.dryHull = {};
+    desc.sea.windSpeed = 7.0f;
+    desc.sea.swellHeight = 0.4f;
+    desc.look.windPatches = 0.0f;
+    scene.setWater(desc);
+    const View far{.view = glm::lookAt(glm::vec3(0, 15, 450), glm::vec3(0), glm::vec3(0, 1, 0)),
+                   .fovY = 0.24f,
+                   .nearPlane = 0.1f,
+                   .time = 3.0};
+    const auto even = traced(far, 8);
+    desc.look.windPatches = 1.0f;
+    scene.setWater(desc);
+    const auto gusts = traced(far, 8);
+    REQUIRE(even.size() == kSize * kSize && gusts.size() == even.size(), "distant water captures");
+    CHECK(renderer->stats().pathSamples == 8, "new wind field restarts the mean");
+    const int changed = changedPixels(even, gusts, 3);
+    CHECK(changed > int(even.size()) / 40, "wind patches on the distant sea changed %d pixels", changed);
 }
 
 QUENCH_TEST(effects_water_falls_back) {

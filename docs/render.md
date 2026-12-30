@@ -1791,8 +1791,11 @@ and 0.0760 with 100.9 and 11.8 %.
   for speed. Rain, snow and particles are drawn over it.
 
 The live frame uses the resolved wave slope close to the camera. It gradually restores the spread of
-unresolved slopes as the pixel covers 10 to 40 cm along the water. This is a one-sample approximation.
-The still reference always samples the full distribution. The denoiser gets the water body's colour,
+unresolved slopes as the sampled footprint covers 10 to 40 cm along the water. At grazing angles one
+pixel can span several metres. Live limits the length of that footprint for the wave textures, steers
+the reflected ray with the longer waves and narrows its angular spread near the horizon. This
+one-sample approximation preserves a low shoreline in motion. It only applies to the camera's
+reflection on open water. The still reference samples the full distribution. The denoiser gets the water body's colour,
 the Fresnel reflectance and part of the reflected object's colour where the reflection is narrow.
 Through a translucent surface the guides follow the opaque background or the water, independently of
 which paths passed through the surface. Against the sky the nearest pane supplies finite depth.
@@ -1807,7 +1810,17 @@ the mean MetalFX's temporal scalers have nothing to resolve: they become the spa
 The first surface comes from the depth prepass: its textures at full size, what a vertex shader moved, and what no ray meets
 (`InstanceDesc::rayTraced = false`, woods of pictures for one). Later hits know nothing of those: such a wood is missing in
 the sea's mirror image. They read the hit textures of 256 x 256. Hits on custom surfaces use the material's values, or their
-own function where they have ray hits (also for the first surface, unless there is a `gbufferShader`). The mean does not notice a change of an instance that no ray meets.
+own function where they have ray hits (also for the first surface, unless there is a `gbufferShader`). The mean does not track arbitrary vertex motion outside the ray scene.
+
+Nonmetallic cutouts with backlighting and `QUENCH_SURFACE_TRACED_SUN` pass the share of the sun and sky
+visible through the crown to the path tracer. The prepass encodes the sun filter's luminance in the
+metallic channel and the sky visibility in the normal length. The first hit uses them for direct
+sunlight and indirect light respectively. The ordinary frame retains the standard G-buffer encoding.
+
+With an RGBA16F frame, alpha-blended `onSurface` marks with `rayTraced = false` and zero softness
+can project a distant tree's shadow. Both path modes draw them against the opaque depth and combine
+them with the first visible opaque surface. A wave or a closer opaque object hides the mark. The
+layer reuses the sun mask in HDR format. Its transforms and material values enter the mean's state.
 
 The scene's water: a path from the eye follows both what the surface mirrors and what lies in it, later ones choose by the
 Fresnel reflectance. The surface has the slopes of the waves and of the short ripples, those narrower than the ray as spread.

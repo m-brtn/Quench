@@ -5297,6 +5297,49 @@ QUENCH_TEST(renderer_path_tracer_furnace) {
     CHECK(renderer->stats().pathSamples == 1, "a new pose restarted: %u samples", renderer->stats().pathSamples);
 }
 
+// A projected mark, like the shadow of a distant tree, is drawn but absent from the ray scene.
+// Half the red light of the mark and half the blue light of the floor reach the eye beside the panel.
+QUENCH_TEST(renderer_path_tracer_surface_marks) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    settings.pathTracer = true;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    if (!lightingActive(device, *renderer, "path tracer: ")) QUENCH_SKIP("no ray tracing: no path tracer");
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    const MaterialId dark = scene.addMaterial({.baseColor = {0, 0, 0, 1}, .emissive = {0, 0, 0.16f}});
+    scene.addInstance({.mesh = addMesh(scene, planeMesh(glm::vec2(6.0f))), .material = dark});
+    scene.addInstance({.mesh = addMesh(scene, planeMesh(glm::vec2(0.5f))), .material = dark, .transform = kPanelPlace});
+    const MaterialId red = scene.addMaterial(
+        {.baseColor = {0, 0, 0, 0.5f}, .emissive = {1, 0, 0}, .blend = BlendMode::AlphaBlend, .onSurface = true});
+    const InstanceId mark = scene.addInstance({.mesh = addMesh(scene, planeMesh(glm::vec2(2.0f))),
+                                               .material = red,
+                                               .transform = glm::translate(glm::mat4(1), {0, 0.02f, 0}),
+                                               .rayTraced = false});
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    auto pixels = settle(device, *renderer, scene, kTopView, *target, 3);
+    REQUIRE(pixels.size() == kSize * kSize, "%zu pixels", pixels.size());
+    const auto sample = [&](float x) { return sceneValue(at(pixels, pixelOf(kTopView, {x, 0, 0}))); };
+    const glm::vec3 lit = sample(1.2f);
+    CHECK(std::abs(lit.r - 0.5f) < 0.02f && std::abs(lit.b - 0.08f) < 0.02f, "mark: %.3f red, %.3f blue", double(lit.r),
+          double(lit.b));
+    CHECK(sample(0).r < 0.01f && sample(3).r < 0.01f, "the panel and the bare floor stay clear");
+    CHECK(renderer->stats().pathSamples == 3, "the mark stays in the mean");
+    scene.setMaterial(
+        red, {.baseColor = {0, 0, 0, 0.25f}, .emissive = {1, 0, 0}, .blend = BlendMode::AlphaBlend, .onSurface = true});
+    pixels = settle(device, *renderer, scene, kTopView, *target, 2);
+    REQUIRE(pixels.size() == kSize * kSize, "%zu pixels", pixels.size());
+    CHECK(renderer->stats().pathSamples == 2 && std::abs(sample(1.2f).r - 0.25f) < 0.02f,
+          "changing coverage restarts the mean");
+    scene.setVisible(mark, false);
+    pixels = renderOnce(device, *renderer, scene, kTopView, *target);
+    REQUIRE(pixels.size() == kSize * kSize, "%zu pixels", pixels.size());
+    CHECK(renderer->stats().pathSamples == 1, "hiding the mark restarts the mean");
+    CHECK(sample(1.2f).r < 0.01f && std::abs(sample(1.2f).b - 0.16f) < 0.02f, "the bare floor returns");
+}
+
 // Ray-traced reflections on a mirror floor: the image of an emissive box (its emissive texture through the hit
 // texture arrays) where the sky's reflection was.
 QUENCH_TEST(renderer_ray_traced_reflections) {

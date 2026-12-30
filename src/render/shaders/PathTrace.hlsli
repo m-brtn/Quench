@@ -16,7 +16,7 @@
 // what lies there gets the sun bent at the surface and gathered by the waves (caustics). A wake's foam is a white,
 // diffuse surface. Between two places over the water lies the frame's fog and haze.
 //
-// Bindings: those of RayHit.hlsli with QUENCH_RT_SAMPLERS 13 (raylight.hlsl includes it so for pt_fs); samplers 7 to 9
+// Bindings: RayHit.hlsli with QUENCH_RT_SAMPLERS 13. Slots 4 and 5 hold marks and displacement instead of probes, 7 to 9
 // those of RaySea.hlsli, 10 the accumulation so far, 11 the star catalogue, 12 the albedo of the prepass, which has the first surface; uniform 3 PathWaterUniforms.
 
 #ifndef QUENCH_PATH_TRACE_HLSLI
@@ -166,12 +166,21 @@ float2 ptRipples(float2 xz, float4 spread, float2 longer, out float share) {
 // The surface's normal at a place (up) for a ray that covers `spread` of it: the slope of the waves it resolves, and a
 // random one of those it does not. `mean`: without that random part, `rough`: its mean square slope.
 float3 ptWaterNormal(float2 xz, float depth, float4 spread, float3 V, inout uint seed, out float3 mean,
-                     out float rough) {
-    float2 slope = rtSeaSlope(xz, depth, spread, rough);
+                     out float rough, out float2 imageSlope) {
+    const float2 sides = float2(length(spread.xy), length(spread.zw));
+    const float longSide = max(sides.x, sides.y);
+    const float imageSpan = waterImageSpan(min(sides.x, sides.y), longSide);
+    float blown = 0.0;
+    [branch] if (wd.windPatch.x > 0.0)
+        blown = waterWindPatch(xz, longSide, wd.view.zw, wd.windPatch.y) * wd.windPatch.x;
+    float2 slope = rtSeaSlope(xz, depth, spread, 0.7 * blown, imageSpan, rough, imageSlope);
     float share;
-    slope += ptRipples(xz, spread, slope, share);
+    const float2 ripples = ptRipples(xz, spread, slope, share);
+    slope += ripples;
+    const int last = max(int(rtHit.sea.y) - 1, 0);
+    imageSlope += ripples * waterImageKeep(rtHit.seaPatches[last] * 4.23, imageSpan);
     // rtSeaSlope() keeps 1e-4 for the filtered reflections. A path needs none of it: still water is a mirror.
-    rough = max(rough - 1e-4 - rtHit.sea.z * share, 1e-8);
+    rough = max((rough - 1e-4 - rtHit.sea.z * share) * waterWindRuffle(blown), 1e-8);
     mean = normalize(float3(-slope.x, 1.0, -slope.y));
     // The viewer sees a slope by the area it turns to them, and none that faces away: a few are drawn, and one of them
     // is kept by that area. Turned to the edge instead, those that face away would all mirror the foot of the shore.
@@ -287,6 +296,9 @@ float3 ptSunUnderWater(float3 P, out float3 L) {
 Texture2D<float4> firstAlbedoTex : QUENCH_TEXTURE(12);
 SamplerState firstAlbedoSampler : QUENCH_SAMPLER(12);
 
+// G-buffer tags in SurfaceEntries.hlsli: plain, backlit, or backlit with a crown filter.
+float ptRoughness(float tagged) { return saturate(tagged - (tagged > 3.5 ? 4.0 : tagged > 1.5 ? 2.0 : 0.0)); }
+
 // What a path met first, for the denoiser.
 struct PtFirst {
     float3 position;
@@ -332,6 +344,7 @@ float3 ptPath(float2 pixel, int2 p, inout uint seed, out PtFirst first) {
     first.roughness = 1.0;
     first.diffuse = float3(1.0, 1.0, 1.0);
     first.specular = float3(0.0, 0.0, 0.0);
+    float4 mark = float4(0, 0, 0, 0);
     bool looking = true;                        // nothing met yet
     float3 seen = float3(0.0, 0.0, 0.0);        // the light of the first surface itself
     const float2 ndc = float2(pixel.x * quenchFrame.screen.z * 2.0 - 1.0, 1.0 - pixel.y * quenchFrame.screen.w * 2.0);
@@ -381,7 +394,9 @@ float3 ptPath(float2 pixel, int2 p, inout uint seed, out PtFirst first) {
                     way = min(max(ptSeaHeight(origin.xz + dir.xz * min(way, 100.0)) - origin.y, 0.0) / dir.y, 1e4);
                 }
             } else {
-                surface = rtSeaMet(origin, dir, bounce == 0, way) && !waterInHull(origin + dir * way);
+                surface = rtSeaMet(origin, dir, bounce == 0, way);
+                [branch] if (looking && surface) way = ptFarWater(origin, dir, way, cone, p);
+                surface = surface && !waterInHull(origin + dir * way);
                 if (!surface) way = 1e5;
             }
         }
@@ -433,10 +448,26 @@ float3 ptPath(float2 pixel, int2 p, inout uint seed, out PtFirst first) {
             const float3 P = origin + dir * way;
             travelled += way;
             const float width = cone * travelled;
-            const float4 spread = ptWaveSpread(dir, width);
+            const float4 footprint = ptWaveSpread(dir, width);
+            float4 spread = footprint;
+#if defined(PT_LIVE)
+            // Beyond the sampler's anisotropy the mip choice would blur *across* the view as
+            // well. Preserve the resolved cross-wave detail that the live filter can track.
+            if (looking && !inWater && rtHit.seaBounds.z <= 0.0) {
+                // Let the temporal filter combine narrower samples along the view.
+                // Keep the full footprint for the transition to the filtered mirror ray.
+                const float along = length(spread.xy);
+                const float samples = lerp(1.0, 0.5, smoothstep(0.35, 1.5, along));
+                spread.xy *= min(1.0, kRtSeaAnisotropy * width * samples / max(along, 1e-6));
+            }
+#endif
             float3 mean;
             float rough;
-            float3 n = ptWaterNormal(P.xz, rtSeaDepth(P.xz), spread, inWater ? dir : -dir, seed, mean, rough);
+            float2 imageSlope;
+            float3 n = ptWaterNormal(P.xz, rtSeaDepth(P.xz), spread, inWater ? dir : -dir, seed, mean, rough, imageSlope);
+#if defined(PT_LIVE)
+            const bool primarySea = looking && !inWater && rtHit.seaBounds.z <= 0.0;
+#endif
             const float3 V = -dir;
             if (looking) {
 #if defined(PT_LIVE)
@@ -503,7 +534,30 @@ float3 ptPath(float2 pixel, int2 p, inout uint seed, out PtFirst first) {
                 throughput *= F;
             }
             if (both || rtRandom(seed) < F) {
-                dir = reflect(dir, n);
+                float3 mirror = n;
+#if defined(PT_LIVE)
+                // At a grazing angle a pixel can cover metres of waves. As in the open-sea pass, steer the
+                // reflected image with the longer waves. Narrow only the unresolved spread of that image.
+                // Keep the full slope for Fresnel, refraction, sun glitter and the reference mean.
+                if (primarySea) {
+                    const float filtered = smoothstep(0.10, 0.65, length(footprint.xy)) *
+                                           (1.0 - smoothstep(0.12, 0.40, V.y));
+                    const float3 broad = normalize(float3(-imageSlope.x, 1.0, -imageSlope.y));
+                    // An unresolved slope wider than the angle to the horizon loses a low
+                    // shore in a single sample. Limit its angular width smoothly at grazing
+                    // incidence. The mean keeps the full distribution as a reference.
+                    const float sigma = kWaterImageSpread * sqrt(rough);
+                    const float horizon = max(0.20 * V.y, 0.002);
+                    const float narrow = horizon * rsqrt(horizon * horizon + sigma * sigma);
+                    const float3 wave = lerp(broad, mean, 0.40) +
+                                        (n - mean) * (kWaterImageSpread * 0.707107 * narrow);
+                    mirror = normalize(lerp(n, wave, filtered));
+                    first.roughness *= lerp(1.0, sqrt(narrow), filtered);
+                    const float facing = dot(mirror, V);
+                    if (facing < least) mirror = normalize(mirror + V * (least - facing));
+                }
+#endif
+                dir = reflect(dir, mirror);
                 // What would go down meets the next wave, which sends it up.
                 dir.y = side * max(abs(dir.y), 0.0005);
             } else {
@@ -523,6 +577,7 @@ float3 ptPath(float2 pixel, int2 p, inout uint seed, out PtFirst first) {
             radiance += throughput * (bounce == 0 ? quenchVisibleSky(sky, dir) : sky);
             break;
         }
+        float leafSun = 1.0, leafSky = 1.0;
         RtSurface s;
         if (own == 2) {
             s.position = drawn;
@@ -541,12 +596,21 @@ float3 ptPath(float2 pixel, int2 p, inout uint seed, out PtFirst first) {
         [branch] if (own > 0 && s.light == 0) {
             const float4 g = rtGbuffer.Load(int3(p, 0));
             const float4 a = firstAlbedoTex.Load(int3(p, 0));
+            // Slot 4 is free of probes in both path modes. This layer has already passed
+            // the opaque depth test. Water and panes in front must not acquire its marks.
+            [branch] if (rtHit.path.w > 0.5) mark = ptMarks.Load(int3(p, 0));
             const bool leaf = g.w > 1.5;
             s.normal = normalize(g.xyz);
             s.albedo = a.rgb;
-            s.metallic = a.a;
+            // A cutout can have its own crown visibility even when rays see no individual leaves.
+            const bool shadedLeaf = g.w > 3.5;
+            if (shadedLeaf) {
+                leafSun = a.a;
+                leafSky = saturate(length(g.xyz) - 1.0);
+            }
+            s.metallic = shadedLeaf ? 0.0 : a.a;
             // Under a clear layer the prepass has the layer's roughness.
-            if (own == 2 || s.coat.x <= 0.05) s.roughness = saturate(leaf ? g.w - 2.0 : g.w);
+            if (own == 2 || s.coat.x <= 0.05) s.roughness = ptRoughness(g.w);
             if (own == 2 && leaf) s.through = 0.35 * a.rgb;
             if (dot(s.normal, dir) > -1e-3) s.normal = normalize(s.normal - dir * (dot(s.normal, dir) + 2e-2));
         }
@@ -569,9 +633,10 @@ float3 ptPath(float2 pixel, int2 p, inout uint seed, out PtFirst first) {
                 const float3 at = origin + dir * way;
                 float3 mean;
                 float rough;
+                float2 unusedSlope;
                 uint waveSeed = seed;
                 ptWaterNormal(at.xz, rtSeaDepth(at.xz), ptWaveSpread(dir, cone * way),
-                              inWater ? dir : -dir, waveSeed, mean, rough);
+                              inWater ? dir : -dir, waveSeed, mean, rough, unusedSlope);
                 first = ptWaterGuide(at, -dir, mean, rough, inWater);
             } else if (!pane || opaqueBehind) {
                 float3 base = s.albedo;
@@ -585,9 +650,9 @@ float3 ptPath(float2 pixel, int2 p, inout uint seed, out PtFirst first) {
                     const float4 a = firstAlbedoTex.Load(int3(p, 0));
                     first.position = drawn;
                     first.normal = normalize(g.xyz);
-                    first.roughness = saturate(g.w > 1.5 ? g.w - 2.0 : g.w);
+                    first.roughness = ptRoughness(g.w);
                     base = a.rgb;
-                    metal = a.a;
+                    metal = g.w > 3.5 ? 0.0 : a.a;
                 }
                 first.diffuse = base * (1.0 - metal);
                 first.specular = envBRDFApprox(lerp((float3)(0.04), base, metal), first.roughness,
@@ -630,7 +695,7 @@ float3 ptPath(float2 pixel, int2 p, inout uint seed, out PtFirst first) {
         // surface under it. One of the two is followed; lamps with a shape are met by the mirrored path alone.
         const float coated = s.coat.x * (s.coat.z + (1.0 - s.coat.z) * pow(1.0 - saturate(NdotV), 5.0));
         const float glaze = coated > 0.0 ? clamp(coated, 0.1, 0.9) : 0.0;
-        const float3 above = throughput;
+        float3 above = throughput;
         throughput *= 1.0 - coated;
         const float3 F0 = lerp(((float3)(0.04 * (1.0 - s.coat.x))), s.albedo, s.metallic);
         const float3 Fv = fresnelSchlick(F0, NdotV);
@@ -656,12 +721,12 @@ float3 ptPath(float2 pixel, int2 p, inout uint seed, out PtFirst first) {
             const float a = 6.2831853 * rtRandom(seed);
             const float3 L = normalize(sun + (T * cos(a) + B * sin(a)) * r);
             if (dot(N, L) > 0.0) {
-                const float3 sunLight = quenchFrame.sunColor.rgb * quenchOvercastSun();
+                const float3 sunLight = quenchFrame.sunColor.rgb * quenchOvercastSun() * leafSun;
                 const float3 arrives = sunLight * rtVisibility(P, L, 1e4);
                 radiance += throughput * rtDirectLight(s, V, L, arrives);
                 radiance += above * ptCoatLight(s, V, L, arrives);
             } else if (passing > 0.0) {
-                const float3 sunLight = quenchFrame.sunColor.rgb * quenchOvercastSun();
+                const float3 sunLight = quenchFrame.sunColor.rgb * quenchOvercastSun() * leafSun;
                 radiance += throughput * s.through * sunLight * rtVisibility(far, L, 1e4) * (-dot(N, L) / QUENCH_PI);
             }
         }
@@ -707,6 +772,9 @@ float3 ptPath(float2 pixel, int2 p, inout uint seed, out PtFirst first) {
             }
         }
 
+        // Only indirect light loses the part of the hemisphere hidden inside the crown.
+        throughput *= leafSky;
+        above *= leafSky;
         // The next direction: GGX visible normals or the cosine lobe, for a thin surface also over its other side.
         float3 next;
         origin = P;
@@ -779,7 +847,8 @@ float3 ptPath(float2 pixel, int2 p, inout uint seed, out PtFirst first) {
     const float bound = most * sqrt(rtHit.path.y + 1.0);
 #endif
     radiance = radiance - rest + rest * min(1.0, bound / max(luminance(rest), 1e-6));
-    return min(radiance, (float3)1e4);
+    // The projected layer is premultiplied and already has the fog up to the receiver.
+    return min(mark.rgb + (1.0 - mark.a) * radiance, (float3)1e4);
 }
 
 #if !defined(PT_LIVE)

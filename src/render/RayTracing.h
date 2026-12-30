@@ -93,6 +93,7 @@ struct RayTargets {
     bool temporal = false;      // the histories of RayDenoiser::Temporal
     bool denoiseInputs = false; // the albedos and roughness of the denoising upscaler (with gbuffer)
     bool path = false;          // with denoiseInputs: the path tracer writes them, with a normal of its own
+    bool pathMarks = false;     // path tracing can reuse the idle sun mask for premultiplied surface marks
     friend bool operator==(const RayTargets&, const RayTargets&) = default;
 };
 
@@ -110,7 +111,7 @@ struct RaySamplers {
 // What the rays meet besides the triangles of the scene (RaySea.hlsli): the sky's cube, the water's waves and its bed.
 // Those without a texture take a placeholder; RayHitUniforms and FrameUniforms say what there is.
 struct RaySurroundings {
-    gpu::TextureSamplerBinding sky, waves, bed;
+    gpu::TextureSamplerBinding sky, waves, bed, displacement;
 };
 
 // How the traced signals are filtered before the surfaces read them.
@@ -258,6 +259,8 @@ public:
     // `sceneDepth`: in place of depth().
     void bindHits(gpu::RenderPass& pass, bool probes, gpu::TextureRef directions = {}, bool surroundings = false,
                   gpu::TextureRef sceneDepth = {});
+    // Path tracing uses the probe distance slot for the open sea's displacement.
+    void bindPathHits(gpu::RenderPass& pass);
     // The sky and the water of this frame's rays, before its passes.
     void setSurroundings(const RaySurroundings& surroundings) { m_surroundings = surroundings; }
     // A pipeline of a hit pass of raylight.hlsl (surfaces: of the game's set) into one target of `format`; counted

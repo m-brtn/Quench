@@ -14,6 +14,7 @@
 #include "quench/WaterField.h"
 
 #include "WaterUniforms.h"
+#include "WaterWind.hlsli"
 #include "WakeOptics.hlsli"
 
 TextureCube<float4> rtSkyCube : QUENCH_TEXTURE(7); // the sky with its clouds, without the sun's disc
@@ -106,6 +107,56 @@ float rtSeaDepth(float2 xz, int layers = QUENCH_WATER_BED_SHORES) {
     return depth;
 }
 
+#if defined(QUENCH_ENTRY_pt_fs)
+// Continue the eye's ray beyond the map of the waves and wakes. rtSeaMarch already found
+// the near part of the height, including the fade at its rim. Add only the missing share
+// from the same displacement field water_near_fs reads. Other rays keep the cheaper level.
+float ptFarWater(float3 origin, float3 direction, float way, float angle, int2 pixel) {
+    const float height = rtHit.seaGrid.z;
+    const float width = angle * way;
+    [branch] if (height <= 0.0 || width >= 10.0 * height || way <= 0.0) return way;
+    const float2 hit = origin.xz + direction.xz * way;
+    const float2 off = abs(hit - rtHit.seaNear.xy) * rtHit.seaNear.z;
+    const float edge = 0.5 - max(off.x, off.y);
+    const float outside = rtHit.seaNear.z > 0.0 ? 1.0 - saturate(12.0 * edge) : 1.0;
+    [branch] if (outside <= 0.0) return way;
+
+    // Limit the correction near the horizon and skip water hidden by an opaque surface.
+    const float down = max(-direction.y, 0.02);
+    const float limit = min(0.25 * way, height / down);
+    const float z = rtDepth.Load(int3(pixel, 0));
+    [branch] if (z * (way - limit) * dot(direction, quenchFrame.cameraFwd.xyz) > quenchFrame.cameraFwd.w) return way;
+    const float depth = rtSeaDepth(hit);
+    [branch] if (depth <= 0.0) return way;
+    const float modes = rtHit.seaGrid.x;
+    const float texel = 1.0 / max(rtHit.seaNear.z * modes, 1.0);
+    const float footprint = max(texel, 0.5 * width / down);
+    const float scale = outside * (1.0 - smoothstep(4.0 * height, 10.0 * height, width)) / down;
+
+    // Two evaluations: first at the level, then where that wave meets the ray, taking
+    // out its horizontal displacement to find the rest position. Dampen the second
+    // correction where a grazing ray can skip from a crest into the next trough.
+    float2 rest = hit;
+    float shift = 0.0;
+    [unroll] for (int step = 0; step < 2; ++step) {
+        float3 moved = float3(0.0, 0.0, 0.0);
+        [loop] for (int c = 0; c < int(rtHit.sea.y); ++c) {
+            const float frequency = rtHit.seaPatches[c];
+            [branch] if (footprint * frequency >= 1.0) break;
+            [branch] if (rtHit.seaSlopes[c] <= 0.0) continue;
+            const float share = quenchWaterShoal(depth, rtHit.seaShoal[c]);
+            const float lod = log2(max(footprint * frequency * modes, 1.0));
+            const float3 uv = float3(rest * frequency + 0.5 / modes, float(c));
+            moved += ptDisplacement.SampleLevel(ptDisplacementSampler, uv, lod).xyz * share;
+        }
+        const float next = clamp(-moved.y * scale, -limit, limit);
+        shift = step == 0 ? next : lerp(shift, next, 0.5);
+        rest = hit + direction.xz * shift - moved.xz;
+    }
+    return way + shift;
+}
+#endif
+
 // The sky along a direction as something of a roughness reflects it: with its clouds where there is a sky cube.
 float3 rtSkyAt(float3 direction, float roughness) {
     return quenchSkyReflection(rtSkyCube, rtSkyCubeSampler, direction, roughness);
@@ -116,7 +167,10 @@ static const float kRtSeaAnisotropy = 8.0;
 
 // The slope of the water's waves at a place over a piece of it (`spread`, as rtSeaSeen() has it), and in `rough` the
 // mean square slope of the waves narrower than that.
-float2 rtSeaSlope(float2 xz, float depth, float4 spread, out float rough) {
+// The path tracer also keeps the longer waves in imageSlope for the reflected scene.
+float2 rtSeaSlope(float2 xz, float depth, float4 spread, float squall, float imageSpan, out float rough,
+                  out float2 imageSlope) {
+    imageSlope = float2(0.0, 0.0);
     const int held = int(rtHit.sea.y);
     const float modes = rtHit.seaGrid.x;
     const float2 edges = float2(length(spread.xy), length(spread.zw));
@@ -131,9 +185,13 @@ float2 rtSeaSlope(float2 xz, float depth, float4 spread, out float rough) {
         // The waves along the piece's length are lost sooner than those across it.
         const float2 lod = log2(max(float2(shorter, longer) * (scale * modes), 1.0));
         const float2 seen = c < held ? saturate(1.0 - lod / log2(modes)) : float2(0.0, 0.0);
-        [branch] if (seen.x > 0.05 && share > 0.0)
-            slope += rtWaves.SampleGrad(rtWavesSampler, float3(xz * scale + 0.5 / modes, float(c)),
-                                        spread.xy * scale, spread.zw * scale).xy * share;
+        [branch] if (seen.x > 0.05 && share > 0.0) {
+            const float2 d = rtWaves.SampleGrad(rtWavesSampler, float3(xz * scale + 0.5 / modes, float(c)),
+                                                spread.xy * scale, spread.zw * scale).xy;
+            const float2 wave = d * share * waterWindSlope(squall, scale * modes);
+            slope += wave;
+            imageSlope += wave * waterImageKeep(scale, imageSpan);
+        }
         rough += rtHit.seaSlopes[c] * share * share * (1.0 - 0.5 * (seen.x + seen.y));
     }
     rough = clamp(rough, 1e-4, 0.4);
@@ -151,7 +209,8 @@ float3 rtSeaSeen(float3 P, float3 direction, float4 spread, int lights, bool dif
     const float longer = max(edges.x, edges.y);
     const float shorter = max(min(edges.x, edges.y), longer / kRtSeaAnisotropy);
     float rough;
-    const float2 slope = rtSeaSlope(P.xz, depth, spread, rough);
+    float2 unused;
+    const float2 slope = rtSeaSlope(P.xz, depth, spread, 0.0, 0.0, rough, unused);
     float3 n = normalize(float3(-slope.x, 1.0, -slope.y));
     const float facing = dot(n, V);
     if (facing < 0.04) n = normalize(n + V * (0.04 - facing));

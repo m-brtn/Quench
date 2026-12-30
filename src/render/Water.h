@@ -111,7 +111,7 @@ public:
     // The water as the rays meet it (RaySea.hlsli): the waves of the last simulate() and the bed map as it stands,
     // their numbers in `uniforms` (sea*). Before the first simulate() a flat water.
     struct RayView {
-        gpu::TextureSamplerBinding waves, bed;
+        gpu::TextureSamplerBinding waves, bed, displacement;
     };
     RayView describeToRays(const water::WaterDesc& desc, shader::RayHitUniforms& uniforms) const;
     // What the path tracer needs besides that: the dry inside of a hull, the angle of a pixel (radians), the caustics.

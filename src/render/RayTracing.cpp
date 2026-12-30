@@ -386,7 +386,7 @@ bool RayTracing::ensureTargets(std::uint32_t width, std::uint32_t height, Textur
         createTarget(m_depth[0], depthFormat, width, height, "render ray depth 0", depthUsage) &&
         createTarget(m_depth[1], depthFormat, width, height, "render ray depth 1", depthUsage) &&
         createTarget(m_raw, kMaskFormat, width, height, "render ray trace") &&
-        createTarget(m_mask, kMaskFormat, width, height, "render ray mask") &&
+        createTarget(m_mask, targets.pathMarks ? kLightFormat : kMaskFormat, width, height, "render ray mask") &&
         createTarget(m_marks, kMaskDepthFormat, width, height, "render ray marks", TextureUsage::DepthStencilTarget) &&
         m_maskFilter.ensureTargets(width, height);
     if (ok && targets.gbuffer)
@@ -1118,6 +1118,13 @@ void RayTracing::bindHits(gpu::RenderPass& pass, bool probes, gpu::TextureRef di
                                                 m_skinned ? m_skinned : gpu::BufferRef(m_vertices), m_indices};
     pass.bindStorageBuffers(kFragment, 0, buffers);
     pass.bindAccelerationStructure(kFragment, 0, m_top);
+}
+
+void RayTracing::bindPathHits(gpu::RenderPass& pass) {
+    bindHits(pass, false, {}, true);
+    const auto& waves = m_surroundings.displacement;
+    pass.bindSampler(kFragment, 5,
+                     waves.texture ? waves : gpu::TextureSamplerBinding{*m_samplers.array, *m_samplers.linear});
 }
 
 void RayTracing::filter(gpu::CommandBuffer& commands, TemporalFilter& f, const gpu::Texture& raw,

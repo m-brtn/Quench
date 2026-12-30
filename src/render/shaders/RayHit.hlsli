@@ -44,10 +44,17 @@ Texture2DArray<float4> rtHitColor : QUENCH_TEXTURE(2);
 SamplerState rtHitColorSampler : QUENCH_SAMPLER(2);
 Texture2DArray<float4> rtHitLinear : QUENCH_TEXTURE(3);
 SamplerState rtHitLinearSampler : QUENCH_SAMPLER(3);
+#if defined(QUENCH_ENTRY_pt_fs)
+Texture2D<float4> ptMarks : QUENCH_TEXTURE(4);
+SamplerState ptMarksSampler : QUENCH_SAMPLER(4);
+Texture2DArray<float4> ptDisplacement : QUENCH_TEXTURE(5);
+SamplerState ptDisplacementSampler : QUENCH_SAMPLER(5);
+#else
 Texture2D<float4> rtProbeIrradiance : QUENCH_TEXTURE(4);
 SamplerState rtProbeSampler : QUENCH_SAMPLER(4);
 Texture2D<float4> rtProbeDistance : QUENCH_TEXTURE(5);
 SamplerState rtProbeDistanceSampler : QUENCH_SAMPLER(5);
+#endif
 Texture2DArray<float4> rtAreaTable : QUENCH_TEXTURE(6);
 SamplerState rtAreaSampler : QUENCH_SAMPLER(6);
 
@@ -442,8 +449,12 @@ void rtLobe(RtSurface s, float3 V, out float3 normal, out float roughness) {
 // The diffuse light of the hit's surroundings (irradiance / pi): the probe grid, or the sky's ambient.
 float3 rtIndirectAt(RtSurface s, float3 V) {
     const float3 ambient = lerp(quenchFrame.groundAmbient.rgb, quenchFrame.skyAmbient.rgb, s.normal.y * 0.5 + 0.5);
-    if (rtHit.params.w < 0.5) return ambient;
-    return quenchProbeIrradiance(rtProbeIrradiance, rtProbeDistance, rtProbeSampler, s.position, s.normal, V, ambient);
+#if !defined(QUENCH_ENTRY_pt_fs)
+    if (rtHit.params.w > 0.5)
+        return quenchProbeIrradiance(rtProbeIrradiance, rtProbeDistance, rtProbeSampler, s.position, s.normal, V,
+                                     ambient);
+#endif
+    return ambient;
 }
 
 // The light of the point, spot and directional lights a surface sends back toward V, without shadows. `indirectRay`: see
@@ -520,8 +531,10 @@ float3 rtShadeDiffuse(RtSurface s, float3 V, float3 at) {
         }
     }
     float3 front = quenchAmbient(s.normal), behind = quenchAmbient(-s.normal);
+#if !defined(QUENCH_ENTRY_pt_fs)
     if (rtHit.params.w > 0.5)
         quenchProbeDrawn(rtProbeIrradiance, rtProbeDistance, rtProbeSampler, s.position, s.normal, V, at, front, behind);
+#endif
     // A metal has no body: what it mirrors is as bright as what lies around it.
     return color + front * lerp(body, s.albedo, s.metallic) + behind * s.through;
 }

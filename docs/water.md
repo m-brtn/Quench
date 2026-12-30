@@ -569,8 +569,13 @@ send back, the foam and the milky water of a wake.
 Close to the camera the rays know the water as it stands (since 2026-12-23). `water_near_fs` draws a map of its height
 over the level with the wakes in it, of the foam on it and of the air that a hull has beaten into it: a square of 48, 64
 or 96 m at `Low`, `Medium` and `High`, 0.75 to 0.375 m to a texel. It is the fifth layer of the waves' slopes and is drawn
-with them (`water_waves`), only in frames whose rays shade what they hit, and not for a water with an end. Beyond it the
-level stands for the water.
+with them (`water_waves`), only in frames whose rays shade what they hit, and not for a water with an end.
+Beyond the map secondary rays use the level of the water. On the open sea the [path tracer](render.md#path-tracer)
+refines the camera ray with two samples of the displacement field. The first estimates where the wave
+crosses the ray and the second accounts for horizontal motion. The correction takes over gradually at
+the map edge and fades as the pixel width grows from four to ten significant wave heights. It is
+bounded to one significant height vertically and a quarter of the distance along the ray. Both path
+modes use the same wind patches as the ordinary water for short waves and roughness.
 
 - Before this the level stood for the water everywhere. A hull in the trough of a wave then lay under it, and its rays went
   on through the water to the bed: cloudy patches in the light and in the image on its sides, which changed with the waves.

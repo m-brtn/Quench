@@ -93,7 +93,8 @@ struct QUENCH_ALIGN16 RayHitUniforms {
     // x: the probes are traced in this many turns (1, 2, 4 or 8), y: this frame's turn, z: 1 where a probe can have
     // no value (this or the previous frame in turns, or classification), w: unused
     float4 probeTurns;
-    // The path tracer: x: bounces, y: samples so far, z: 1 on the first sample. Reflections: w: 1 for the panes of
+    // The path tracer: x: bounces, y: samples so far, z: 1 on the first sample, w: marks on the
+    // opaque surface in the unused probe slot 4. Reflections: w: 1 for the panes of
     // glass in front of the scene (rt_reflect_fs: mirror directions, the pane's view depth in alpha), y: the distance
     // (m) beyond which the panes' rays meet solid leaves (QUENCH_RT_MASK_LIGHT), z: 1 to trace every other block of
     // pixels of what is not metal (rt_mirror_mask_fs), for panes 1 while their picture of half the size is drawn
@@ -111,7 +112,7 @@ struct QUENCH_ALIGN16 RayHitUniforms {
     float4 seaSlopes;  // per cascade: the mean square slope of its waves
     float4 seaShoal;   // per cascade: 1 / the depth from which its waves are whole over a bed (1/m)
     QuenchWaterMap seaOptics;
-    float4 seaGrid;   // x: modes per side of a cascade, y: 1 when the bed map is read
+    float4 seaGrid;   // x: modes per side, y: 1 with a bed map, z: open sea significant wave height (m)
     float4 seaBounds; // a water with an end: xy: the centre (world xz, m), zw: the half extents (0: the open sea)
     float4 seaBed[3]; // the bed map's squares, the finest first: xy: the centre, z: 1 / the side (0: none)
     float4 seaNear;   // the water close to the camera (water_near_fs): xy: the centre, z: 1 / the side (0: none),
@@ -141,6 +142,7 @@ struct QUENCH_ALIGN16 PathWaterUniforms {
     // x: the angle a pixel sees (radians), y: the caustics' strength (0: none), zw: the wind's direction (unit, world
     // xz)
     float4 view;
+    float4 windPatch; // xy: strength and inverse size (1/m), as WaterDrawUniforms::surface.zw
 };
 
 // A mesh for rthin.hlsl.

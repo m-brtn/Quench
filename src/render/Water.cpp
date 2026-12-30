@@ -110,6 +110,12 @@ int log2Of(int v) {
     return bits;
 }
 
+// Strength and reciprocal length of the patches in both views of the open sea.
+glm::vec2 windPatch(const water::WaterDesc& desc) {
+    return {desc.bounded() ? 0.0f : std::clamp(desc.look.windPatches, 0.0f, 1.0f),
+            1.0f / std::max(desc.look.windPatchSize, 10.0f)};
+}
+
 // The dry inside of a hull for WaterHull.hlsli, in the block of whichever shader reads it.
 template <class Uniforms>
 void placeHull(Uniforms& wd, const water::DryHull& hull) {
@@ -1204,6 +1210,10 @@ WaterRenderer::RayView WaterRenderer::describeToRays(const water::WaterDesc& des
             uniforms.seaShoal[c] = 1.0f / m_waves.wholeDepth(c);
         }
         view.waves = {m_derivatives, m_wavesSampler};
+        if (!desc.bounded() && m_displacement) {
+            view.displacement = {m_displacement, m_vertexSampler};
+            uniforms.seaGrid.z = m_waves.significantHeight();
+        }
     }
     if (bed) {
         for (int layer = 0; layer < kBedLayers; ++layer) {
@@ -1224,6 +1234,7 @@ shader::PathWaterUniforms WaterRenderer::describeToPaths(const water::WaterDesc&
     const float wind = glm::length(desc.sea.windDirection);
     uniforms.view =
         glm::vec4(pixelAngle, caustics, wind > 1e-4f ? desc.sea.windDirection / wind : glm::vec2(1.0f, 0.0f));
+    uniforms.windPatch = glm::vec4(windPatch(desc), 0.0f, 0.0f);
     return uniforms;
 }
 
@@ -1248,9 +1259,7 @@ bool WaterRenderer::draw(gpu::CommandBuffer& commands, const gpu::Texture& hdr, 
         else
             log::error("render", "the waves' filter: {}; the last one stays", made.error());
     }
-    wd.surface =
-        glm::vec4(anisotropy, draw.footprint, desc.bounded() ? 0.0f : std::clamp(desc.look.windPatches, 0.0f, 1.0f),
-                  1.0f / std::max(desc.look.windPatchSize, 10.0f));
+    wd.surface = glm::vec4(anisotropy, draw.footprint, windPatch(desc));
     // The share of the sea that breaking waves whiten for a wind (Monahan and O'Muircheartaigh 1980).
     const float whitecaps =
         std::min(3.84e-6f * std::pow(std::max(desc.sea.windSpeed, 0.0f), 3.41f), 0.3f) * desc.sea.choppiness;
