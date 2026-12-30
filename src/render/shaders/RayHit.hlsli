@@ -152,6 +152,9 @@ struct RtHit {
     uint primitive;
     float2 bary;
     float3 transmission; // the nearest pane between the origin and the hit (or the sky)
+#if defined(PT_LIVE)
+    float paneDistance; // nearest pane in front of the hit, even on a path that passed through it
+#endif
 };
 
 // Path rays (SEE_THROUGH) stop at glass with the probability of its opacity. Diffuse rays (TRANSLUCENT) take
@@ -181,7 +184,12 @@ RtHit rtTraceClosest(float3 origin, float3 direction, float tMax, uint mask, ino
                     pane = float4(quenchTransmittanceOf(c.rgb, c.a), t);
                 continue;
             }
-            if (mode == 2u && rtRandom(seed) >= c.a) continue;
+            if (mode == 2u) {
+#if defined(PT_LIVE)
+                if (c.a > 0.0) pane.w = min(pane.w, q.CandidateTriangleRayT());
+#endif
+                if (rtRandom(seed) >= c.a) continue;
+            }
         }
         q.CommitNonOpaqueTriangleHit();
     }
@@ -192,6 +200,9 @@ RtHit rtTraceClosest(float3 origin, float3 direction, float tMax, uint mask, ino
     h.primitive = h.hit ? q.CommittedPrimitiveIndex() : 0u;
     h.bary = h.hit ? q.CommittedTriangleBarycentrics() : float2(0.0, 0.0);
     h.transmission = pane.w < h.t ? pane.rgb : float3(1.0, 1.0, 1.0);
+#if defined(PT_LIVE)
+    h.paneDistance = pane.w < tMax && pane.w <= h.t ? pane.w : 0.0;
+#endif
     return h;
 }
 

@@ -2860,6 +2860,26 @@ QUENCH_TEST(renderer_water_traces_sky_under_cover) {
     const float coveredRight = meanAround(right, 75, 48, 2).g, openRight = meanAround(left, 75, 48, 2).g;
     CHECK(openLeft > coveredLeft + 12.f, "light returns on the left: %.1f -> %.1f", coveredLeft, openLeft);
     CHECK(openRight > coveredRight + 12.f, "the right falls into shade: %.1f -> %.1f", openRight, coveredRight);
+
+    // Both path modes have their own treatment of light scattered in the water. The
+    // sky is black in the mirror, so only the visibility of the ambient term can explain the change.
+    settings.pathTracer = true;
+    for (const bool live : {false, true}) {
+        if (live && !device.caps().denoisedUpscaling) continue;
+        settings.upscaling = live ? Upscaling::TemporalDenoised : Upscaling::Bilinear;
+        renderer->setSettings(settings);
+        if (!renderer->effects().pathTracer) break;
+        REQUIRE(renderer->effects().pathLive == live, "requested path mode");
+        const auto waterAt = [&](float x) {
+            scene.setTransform(deck, deckAt(x));
+            std::vector<Rgba8> frame;
+            for (int i = 0; i < 32; ++i) frame = renderOnce(device, *renderer, scene, view, *target);
+            return meanAround(frame, 20, 48, 2).g;
+        };
+        const float shaded = waterAt(-1.8f), open = waterAt(1.8f);
+        std::printf("  %s water under cover %.1f, open %.1f\n", live ? "live" : "mean", shaded, open);
+        CHECK(open > shaded + 12.f, "deck shades water with paths: %.1f -> %.1f", shaded, open);
+    }
 }
 
 // The path tracer meets the water too: still water over a pale bed and over the deep has the colours of the real-time
@@ -2960,6 +2980,17 @@ QUENCH_TEST(renderer_path_tracer_water) {
     const glm::vec3 image = meanAround(traced(across, 64), 48, row, 2);
     CHECK(image.r > 1.5f * image.b, "the box in the water: %.0f %.0f %.0f", double(image.r), double(image.g),
           double(image.b));
+    if (device.caps().denoisedUpscaling) {
+        settings.upscaling = Upscaling::TemporalDenoised;
+        renderer->setSettings(settings);
+        REQUIRE(renderer->effects().pathLive, "live mirror");
+        const auto live = traced(across, 32);
+        const auto reflected = meanAround(live, 48, row, 2), beside = meanAround(live, 29, row, 2);
+        CHECK(reflected.r > 1.5f * reflected.b && reflected.r > beside.r + 40.f,
+              "live preserves the red reflection and its edge: %.0f inside, %.0f outside", reflected.r, beside.r);
+        settings.upscaling = Upscaling::Bilinear;
+        renderer->setSettings(settings);
+    }
     desc.dryHull = {.transform = glm::translate(glm::mat4(1.0f), glm::vec3(8, 0, 0)),
                     .halfLength = 3.0f,
                     .halfHeight = 1.0f,

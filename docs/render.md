@@ -1790,6 +1790,13 @@ and 0.0760 with 100.9 and 11.8 %.
   MetalFX's denoising upscaler from the first surface's depth, motion, normal, roughness and albedo. Set `renderScale` to 0.5
   for speed. Rain, snow and particles are drawn over it.
 
+The live frame uses the resolved wave slope close to the camera. It gradually restores the spread of
+unresolved slopes as the pixel covers 10 to 40 cm along the water. This is a one-sample approximation.
+The still reference always samples the full distribution. The denoiser gets the water body's colour,
+the Fresnel reflectance and part of the reflected object's colour where the reflection is narrow.
+Through a translucent surface the guides follow the opaque background or the water, independently of
+which paths passed through the surface. Against the sky the nearest pane supplies finite depth.
+
 At each hit: the emissive light, the sun (a random point of its disc, with a shadow ray), one local light chosen at random
 (with a shadow ray), then the next direction from the standard surface's BRDF (GGX visible normals or a cosine lobe by the
 Fresnel weight) or from the clear coat over it, Russian roulette after the second bounce; translucent surfaces are crossed
@@ -1805,7 +1812,9 @@ own function where they have ray hits (also for the first surface, unless there 
 The scene's water: a path from the eye follows both what the surface mirrors and what lies in it, later ones choose by the
 Fresnel reflectance. The surface has the slopes of the waves and of the short ripples, those narrower than the ray as spread.
 Light falls off in the water, the scattered light comes from the formula of the raster water with a shadow ray from a random
-place on the way, and the bed has caustics. Missing: whitecaps and storm foam, the slopes of a wake (its foam is there), lamps
+place on the way, and the bed has caustics. A cosine-weighted ray tests how much sky reaches the
+water under nearby cover. Its reach is 8 m and the test fades out from 60 to 80 m from the camera.
+Missing: whitecaps and storm foam, the slopes of a wake (its foam is there), lamps
 that shine into the water, `MaterialDesc::waterLight`, the high clouds of the visible sky.
 
 Tests on native Metal: `renderer_path_tracer_furnace`, a white sphere under a uniform sky of radiance 1, reads 0.976 in the

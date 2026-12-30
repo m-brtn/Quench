@@ -214,9 +214,18 @@ void ptVeil(float3 origin, float3 ray, float distance, bool within, inout uint s
               rtVisibility(from, L, 1e4) * (L.y / QUENCH_PI) *
               (within ? 1.0 + 2.5 * pow(saturate(dot(ray, bent)), 6.0) : 1.0);
     }
+    // At the entry point a nearby hull can hide the sky as well as the sun. Sample the
+    // cosine hemisphere independently of the following bounces, with the same reach as rtSeaSeen.
+    float3 sky = quenchFrame.skyAmbient.rgb;
+    const float far = smoothstep(60.0, 80.0, length(origin - quenchFrame.cameraPos.xyz));
+    [branch] if (!within && ray.y < 0.0 && far < 1.0 && any(sky > 0.0)) {
+        uint skySeed = rtHash(seed ^ 0xf139u);
+        const float3 up = rtCosineDirection(float3(0, 1, 0), float2(rtRandom(skySeed), rtRandom(skySeed)));
+        sky *= lerp(rtVisibility(origin, up, 8.0), float3(1, 1, 1), far);
+    }
     float3 added = deep * (sun * exp(-extinction * (slant * depth)) * (1.0 - exp(-extinction * (sunRate * distance))) /
                                sunRate +
-                           quenchFrame.skyAmbient.rgb * exp(-extinction * depth) *
+                           sky * exp(-extinction * depth) *
                                (1.0 - exp(-extinction * (skyRate * distance))) / skyRate);
     // `deep` is what leaves a deep sea upward, light scattered more than once included. The sums above have half of it for
     // a ray from the air, whose light goes down and comes back; from within as waterVeil().
@@ -288,6 +297,33 @@ struct PtFirst {
     float3 specular; // the share of the light from around that it mirrors
 };
 
+// A ray sees a longer stretch of water along its direction than across it.
+float4 ptWaveSpread(float3 dir, float width) {
+    const float2 along = dir.xz / max(length(dir.xz), 1e-4);
+    return float4(along * (width / max(abs(dir.y), 0.03)), float2(-along.y, along.x) * width);
+}
+
+#if defined(PT_LIVE)
+// Match the water body in rtSeaSeen, including the colour of the bed in shallow water.
+PtFirst ptWaterGuide(float3 P, float3 V, float3 mean, float rough, bool inside) {
+    const float bed = max(rtSeaDepth(P.xz, QUENCH_WATER_BED_LAYERS), 0.0);
+    const QuenchWaterOptics medium = quenchWaterAt(rtHit.seaOptics, P.x, P.z, bed);
+    const float3 ext = max(medium.absorption.rgb + medium.scattering.rgb, 1e-6);
+    const float3 body = lerp(0.33 * medium.scattering.rgb / ext, float3(0.40, 0.36, 0.27),
+                             exp(-2.0 * ext * bed));
+    float unused;
+    const float F = ptWaterFresnel(saturate(abs(dot(mean, V))), inside ? kPtWaterIndex : 1.0 / kPtWaterIndex, unused);
+    PtFirst first;
+    first.position = P;
+    first.sky = false;
+    first.normal = inside ? -mean : mean;
+    first.roughness = sqrt(sqrt(rough));
+    first.diffuse = (1.0 - F) * body;
+    first.specular = F.xxx;
+    return first;
+}
+#endif
+
 // The light along the camera's ray through a place on the screen (pixels).
 float3 ptPath(float2 pixel, int2 p, inout uint seed, out PtFirst first) {
     first.position = float3(0.0, 0.0, 0.0);
@@ -356,20 +392,33 @@ float3 ptPath(float2 pixel, int2 p, inout uint seed, out PtFirst first) {
         // shader moved, and what no ray meets (InstanceDesc::rayTraced). `own`: 1 the surface the ray met, 2 another one
         // in front of it.
         int own = 0;
+        bool opaqueBehind = false;
         float3 drawn = float3(0.0, 0.0, 0.0);
         [branch] if (looking) {
             const float z = rtDepth.Load(int3(p, 0));
             [branch] if (z > 0.0) {
                 drawn = rtWorldAt(pixel, z);
                 const float there = length(drawn - origin), slack = 0.02 + 0.006 * there;
+                opaqueBehind = there <= way;
                 if (hit.hit && abs(there - hit.t) < slack) {
-                    own = rtInstances[hit.instance].coat.w > 0.5 ? 0 : 1;
+                    const RayInstanceData d = rtInstances[hit.instance];
+                    // A close pane is absent from the opaque prepass, even inside the tolerance.
+                    own = d.coat.w > 0.5 || uint(d.geometry.w) == 2u ? 0 : 1;
                 } else if (there < hit.t - slack && there < way) {
                     own = 2;
                     hit.t = there;
                 }
             }
         }
+#if defined(PT_LIVE)
+        // The denoiser skips pixels at infinity. When a window opens onto the sky
+        // use the nearest pane's depth even on paths that made it through the pane.
+        if (looking && !surface && !opaqueBehind && hit.paneDistance > 0.0) {
+            first.sky = false;
+            first.position = origin + dir * hit.paneDistance;
+            first.normal = -dir;
+        }
+#endif
         const bool met = hit.hit || own == 2;
         const float went = met ? hit.t : surface ? way : 1e4;
         [branch] if (inWater) {
@@ -384,20 +433,20 @@ float3 ptPath(float2 pixel, int2 p, inout uint seed, out PtFirst first) {
             const float3 P = origin + dir * way;
             travelled += way;
             const float width = cone * travelled;
-            // The piece of the water that the ray covers: longer along it.
-            const float2 along = dir.xz / max(length(dir.xz), 1e-4);
-            const float4 spread = float4(along * (width / max(abs(dir.y), 0.03)), float2(-along.y, along.x) * width);
+            const float4 spread = ptWaveSpread(dir, width);
             float3 mean;
             float rough;
             float3 n = ptWaterNormal(P.xz, rtSeaDepth(P.xz), spread, inWater ? dir : -dir, seed, mean, rough);
             const float3 V = -dir;
             if (looking) {
-                first.position = P;
-                first.sky = false;
-                first.normal = mean;
-                first.roughness = sqrt(sqrt(rough));
-                first.diffuse = float3(0.5, 0.5, 0.5);
-                first.specular = (0.02 + 0.98 * pow(1.0 - saturate(abs(dot(mean, V))), 5.0)).xxx;
+#if defined(PT_LIVE)
+                first = ptWaterGuide(P, V, mean, rough, inWater);
+                // One sample per frame cannot separate a random subpixel slope from a
+                // moving reflection. Keep the resolved waves and ripples in the primary ray.
+                // As the footprint grows along the surface, more of the slopes fall
+                // inside one pixel. Restore their spread gradually in the distance.
+                if (!inWater) n = normalize(lerp(mean, n, smoothstep(0.10, 0.40, length(spread.xy))));
+#endif
                 looking = false;
             }
             // The foam of a wake, and the bubbles under it, which send back light as milk does.
@@ -477,6 +526,7 @@ float3 ptPath(float2 pixel, int2 p, inout uint seed, out PtFirst first) {
         RtSurface s;
         if (own == 2) {
             s.position = drawn;
+            s.face = float3(0.0, 0.0, 0.0);
             s.back = false;
             s.opacity = 1.0;
             s.emissive = float3(0.0, 0.0, 0.0);
@@ -500,14 +550,50 @@ float3 ptPath(float2 pixel, int2 p, inout uint seed, out PtFirst first) {
             if (own == 2 && leaf) s.through = 0.35 * a.rgb;
             if (dot(s.normal, dir) > -1e-3) s.normal = normalize(s.normal - dir * (dot(s.normal, dir) + 2e-2));
         }
+#if defined(PT_LIVE)
+        // A nearby reflection carries the colour of the surface it met. Once a lobe
+        // covers a broad patch, a single hit cannot stand for its whole footprint.
+        if (split && part == 0 && bounce == 0 && s.opacity >= 1.0) {
+            const float radius = hit.t * first.roughness * first.roughness;
+            const float resolved = 1.0 - smoothstep(0.1, 0.8, radius);
+            first.specular *= lerp(float3(1, 1, 1), saturate(s.albedo), resolved * 0.65);
+        }
+#endif
         if (looking) {
-            first.position = s.position;
-            first.sky = false;
-            first.normal = s.normal;
-            first.roughness = s.coat.x > 0.05 ? s.coat.y : s.roughness;
-            first.diffuse = s.albedo * (1.0 - s.metallic);
-            first.specular = envBRDFApprox(lerp((float3)(0.04), s.albedo, s.metallic), first.roughness,
-                                           saturate(-dot(s.normal, dir)));
+#if defined(PT_LIVE)
+            // Stochastic transmission changes which side of a window a path reaches.
+            // Keep the denoiser guides on the surface behind the glass in both cases.
+            // A pane against the sky already has its guide from the camera ray.
+            const bool pane = own == 0 && uint(rtInstances[hit.instance].geometry.w) == 2u;
+            [branch] if (pane && surface && !opaqueBehind) {
+                const float3 at = origin + dir * way;
+                float3 mean;
+                float rough;
+                uint waveSeed = seed;
+                ptWaterNormal(at.xz, rtSeaDepth(at.xz), ptWaveSpread(dir, cone * way),
+                              inWater ? dir : -dir, waveSeed, mean, rough);
+                first = ptWaterGuide(at, -dir, mean, rough, inWater);
+            } else if (!pane || opaqueBehind) {
+                float3 base = s.albedo;
+                float metal = s.metallic;
+                first.position = own > 0 ? drawn : s.position;
+                first.sky = false;
+                first.normal = s.normal;
+                first.roughness = s.coat.x > 0.05 ? s.coat.y : s.roughness;
+                if (pane) {
+                    const float4 g = rtGbuffer.Load(int3(p, 0));
+                    const float4 a = firstAlbedoTex.Load(int3(p, 0));
+                    first.position = drawn;
+                    first.normal = normalize(g.xyz);
+                    first.roughness = saturate(g.w > 1.5 ? g.w - 2.0 : g.w);
+                    base = a.rgb;
+                    metal = a.a;
+                }
+                first.diffuse = base * (1.0 - metal);
+                first.specular = envBRDFApprox(lerp((float3)(0.04), base, metal), first.roughness,
+                                               saturate(-dot(first.normal, dir)));
+            }
+#endif
             seen = s.emissive;
             looking = false;
         }
@@ -534,7 +620,11 @@ float3 ptPath(float2 pixel, int2 p, inout uint seed, out PtFirst first) {
         if (bounce == bounces) break;
         const float3 V = -dir;
         const float3 N = s.normal;
-        const float3 P = s.position + N * (0.0005 * max(hit.t, 1.0));
+        // Keep the origin close to fine fittings even with a long lens. Offset along
+        // the geometric normal so that a normal map cannot move the ray through the face.
+        const float3 face = own == 2 ? N : (dot(s.face, dir) > 0.0 ? -s.face : s.face);
+        const float bias = rtSurfaceBias(s.position, min(hit.t, max(quenchViewDepth(s.position), 0.0)));
+        const float3 P = s.position + face * bias;
         const float NdotV = max(dot(N, V), 1e-4);
         // The clear layer over the surface: it mirrors by its own Fresnel reflectance, and what it lets through meets the
         // surface under it. One of the two is followed; lamps with a shape are met by the mirrored path alone.
@@ -547,7 +637,7 @@ float3 ptPath(float2 pixel, int2 p, inout uint seed, out PtFirst first) {
         const float specular = clamp(lerp(luminance(Fv), 1.0, s.metallic), 0.05, 0.95);
         // A thin surface: the light that comes through it, by its share of what leaves the surface.
         const float passing = luminance(s.through) / max(luminance(s.through) + luminance(s.albedo), 1e-6);
-        const float3 far = s.position - N * (0.0005 * max(hit.t, 1.0));
+        const float3 far = s.position - face * bias;
 
         [branch] if (inWater && quenchFrame.sunDir.w > 0.0) {
             float3 L;
