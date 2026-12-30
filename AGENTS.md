@@ -6,11 +6,15 @@ people who want to make games: what the engine does and where it runs; verificat
 
 ## Project overview
 
-**Current release (2026-12-28) · [0.45.1](docs/releases/v0.45.1.md).** Relinking the host tool leaves cooked
+**Current release (2026-12-30) · [0.46.0](docs/releases/v0.46.0.md).** Use `HullSlam` to detect hard landings
+and `Scene::strikeWater` to send a ring of waves across the water. A dry hull can follow a keel and raised decks.
+`WaterLook::patches` changes the clarity and colour of local water. Gather steadies the light along narrow seams.
+
+**Previous release (2026-12-28) · [0.45.1](docs/releases/v0.45.1.md).** Relinking the host tool leaves cooked
 assets in place. Bump the relevant revision in `cmake/QuenchCook.cmake` when changing conversion or validation
 rules, codec behavior or file formats. Desktop games can stage their assets separately.
 
-**Previous release (2026-12-28) · [0.45.0](docs/releases/v0.45.0.md).** Clouds are built of thermals and lit as vapour, and
+**Earlier release (2026-12-28) · [0.45.0](docs/releases/v0.45.0.md).** Clouds are built of thermals and lit as vapour, and
 they hide the land behind them. New for games: `Clouds::Relief` (the marched clouds for less), `MaterialDesc::onSurface` for
 blended marks on the ground, `weather::Cell::reach` and `shape` for showers with a tower of their own, one flash of
 lightning at a time, storm foam in crests and rows. Lamp shadows stay connected under thin casters. Finished music tracks are
