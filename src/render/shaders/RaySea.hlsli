@@ -91,10 +91,10 @@ bool rtSeaMet(float3 origin, float3 direction, bool image, out float way) {
 }
 
 // The water's depth at a place (m; the bed map's deepest where there is no bed).
-float rtSeaDepth(float2 xz) {
+float rtSeaDepth(float2 xz, int layers = QUENCH_WATER_BED_SHORES) {
     float depth = QUENCH_WATER_BED_RANGE - QUENCH_WATER_BED_ABOVE;
     [branch] if (rtHit.seaGrid.y > 0.5) {
-        for (int layer = QUENCH_WATER_BED_LAYERS - 1; layer >= 0; --layer) {
+        for (int layer = layers - 1; layer >= 0; --layer) {
             const float4 place = rtHit.seaBed[layer];
             const float2 uv = (xz - place.xy) * place.z + 0.5;
             const float2 edge = min(uv, 1.0 - uv);
@@ -165,7 +165,7 @@ float3 rtSeaSeen(float3 P, float3 direction, float4 spread, int lights, out floa
     up.y = max(up.y, 0.0) + 0.5 * sigma + 0.01;
     const float3 mirrored = rtSkyAt(normalize(up), sqrt(sqrt(rough)));
     // The light that goes in: the sun's and the sky's. Some of it comes back from the water, some from the bed.
-    const QuenchWaterOptics medium = quenchWaterAt(rtHit.seaOptics, P.x, P.z);
+    const QuenchWaterOptics medium = quenchWaterAt(rtHit.seaOptics, P.x, P.z, rtSeaDepth(P.xz, QUENCH_WATER_BED_LAYERS));
     const float3 extinction = medium.absorption.rgb + medium.scattering.rgb;
     const float3 kept = exp(-2.0 * extinction * max(depth, 0.0));
     const float3 bed = float3(0.40, 0.36, 0.27);

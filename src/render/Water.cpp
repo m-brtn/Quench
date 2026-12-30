@@ -30,7 +30,7 @@ constexpr TextureFormat kExtraFormat = TextureFormat::Rg16Float;
 constexpr TextureFormat kBehindDepthFormat = TextureFormat::R32Float;
 constexpr TextureFormat kBedFormat = TextureFormat::R16Float;
 // The sides of the bed map's squares (m), finest first.
-constexpr float kBedSides[QUENCH_WATER_BED_LAYERS] = {256.0f, 2048.0f};
+constexpr float kBedSides[QUENCH_WATER_BED_LAYERS] = {256.0f, 2048.0f, 12288.0f};
 static_assert(WaterRenderer::kBedLayers == QUENCH_WATER_BED_LAYERS);
 static_assert(WaterRenderer::kMaxWakes == QUENCH_WATER_WAKES);
 static_assert(water::kMaxCascades == QUENCH_WATER_NEAR_LAYER);
@@ -82,8 +82,9 @@ constexpr int kCpuModes = 64;
 // The share of the light entering a deep water that comes back out of it, a third of scattering / extinction
 // (water_fs).
 glm::vec3 deepReflectance(const water::WaterLook& look) {
-    const glm::vec3 scattering = glm::max(look.scattering, glm::vec3(0.0f));
-    return 0.33f * scattering / glm::max(glm::max(look.absorption, glm::vec3(0.0f)) + scattering, glm::vec3(1e-6f));
+    const glm::vec3 scattering = glm::max(look.scattering * look.deepScattering, glm::vec3(0.0f));
+    const glm::vec3 absorption = glm::max(look.absorption * look.deepAbsorption, glm::vec3(0.0f));
+    return 0.33f * scattering / glm::max(absorption + scattering, glm::vec3(1e-6f));
 }
 
 struct Detail {
@@ -1125,6 +1126,10 @@ std::array<bool, WaterRenderer::kBedLayers> WaterRenderer::prepareBed(const wate
     }
     for (int layer = 0; layer < kBedLayers; ++layer) {
         const auto l = std::size_t(layer);
+        if (layer >= QUENCH_WATER_BED_SHORES && !desc.look.clears()) {
+            m_bedLayers[l] = {};
+            continue;
+        }
         m_bedWanted[l] = {bedSquare(layer, camera, &desc), desc.level, stamp, true};
         const BedLayer& has = m_bedLayers[l];
         stale[l] = !has.valid || has.square.centre != m_bedWanted[l].square.centre || has.level != desc.level ||

@@ -83,7 +83,7 @@ struct WaveSettings {
 struct WaterPatch {
     glm::vec2 centre{};     // world xz (m)
     glm::vec2 radii{};      // along x and z (m), inactive if either is nonpositive
-    glm::vec3 absorption{}; // extra absorption and backscatter at the centre (1/m), nonnegative
+    glm::vec3 absorption{}; // extra absorption and backscatter at the centre (1/m); below 0: clearer than around it
     glm::vec3 scattering{};
     bool operator==(const WaterPatch&) const = default;
 };
@@ -107,8 +107,18 @@ struct WaterLook {
     float windPatchSize = 160.0f;
     // Broad, overlapping plumes. Added after the base look, independent of waves, foam and currents.
     std::array<WaterPatch, QUENCH_WATER_PATCHES> patches{};
+    // Waves stir the bed of a shallow, so water is as a rule murkiest there and clears offshore: how much of the
+    // absorption and the scattering is left where the bed (InstanceDesc::waterBed) lies deeper than `clearDepths.y`.
+    // Up to `clearDepths.x` metres the water is as above. 1 (the default): the same over every depth.
+    glm::vec3 deepAbsorption{1.0f};
+    glm::vec3 deepScattering{1.0f};
+    glm::vec2 clearDepths{6.0f, 30.0f};
+    bool clears() const { return deepAbsorption != glm::vec3(1.0f) || deepScattering != glm::vec3(1.0f); }
     shader::QuenchWaterMap opticalMap() const;
-    shader::QuenchWaterOptics at(glm::vec2 xz) const { return shader::quenchWaterAt(opticalMap(), xz.x, xz.y); }
+    // The water at a place over a bed `depth` metres down.
+    shader::QuenchWaterOptics at(glm::vec2 xz, float depth = 0.0f) const {
+        return shader::quenchWaterAt(opticalMap(), xz.x, xz.y, depth);
+    }
     bool operator==(const WaterLook&) const = default;
 };
 

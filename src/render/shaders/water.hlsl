@@ -845,9 +845,9 @@ float4 waterBasinFollow(float gust, float paw) {
 
 // The water's depth over the bed at a world xz (m), from the bed map: negative on land, the deepest where no bed is
 // or the map does not reach. The finer layer takes over from the coarser one inside its square.
-float waterBedDepth(Texture2DArray<float4> map, SamplerState mapSampler, float2 xz) {
+float waterBedOver(Texture2DArray<float4> map, SamplerState mapSampler, float2 xz, int layers) {
     float depth = QUENCH_WATER_BED_RANGE - QUENCH_WATER_BED_ABOVE;
-    for (int layer = QUENCH_WATER_BED_LAYERS - 1; layer >= 0; --layer) {
+    for (int layer = layers - 1; layer >= 0; --layer) {
         const float4 place = wd.bed[layer];
         const float2 uv = (xz - place.xy) * place.z + 0.5;
         const float2 edge = min(uv, 1.0 - uv);
@@ -857,6 +857,18 @@ float waterBedDepth(Texture2DArray<float4> map, SamplerState mapSampler, float2 
         }
     }
     return depth;
+}
+
+float waterBedDepth(Texture2DArray<float4> map, SamplerState mapSampler, float2 xz) {
+    return waterBedOver(map, mapSampler, xz, QUENCH_WATER_BED_SHORES);
+}
+
+// The water at a place: what is suspended there, and clearer over a deep bed.
+QuenchWaterOptics waterMedium(Texture2DArray<float4> map, SamplerState mapSampler, float2 xz) {
+    float depth = QUENCH_WATER_BED_RANGE - QUENCH_WATER_BED_ABOVE;
+    [branch] if (wd.shore.w > 0.5 && wd.bed[QUENCH_WATER_BED_LAYERS - 1].z > 0.0)
+        depth = waterBedOver(map, mapSampler, xz, QUENCH_WATER_BED_LAYERS);
+    return quenchWaterAt(wd.optics, xz.x, xz.y, depth);
 }
 
 // The share of each cascade's waves left over a bed that deep: whole from the depths of WaterDrawUniforms::shoal,
@@ -1140,9 +1152,10 @@ struct WaterVeil {
 };
 // The analytic veil assumes a uniform column. Sample the middle of the visible part for submerged rays.
 // Very long rays see mostly the water nearest the lens, even with no geometry in front of them.
-QuenchWaterOptics waterAlong(float3 origin, float3 ray, float distance) {
+QuenchWaterOptics waterAlong(Texture2DArray<float4> map, SamplerState mapSampler, float3 origin, float3 ray,
+                             float distance) {
     const float2 mid = origin.xz + ray.xz * min(0.5 * distance, 10.0);
-    return quenchWaterAt(wd.optics, mid.x, mid.y);
+    return waterMedium(map, mapSampler, mid);
 }
 
 WaterVeil waterVeil(float3 eye, float3 ray, float distance, float3 sun, float3 ambient, QuenchWaterOptics medium) {
@@ -2542,7 +2555,7 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
     variance = clamp(variance, 1e-5, 0.6);
     float3 N = normalize(float3(-steep.x, 1.0, -steep.y));
 
-    const QuenchWaterOptics medium = quenchWaterAt(wd.optics, i.world.x, i.world.z);
+    const QuenchWaterOptics medium = waterMedium(bedTex, bedSampler, i.world.xz);
 
     // The surface from below, for an eye in the water. Light leaves the water only within about 48.6 degrees of the
     // surface's normal (Snell's window): there the eye sees the sky and what stands over the water, bent together
@@ -2594,7 +2607,7 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
         }
         float3 seen = lerp(window, depths, mirrored);
         const WaterVeil veil = waterVeil(camera, -V, length(toCamera), sunAbove, skyLight,
-                                         waterAlong(camera, -V, length(toCamera)));
+                                         waterAlong(bedTex, bedSampler, camera, -V, length(toCamera)));
         seen = seen * veil.kept + veil.added;
         return float4(seen, 1.0);
     }
@@ -3355,7 +3368,7 @@ float4 water_under_fs(FullscreenOut i) : SV_Target0 {
     const float depth = wd.lens.z / max(underDepthTex.SampleLevel(underDepthSampler, i.uv, 0.0), 1e-7);
     const float distance = min(depth, 2e4) / cosine;
     const float3 P = camera + ray * distance;
-    const QuenchWaterOptics medium = waterAlong(camera, ray, distance);
+    const QuenchWaterOptics medium = waterAlong(underBedTex, underBedSampler, camera, ray, distance);
     const float3 extinction = medium.absorption.rgb + medium.scattering.rgb;
     float3 color = underBehindTex.SampleLevel(underBehindSampler, i.uv, 0.0).rgb;
     // What lies under the water was lit as in air: the water over it took its share of the sun's light on the way

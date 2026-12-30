@@ -113,7 +113,7 @@ struct QUENCH_ALIGN16 RayHitUniforms {
     QuenchWaterMap seaOptics;
     float4 seaGrid;   // x: modes per side of a cascade, y: 1 when the bed map is read
     float4 seaBounds; // a water with an end: xy: the centre (world xz, m), zw: the half extents (0: the open sea)
-    float4 seaBed[2]; // the bed map's squares, the finest first: xy: the centre, z: 1 / the side (0: none)
+    float4 seaBed[3]; // the bed map's squares, the finest first: xy: the centre, z: 1 / the side (0: none)
     float4 seaNear;   // the water close to the camera (water_near_fs): xy: the centre, z: 1 / the side (0: none),
                       // w: how high its crests stand over the level (m)
     float4 seaFoam;   // rgb: the foam's colour

@@ -124,7 +124,7 @@ public:
     bool cameraNearSurface(const water::WaterDesc& desc, glm::vec3 camera, float nearPlane) const;
 
     // ---- the bed map
-    static constexpr int kBedLayers = 2;
+    static constexpr int kBedLayers = 3;
     static constexpr int kMaxWakes = 16; // the bodies that write into the wake map in a frame
     struct BedSquare {
         glm::vec2 centre{0.0f}; // world xz

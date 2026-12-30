@@ -193,7 +193,7 @@ float3 ptWaterNormal(float2 xz, float depth, float4 spread, float3 V, inout uint
 void ptVeil(float3 origin, float3 ray, float distance, bool within, inout uint seed, inout float3 throughput,
             inout float3 radiance) {
     const float2 mid = origin.xz + ray.xz * min(0.5 * distance, 10.0);
-    const QuenchWaterOptics medium = quenchWaterAt(rtHit.seaOptics, mid.x, mid.y);
+    const QuenchWaterOptics medium = quenchWaterAt(rtHit.seaOptics, mid.x, mid.y, rtSeaDepth(mid, QUENCH_WATER_BED_LAYERS));
     const float3 extinction = medium.absorption.rgb + medium.scattering.rgb;
     const float3 deep = 0.33 * medium.scattering.rgb / max(extinction, 1e-6);
     const float3 L = quenchFrame.sunDir.xyz;
@@ -265,7 +265,8 @@ float3 ptSunUnderWater(float3 P, out float3 L) {
     const float3 surface = P + L * way;
     float bent;
     const float enters = 1.0 - ptWaterFresnel(sun.y, 1.0 / kPtWaterIndex, bent);
-    const QuenchWaterOptics medium = quenchWaterAt(rtHit.seaOptics, P.x, P.z);
+    const QuenchWaterOptics medium = quenchWaterAt(rtHit.seaOptics, P.x, P.z,
+                                                   rtSeaDepth(P.xz, QUENCH_WATER_BED_LAYERS));
     const float3 kept = exp(-(medium.absorption.rgb + medium.scattering.rgb) * way);
     float3 light = quenchFrame.sunColor.rgb * quenchOvercastSun(surface) * kept *
                    (enters * sun.y / L.y * ptCaustics(P, below, slant));

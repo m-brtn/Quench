@@ -13,7 +13,9 @@
 // The bed map (shores): squares around the camera that hold the water's depth over the scene's bed instances, seen
 // from straight above between QUENCH_WATER_BED_ABOVE m over the water's level and QUENCH_WATER_BED_RANGE m below
 // that. A texel no bed covers reads as the deepest.
-#define QUENCH_WATER_BED_LAYERS 2
+// The last layer is wide and coarse: it tells the water's colour by the depth, the waves do not read it.
+#define QUENCH_WATER_BED_LAYERS 3
+#define QUENCH_WATER_BED_SHORES 2
 #define QUENCH_WATER_BED_ABOVE 256.0f
 #define QUENCH_WATER_BED_RANGE 512.0f
 // The layer behind the four cascades in the derivatives' texture: the water close to the camera for the rays
