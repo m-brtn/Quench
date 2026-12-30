@@ -420,7 +420,7 @@ if(NOT QUENCH_HEADLESS)
     quench_add_shaders(quench_render NAME render_frame SOURCE src/render/shaders/frame.hlsl
         ENTRIES fullscreen_vs:vertex shadow_vs:vertex shadow_fs:fragment depth_vs:vertex depth_copy_fs:fragment sky_fs:fragment
                 sky_face_fs:fragment velocity_fs:fragment velocity_front_fs:fragment velocity_obj_vs:vertex velocity_skin_vs:vertex velocity_obj_fs:fragment
-                velocity_cutout_fs:fragment taa_fs:fragment bloom_down_fs:fragment bloom_up_fs:fragment tonemap_fs:fragment
+                velocity_cutout_fs:fragment taa_fs:fragment steady_fs:fragment bloom_down_fs:fragment bloom_up_fs:fragment tonemap_fs:fragment
                 tonemap_far_fs:fragment eye_fs:fragment fxaa_fs:fragment)
     # The sun's glare in the lens (RenderSettings::sunGlare).
     quench_add_shaders(quench_render NAME render_glare SOURCE src/render/shaders/glare.hlsl

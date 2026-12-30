@@ -1423,6 +1423,9 @@ well, so that it gets the texture detail of the window's size, and pass the wind
 `textureMipBias` adds a bias of your own. Both need `gpu::Caps::samplerLodBias`. `RenderStats::textureAnisotropy` and
 `textureMipBias` report the frame's filter. See `docs/render.md`, "Texture filter".
 
+**Gratings that flash from afar.** Louvres, railings and stairs flash as a whole where their spacing nears a pixel, with TAA and
+with a temporal upscaler. `RenderSettings::flickerFilter = 1` calms them. See `docs/render.md`, "Flicker filter".
+
 ## Profiling
 
 Configure the game with the engine's Tracy client (a preset of its own, as the engine's `profile`: Release with

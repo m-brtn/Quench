@@ -3745,6 +3745,74 @@ QUENCH_TEST(renderer_snow_shafts_from_afar) {
     CHECK(hidden < rain * 0.1, "snow drawn as rain from afar: %.3f", hidden);
 }
 
+// Slats whose spacing nears a pixel: the jitter puts a whole patch on the slats in one frame and into the gaps in the
+// next. RenderSettings::flickerFilter holds the patch near its mean, leaves an edge as it is and follows a change of
+// light that goes one way.
+QUENCH_TEST(renderer_flicker_filter) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    settings.antiAliasing = AntiAliasing::Taa;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    if (renderer->effects().antiAliasing != AntiAliasing::Taa) QUENCH_SKIP("no TAA on this device");
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    Scene scene(device);
+    Environment dark = sunOnly();
+    dark.fogColor = glm::vec3(0.f);
+    scene.setEnvironment(dark);
+    const View view = lookAt(glm::vec3(0, 0, 4), glm::vec3(0));
+    const float pixel = 8.f * std::tan(view.fovY * 0.5f) / float(kSize);
+    const MaterialId lit = scene.addMaterial({.emissive = glm::vec3(0.5f)});
+    const MaterialId sheet = scene.addMaterial({.emissive = glm::vec3(0.5f)});
+    const MeshId slat = addMesh(scene, boxMesh({10.f * pixel, 0.25f * pixel, 0.001f}));
+    for (int i = -10; i < 10; ++i)
+        scene.addInstance(
+            {.mesh = slat,
+             .material = lit,
+             .transform = glm::translate(glm::mat4(1.f), {-14.f * pixel, (float(i) + 0.5f) * pixel, 0.f})});
+    scene.addInstance({.mesh = addMesh(scene, boxMesh({8.f * pixel, 8.f * pixel, 0.001f})),
+                       .material = sheet,
+                       .transform = glm::translate(glm::mat4(1.f), {14.f * pixel, 0.f, 0.f})});
+    constexpr int mid = int(kSize / 2);
+    struct Seen {
+        int swing;                 // how far the middle of the slats goes up and down over two cycles of the jitter
+        int plate, inside, beside; // the plate's middle, 2 pixels inside its edge and 2 beside it
+    };
+    const auto look = [&](float strength) {
+        settings.flickerFilter = strength;
+        renderer->setSettings(settings);
+        int lo = 255, hi = 0;
+        std::vector<Rgba8> frame;
+        for (int i = 0; i < 48; ++i) {
+            frame = renderOnce(device, *renderer, scene, view, *target);
+            if (i < 32) continue;
+            const int value = at(frame, {mid - 14, mid}).r;
+            lo = std::min(lo, value);
+            hi = std::max(hi, value);
+        }
+        return Seen{hi - lo, at(frame, {mid + 14, mid}).r, at(frame, {mid + 8, mid}).r, at(frame, {mid + 4, mid}).r};
+    };
+    const Seen off = look(0.f), on = look(1.f);
+    std::printf("slats swing by %d, filtered by %d\n", off.swing, on.swing);
+    CHECK(off.swing > 60, "the slats flash without the filter: %d", off.swing);
+    CHECK(on.swing * 3 < off.swing, "the filter calms them: %d from %d", on.swing, off.swing);
+    CHECK(std::abs(on.plate - off.plate) <= 1 && std::abs(on.inside - off.inside) <= 2 &&
+              std::abs(on.beside - off.beside) <= 2,
+          "an edge stays: %d %d %d from %d %d %d", on.plate, on.inside, on.beside, off.plate, off.inside, off.beside);
+    // The plate goes dark at once: what stays must be TAA's own trail.
+    scene.setMaterial(sheet, {.emissive = glm::vec3(0.1f)});
+    std::vector<Rgba8> after;
+    for (int i = 0; i < 3; ++i) after = renderOnce(device, *renderer, scene, view, *target);
+    const int filtered = at(after, {mid + 14, mid}).r;
+    scene.setMaterial(sheet, {.emissive = glm::vec3(0.5f)});
+    look(0.f);
+    scene.setMaterial(sheet, {.emissive = glm::vec3(0.1f)});
+    for (int i = 0; i < 3; ++i) after = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(std::abs(filtered - at(after, {mid + 14, mid}).r) <= 2, "a change of light is not held back: %d, plain %d",
+          filtered, at(after, {mid + 14, mid}).r);
+}
+
 // A one-pixel rail straddles two columns. Jitter moves its coverage between them. Measure both the
 // variation over one full cycle and the contrast with the adjacent background after convergence.
 QUENCH_TEST(renderer_taa_still_rail) {

@@ -87,7 +87,7 @@ float4 sky_fs(FullscreenOut vin) : SV_Target0 {
 
 // ---------------------------------------------------------------- fullscreen passes
 
-#if defined(QUENCH_ENTRY_sky_face_fs) || defined(QUENCH_ENTRY_velocity_fs) || defined(QUENCH_ENTRY_taa_fs) || defined(QUENCH_ENTRY_bloom_down_fs) || \
+#if defined(QUENCH_ENTRY_sky_face_fs) || defined(QUENCH_ENTRY_velocity_fs) || defined(QUENCH_ENTRY_taa_fs) || defined(QUENCH_ENTRY_steady_fs) || defined(QUENCH_ENTRY_bloom_down_fs) || \
     defined(QUENCH_ENTRY_bloom_up_fs) || defined(QUENCH_ENTRY_tonemap_fs) || defined(QUENCH_ENTRY_fxaa_fs) || defined(QUENCH_ENTRY_eye_fs)
 cbuffer PostBlock : QUENCH_UNIFORM(1) {
     PostUniforms post;
@@ -201,6 +201,76 @@ float4 velocity_cutout_fs(VelocityOut vin) : SV_Target0 {
     const float d = depthTex.Load(int3(vin.position.xy, 0));
     if (abs(d - vin.position.z) > 0.001 * vin.position.z) discard;
     return float4(clipToUv(vin.cur) - clipToUv(vin.prev), 0.0, 1.0);
+}
+#endif
+
+#if defined(QUENCH_ENTRY_steady_fs)
+Texture2D<float4> current : QUENCH_TEXTURE(0);
+SamplerState currentSampler : QUENCH_SAMPLER(0);
+Texture2D<float4> meanTex : QUENCH_TEXTURE(1);
+SamplerState meanSampler : QUENCH_SAMPLER(1);
+Texture2D<float2> trendTex : QUENCH_TEXTURE(2);
+SamplerState trendSampler : QUENCH_SAMPLER(2);
+Texture2D<float4> velocityTex : QUENCH_TEXTURE(3);
+SamplerState velocitySampler : QUENCH_SAMPLER(3);
+
+struct SteadyOut {
+    float4 color : SV_Target0; // the image for TAA or the upscaler
+    float4 mean : SV_Target1;  // rgb: the running mean of the neighbourhood (tone-mapped), a: how far it swings
+    float2 trend : SV_Target2; // x: the same swing with its sign, near 0 where it goes to and fro; y: the pixel's mean
+};
+
+// Where the spacing of slats nears a pixel, the sub-pixel jitter moves a whole patch from their lit sides to their gaps
+// and back. The 3 x 3 box that TAA and the upscalers clip their history to moves along, so they show each frame as it
+// is. An edge or a thin line changes single pixels and hardly the mean of a neighbourhood. So the mean over 5 x 5
+// pixels is followed over the frames, and where it goes to and fro the pixel gets the difference back. A change that
+// goes one way (a shadow, a wave, a new surface) has a trend as large as its swing and is left alone.
+// post.params x: reset, y: strength.
+SteadyOut steady_fs(FullscreenOut vin) {
+    const int2 pixel = int2(vin.position.xy);
+    const float2 t = post.texel.xy;
+    const float3 color = current.Load(int3(pixel, 0)).rgb;
+    float3 around = ((float3)(0.0));
+    float squares = 0.0, weights = 0.0;
+    // 5 x 5 pixels by nine taps between them, the middle ones counting more.
+    [unroll] for (int y = -1; y <= 1; ++y) {
+        [unroll] for (int x = -1; x <= 1; ++x) {
+            const float w = (x == 0 ? 1.0 : 2.0) * (y == 0 ? 1.0 : 2.0);
+            const float3 c = tmap(max(current.SampleLevel(currentSampler, vin.uv + float2(x, y) * 1.5 * t, 0).rgb, 0.0));
+            const float l = luminance(c);
+            around += w * c;
+            squares += w * l * l;
+            weights += w;
+        }
+    }
+    around /= weights;
+    const float level = luminance(around);
+    const float spread = sqrt(max(squares / weights - level * level, 0.0));
+    SteadyOut o;
+    o.color = float4(color, 1.0);
+    o.mean = float4(around, 0.0);
+    const float own = luminance(tmap(max(color, 0.0)));
+    o.trend = float2(0.0, own);
+    const float2 before = vin.uv - velocityTex.Load(int3(pixel, 0)).xy;
+    if (post.params.x > 0.5 || any(before < 0.0) || any(before > 1.0)) return o;
+    const float4 past = meanTex.SampleLevel(meanSampler, before, 0);
+    // The jitter repeats after 8 frames.
+    const float share = 0.125;
+    const float swing = level - luminance(past.rgb);
+    o.mean = float4(lerp(past.rgb, around, share), lerp(past.a, abs(swing), share));
+    o.trend = lerp(trendTex.SampleLevel(trendSampler, before, 0), float2(swing, own), share);
+    const float oneWay = abs(o.trend.x) / max(o.mean.a, 1e-5);
+    const float calm = post.params.y * smoothstep(0.65, 0.3, oneWay) *
+                       smoothstep(0.03, 0.09, o.mean.a / max(luminance(o.mean.rgb), 0.02)) *
+                       smoothstep(0.2, 0.45, o.mean.a / max(spread, 1e-4)); // not an edge, which differs more in itself
+    if (calm > 0.0) {
+        // Never by more than the pixel itself is off its mean: beside a bright edge only its neighbours swing.
+        const float off = luminance(o.mean.rgb) - level;
+        const float mine = saturate((o.trend.y - own) * sign(off) / max(abs(off), 1e-4));
+        const float3 steady = clamp(tmap(max(color, 0.0)) + calm * mine * (o.mean.rgb - around), 0.0, 0.999);
+        o.color = float4(itmap(steady), 1.0);
+    }
+    return o;
 }
 #endif
 

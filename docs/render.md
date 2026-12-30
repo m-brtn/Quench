@@ -1814,6 +1814,20 @@ sharper level may not be loaded. The sea's waves follow the anisotropy above 8 a
 `samplerLodBias`. A surface shader that fades fine detail by the pixel's size should measure the footprint's
 short side: by the long one the detail goes at a shallow angle whatever the filter does.
 
+### Flicker filter
+
+`RenderSettings::flickerFilter` (0 to 1, off by default) calms slats, gratings, railings and stairs whose spacing nears a rendered
+pixel. There the sub-pixel jitter meets the lit sides everywhere in one frame and the gaps everywhere in the next. TAA and
+the temporal upscalers clip their history to what is around the pixel now, so the whole patch flashes. With slats 15 cm apart,
+a field of view of 50 degrees and 648 rendered rows this happens around 100 m away, at 1080 rows around 170 m.
+
+The pass runs on the image before TAA or the temporal upscaler. It follows the mean colour of 5 x 5 pixels over some 8 frames, the
+length of the jitter's cycle, along the motion vectors. Where that mean goes to and fro, the pixel gets the difference back, never more
+than it is off its own mean. It leaves alone what changes one way (shadows, waves, new surfaces) and edges, where the
+neighbourhood differs more in itself than from frame to frame. The first frames of a grating that comes into view may still flash. It needs TAA or
+`Upscaling::Temporal` and does not run with the path tracer or `TemporalDenoised`. Timed range `flicker filter`.
+It cannot bring back a grating that is finer than a pixel: that is one even tone.
+
 ### Upscaling
 
 `RenderSettings::upscaling`, with `renderScale` (the native Metal backend has MetalFX: `gpu::Caps::spatialUpscaling`,

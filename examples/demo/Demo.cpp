@@ -482,6 +482,8 @@ bool DemoGame::setRenderSetting(std::string_view name, std::string_view value) {
             return false;
     } else if (name == "texture_anisotropy" && number) {
         s.textureAnisotropy = std::clamp(*number, 1.0f, 16.0f);
+    } else if (name == "flicker_filter" && number) {
+        s.flickerFilter = std::clamp(*number, 0.0f, 1.0f);
     } else if (name == "texture_upscale_bias" && flag) {
         s.textureUpscaleBias = *flag;
     } else if (name == "upscaling") {

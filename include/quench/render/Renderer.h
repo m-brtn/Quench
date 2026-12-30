@@ -244,6 +244,10 @@ struct RenderSettings {
     // With a temporal upscaler below renderScale 1, read the levels that suit the target's size (a bias of
     // log2(renderScale)): the upscaler gathers that detail from the jittered frames. Off: those of the smaller frame.
     bool textureUpscaleBias = false;
+    // 0..1: calms patches that flash as a whole from frame to frame. Slats, gratings and railings whose spacing nears a
+    // pixel are met all on their lit side in one jittered frame and all in their gaps in the next, which neither TAA
+    // nor a temporal upscaler can average. Works on the image before them (needs one of them). 0: off, no cost.
+    float flickerFilter = 0.0f;
     SunShadows sunShadows = SunShadows::ShadowMaps;
     int shadowCascades = 3; // 0..kMaxCascades; 0: no sun shadows (also no ray-traced ones)
     std::uint32_t shadowMapSize = 2048;

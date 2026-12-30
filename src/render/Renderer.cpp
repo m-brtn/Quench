@@ -615,7 +615,7 @@ struct RendererImpl {
 
     FramePipeline shadowPipeline, localCasterPipeline, rainOccluderPipeline, skyPipeline, velocityPipeline,
         velocityFrontPipeline, velocityObjPipeline, velocitySkinPipeline, velocityCutoutPipeline,
-        velocitySkinCutoutPipeline, taaPipeline, bloomDownPipeline, bloomUpPipeline, depthCopyPipeline;
+        velocitySkinCutoutPipeline, taaPipeline, steadyPipeline, bloomDownPipeline, bloomUpPipeline, depthCopyPipeline;
     std::array<FramePipeline, 2> depthPipelines; // the ray tracing prepass of plain surfaces: [doubleSided]
     std::array<bool, 2> depthFailed{};
     gpu::ComputePipeline skinPipeline;      // empty: skinned instances are drawn in their bind pose (logged at init)
@@ -645,6 +645,9 @@ struct RendererImpl {
     gpu::Upscaler upscaler;
     bool upscalerReset = true;
     std::array<gpu::Texture, 2> history;
+    // RenderSettings::flickerFilter: the calmed image, and what the neighbourhoods did in the frames before.
+    gpu::Texture steadyImage;
+    std::array<gpu::Texture, 2> steadyMean, steadyTrend;
     std::array<gpu::Texture, kBloomLevels> bloom;
     int bloomLevels = 0;
     bool targetsFailed = false;
@@ -892,6 +895,7 @@ struct RendererImpl {
     std::array<std::vector<Item>, WaterRenderer::kBedLayers> bedItems;
     std::array<std::vector<Batch>, WaterRenderer::kBedLayers> bedBatches;
     std::vector<WaterRenderer::WakeStamp> wakeStamps;
+    bool targetSteady = false;
     bool targetVelocity = false; // the velocity target was made (TAA, or the temporal ray denoiser)
     // The light (scene slot + 1, 0: none) of each local shadow channel in the previous frame.
     std::array<std::uint32_t, QUENCH_RT_LOCAL_SHADOWS> shadowChannels{};
@@ -909,6 +913,8 @@ struct RendererImpl {
     bool imageDrawn = false; // hdr holds the last frame's image (the screen's probes read it)
     int historyIndex = 0;
     int historyFrames = 0;
+    int steadyIndex = 0;
+    bool steadyKnown = false; // steadyMean[steadyIndex] is the last frame's
 
     Result<void> init();
     void applySettings();
@@ -1233,6 +1239,14 @@ Result<void> RendererImpl::init() {
                                                 .fragmentShader = frame.find("taa_fs"),
                                                 .colorTargets = {&hdrTarget, 1},
                                                 .name = "render taa"});
+            !r)
+            return r;
+        const gpu::ColorTargetDesc steadyTargets[] = {
+            {hdrFormat}, {TextureFormat::Rgba16Float}, {TextureFormat::Rg16Float}};
+        if (Result<void> r = make(steadyPipeline, {.vertexShader = fullscreen,
+                                                   .fragmentShader = frame.find("steady_fs"),
+                                                   .colorTargets = steadyTargets,
+                                                   .name = "render flicker filter"});
             !r)
             return r;
     }
@@ -1699,10 +1713,13 @@ bool RendererImpl::ensureTargets(std::uint32_t rw, std::uint32_t rh, std::uint32
                                  TextureFormat ldrTarget) {
     const bool sizeSame = rw == renderWidth && rh == renderHeight && ow == outputWidth && oh == outputHeight;
     const bool needVelocity = effects.antiAliasing == AntiAliasing::Taa || rayVelocity() || screenProbes();
-    const bool effectsSame =
-        targetEffects.antiAliasing == effects.antiAliasing && targetEffects.shadowCascades == effects.shadowCascades &&
-        targetEffects.bloom == effects.bloom && targetEffects.upscaling == effects.upscaling &&
-        targetShadowSize == settings.shadowMapSize && targetLdrFormat == ldrTarget && targetVelocity == needVelocity;
+    const bool needSteady = settings.flickerFilter > 0.0f && effects.antiAliasing == AntiAliasing::Taa &&
+                            effects.upscaling != Upscaling::TemporalDenoised && !effects.pathTracer;
+    const bool effectsSame = targetEffects.antiAliasing == effects.antiAliasing &&
+                             targetEffects.shadowCascades == effects.shadowCascades &&
+                             targetEffects.bloom == effects.bloom && targetEffects.upscaling == effects.upscaling &&
+                             targetShadowSize == settings.shadowMapSize && targetLdrFormat == ldrTarget &&
+                             targetVelocity == needVelocity && targetSteady == needSteady;
     if (sizeSame && effectsSame && hdr) return true;
     if (sizeSame && effectsSame && targetsFailed) return false;
     hdr = {};
@@ -1721,6 +1738,10 @@ bool RendererImpl::ensureTargets(std::uint32_t rw, std::uint32_t rh, std::uint32
     }
     transmittanceFailed = false;
     history = {};
+    steadyImage = {};
+    steadyMean = {};
+    steadyTrend = {};
+    steadyKnown = false;
     bloom = {};
     bloomLevels = 0;
     historyFrames = 0;
@@ -1735,6 +1756,7 @@ bool RendererImpl::ensureTargets(std::uint32_t rw, std::uint32_t rh, std::uint32
     targetShadowSize = settings.shadowMapSize;
     targetLdrFormat = ldrTarget;
     targetVelocity = needVelocity;
+    targetSteady = needSteady;
     targetsFailed = true;
 
     const auto create = [this](gpu::Texture& out, const gpu::TextureDesc& desc) {
@@ -1765,6 +1787,18 @@ bool RendererImpl::ensureTargets(std::uint32_t rw, std::uint32_t rh, std::uint32
                         h,
                         {.format = hdrFormat, .usage = targetSampled, .width = rw, .height = rh, .name = "render taa"}))
                     return false;
+    }
+    if (needSteady) {
+        const auto make = [&](gpu::Texture& texture, TextureFormat format) {
+            return create(
+                texture,
+                {.format = format, .usage = targetSampled, .width = rw, .height = rh, .name = "render flicker filter"});
+        };
+        if (!make(steadyImage, hdrFormat)) return false;
+        for (gpu::Texture& mean : steadyMean)
+            if (!make(mean, TextureFormat::Rgba16Float)) return false;
+        for (gpu::Texture& trend : steadyTrend)
+            if (!make(trend, TextureFormat::Rg16Float)) return false;
     }
     if (effects.antiAliasing == AntiAliasing::Fxaa &&
         !create(ldr, {.format = ldrTarget, .usage = targetSampled, .width = ow, .height = oh, .name = "render ldr"}))
@@ -5958,6 +5992,40 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             }
         }
         if (cut) historyFrames = 0;
+        // The path tracer's frame and its denoiser's input swing by their own noise.
+        if (targetSteady && steadyImage && !pathFrame) {
+            commands.beginTiming("flicker filter");
+            const int next = steadyIndex ^ 1;
+            const gpu::ColorTarget colors[] = {
+                {.texture = steadyImage, .load = gpu::LoadOp::DontCare, .cycle = true},
+                {.texture = steadyMean[std::size_t(next)], .load = gpu::LoadOp::DontCare, .cycle = true},
+                {.texture = steadyTrend[std::size_t(next)], .load = gpu::LoadOp::DontCare, .cycle = true}};
+            if (gpu::RenderPass calm = commands.beginRenderPass(colors)) {
+                const shader::PostUniforms pu{
+                    glm::vec4(1.0f / float(rw), 1.0f / float(rh), float(rw), float(rh)),
+                    glm::vec4(cut || !steadyKnown ? 1.f : 0.f, std::clamp(settings.flickerFilter, 0.f, 1.f), 0.f, 0.f),
+                    glm::vec4(0.0f),
+                    glm::vec4(0.0f),
+                    glm::vec4(0.0f),
+                    glm::vec4(0.f),
+                    glm::vec4(0.f)};
+                const gpu::TextureSamplerBinding bindings[] = {{hdr, linearClamp},
+                                                               {steadyMean[std::size_t(steadyIndex)], linearClamp},
+                                                               {steadyTrend[std::size_t(steadyIndex)], linearClamp},
+                                                               {velocity, pointClamp}};
+                calm.bindPipeline(steadyPipeline);
+                calm.bindSamplers(kFragment, 0, bindings);
+                calm.pushUniforms(kFragment, 1, pu);
+                calm.draw(3);
+                calm.end();
+                steadyIndex = next;
+                steadyKnown = true;
+                image = steadyImage;
+            }
+            commands.endTiming();
+        } else {
+            steadyKnown = false;
+        }
         const int write = historyIndex ^ 1;
         const gpu::ColorTarget color{
             .texture = history[std::size_t(write)], .load = gpu::LoadOp::DontCare, .cycle = true};
@@ -5972,7 +6040,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                                           glm::vec4(0.0f),
                                           glm::vec4(0.f),
                                           glm::vec4(0.f)};
-            const gpu::TextureSamplerBinding bindings[] = {{hdr, linearClamp},
+            const gpu::TextureSamplerBinding bindings[] = {{image, linearClamp},
                                                            {history[std::size_t(historyIndex)], linearClamp},
                                                            {velocity, pointClamp},
                                                            {depth, pointClamp}};
