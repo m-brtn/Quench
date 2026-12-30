@@ -143,7 +143,7 @@ float2 rtSeaSlope(float2 xz, float depth, float4 spread, out float rough) {
 // The light that comes back from the water at P (on its surface) against `direction`. `spread`: the piece of it that the
 // ray stands for, xy and zw its two edges (world xz, m): narrower waves are not seen one by one, they roughen the
 // surface. `lights`: how many of the frame's lights shine on it. `sunlit`: how much of the sun reaches it.
-float3 rtSeaSeen(float3 P, float3 direction, float4 spread, int lights, out float sunlit) {
+float3 rtSeaSeen(float3 P, float3 direction, float4 spread, int lights, bool diffuse, out float sunlit) {
     sunlit = 0.0;
     const float3 V = -direction;
     const float depth = rtSeaDepth(P.xz);
@@ -163,7 +163,14 @@ float3 rtSeaSeen(float3 P, float3 direction, float4 spread, int lights, out floa
         0.02 + 0.98 * pow(1.0 - NdotV, 5.0 * exp(-2.69 * sigma)) / (1.0 + 22.7 * pow(sigma, 1.5));
     float3 up = reflect(direction, n);
     up.y = max(up.y, 0.0) + 0.5 * sigma + 0.01;
-    const float3 mirrored = rtSkyAt(normalize(up), sqrt(sqrt(rough)));
+    // A bounce off the water must not reintroduce open sky beneath an overhang. Check
+    // the reflected direction once for the near field. The sun keeps its own visibility.
+    const float3 reflected = normalize(up);
+    const float far = smoothstep(60.0, 80.0, length(P - quenchFrame.cameraPos.xyz));
+    float3 open = 1.0;
+    [branch] if (far < 1.0 && any(quenchFrame.skyAmbient.rgb > 0.0))
+        open = lerp(rtVisibility(P, reflected, 8.0), float3(1, 1, 1), far);
+    const float3 mirrored = rtSkyAt(reflected, sqrt(sqrt(rough))) * open;
     // The light that goes in: the sun's and the sky's. Some of it comes back from the water, some from the bed.
     const QuenchWaterOptics medium = quenchWaterAt(rtHit.seaOptics, P.x, P.z, rtSeaDepth(P.xz, QUENCH_WATER_BED_LAYERS));
     const float3 extinction = medium.absorption.rgb + medium.scattering.rgb;
@@ -171,6 +178,7 @@ float3 rtSeaSeen(float3 P, float3 direction, float4 spread, int lights, out floa
     const float3 bed = float3(0.40, 0.36, 0.27);
     RtSurface s;
     s.position = P;
+    s.face = float3(0, 1, 0);
     s.normal = n;
     s.back = false;
     s.albedo = lerp(0.33 * medium.scattering.rgb / max(extinction, 1e-6), bed, kept);
@@ -184,7 +192,11 @@ float3 rtSeaSeen(float3 P, float3 direction, float4 spread, int lights, out floa
     s.light = 0;
     float3 color = float3(0.0, 0.0, 0.0), shine = color;
     const float3 sun = quenchFrame.sunDir.xyz;
-    float3 lit = quenchFrame.skyAmbient.rgb;
+    // The diffuse gather averages many directions. Its sky samples can estimate the light
+    // scattered in the water too. A single mirror ray cannot: a small mirror directly above
+    // a calm sea blocks its own image of the sky but leaves almost the whole hemisphere open.
+    const float3 ambient = diffuse ? quenchFrame.skyAmbient.rgb * open : quenchFrame.skyAmbient.rgb;
+    float3 lit = ambient;
     [branch] if (quenchFrame.sunDir.w > 0.0 && sun.y > 0.0) {
         const float3 arrives = rtVisibility(P + float3(0.0, 0.03, 0.0), sun, rtHit.params.z);
         sunlit = max(arrives.x, max(arrives.y, arrives.z));
@@ -196,7 +208,7 @@ float3 rtSeaSeen(float3 P, float3 direction, float4 spread, int lights, out floa
         shine = E * glint * fresnelSchlick(((float3)(0.02)), saturate(dot(V, H)));
     }
     color += rtPunctualLights(s, V, false, lights);
-    color += quenchFrame.skyAmbient.rgb * s.albedo;
+    color += ambient * s.albedo;
     // A wake: milky with fine bubbles, white where its foam lies (water_fs).
     const float3 near = rtSeaNear(P.xz, sqrt(shorter * longer));
     [branch] if (near.z > 0.01)
@@ -208,7 +220,7 @@ float3 rtSeaSeen(float3 P, float3 direction, float4 spread, int lights, out floa
 // The same for a ray `footprint` m wide.
 float3 rtSeaRadiance(float3 P, float3 direction, float footprint, int lights, out float sunlit) {
     const float width = footprint / sqrt(max(-direction.y, 0.06));
-    return rtSeaSeen(P, direction, float4(width, 0.0, 0.0, width), lights, sunlit);
+    return rtSeaSeen(P, direction, float4(width, 0.0, 0.0, width), lights, true, sunlit);
 }
 
 float3 rtSeaRadiance(float3 P, float3 direction, float footprint, int lights) {

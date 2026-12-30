@@ -360,7 +360,7 @@ float4 rt_reflect_fs(FullscreenOut vin) : SV_Target0 {
             // Those rays come down to the water at the same height, not after the same way.
             const float4 spread = float4((x.xz - R.xz * (x.y / R.y)) * lobe.x, (y.xz - R.xz * (y.y / R.y)) * lobe.y);
             float sunlit;
-            radiance = rtSeaSeen(at, R, spread, int(rtLights.count.z), sunlit);
+            radiance = rtSeaSeen(at, R, spread, int(rtLights.count.z), false, sunlit);
         }
         if (t > 40.0) radiance = rtThroughAir(radiance, at, origin);
     } else {
@@ -487,7 +487,7 @@ bool rtOnScreen(float3 at, float3 direction, out float3 light) {
     if (any(uv <= 0.002) || any(uv >= 0.998)) return false;
     const int2 p = int2(uv * quenchFrame.screen.xy);
     const float d = rtDepth.Load(int3(p, 0));
-    if (d <= 0.0 || abs(rtViewDepth(d) - c.w) > 0.01 * c.w + 0.02) return false;
+    if (d <= 0.0 || abs(rtViewDepth(d) - c.w) > quenchGatherThickness(c.w)) return false;
     if (dot(rtGbuffer.Load(int3(p, 0)).xyz, direction) > 0.15) return false;
     const float2 was = uv - rtMotion.Load(int3(p, 0)).xy;
     if (any(was <= 0.002) || any(was >= 0.998)) return false;
@@ -510,24 +510,29 @@ float4 rt_gather_fs(FullscreenOut vin) : SV_Target0 {
     const float3 dir = rtGatherRay(tile, texel - tile * QUENCH_GATHER_RAYS, p);
     // A leaf is drawn where the wind has it and met where it rests: its rays start a little way off.
     const float3 origin =
-        p.leaf ? P + dir * max(0.03, 0.002 * p.depth) : P + p.normal * (rtHit.params.y * max(p.depth, 1.0));
+        p.leaf ? P + dir * max(0.03, 0.002 * p.depth) : P + p.normal * rtSurfaceBias(P, p.depth);
     uint seed = rtSeed(uint2(texel), uint(quenchFrame.options.y), 0x1f83u);
     rtCasters = QUENCH_RT_MASK_LIGHT_CASTER;
     float way;
     const bool sea = rtSeaMet(origin, dir, false, way);
     const float reach = sea ? min(rtHit.gather.y, way) : rtHit.gather.y;
-    RtHit hit = rtTraceClosest(origin, dir, reach, QUENCH_RT_MASK_LIGHT, seed);
+    const uint mask = QUENCH_RT_MASK_LIGHT | QUENCH_RT_MASK_TRANSLUCENT;
+    RtHit hit = rtTraceClosest(origin, dir, reach, mask, seed);
     // A trunk in the wind is drawn beside the one the rays meet: a ray that starts inside that one passes its far wall.
     [branch] if (hit.hit && hit.t < 2.0 && rtHitBack(hit, dir)) {
         const float inside = hit.t + 0.002;
-        hit = rtTraceClosest(origin + dir * inside, dir, max(reach - inside, 0.0), QUENCH_RT_MASK_LIGHT, seed);
+        const float3 before = hit.transmission;
+        hit = rtTraceClosest(origin + dir * inside, dir, max(reach - inside, 0.0), mask, seed);
+        if (any(before < 1.0)) hit.transmission = before;
         hit.t += inside;
     }
     float3 light;
     float sunlit = 0.0;
     [branch] if (hit.hit) {
         bool shown = false;
-        [branch] if (rtHit.gather.x > 0.5) shown = rtOnScreen(origin + dir * hit.t, dir, light);
+        // The last image may already show this hit through the glass.
+        [branch] if (rtHit.gather.x > 0.5 && all(hit.transmission == 1.0))
+            shown = rtOnScreen(origin + dir * hit.t, dir, light);
         [branch] if (!shown) {
             const float3 at = float3(rtRandom(seed), rtRandom(seed), rtRandom(seed));
             light = rtShadeDiffuse(rtSurfaceAt(hit, origin, dir), -dir, at);
@@ -537,8 +542,9 @@ float4 rt_gather_fs(FullscreenOut vin) : SV_Target0 {
     } else {
         light = rtSkyAt(dir, 0.45);
     }
+    light *= hit.transmission;
     light *= 16.0 / max(16.0, max(light.x, max(light.y, light.z)));
-    return float4(light, sunlit);
+    return float4(light, sunlit * luminance(hit.transmission));
 }
 #endif
 
@@ -571,16 +577,16 @@ float4 rt_probe_trace_fs(FullscreenOut vin) : SV_Target0 {
     float way;
     const bool sea = rtSeaMet(origin, dir, false, way);
     rtCasters = QUENCH_RT_MASK_LIGHT_CASTER;
-    const RtHit hit =
-        rtTraceClosest(origin, dir, sea ? min(rtHit.params.z, way) : rtHit.params.z, QUENCH_RT_MASK_LIGHT, seed);
+    const RtHit hit = rtTraceClosest(origin, dir, sea ? min(rtHit.params.z, way) : rtHit.params.z,
+                                     QUENCH_RT_MASK_LIGHT | QUENCH_RT_MASK_TRANSLUCENT, seed);
     [branch] if (!hit.hit) {
-        if (!sea) return float4(rtClampRadiance(rtSkyAt(dir, 0.45)), rtHit.params.z);
+        if (!sea) return float4(rtClampRadiance(hit.transmission * rtSkyAt(dir, 0.45)), rtHit.params.z);
         const float3 water = rtSeaRadiance(origin + dir * way, dir, 0.35 * way, int(rtLights.count.z));
-        return float4(rtClampRadiance(water), min(way, rtHit.params.z));
+        return float4(rtClampRadiance(hit.transmission * water), min(way, rtHit.params.z));
     }
     const RtSurface s = rtSurfaceAt(hit, origin, dir);
     if (s.back) return float4(0.0, 0.0, 0.0, -0.2 * hit.t);
-    return float4(rtClampRadiance(rtShadeIndirect(s, -dir)), hit.t);
+    return float4(rtClampRadiance(hit.transmission * rtShadeIndirect(s, -dir)), hit.t);
 }
 #endif
 

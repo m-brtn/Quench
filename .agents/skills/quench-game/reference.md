@@ -164,6 +164,9 @@ private:
 - **Glossy paint and glass.** `MaterialDesc::clearCoat` (1 for lacquer or a pane), `clearCoatRoughness` (.03 to .1)
   and `clearCoatReflectance` (.04, a pane .08) add a reflecting layer over the material. A clear pane is an
   alpha-blended material of low opacity with a coat. A glTF's clear coat is cooked into the model.
+  For a tinted sheet with opaque printing set `MaterialDesc::paneOpacity` at runtime to the clear
+  part's alpha. The clear part absorbs light and keeps its reflection. Only the ink scatters diffuse light.
+  Zero retains ordinary alpha blending. Shadow tint and the path tracer are independent of this raster option.
 - **Marks on a surface.** Set `MaterialDesc::onSurface` on every blended material that lies on opaque ground or on the
   water (a stain, foam, a baked shade). It is drawn before the other blended ones, and the clouds in front of the scene
   cover it as they cover the ground. Without it an island's shade shows through a cloud as an outline. `Decals` have it.

@@ -4619,6 +4619,42 @@ QUENCH_TEST(renderer_ray_traced_shadows_match_shadow_maps) {
     CHECK(renderer->stats().rayBuilds == 0, "no bottom level rebuilt for a move: %u", renderer->stats().rayBuilds);
 }
 
+// At 46.5 m a bias of 0.002 times the view depth starts above this entire rail. Its shadow is
+// five pixels wide in a narrow field of view, even when the scene is kilometres from the origin.
+QUENCH_TEST(renderer_ray_traced_sun_keeps_thin_casters) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = rayTraced(shadowSettings());
+    settings.shadowDistance = 100.0f;
+    settings.sky = false;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    if (renderer->effects().shadowCascades == 0 && renderer->effects().sunShadows != SunShadows::RayTraced)
+        QUENCH_SKIP("no shadow maps on this device");
+    if (!rayTracingActive(device, *renderer)) QUENCH_SKIP("no ray tracing: shadow maps");
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    for (const glm::vec3 place : {glm::vec3(0.0f), glm::vec3(-1800.3f, 2.1f, -2840.7f)}) {
+        Scene scene(device);
+        scene.setEnvironment(sunOnly());
+        const MaterialId grey = scene.addMaterial({.baseColor = glm::vec4(0.5f, 0.5f, 0.5f, 1.0f), .roughness = 0.9f});
+        const glm::mat4 frame = glm::translate(glm::mat4(1.0f), place);
+        scene.addInstance({.mesh = addMesh(scene, planeMesh(glm::vec2(1.0f))), .material = grey, .transform = frame});
+        scene.addInstance({.mesh = addMesh(scene, boxMesh({0.012f, 0.008f, 0.1f})),
+                           .material = grey,
+                           .transform = glm::translate(frame, {0, 0.05f, 0})});
+        addSun(scene, kSunDown); // The rail at x = 0 casts onto x = 30 to 70 mm.
+        View view = lookAt(place + glm::vec3(0, 46.5f, 0), place, glm::vec3(0, 0, -1));
+        view.fovY = 0.01f;
+        const auto pixels = renderOnce(device, *renderer, scene, view, *target);
+        REQUIRE(pixels.size() == kSize * kSize, "%zu pixels", pixels.size());
+        const auto ground = [&](float x) { return sum(at(pixels, pixelOf(view, place + glm::vec3(x, 0, 0)))); };
+        const int before = ground(-0.05f), shadow = ground(0.05f), after = ground(0.1f);
+        std::printf("  at x %.1f m, ground %d, rail shadow %d, beyond %d\n", double(place.x), before, shadow, after);
+        CHECK(before > 100 && std::abs(after - before) * 20 < before, "lit on both sides: %d and %d", before, after);
+        CHECK(shadow * 2 < before, "the rail casts a shadow: %d vs %d", shadow, before);
+    }
+}
+
 // Cut-out holes and translucent tints in ray-traced shadows: as in the shadow maps.
 QUENCH_TEST(renderer_ray_traced_cutout_and_translucent_shadows) {
     QUENCH_GPU_DEVICE(device);
@@ -7909,6 +7945,59 @@ QUENCH_TEST(renderer_screen_probes_find_hidden_light) {
     CHECK(sum(outside) < 6, "beyond the range the environment's light: %d", sum(outside));
 }
 
+// Only skylight reaches the floor. The whole pane is behind the camera. Its two faces together pass half the
+// green and a quarter of the red. An opaque emitter on the near side of the glass keeps its own colour.
+QUENCH_TEST(renderer_diffuse_light_through_glass) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    settings.indirectLight = IndirectLight::Gather;
+    settings.probeSpacing = 0.5f;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    if (renderer->effects().indirectLight != IndirectLight::Gather) QUENCH_SKIP("requires ray tracing");
+    Scene scene(device);
+    Environment e = sunOnly();
+    e.skyZenith = e.skyHorizon = e.skyGround = glm::vec3(1);
+    e.fogColor = glm::vec3(1.0f / 0.85f);
+    scene.setEnvironment(e);
+    scene.addInstance({.mesh = addMesh(scene, planeMesh(glm::vec2(20))),
+                       .material = scene.addMaterial({.baseColor = {.8f, .8f, .8f, 1}, .roughness = 1})});
+    const MeshId sheet = addMesh(scene, boxMesh({40, .01f, 40}));
+    scene.addInstance({.mesh = sheet,
+                       .material = scene.addMaterial(
+                           {.baseColor = {0, 1, 1, .5f}, .blend = BlendMode::AlphaBlend, .doubleSided = true}),
+                       .transform = kPanelPlace});
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    View view = lookAt({0, 1, 0}, {0, 0, 0}, {0, 0, -1});
+    view.probeCenter = glm::vec3(0, .5f, 0);
+    const auto floorLight = [&](IndirectLight mode) {
+        settings.indirectLight = mode;
+        renderer->setSettings(settings);
+        const auto pixels = settle(device, *renderer, scene, view, *target, 32);
+        glm::vec3 light(0);
+        for (int y = 24; y < 40; ++y)
+            for (int x = 24; x < 40; ++x) light += sceneValue(at(pixels, {x, y}));
+        return light / 256.f;
+    };
+    for (const auto mode : {IndirectLight::Probes, IndirectLight::RayTraced, IndirectLight::Gather}) {
+        const glm::vec3 light = floorLight(mode);
+        CHECK(std::abs(light.g - .4f) < .09f && std::abs(light.r - .2f) < .06f,
+              "mode %d through two faces of one pane: red %.3f green %.3f", int(mode), double(light.r),
+              double(light.g));
+    }
+    scene.addInstance({.mesh = sheet,
+                       .material = scene.addMaterial({.baseColor = {0, 0, 0, 1}, .emissive = glm::vec3(1)}),
+                       .transform = glm::translate(glm::mat4(1), {0, 1.5f, 0})});
+    // This is a new room. Do not mix in the preceding room's tinted probe history.
+    view.cut = true;
+    renderOnce(device, *renderer, scene, view, *target);
+    view.cut = false;
+    const glm::vec3 near = floorLight(IndirectLight::Gather);
+    CHECK(near.g > .65f && std::abs(near.r - near.g) < .04f, "nearer than the pane: red %.3f green %.3f",
+          double(near.r), double(near.g));
+}
+
 // The probes stand on other pixels in every frame, and the light on what stands still must not show it: a floor and a
 // ball under a black roof that take the sky's light past its edges.
 QUENCH_TEST(renderer_screen_probes_hold_still) {
@@ -8106,6 +8195,34 @@ QUENCH_TEST(renderer_clear_coat) {
         flatPeak = std::max(flatPeak, int(dull[i].b));
     }
     CHECK(peak > flatPeak + 60, "the sun's highlight in the layer: %d against %d", peak, flatPeak);
+}
+
+// The tint absorbs light where the sheet is clear. Only the screen print returns diffuse light.
+QUENCH_TEST(renderer_coated_pane_print) {
+    QUENCH_GPU_DEVICE(device);
+    auto renderer = Renderer::create(device, plainSettings());
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    auto target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const auto sample = [&](float alpha, float clear) {
+        Scene scene(device);
+        scene.setEnvironment(sunOnly());
+        addSun(scene, kSunDown);
+        scene.addInstance({.mesh = addMesh(scene, planeMesh(glm::vec2(4))),
+                           .material = scene.addMaterial({.baseColor = {.2f, .4f, .7f, alpha},
+                                                          .blend = BlendMode::AlphaBlend,
+                                                          .clearCoat = 1.f,
+                                                          .clearCoatRoughness = .03f,
+                                                          .paneOpacity = clear})});
+        const auto view = lookAt({0, 2, 0}, {0, 0, 0}, {0, 0, -1});
+        const auto frame = renderOnce(device, *renderer, scene, view, *target);
+        return sum(at(frame, {32, 32}));
+    };
+    const int glass = sample(.4f, .4f), ordinary = sample(.4f, 0), edge = sample(.7f, .4f);
+    const int ink = sample(1, .4f), paint = sample(1, 0);
+    CHECK(glass + 40 < ordinary && glass < edge && edge < ink, "clear %d, ordinary %d, edge %d, ink %d", glass,
+          ordinary, edge, ink);
+    CHECK(std::abs(ink - paint) <= 3, "opaque ink %d vs paint %d", ink, paint);
 }
 
 // A clear pane with a coat mirrors what the camera cannot see, with traced reflections. Without the coat it does not.

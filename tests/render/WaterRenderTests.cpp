@@ -2823,6 +2823,45 @@ QUENCH_TEST(renderer_water_traces_the_sun) {
     CHECK(sample() > shadow + 30.f, "no stale mask with shadows disabled");
 }
 
+// The eye can see the sea under a low deck. With no sun, a black background and reflections off,
+// only the light scattered in the water can change as the deck covers first one patch, then the other.
+QUENCH_TEST(renderer_water_traces_sky_under_cover) {
+    QUENCH_GPU_DEVICE(device);
+    if (!device.caps().rayTracing) QUENCH_SKIP("requires ray tracing");
+    auto settings = plainSettings(Water::Medium);
+    settings.shadowCascades = 2;
+    settings.sunShadows = SunShadows::RayTraced;
+    settings.shadowRays = 4;
+    settings.waterReflections = false;
+    auto renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    Environment sky = sunOnly();
+    sky.skyAmbient = glm::vec3(1.f);
+    scene.setEnvironment(sky);
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 0.f;
+    desc.look.scattering = glm::vec3(0.04f);
+    scene.setWater(desc);
+    auto slab = scene.addMesh(boxMesh({1.45f, 0.05f, 1.5f}).desc());
+    REQUIRE(slab, "%s", slab.error().c_str());
+    const auto deckAt = [](float x) { return glm::translate(glm::mat4(1.f), glm::vec3(x, 0.8f, 0.f)); };
+    const auto deck = scene.addInstance({.mesh = *slab, .material = scene.addMaterial({}), .transform = deckAt(-1.8f)});
+    auto target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const View view{.view = glm::lookAt(glm::vec3(0, 1.3f, 6), glm::vec3(0), glm::vec3(0, 1, 0)), .fovY = 0.94f};
+    const auto left = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(renderer->effects().sunShadows == SunShadows::RayTraced, "native ray shadows");
+    scene.setTransform(deck, deckAt(1.8f));
+    const auto right = renderOnce(device, *renderer, scene, view, *target);
+    REQUIRE(left.size() == kSize * kSize && right.size() == left.size(), "water captures");
+    // At the waterline x = -1.8 and +1.8 m project to columns 20 and 75.
+    const float coveredLeft = meanAround(left, 20, 48, 2).g, openLeft = meanAround(right, 20, 48, 2).g;
+    const float coveredRight = meanAround(right, 75, 48, 2).g, openRight = meanAround(left, 75, 48, 2).g;
+    CHECK(openLeft > coveredLeft + 12.f, "light returns on the left: %.1f -> %.1f", coveredLeft, openLeft);
+    CHECK(openRight > coveredRight + 12.f, "the right falls into shade: %.1f -> %.1f", openRight, coveredRight);
+}
+
 // The path tracer meets the water too: still water over a pale bed and over the deep has the colours of the real-time
 // frame, a red box over it is mirrored in it, the inside of a dry hull has none, and the mean stands while the time
 // does.

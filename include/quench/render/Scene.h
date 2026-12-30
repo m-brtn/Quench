@@ -166,6 +166,10 @@ struct MaterialDesc {
     float clearCoat = 0.0f;
     float clearCoatRoughness = 0.05f;
     float clearCoatReflectance = 0.04f;
+    // On a coated AlphaBlend pane the clear part absorbs light without reflecting it diffusely.
+    // Give its opacity (0 disables this, 1 is reserved for opaque ink). Greater alpha values
+    // cover the glass with the diffuse material. Raster lighting only, in steps of 1/255.
+    float paneOpacity = 0.0f;
     // Custom raster surfaces only. Reserve texture 3 and params[3] for the open sea's short-wave
     // slopes when caustics are enabled (docs/water.md). Leave texture 3 unset and emissive zero.
     bool waterSlopes = false;

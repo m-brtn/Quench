@@ -17,8 +17,8 @@
 #define QUENCH_RT_MASK_VISIBLE 4u     // seen by reflection, indirect light and path rays (opaque and cut-out)
 #define QUENCH_RT_MASK_SEE_THROUGH 8u // translucent, seen by path rays
 #define QUENCH_RT_MASK_EMITTER 16u    // the shape of an area light, seen by path rays
-// The rays that gather diffuse light (the probe grid's and the screen's probes) meet the same surfaces as solid ones:
-// cut-out leaves as the triangles of rthin.hlsl, both sides of every wall. No ray stops on its way to ask a texture.
+// The probe grid and the screen's probes meet cut-out leaves as solid triangles (rthin.hlsl) and both sides of
+// every wall. Their rays also ask for TRANSLUCENT to tint the light through the nearest pane.
 #define QUENCH_RT_MASK_LIGHT 32u        // seen by those rays
 #define QUENCH_RT_MASK_LIGHT_CASTER 64u // shades what they meet
 #define QUENCH_RT_THIN_GROUP 64
@@ -27,7 +27,7 @@ QUENCH_SHARED_BEGIN
 
 struct QUENCH_ALIGN16 RayTracingUniforms {
     // x: rays per pixel toward the sun (0: no sun rays), y: tan of the sun cone's half angle, z: ray length (m),
-    // w: origin offset along the normal per meter of view distance
+    // w: local and occlusion bias per metre of view depth, or the caster mask in the water pass
     float4 shadow;
     // x: rays per pixel of ambient occlusion (0: none), y: occlusion radius (m), z: strength (0..1), w: unused
     float4 occlusion;

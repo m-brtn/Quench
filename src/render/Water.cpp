@@ -1371,8 +1371,8 @@ bool WaterRenderer::draw(gpu::CommandBuffer& commands, const gpu::Texture& hdr, 
             drawGrid(mask, true);
             mask.end();
             visibility = draw.sunRays->waterSunMask();
-            wd.lens.w = draw.shadow.y > 0.0f ? 2.0f : 1.0f;
-            stats.waterSunTraced = true;
+            stats.waterSunTraced = draw.shadow.x > 0.0f;
+            wd.lens.w = stats.waterSunTraced ? (draw.shadow.y > 0.0f ? 2.0f : 1.0f) : -1.0f;
         }
         commands.endTiming();
     }

@@ -151,16 +151,19 @@ struct RtHit {
     uint instance;
     uint primitive;
     float2 bary;
+    float3 transmission; // the nearest pane between the origin and the hit (or the sky)
 };
 
-// The nearest opaque surface along a ray: cut-out texels let it through, and translucent instances in the mask stop
-// it with a probability of their opacity (`seed` draws it).
+// Path rays (SEE_THROUGH) stop at glass with the probability of its opacity. Diffuse rays (TRANSLUCENT) take
+// the tint of the nearest shadow-casting pane once, even when both faces are met. The order of candidates is
+// arbitrary: only the final opaque hit tells whether the pane was in front of it.
 RtHit rtTraceClosest(float3 origin, float3 direction, float tMax, uint mask, inout uint seed) {
     RayDesc ray;
     ray.Origin = origin;
     ray.Direction = direction;
     ray.TMin = 0.0;
     ray.TMax = tMax;
+    float4 pane = float4(1.0, 1.0, 1.0, tMax);
     RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
     q.TraceRayInline(rtScene, RAY_FLAG_NONE, mask, ray);
     while (q.Proceed()) {
@@ -172,6 +175,12 @@ RtHit rtTraceClosest(float3 origin, float3 direction, float tMax, uint mask, ino
         if (mode != 0u) {
             const float4 c = rtCandidateColor(d, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics());
             if (mode == 1u && c.a < d.emissive.w) continue;
+            if (mode == 2u && (mask & QUENCH_RT_MASK_TRANSLUCENT) != 0u) {
+                const float t = q.CandidateTriangleRayT();
+                if (c.a > 0.0 && c.a >= d.emissive.w && t < pane.w)
+                    pane = float4(quenchTransmittanceOf(c.rgb, c.a), t);
+                continue;
+            }
             if (mode == 2u && rtRandom(seed) >= c.a) continue;
         }
         q.CommitNonOpaqueTriangleHit();
@@ -182,6 +191,7 @@ RtHit rtTraceClosest(float3 origin, float3 direction, float tMax, uint mask, ino
     h.instance = h.hit ? q.CommittedInstanceID() : 0u;
     h.primitive = h.hit ? q.CommittedPrimitiveIndex() : 0u;
     h.bary = h.hit ? q.CommittedTriangleBarycentrics() : float2(0.0, 0.0);
+    h.transmission = pane.w < h.t ? pane.rgb : float3(1.0, 1.0, 1.0);
     return h;
 }
 
@@ -236,6 +246,7 @@ float3 rtVisibility(float3 origin, float3 direction, float tMax) {
 // A hit point with the material's values.
 struct RtSurface {
     float3 position;
+    float3 face;   // triangle normal for starting a shadow ray, independent of the normal map
     float3 normal; // shading normal (interpolated), toward the ray's origin
     bool back;     // the ray hit the back of a single-sided triangle (the inside of a closed mesh)
     float3 albedo;
@@ -320,6 +331,7 @@ RtSurface rtSurfaceAt(RtHit h, float3 origin, float3 direction) {
         emissive *= rtHitColor.SampleLevel(rtHitColorSampler, float3(uv, d.layers.z), rtHitLod).rgb;
     RtSurface s;
     s.position = origin + direction * h.t;
+    s.face = dot(geometric, geometric) > 1e-18 ? normalize(geometric) : n;
     s.normal = n;
     s.back = !facing && d.surface.w < 0.5;
     s.albedo = base.rgb;
@@ -477,12 +489,12 @@ bool rtOnLampOfLight(float3 position) {
 float3 rtShadeDiffuse(RtSurface s, float3 V, float3 at) {
     [branch] if (any(s.emissive > 0.0) && rtOnLampOfLight(s.position)) s.emissive = float3(0.0, 0.0, 0.0);
     const float3 body = s.albedo * (1.0 - s.metallic);
-    const float offset = 0.002 * max(length(s.position - quenchFrame.cameraPos.xyz), 1.0);
+    const float offset = rtSurfaceBias(s.position, max(quenchViewDepth(s.position), 0.0));
     const float sunSide = dot(s.normal, quenchFrame.sunDir.xyz);
     const float3 sent = sunSide > 0.0 ? body : s.through;
     float3 color = s.emissive;
     [branch] if (quenchFrame.sunDir.w > 0.0 && any(sent > 0.0)) {
-        const float3 from = s.position + s.normal * (sunSide > 0.0 ? offset : -offset);
+        const float3 from = s.position + s.face * (dot(s.face, quenchFrame.sunDir.xyz) > 0.0 ? offset : -offset);
         color += sent * quenchFrame.sunColor.rgb * quenchOvercastSun(s.position) *
                  rtVisibility(from, quenchFrame.sunDir.xyz, rtHit.params.z) * (abs(sunSide) / QUENCH_PI);
     }
@@ -511,11 +523,11 @@ float3 rtShadeDiffuse(RtSurface s, float3 V, float3 at) {
 // first (rtLights.count.z: a hit is not in a screen tile; .x: all of them).
 float3 rtShadeLit(RtSurface s, float3 V, bool indirectRay, float mirror, int lights) {
     float3 color = s.emissive;
-    const float offset = 0.002 * max(length(s.position - quenchFrame.cameraPos.xyz), 1.0);
+    const float offset = rtSurfaceBias(s.position, max(quenchViewDepth(s.position), 0.0));
     const bool thin = any(s.through > 0.0);
     const float sunSide = dot(s.normal, quenchFrame.sunDir.xyz);
     if (quenchFrame.sunDir.w > 0.0 && (sunSide > 0.0 || thin)) {
-        const float3 from = s.position + s.normal * (sunSide > 0.0 ? offset : -offset);
+        const float3 from = s.position + s.face * (dot(s.face, quenchFrame.sunDir.xyz) > 0.0 ? offset : -offset);
         const float3 visibility = rtVisibility(from, quenchFrame.sunDir.xyz, rtHit.params.z);
         const float3 sunLight = quenchFrame.sunColor.rgb * quenchOvercastSun(s.position);
         color += sunSide > 0.0 ? rtDirectLight(s, V, quenchFrame.sunDir.xyz, sunLight * visibility)
@@ -582,13 +594,14 @@ float3 rtShadeIndirect(RtSurface s, float3 V) {
 float3 rtRadiance(float3 origin, float3 direction, float tMax, inout uint seed, out RtHit hit) {
     float way;
     const bool sea = rtSeaMet(origin, direction, false, way);
-    hit = rtTraceClosest(origin, direction, sea ? min(tMax, way) : tMax, QUENCH_RT_MASK_VISIBLE, seed);
-    [branch] if (hit.hit) return rtShadeIndirect(rtSurfaceAt(hit, origin, direction), -direction);
+    hit = rtTraceClosest(origin, direction, sea ? min(tMax, way) : tMax,
+                         QUENCH_RT_MASK_VISIBLE | QUENCH_RT_MASK_TRANSLUCENT, seed);
+    [branch] if (hit.hit) return hit.transmission * rtShadeIndirect(rtSurfaceAt(hit, origin, direction), -direction);
     [branch] if (sea) {
         hit.t = way;
-        return rtSeaRadiance(origin + direction * way, direction, 0.35 * way, int(rtLights.count.z));
+        return hit.transmission * rtSeaRadiance(origin + direction * way, direction, 0.35 * way, int(rtLights.count.z));
     }
-    return rtSkyAt(direction, 0.45);
+    return hit.transmission * rtSkyAt(direction, 0.45);
 }
 #endif
 

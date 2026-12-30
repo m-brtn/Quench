@@ -120,7 +120,7 @@ float gatherLike(QuenchGatherPlace own, float3 P, QuenchGatherPlace other, float
     const float3 d = Q - P;
     if (own.leaf) return saturate(1.3 - length(d) / (0.05 * own.depth + 0.35));
     const float plane =
-        max(abs(dot(d, own.normal)), abs(dot(d, other.normal))) / (0.012 * own.depth + 0.02 + 0.2 * length(d));
+        max(abs(dot(d, own.normal)), abs(dot(d, other.normal))) / (quenchGatherThickness(own.depth) + 0.2 * length(d));
     const float turned = saturate(dot(own.normal, other.normal));
     return saturate(1.0 - plane * plane) * turned * turned * turned * turned;
 }
@@ -251,7 +251,7 @@ float4 gatherKept(int2 p, float3 P, float depth, int side, out float frames) {
         const int2 q = base + o;
         if (any(q < 0) || any(q >= size)) continue;
         const float z = rtViewDepth(lastDepthTex.Load(int3(q, 0)));
-        if (min(abs(z - stood), abs(z - depth)) > 0.04 * depth) continue;
+        if (min(abs(z - stood), abs(z - depth)) > min(0.04 * depth, 2.0 * quenchGatherThickness(depth))) continue;
         // A little for the ones beside it: at an edge the camera's jitter shows another surface at the place itself.
         const float w = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y) + 0.01;
         const float4 front = lastTex.Load(int3(q, 0));

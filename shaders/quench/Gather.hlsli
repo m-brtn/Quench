@@ -57,6 +57,12 @@ float3 quenchGatherPoint(float2 pixel, float depth) {
     return w.xyz / w.w;
 }
 
+// The depth stored by a probe is half precision. Allow for its rounding and a few pixels
+// of relief, but do not blend through a thin wall just because it is seen through a long lens.
+float quenchGatherThickness(float z) {
+    return min(0.01 * z, max(0.001 * z, 3.0 * quenchPixelWidth(z))) + 0.01;
+}
+
 // The light around a point between the probes.
 struct QuenchGatherAround {
     float3 mean;
@@ -97,7 +103,7 @@ QuenchGatherAround quenchGather(Texture2D<float4> atlas, float2 pixel, float3 P,
             w *= (p.leaf ? 1.0 : 0.1) / (1.0 + away * away);
         } else {
             // A bump turns the normal: the plane it stands for opens with the distance.
-            const float plane = abs(dot(d, N)) / (0.01 * z + 0.02 + 0.3 * length(d));
+            const float plane = abs(dot(d, N)) / (quenchGatherThickness(z) + 0.2 * length(d));
             const float turned = p.leaf ? 0.35 : saturate(dot(p.normal, N));
             w *= saturate(1.0 - plane * plane) * turned * turned;
         }
@@ -133,7 +139,7 @@ QuenchGatherAround quenchGatherClose(Texture2D<float4> atlas, float2 pixel, floa
     const float2 at = pixel / float(QUENCH_GATHER_TILE) - 0.5;
     const int2 base = int2(floor(at));
     const float z = max(quenchViewDepth(P), 1e-3);
-    const float reach = 0.05 * z + 0.2;
+    const float reach = min(0.05 * z + 0.2, 0.2 + 3.0 * QUENCH_GATHER_TILE * quenchPixelWidth(z));
     float total = 0.0;
     [loop] for (int k = 0; k < 16; ++k) {
         const int2 tile = base + int2(k & 3, k >> 2) - 1;
@@ -144,7 +150,7 @@ QuenchGatherAround quenchGatherClose(Texture2D<float4> atlas, float2 pixel, floa
         if (p.leaf) continue;
         const float3 d = quenchGatherPoint(p.pixel, p.depth) - P;
         const float2 off = (float2(tile) - at) * 0.5;
-        const float plane = abs(dot(d, N)) / (0.01 * z + 0.02 + 0.3 * length(d));
+        const float plane = abs(dot(d, N)) / (quenchGatherThickness(z) + 0.2 * length(d));
         const float turned = saturate(dot(p.normal, N));
         const float like = saturate(1.0 - plane * plane) * turned * turned;
         const float w = (like + 0.05) * saturate(1.0 - dot(d, d) / (reach * reach)) * exp2(-2.0 * dot(off, off));

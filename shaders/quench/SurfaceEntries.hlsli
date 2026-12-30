@@ -103,6 +103,15 @@ float4 QUENCH_SURFACE_FS(QuenchVaryings v, bool front : SV_IsFrontFace) : SV_Tar
     QuenchSurface s = QUENCH_SURFACE(i);
 #ifndef QUENCH_SOLID_SURFACE
     if (quenchMaterial.surface.z > 0.0 && s.opacity < quenchMaterial.surface.z) discard;
+    // Tinted glass absorbs the part of the light that does not pass through. Only the ink
+    // over the glass scatters light like paint. Keep the original opacity for compositing,
+    // the coat for reflections and the unmodified colour in the shadow passes.
+    const uint pane = uint(quenchMaterial.surface.w) >> 4u;
+    [branch] if (pane != 0u) {
+        const float clear = float(pane) / 255.0;
+        const float ink = saturate((s.opacity - clear) / (1.0 - clear));
+        s.albedo *= ink / max(saturate(s.opacity), 1e-4);
+    }
 #endif
 #ifdef QUENCH_SURFACE_SOFT
     s.opacity *= quenchClearance(i, quenchMaterial.emissive.w);

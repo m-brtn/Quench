@@ -15,6 +15,14 @@ float3 rtWorldAt(float2 pixel, float depth) {
     return w.xyz / w.w;
 }
 
+// A distance-only bias can lift the receiving point clear over its caster with a long lens.
+// Follow the pixel footprint, leaving room for float arithmetic several km from the origin.
+float rtSurfaceBias(float3 P, float depth) {
+    const float3 a = abs(P);
+    const float precision = max(0.0005, 9.54e-7 * max(a.x, max(a.y, a.z)));
+    return max(precision, min(0.002 * depth, 0.25 * quenchPixelWidth(depth)));
+}
+
 // The normal of the surface at pixel p from the depth: the smaller difference on each axis keeps edges from bending
 // it; turned toward the camera.
 float3 rtDepthNormal(Texture2D<float> depthTex, int2 p, float3 P) {

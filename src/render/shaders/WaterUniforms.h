@@ -57,7 +57,7 @@ struct QUENCH_ALIGN16 WaterDrawUniforms {
     float4 morph;
     float4 place;   // x: the water's level (world y, m), y: cascades, z: modes per side, w: the textures' last mip
     float4 patches; // per cascade: 1 / its patch's length (1/m; 0: none)
-    // lens.w: 0 shadow maps, 1 hard traced visibility, 2 soft traced visibility
+    // lens.w: 0 maps only, -1 traced sky with maps, 1 hard traced sun and sky, 2 soft traced sun and sky
     float4 lens; // xy: half the projection's scale (uv per unit of x / depth, y / depth), z: the near plane (m)
     QuenchWaterMap optics;
     float4 foam; // rgb: the foam's colour, w: its amount (WaterLook::foam)

@@ -131,14 +131,14 @@ float3 traceVisibility(float3 origin, float3 direction, float tMax) {
 // The distance to the nearest opaque or cut-out caster along a ray (translucent ones are not in the mask); tMax:
 // none. The candidates are cut-out casters and the single-sided instances of surfaces that move their vertices, whose
 // backs the ray passes: it starts from where such a surface is drawn, which can be inside the mesh the rays meet.
-float traceDistance(float3 origin, float3 direction, float tMax) {
+float traceDistance(float3 origin, float3 direction, float tMax, uint mask) {
     RayDesc ray;
     ray.Origin = origin;
     ray.Direction = direction;
     ray.TMin = 0.0;
     ray.TMax = tMax;
     RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
-    q.TraceRayInline(rtScene, RAY_FLAG_NONE, QUENCH_RT_MASK_CASTER, ray);
+    q.TraceRayInline(rtScene, RAY_FLAG_NONE, mask, ray);
     while (q.Proceed()) {
         const RayInstanceData d = rtInstances[q.CandidateInstanceID()];
         if (d.maps.w > 0.5 && !q.CandidateTriangleFrontFace()) continue;
@@ -183,9 +183,23 @@ float4 rt_water_shadow_fs(WaterVaryings i) : SV_Target0 {
     if (i.position.z < depthTex.Load(int3(int2(i.position.xy), 0)) ||
         waterOutside(i.world.xz) || waterInHull(i.world)) discard;
     // The waves are receivers only. Start at the surface itself to retain contact with a hull.
-    const float3 visibility = traceSun(i.world, sunRotation(i.position.xy));
     const float depth = max(quenchViewDepth(i.world), 0.01);
-    return float4(visibility, clamp((log2(depth) + 7.0) / 24.0, 1.0 / 255.0, 1.0));
+    if (rt.shadow.x == 0.0 && depth >= 80.0) discard;
+    const float3 visibility = rt.shadow.x > 0.0 ? traceSun(i.world, sunRotation(i.position.xy)) : float3(1, 1, 1);
+    // Nine neighbouring pixels share a cosine-weighted sky sample set. A low ceiling or hull
+    // occludes the sky, distant shores do not. Keep the angular pattern fixed across frames.
+    float sky = 1.0;
+    [branch] if (depth < 80.0 && any(quenchFrame.skyAmbient.rgb > 0.0)) {
+        const float2 disk = (float2(uint2(i.position.xy) % 3u) - 1.0) * 0.61;
+        const float3 dir = float3(disk.x, sqrt(1.0 - dot(disk, disk)), disk.y);
+        const float t = traceDistance(i.world, dir, 8.0, uint(rt.shadow.w));
+        sky = max(smoothstep(0.0, 8.0, t), smoothstep(60.0, 80.0, depth));
+    }
+    // In the existing RGBA8 mask, keep all eight bits of wave depth. Each sun channel
+    // lends its low bit to the sky. Point samples only (waterVisibility).
+    const uint bits = uint(round(sky * 7.0));
+    const uint3 rgb = uint3(round(saturate(visibility) * 127.0)) * 2u + (uint3(bits, bits >> 1u, bits >> 2u) & 1u);
+    return float4(float3(rgb) / 255.0, clamp((log2(depth) + 7.0) / 24.0, 1.0 / 255.0, 1.0));
 }
 #endif
 
@@ -193,10 +207,11 @@ float4 traceSunAndOcclusion(float2 position, float3 P, float3 N, float3 origin) 
     const float rotation = sunRotation(position);
     float4 result = float4(1.0, 1.0, 1.0, 1.0);
     if (rt.shadow.x > 0.0 && quenchFrame.sunDir.w > 0.0) {
+        const float3 bias = N * rtSurfaceBias(P, quenchViewDepth(P));
         if (dot(N, quenchFrame.sunDir.xyz) > -0.05)
-            result.rgb = traceSun(origin, rotation);
+            result.rgb = traceSun(P + bias, rotation);
         else if (quenchViewDepth(P) < rt.local.w)
-            result.rgb = traceSun(2.0 * P - origin, rotation); // the light on the far side of a leaf
+            result.rgb = traceSun(P - bias, rotation); // the light on the far side of a leaf
         else
             result.rgb = float3(0.0, 0.0, 0.0); // facing away: unlit anyway
     }
@@ -213,7 +228,7 @@ float4 traceSunAndOcclusion(float2 position, float3 P, float3 N, float3 origin) 
             const float r = sqrt(u);
             const float a = float(i) * 2.3999632 + rotation;
             const float3 dir = normalize(T * (r * cos(a)) + B * (r * sin(a)) + N * sqrt(max(1.0 - u, 0.0)));
-            occluded += 1.0 - traceDistance(origin, dir, rt.occlusion.y) / rt.occlusion.y;
+            occluded += 1.0 - traceDistance(origin, dir, rt.occlusion.y, QUENCH_RT_MASK_CASTER) / rt.occlusion.y;
         }
         result.a = 1.0 - rt.occlusion.z * occluded / float(aoRays);
     }

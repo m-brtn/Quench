@@ -1121,6 +1121,12 @@ and the area lights' LTC use a bent normal and the mean roughness instead (appro
 
 ### Clear coat
 
+For an alpha-blended coated sheet with a printed border, set `MaterialDesc::paneOpacity` to the clear
+part's alpha at runtime. Zero preserves the existing shading. A value of 0.4 means alpha 0.4 is
+absorbing glass, 0.7 is half covered with ink and 1 is solid print. Only the ink scatters diffuse
+light. Raster compositing still uses the original alpha and the coat's reflection. The shadow rays
+and maps retain the material's tint. The path tracer is independent of this setting.
+
 `MaterialDesc::clearCoat` (0..1), `clearCoatRoughness` and `clearCoatReflectance` lay a clear layer over a material,
 the model of `KHR_materials_clearcoat`: the lacquer of a painted hull or a car, the polished faces of a pane of
 glass. The layer has a lobe of its own for the sun, the local lights, the lamps' images, the sky with its clouds, a
@@ -1182,6 +1188,13 @@ const MaterialId mist = scene.addMaterial({.baseColor = {0.9f, 0.9f, 0.9f, 0.4f}
 
 [Water receives traced sun shadows](water.md#ray-traced-sun-shadows) in a separate pass on the displaced
 waves. It shares the scene's acceleration structure and the sun's sampling settings.
+
+The sun ray starts a quarter of a projected pixel off a solid surface, with a cap of 2 mm per metre
+of view depth and a minimum for floating-point rounding at the world position. This keeps small casters
+above the ray origin at high resolution or long focal lengths. At a secondary hit the offset follows
+the triangle normal even on a surface with a normal map. For a sun with at least four rays and
+no occlusion or local shadow rays, temporal filtering uses one spatial pass. This keeps small
+shadows distinct. Cascaded maps keep their own texel-based offset.
 
 `RenderSettings::sunShadows = SunShadows::RayTraced` and `ambientOcclusion = AmbientOcclusion::RayTraced` run where
 `gpu::Caps::rayTracing` holds and the build has the ray query shaders (`cmake/QuenchDxc.cmake`): today the native
@@ -1318,6 +1331,11 @@ by default until measured on the iPhone, and each runs from the prepass at the r
   probes that stay keep their history, new ones start from their first frame. Surfaces read it with trilinear
   weights, visibility and a normal bias (`quench/Probes.hlsli`, samplers 10 and 11, bit 32) in place of
   `Environment::skyAmbient` and `groundAmbient`; beyond the grid they fade to them.
+- **Glass in diffuse light.** Grid probes, screen probes and per-pixel indirect rays take the tint and opacity of the
+  nearest translucent shadow caster on the way to a surface, the water or the sky. Each ray applies
+  `quenchTransmittanceOf` once, even through a sheet with two faces. This approximation ignores further panes along
+  the same ray. A pane behind the surface has no effect. The ray keeps the distance to the surface for the probe
+  grid's visibility test. See `renderer_diffuse_light_through_glass`.
 - **Lamps in the indirect light** (2026-12-10; `rtShadeIndirect` in `RayHit.hlsli`): the rays of the indirect light
   (the probe rays, the per-pixel rays) take nothing from a lamp's own mesh, a hit within twice the `sourceRadius` of
   a point or spot light: neither its glow nor that light's own light on it. The light stands for the lamp and lights
@@ -1455,8 +1473,9 @@ by default until measured on the iPhone, and each runs from the prepass at the r
   sends 9 rays: over the surface, or all around from a leaf (a surface with `QUENCH_SURFACE_BACKLIGHT` and a
   `surface_gbuffer_fs`). That is one ray per 7 pixels, about 290,000 at 1080p (`RenderStats::gatherRays`). Where a ray hits
   something that the screen showed in the last frame, it takes the light from that image, with every bounce and
-  shadow in it. Other hits are lit on their own: the sun by a shadow ray, the local lights, and the probe grid for
-  their share of indirect light. The grid runs beside the probes and also lights the transparent surfaces.
+  shadow in it. A ray through tinted glass skips that image because it may already include the tint.
+  Hits without a usable image take the sun by a shadow ray, the local lights and the indirect light from the probe
+  grid. The grid runs beside the probes and also lights the transparent surfaces.
 
   A probe keeps the light per colour channel as a mean and a direction, not as one value. So it shades normal maps,
   comes through a leaf from behind (`QUENCH_SURFACE_BACKLIGHT`), and gives rough reflections their share of the

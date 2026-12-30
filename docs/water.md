@@ -269,6 +269,20 @@ samples and large changes in depth. A hard sun uses just the centre. The water r
 on both sides of the surface, before applying direct sunlight to the glitter, foam and scattered light.
 Refraction continues to read the depth copied before the visibility pass.
 
+Traced sun shadows and active Gather lighting also test how much sky reaches the water. In the
+latter case the sun can still use maps. With traced shadows the test runs even without a sun,
+provided the sky gives light. `waterSunTraced` continues to report just the sun. The same pass
+casts one short upward ray per pixel, with nine directions over a 3 × 3 neighbourhood. The
+distance to a hull, deck or overhang gives a share of sky. The estimate fades to open sky for
+blockers 8 m away and for view depths of 60–80 m. Each sun channel lends one bit to that share.
+It affects scattered skylight, foam and the fallback image of the sky on both sides of the
+surface. Reflections that found a surface, local lights and direct sunlight keep their own visibility.
+
+On a secondary hit on the sea, the reflected direction tests whether the sky is visible within
+8 m. A diffuse gather averages many such directions and uses their visibility for scattered
+skylight too. A single mirror ray tests the image alone, since a small mirror directly above
+the sea reflects itself while most of the hemisphere remains clear.
+
 ### A dry cockpit
 
 A boat can sit below a crest or bank into it. Set `WaterDesc::dryHull` from the hull pose used to draw

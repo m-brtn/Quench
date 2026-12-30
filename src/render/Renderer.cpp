@@ -3547,6 +3547,8 @@ void RendererImpl::bindMaterial(gpu::RenderPass& pass, const SceneImpl& scene, c
         bindings[i] = {bound ? gpu::TextureRef(t->texture) : gpu::TextureRef(white), sampler};
         if (bound) mask |= 1u << i;
     }
+    if (!shadowPass && m.blend == BlendMode::AlphaBlend && m.clearCoat > 0.f && m.paneOpacity > 0.f)
+        mask |= std::uint32_t(std::round(std::min(m.paneOpacity * 255.f, 254.f))) << 4;
     u.surface = glm::vec4(m.roughness, m.metallic, m.alphaCutoff, float(mask));
     for (std::size_t i = 0; i < 4; ++i) u.params[i] = m.params[i];
     const bool lit = m.waterLight && waterLight.mapping.x > 0.0f;
@@ -3856,6 +3858,10 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     bool pathTracing = effects.pathTracer;
     const int cascades = sunShadows && !pathTracing ? effects.shadowCascades : 0;
     bool rayShadows = sunShadows && effects.sunShadows == SunShadows::RayTraced && !pathTracing;
+    // A roof keeps skylight off water even when the sun is down. In Gather we can also use
+    // the diffuse rays' casters while the sun still uses maps.
+    bool waterSky = !pathTracing && effects.sunShadows == SunShadows::RayTraced && scene.water &&
+                    effects.water != Water::Off && glm::any(glm::greaterThan(env.skyAmbient, glm::vec3(0)));
     bool rayOcclusion = effects.ambientOcclusion == AmbientOcclusion::RayTraced && !pathTracing;
     int localShadows = pathTracing ? 0 : effects.localLightShadows;
     bool rayReflections = !pathTracing && effects.reflections == Reflections::RayTraced;
@@ -3875,7 +3881,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     const auto tracedLight = [&] {
         return rayShadows || rayOcclusion || localShadows > 0 || rayReflections || probes || pathTracing;
     };
-    const auto anyTraced = [&] { return tracedLight() || rayWater || rayMirror; };
+    const auto anyTraced = [&] { return tracedLight() || rayWater || rayMirror || waterSky; };
     if (anyTraced() && !rayTracing.available()) {
         if (!rayTracingTried)
             rayTracing.init(
@@ -3886,7 +3892,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             support.rayTracing = support.rayLighting = false;
             applySettings();
             rayShadows = rayOcclusion = rayReflections = probes = rayIndirect = rayGather = pathTracing = rayWater =
-                rayMirror = false;
+                rayMirror = waterSky = false;
             localShadows = 0;
         }
     }
@@ -3911,8 +3917,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             effects.indirectLight == IndirectLight::Hybrid || effects.indirectLight == IndirectLight::Gather;
         const bool bounded = (!probes || (near && settings.indirectRange > 0.0f)) &&
                              (!rayReflections || settings.reflectionRange > 0.0f);
-        const bool others = rayShadows || rayOcclusion || localShadows > 0 || rayIndirect || pathTracing || rayWater ||
-                            rayMirror || effects.upscaling == Upscaling::TemporalDenoised;
+        const bool others = rayShadows || waterSky || rayOcclusion || localShadows > 0 || rayIndirect || pathTracing ||
+                            rayWater || rayMirror || effects.upscaling == Upscaling::TemporalDenoised;
         if ((probes || rayReflections) && bounded && !others &&
             !surfaceInReach(scene, cameraPos, probes ? settings.indirectRange : 0.0f,
                             rayReflections ? settings.reflectionRange : 0.0f)) {
@@ -4777,10 +4783,10 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         if (rayMask) {
             rayTracing.beginFrame();
             const gpu::Buffer& posed = skinned[frameIndex & 1];
-            const RayKinds kinds{.exact = shadowQueries || pathTracing || rayReflections || rayIndirect || rayWater ||
-                                          rayMirror,
+            const RayKinds kinds{.exact = shadowQueries || waterSky || pathTracing || rayReflections || rayIndirect ||
+                                          rayWater || rayMirror,
                                  .light = probes && !pathTracing};
-            rayMask = rayTracing.build(commands, scene, rayCasters, hitData, shadowQueries, kinds,
+            rayMask = rayTracing.build(commands, scene, rayCasters, hitData, shadowQueries || waterSky, kinds,
                                        skinJobs.empty() || !posed ? gpu::BufferRef{} : gpu::BufferRef(posed), rs);
         }
         commands.endTiming();
@@ -5174,7 +5180,10 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                       kRayDenoiseTolerance, rayOcclusion ? float(kRayDenoiseOcclusionRadius) : 0.0f, 0.0f),
             glm::vec4(float(localShadows), hardLocalShadows ? 1.0f : 0.0f, 0.0f,
                       std::max(settings.backlightRange, 0.0f))};
-        if (rayShadows) waterShadowRays = ru.shadow;
+        if (rayShadows || waterSky || (rayGather && scene.water && !stats.raysIdle)) {
+            waterShadowRays = ru.shadow;
+            waterShadowRays.w = float(waterSky || rayShadows ? QUENCH_RT_MASK_CASTER : QUENCH_RT_MASK_LIGHT_CASTER);
+        }
         const RayFiltering filtering = effects.upscaling == Upscaling::TemporalDenoised ? RayFiltering::Raw
                                        : rayTemporal                                    ? RayFiltering::Temporal
                                                                                         : RayFiltering::Spatial;
@@ -5882,7 +5891,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                          .rain = raining,
                          .gusts = static_cast<bool>(scene.weather),
                          .under = water.cameraNearSurface(*scene.water, cameraPos, view.nearPlane),
-                         .sunRays = waterShadowRays.x > 0.0f ? &rayTracing : nullptr,
+                         .sunRays = waterShadowRays.w > 0.0f ? &rayTracing : nullptr,
                          .shadow = waterShadowRays,
                          .mirrorRays = rayMask && rayMirror ? &rayTracing : nullptr,
                          .hit = &hu},

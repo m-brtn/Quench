@@ -1201,7 +1201,9 @@ void RayTracing::traceShadows(gpu::CommandBuffer& commands, const shader::RayTra
                               .holes = !local && soft && uniforms.occlusion.x <= 0.0f &&
                                        filtering == RayFiltering::Temporal && !inputs.reset && !m_frameReset &&
                                        m_maskFilter.hasHistory(),
-                              .steps = 2,
+                              // Four or more samples already resolve a small penumbra. A second,
+                              // wider pass blurs the shadows of fittings across their own width.
+                              .steps = !local && uniforms.occlusion.x == 0.f && uniforms.shadow.x >= 4.f ? 1 : 2,
                               .planeTolerance = uniforms.denoise.y};
     shader::RayTracingUniforms u = uniforms;
     u.local.z = params.holes ? params.depthTolerance : 0.0f;

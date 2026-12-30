@@ -24,4 +24,9 @@ float3 quenchViewRay(float2 uv) {
 // View distance of a world position along the camera's forward axis.
 float quenchViewDepth(float3 P) { return dot(P - quenchFrame.cameraPos.xyz, quenchFrame.cameraFwd.xyz); }
 
+// Width of a pixel in the plane parallel to the screen at a view depth in metres.
+float quenchPixelWidth(float depth) {
+    return depth * (2.0 * quenchFrame.screen.w * length(mul(quenchFrame.invViewProj, float4(0, 1, 0, 0)).xyz));
+}
+
 #endif

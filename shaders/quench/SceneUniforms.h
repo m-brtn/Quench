@@ -211,7 +211,7 @@ struct QUENCH_ALIGN16 MaterialUniforms {
     // how many metres a blended material fades in front of what stands behind it (MaterialDesc::softness; 0: it does
     // not, or the frame has no copy of the depth)
     float4 emissive;
-    float4 surface;   // x: roughness, y: metallic, z: alpha cutoff (0: off), w: textures set (bit n: texture n)
+    float4 surface; // x: roughness, y: metallic, z: alpha cutoff (0: off), w: textures in bits 0..3, pane opacity 4..11
     float4 params[4]; // MaterialDesc::params, for the surface shader
     // x: anisotropy (0: isotropic), yz: cos and sin of its rotation, w: the shape of an area light, shown with its
     // emissive radiance only: 1 on the front face (the back is black), 2 on both

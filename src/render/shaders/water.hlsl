@@ -1409,24 +1409,35 @@ SamplerState waterSunSampler : QUENCH_SAMPLER(9);
 Texture2D<float4> waterMirror : QUENCH_TEXTURE(10);
 SamplerState waterMirrorSampler : QUENCH_SAMPLER(10);
 
-// The mask has the render target's resolution. For a finite sun, average neighbouring samples
-// on the same wave only. Alpha encodes logarithmic view depth, with zero outside the water.
-float3 waterSunVisibility(float2 uv) {
+// Decode the point-sampled mask of rt_water_shadow_fs. Average one full set of sky directions
+// on the same wave. The finite sun uses a tent, a hard sun only the centre sample.
+float4 waterUnpackLight(float3 packed) {
+    const uint3 rgb = uint3(round(packed * 255.0));
+    const uint3 bits = rgb & 1u;
+    return float4(float3(rgb >> 1u) / 127.0, float(bits.x + 2u * bits.y + 4u * bits.z) / 7.0);
+}
+float4 waterVisibility(float2 uv) {
     const float4 centre = waterSunMask.SampleLevel(waterSunSampler, uv, 0.0);
     if (centre.a == 0.0) return 1.0;
-    if (wd.lens.w < 1.5) return centre.rgb;
-    float3 sum = centre.rgb * 4.0;
+    const float4 here = waterUnpackLight(centre.rgb);
+    if (wd.lens.w < 1.5 && centre.a > (log2(80.0) + 7.0) / 24.0) return here;
+    float3 sum = here.rgb * 4.0;
     float weight = 4.0;
+    float sky = here.a, count = 1.0;
     [unroll] for (int j = -1; j <= 1; ++j) {
         [unroll] for (int k = -1; k <= 1; ++k) {
             if (j == 0 && k == 0) continue;
             const float4 tap = waterSunMask.SampleLevel(waterSunSampler, uv + float2(k, j) * quenchFrame.screen.zw, 0.0);
-            const float w = abs(tap.a - centre.a) < 1.5 / 255.0 && tap.a > 0.0 ? (j * k == 0 ? 2.0 : 1.0) : 0.0;
-            sum += tap.rgb * w;
+            const float same = abs(tap.a - centre.a) < 1.5 / 255.0 && tap.a > 0.0 ? 1.0 : 0.0;
+            const float4 light = waterUnpackLight(tap.rgb);
+            const float w = same * (j * k == 0 ? 2.0 : 1.0);
+            sky += light.a * same;
+            count += same;
+            sum += light.rgb * w;
             weight += w;
         }
     }
-    return sum / weight;
+    return float4(wd.lens.w < 1.5 ? here.rgb : sum / weight, sky / count);
 }
 
 #if defined(QUENCH_WATER_BOUNDED)
@@ -2566,11 +2577,13 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
         const float cosIn = saturate(dot(inward, V));
         const float sinOut2 = 1.777 * (1.0 - cosIn * cosIn);
         float3 sunAbove = quenchFrame.sunColor.rgb * quenchFrame.sunDir.w;
-        [branch] if (wd.lens.w > 0.0) sunAbove *= waterSunVisibility(uv);
+        float4 visible = 1.0;
+        [branch] if (wd.lens.w != 0.0) visible = waterVisibility(uv);
+        sunAbove *= visible.rgb;
         [branch] if (quenchFrame.cloudShadow.w > 0.0) {
             sunAbove *= quenchCloudShadow(waterWeatherMaps, waterWeatherSampler, i.world);
         }
-        const float3 skyLight = quenchFrame.skyAmbient.rgb;
+        const float3 skyLight = quenchFrame.skyAmbient.rgb * visible.a;
         const float3 sunWay = quenchFrame.sunDir.xyz;
         float3 window = float3(0.0, 0.0, 0.0);
         float mirrored = 1.0;
@@ -2579,7 +2592,7 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
             mirrored = 0.02 + 0.98 * pow(1.0 - cosOut, 5.0);
             float3 out_ = refract(-V, inward, 1.333);
             out_ = normalize(float3(out_.x, abs(out_.y) + 0.02, out_.z));
-            window = quenchSkyReflection(waterSkyCube, waterSkyCubeSampler, out_, sqrt(sqrt(variance)));
+            window = quenchSkyReflection(waterSkyCube, waterSkyCubeSampler, out_, sqrt(sqrt(variance))) * visible.a;
             // The sun through the waves: its disc, drawn out by the slopes the pixel does not resolve.
             const float toSun = saturate(dot(out_, sunWay));
             window += sunAbove * (40.0 * pow(toSun, 1.0 / max(variance * 0.25, 4e-4)) + 0.5 * pow(toSun, 32.0));
@@ -2671,12 +2684,14 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
     [branch] if (quenchFrame.cloudShadow.w > 0.0) {
         sun *= quenchCloudShadow(waterWeatherMaps, waterWeatherSampler, i.world);
     }
+    float4 visible = 1.0;
+    [branch] if (wd.lens.w != 0.0) visible = waterVisibility(uv);
     [branch] if (wd.lens.w > 0.0) {
-        sun *= waterSunVisibility(uv);
+        sun *= visible.rgb;
     } else if (quenchFrame.sunDir.w > 0.0 && quenchFrame.shadowParams.x > 0.0) {
         sun *= shadowFactor(waterShadowMap, waterShadowSampler, i.world, float3(0.0, 1.0, 0.0), 1);
     }
-    const float3 ambient = quenchFrame.skyAmbient.rgb;
+    const float3 ambient = quenchFrame.skyAmbient.rgb * visible.a;
 
     // What is behind the water, seen bent by the surface's slope and through the water between: the copy of the
     // image at a uv moved against the slope, by more the deeper the water is there.
@@ -2984,7 +2999,8 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
         localLit += 0.5 * upwelling;
     }
 
-    float3 sky = quenchSkyReflection(waterSkyCube, waterSkyCubeSampler, R, rough);
+    // Only the fallback sky is occluded. A resolved reflection already contains the hull or pier.
+    float3 sky = quenchSkyReflection(waterSkyCube, waterSkyCubeSampler, R, rough) * visible.a;
     // A transient column of light, too narrow and short-lived for the sky cube.
     // The resolved slopes break up its image and the missing slopes broaden it.
     [branch] if (quenchFrame.lightning.w > 0.0 && quenchFrame.lightningColor.w != 0.0) {
