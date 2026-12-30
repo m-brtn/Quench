@@ -3813,6 +3813,56 @@ QUENCH_TEST(renderer_flicker_filter) {
           filtered, at(after, {mid + 14, mid}).r);
 }
 
+// As the camera slides sideways the bright masthead fitting briefly covers the distant blue surface.
+// An exposed patch should immediately have the same colour as the rest of the background.
+QUENCH_TEST(renderer_flicker_filter_reveals_background) {
+    QUENCH_GPU_DEVICE(device);
+    auto settings = plainSettings();
+    settings.antiAliasing = AntiAliasing::Taa;
+    auto renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    if (renderer->effects().antiAliasing != AntiAliasing::Taa) QUENCH_SKIP("no TAA on this device");
+    auto target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    const View view = lookAt(glm::vec3(0, 0, 4), glm::vec3(0));
+    const float pixel = 8.f * std::tan(view.fovY * .5f) / float(kSize);
+    const auto backdrop = scene.addMaterial({.baseColor = glm::vec4(0, 0, 0, 1), .emissive = {.04f, .14f, .26f}});
+    scene.addInstance({.mesh = addMesh(scene, boxMesh({40.f, 40.f, .01f})),
+                       .material = backdrop,
+                       .transform = glm::translate(glm::mat4(1), {0.f, 0.f, -16.f})});
+    scene.addInstance({.mesh = addMesh(scene, boxMesh({3.f * pixel, 2.5f * pixel, .001f})),
+                       .material = scene.addMaterial({.emissive = glm::vec3(1.f)})});
+    const auto cap = scene.addMaterial({.baseColor = glm::vec4(0, 0, 0, 1)});
+    for (float y : {-3.5f, 3.5f})
+        scene.addInstance({.mesh = addMesh(scene, boxMesh({3.5f * pixel, pixel, .001f})),
+                           .material = cap,
+                           .transform = glm::translate(glm::mat4(1), {0.f, y * pixel, 0.f})});
+    constexpr int mid = int(kSize / 2);
+    const auto trail = [&](float strength) {
+        settings.flickerFilter = strength;
+        renderer->setSettings(settings);
+        std::vector<Rgba8> frame;
+        // Keep both passes on the same phases of the eight-frame jitter.
+        for (int i = 0; i < 18; ++i) frame = renderOnce(device, *renderer, scene, view, *target);
+        const int reference = at(frame, {mid - 12, mid}).r;
+        int peak = 0;
+        for (int i = 1; i <= 6; ++i) {
+            const float dx = float(i) * 4.65f;
+            const glm::vec3 offset(-dx * pixel, 0.f, 0.f);
+            frame = renderOnce(device, *renderer, scene, lookAt(offset + glm::vec3(0, 0, 4), offset), *target);
+            for (int x = -3; x <= int(dx) - 7; ++x)
+                for (int y = -5; y <= 5; ++y)
+                    peak = std::max(peak, std::abs(int(at(frame, {mid + x, mid + y}).r) - reference));
+        }
+        return peak;
+    };
+    const int off = trail(0.f), on = trail(1.f);
+    std::printf("uncovered background: peak red error %d, filtered %d\n", off, on);
+    CHECK(on <= off + 3, "a passing light leaves the background clear: %d from %d", on, off);
+}
+
 // A one-pixel rail straddles two columns. Jitter moves its coverage between them. Measure both the
 // variation over one full cycle and the contrast with the adjacent background after convergence.
 QUENCH_TEST(renderer_taa_still_rail) {

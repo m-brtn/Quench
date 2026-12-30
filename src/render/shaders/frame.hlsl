@@ -209,15 +209,17 @@ Texture2D<float4> current : QUENCH_TEXTURE(0);
 SamplerState currentSampler : QUENCH_SAMPLER(0);
 Texture2D<float4> meanTex : QUENCH_TEXTURE(1);
 SamplerState meanSampler : QUENCH_SAMPLER(1);
-Texture2D<float2> trendTex : QUENCH_TEXTURE(2);
+Texture2D<float4> trendTex : QUENCH_TEXTURE(2);
 SamplerState trendSampler : QUENCH_SAMPLER(2);
 Texture2D<float4> velocityTex : QUENCH_TEXTURE(3);
 SamplerState velocitySampler : QUENCH_SAMPLER(3);
+Texture2D<float> depthTex : QUENCH_TEXTURE(4);
+SamplerState depthSampler : QUENCH_SAMPLER(4);
 
 struct SteadyOut {
     float4 color : SV_Target0; // the image for TAA or the upscaler
     float4 mean : SV_Target1;  // rgb: the running mean of the neighbourhood (tone-mapped), a: how far it swings
-    float2 trend : SV_Target2; // x: the same swing with its sign, near 0 where it goes to and fro; y: the pixel's mean
+    float4 trend : SV_Target2; // signed swing, pixel mean, reversed depth and motion in pixels (up to one)
 };
 
 // Where the spacing of slats nears a pixel, the sub-pixel jitter moves a whole patch from their lit sides to their gaps
@@ -250,15 +252,23 @@ SteadyOut steady_fs(FullscreenOut vin) {
     o.color = float4(color, 1.0);
     o.mean = float4(around, 0.0);
     const float own = luminance(tmap(max(color, 0.0)));
-    o.trend = float2(0.0, own);
-    const float2 before = vin.uv - velocityTex.Load(int3(pixel, 0)).xy;
+    const float2 velocity = velocityTex.Load(int3(pixel, 0)).xy;
+    const float depth = depthTex.Load(int3(pixel, 0));
+    const float2 motion = abs(velocity * post.texel.zw);
+    o.trend = float4(0.0, own, depth, saturate(max(motion.x, motion.y)));
+    const float2 before = vin.uv - velocity;
     if (post.params.x > 0.5 || any(before < 0.0) || any(before > 1.0)) return o;
+    // A passing light briefly covers the background. Restart on the newly visible surface
+    // before the filter can mistake that bright-dark cycle for a flashing grating. At rest
+    // jitter alone can swap a slat for a gap, precisely the change we want to smooth.
+    const float4 prior = trendTex.SampleLevel(trendSampler, before, 0);
+    if (max(prior.w, o.trend.w) > 0.05 && abs(prior.z - depth) > 0.05 * max(prior.z, depth)) return o;
     const float4 past = meanTex.SampleLevel(meanSampler, before, 0);
     // The jitter repeats after 8 frames.
     const float share = 0.125;
     const float swing = level - luminance(past.rgb);
     o.mean = float4(lerp(past.rgb, around, share), lerp(past.a, abs(swing), share));
-    o.trend = lerp(trendTex.SampleLevel(trendSampler, before, 0), float2(swing, own), share);
+    o.trend.xy = lerp(prior.xy, float2(swing, own), share);
     const float oneWay = abs(o.trend.x) / max(o.mean.a, 1e-5);
     const float calm = post.params.y * smoothstep(0.65, 0.3, oneWay) *
                        smoothstep(0.03, 0.09, o.mean.a / max(luminance(o.mean.rgb), 0.02)) *

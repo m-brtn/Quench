@@ -1242,7 +1242,7 @@ Result<void> RendererImpl::init() {
             !r)
             return r;
         const gpu::ColorTargetDesc steadyTargets[] = {
-            {hdrFormat}, {TextureFormat::Rgba16Float}, {TextureFormat::Rg16Float}};
+            {hdrFormat}, {TextureFormat::Rgba16Float}, {TextureFormat::Rgba16Float}};
         if (Result<void> r = make(steadyPipeline, {.vertexShader = fullscreen,
                                                    .fragmentShader = frame.find("steady_fs"),
                                                    .colorTargets = steadyTargets,
@@ -1798,7 +1798,7 @@ bool RendererImpl::ensureTargets(std::uint32_t rw, std::uint32_t rh, std::uint32
         for (gpu::Texture& mean : steadyMean)
             if (!make(mean, TextureFormat::Rgba16Float)) return false;
         for (gpu::Texture& trend : steadyTrend)
-            if (!make(trend, TextureFormat::Rg16Float)) return false;
+            if (!make(trend, TextureFormat::Rgba16Float)) return false;
     }
     if (effects.antiAliasing == AntiAliasing::Fxaa &&
         !create(ldr, {.format = ldrTarget, .usage = targetSampled, .width = ow, .height = oh, .name = "render ldr"}))
@@ -6021,7 +6021,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 const gpu::TextureSamplerBinding bindings[] = {{hdr, linearClamp},
                                                                {steadyMean[std::size_t(steadyIndex)], linearClamp},
                                                                {steadyTrend[std::size_t(steadyIndex)], linearClamp},
-                                                               {velocity, pointClamp}};
+                                                               {velocity, pointClamp},
+                                                               {depth, pointClamp}};
                 calm.bindPipeline(steadyPipeline);
                 calm.bindSamplers(kFragment, 0, bindings);
                 calm.pushUniforms(kFragment, 1, pu);

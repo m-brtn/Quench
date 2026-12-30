@@ -1847,6 +1847,13 @@ neighbourhood differs more in itself than from frame to frame. The first frames 
 `Upscaling::Temporal` and does not run with the path tracer or `TemporalDenoised`. Timed range `flicker filter`.
 It cannot bring back a grating that is finer than a pixel: that is one even tone.
 
+When a foreground object passes over a more distant surface, the background can briefly
+inherit the colour of the object. The filter keeps the last reversed depth and motion with
+the trend. If either frame has more than 0.05 pixel of motion on either axis and the depths
+differ by more than 5 % of the larger value, it starts again with the current colour.
+Projection jitter alone leaves the history of stationary slats intact. Both trend textures
+use `Rgba16Float`, together 16 bytes per rendered pixel while the filter is active.
+
 ### Upscaling
 
 `RenderSettings::upscaling`, with `renderScale` (the native Metal backend has MetalFX: `gpu::Caps::spatialUpscaling`,
