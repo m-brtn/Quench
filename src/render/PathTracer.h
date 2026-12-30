@@ -25,8 +25,16 @@ public:
     // returns it: linear radiance at the render size. The frame uniforms are pushed already.
     const gpu::Texture& render(gpu::CommandBuffer& commands, RayTracing& rays, shader::RayHitUniforms uniforms,
                                const shader::LightUniforms& lights, const shader::PathWaterUniforms& water,
-                               std::uint64_t state, int bounces, int maxSamples,
-                               const gpu::Sampler& point, const gpu::Texture& stars);
+                               std::uint64_t state, int bounces, int maxSamples, const gpu::Sampler& point,
+                               const gpu::Texture& stars);
+    // One path per pixel for the denoising upscaler, into `image` and the frame's `depth`, with the first surface from
+    // the prepass of this frame; what the upscaler reads goes to `rays` (RayTargets::path). False when it cannot
+    // (logged).
+    bool renderLive(gpu::CommandBuffer& commands, RayTracing& rays, shader::RayHitUniforms uniforms,
+                    const shader::LightUniforms& lights, const shader::PathWaterUniforms& water, int bounces,
+                    std::uint32_t frame, const gpu::Texture& image, gpu::TextureFormat imageFormat,
+                    const gpu::Texture& depth, gpu::TextureFormat depthFormat, const gpu::Sampler& point,
+                    const gpu::Texture& stars);
     std::uint32_t samples() const { return m_samples; }
 
 private:
@@ -36,6 +44,8 @@ private:
     gpu::Device* m_device = nullptr;
     // [the game's set][normal maps] (RayTracing::surfaceHits, normalMaps)
     std::array<std::array<gpu::GraphicsPipeline, 2>, 2> m_pipelines;
+    std::array<std::array<gpu::GraphicsPipeline, 2>, 2> m_live; // the same for renderLive
+    std::array<bool, 2> m_liveFailed{};
     bool m_surfaceFailed = false;
     std::array<gpu::Texture, 2> m_accumulation;
     std::uint32_t m_width = 0, m_height = 0;

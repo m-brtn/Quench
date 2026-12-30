@@ -68,6 +68,9 @@ struct QUENCH_ALIGN16 RayInstanceData {
     // n: texture n), w: 1 when rays pass the back of its triangles (a single-sided instance of a surface that moves
     // its vertices: its hits are candidates, opaque or not)
     float4 maps;
+    // The clear layer over it (MaterialUniforms::coat): x: its share, y: its roughness, z: what it reflects seen
+    // straight on. Read by the path tracer.
+    float4 coat;
     // For a surface's own function (maps.y > 0; else not filled): the material's base color and params, the
     // instance's color and custom vector.
     float4 base;

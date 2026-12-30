@@ -492,6 +492,7 @@ if(NOT QUENCH_HEADLESS)
         ENTRIES rt_reflect_fs:fragment:rayquery rt_indirect_fs:fragment:rayquery rt_probe_trace_fs:fragment:rayquery
                 pt_fs:fragment:rayquery rt_reflect_maps_fs:fragment:rayquery rt_indirect_maps_fs:fragment:rayquery
                 rt_probe_trace_maps_fs:fragment:rayquery pt_maps_fs:fragment:rayquery
+                pt_live_fs:fragment:rayquery pt_live_maps_fs:fragment:rayquery
                 rt_water_fs:fragment:rayquery rt_water_maps_fs:fragment:rayquery
                 rt_gather_fs:fragment:rayquery rt_gather_maps_fs:fragment:rayquery
                 rt_probe_data_fs:fragment rt_probe_irradiance_fs:fragment rt_probe_distance_fs:fragment

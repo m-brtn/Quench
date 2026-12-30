@@ -91,6 +91,7 @@ struct RayTargets {
     bool probeData = false;     // with each probe's data (relocation, classification)
     bool temporal = false;      // the histories of RayDenoiser::Temporal
     bool denoiseInputs = false; // the albedos and roughness of the denoising upscaler (with gbuffer)
+    bool path = false;          // with denoiseInputs: the path tracer writes them, with a normal of its own
     friend bool operator==(const RayTargets&, const RayTargets&) = default;
 };
 
@@ -262,6 +263,13 @@ public:
     // with the others. masked: it runs only where a mask in the pass's depth lets it (traceMirrors).
     Result<gpu::GraphicsPipeline> hitPipeline(const char* entry, gpu::TextureFormat format, const char* name,
                                               bool surfaces = false, bool masked = false);
+    // The same into several targets and a depth that every pixel writes.
+    Result<gpu::GraphicsPipeline> hitPipeline(const char* entry, std::span<const gpu::ColorTargetDesc> colors,
+                                              gpu::TextureFormat depthFormat, const char* name, bool surfaces);
+    // The formats of the path tracer's live frame: the image, the diffuse and specular albedo, the roughness, the
+    // normal. The last four are targets of ours (RayTargets::path).
+    static std::array<gpu::ColorTargetDesc, 5> pathFormats(gpu::TextureFormat image);
+    const gpu::Texture& pathNormal() const { return m_pathNormal; }
 
     // The probe grid's cascades around a point for this frame (FrameUniforms probeGrid, probeCounts, probeAtlas);
     // flags as ProbeGridState::flags. Another spacing, count of cascades or flags restarts the grid.
@@ -361,7 +369,7 @@ private:
     int m_depthIndex = 0;
     bool m_recreated = false;  // the targets were made since the last frame
     bool m_frameReset = false; // this frame has no history
-    gpu::Texture m_gbufferNormal, m_gbufferAlbedo, m_diffuseAlbedo, m_specularAlbedo, m_roughness;
+    gpu::Texture m_pathNormal, m_gbufferNormal, m_gbufferAlbedo, m_diffuseAlbedo, m_specularAlbedo, m_roughness;
     gpu::Texture m_raw, m_mask, m_localRaw, m_local, m_reflectionsRaw, m_reflections, m_indirectRaw, m_indirect;
     gpu::Texture m_marks; // the pixels that a pass's rays start from
     gpu::Texture m_waterFloor, m_waterDirections, m_waterMirror;

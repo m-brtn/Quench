@@ -410,6 +410,7 @@ ${cases}    through = float3(0.0, 0.0, 0.0);
         ENTRIES rt_reflect_fs:fragment:rayquery rt_indirect_fs:fragment:rayquery rt_probe_trace_fs:fragment:rayquery
                 pt_fs:fragment:rayquery rt_reflect_maps_fs:fragment:rayquery rt_indirect_maps_fs:fragment:rayquery
                 rt_probe_trace_maps_fs:fragment:rayquery pt_maps_fs:fragment:rayquery
+                pt_live_fs:fragment:rayquery pt_live_maps_fs:fragment:rayquery
                 rt_water_fs:fragment:rayquery rt_water_maps_fs:fragment:rayquery
                 rt_gather_fs:fragment:rayquery rt_gather_maps_fs:fragment:rayquery
         INCLUDE_DIRS ${gen_dir} ${arg_INCLUDE_DIRS})

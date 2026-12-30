@@ -1356,7 +1356,7 @@ void RendererImpl::applySettings() {
     if (settings.upscaling == Upscaling::Temporal && next.upscaling != Upscaling::Temporal && !next.pathTracer)
         fallbacks.emplace_back("temporal upscaling: not on this device (gpu::Caps::temporalUpscaling, TAA's inputs); "
                                "bilinear");
-    if (next.pathTracer &&
+    if (next.pathTracer && !next.pathLive &&
         (settings.upscaling == Upscaling::Temporal || settings.upscaling == Upscaling::TemporalDenoised))
         fallbacks.emplace_back("temporal upscaling: not with the path tracer (it accumulates its own samples); "
                                "spatial or bilinear");
@@ -1397,8 +1397,9 @@ void RendererImpl::applySettings() {
                                    ? "particles on the GPU: the step's compute pipeline failed; on the CPU"
                                    : "particles on the GPU: no compute shaders (gpu::Caps); on the CPU");
     if (settings.water != Water::Off && next.water == Water::Off)
-        fallbacks.emplace_back("water: no depth texture to sample, no 16-bit float texture arrays or R32Float target to "
-                               "render to, or its pipelines failed; none");
+        fallbacks.emplace_back(
+            "water: no depth texture to sample, no 16-bit float texture arrays or R32Float target to "
+            "render to, or its pipelines failed; none");
     if (next.water != Water::Off && settings.waterCompute && !next.waterCompute)
         fallbacks.emplace_back(device->caps().computeShaders
                                    ? "water's waves on the GPU: their compute pipelines failed; on the CPU"
@@ -3877,8 +3878,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     }
     // The rain and snow of the scene's weather: their pipelines when they first fall; where the occlusion map is this
     // frame.
-    Rain rainMode = scene.weather && !pathTracing ? effects.rain : Rain::Off;
-    Snow snowMode = scene.weather && !pathTracing ? effects.snow : Snow::Off;
+    Rain rainMode = scene.weather && (!pathTracing || effects.pathLive) ? effects.rain : Rain::Off;
+    Snow snowMode = scene.weather && (!pathTracing || effects.pathLive) ? effects.snow : Snow::Off;
     if ((rainMode != Rain::Off || snowMode != Snow::Off) && !rain.ready()) {
         if (!rainTried && !rain.init(*device, hdrFormat, shadowFormat, pipelineCount)) {
             support.rain = false; // logged
@@ -4070,6 +4071,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     // Hits are shaded (not only tested for shadows): every visible instance is in the top level, with its material.
     const bool hitData = rayReflections || probes || pathTracing || rayWater || rayMirror;
     const bool denoisedUpscale = effects.upscaling == Upscaling::TemporalDenoised;
+    const bool livePath = pathTracing && effects.pathLive;
     const bool gbuffer = rayReflections || rayIndirect || rayGather || denoisedUpscale || screenReflections;
     if (rayTraced || stats.raysIdle) {
         raylessFrames = scene.raylessFrames = 0;
@@ -4290,7 +4292,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             if (pipeline) {
                 const bool skinnedHere = skinnedOffset(*inst, i, *mesh) != kNotSkinned;
                 Item item{0, glm::length(center - cameraPos), i, pipeline};
-                if ((rayTraced || screenPrepass || (sceneHiZ && !temporal)) && !pathTracing &&
+                if ((rayTraced || screenPrepass || (sceneHiZ && !temporal)) && (!pathTracing || livePath) &&
                     m.blend == BlendMode::Opaque &&
                     (!nearDepth || item.distance - radius <= depthReach ||
                      (mirrorDepth && item.distance - radius <= mirrorReach && mirrors(m, surface != &standard)))) {
@@ -4692,7 +4694,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                                  .probeCascades = probes ? probeCascades : 0,
                                  .probeData = probes && probeFlags != 0,
                                  .temporal = rayTemporal,
-                                 .denoiseInputs = denoisedUpscale};
+                                 .denoiseInputs = denoisedUpscale,
+                                 .path = livePath};
         commands.beginTiming("accel");
         rayMask = rayTracing.ensureTargets(rw, rh, depthFormat, targets);
         if (rayMask) {
@@ -4714,7 +4717,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         stats.hitTextures = rs.hitTextures;
         stats.rayHitSurfaces = rs.surfaceHits;
     }
-    const bool pathFrame = pathTracing && rayMask && pathTracer.ensureTargets(rw, rh);
+    const bool pathFrame = pathTracing && rayMask && (livePath || pathTracer.ensureTargets(rw, rh));
     std::uint32_t rayBits = 0;
     if (nearLight) fu.rayLighting.z = 1.0f / std::max(settings.indirectRange, .1f);
     if (settings.reflectionRange > 0.0f) fu.rayLighting.w = 1.0f / settings.reflectionRange;
@@ -5061,8 +5064,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     }
     const gpu::Texture* sceneZ = nullptr;
     bool denoiseInputs = false; // the denoising upscaler's G-buffer inputs are written
-    if (denoisedUpscale && !(rayMask && !pathFrame)) denoiseInputs = rayTracing.writeDenoiseInputs(commands, false);
-    if (rayMask && !pathFrame) {
+    if (denoisedUpscale && !rayMask) denoiseInputs = rayTracing.writeDenoiseInputs(commands, false);
+    if (rayMask && (!pathFrame || livePath)) {
         commands.beginTiming("prepass");
         {
             const gpu::DepthTarget dt{
@@ -5081,9 +5084,9 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             }
         }
         commands.beginTiming("motion");
-        if (rayTemporal || rayGather) drawVelocity(rayTracing.depth());
+        if (rayTemporal || rayGather || (livePath && velocity)) drawVelocity(rayTracing.depth());
         commands.endTiming();
-        if (denoisedUpscale) denoiseInputs = rayTracing.writeDenoiseInputs(commands, true);
+        if (denoisedUpscale && !pathFrame) denoiseInputs = rayTracing.writeDenoiseInputs(commands, true);
         commands.endTiming();
         const float cone = std::clamp(env.sunAngularRadius * std::max(settings.shadowSoftness, 0.0f), 0.0f, 0.2f);
         const shader::RayTracingUniforms ru{
@@ -5483,7 +5486,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         if (const PassEntry* e = passes.get(id);
             e && (e->stage == PassStage::PostHdr || e->stage == PassStage::Overlay))
             hasLaterPasses = true;
-    const bool particlesDrawn = particleMode != ParticleSimulation::Off && !pathFrame;
+    const bool particlesDrawn = particleMode != ParticleSimulation::Off && (!pathFrame || livePath);
     // The clouds in front of the scene's surfaces (a mountain in its clouds, the ground under a camera above them):
     // drawn over the image between the opaque surfaces with the sky and the transparent ones, which cuts the HDR
     // pass in two there. Only where they can be: with a camera or surfaces at the cloud base or higher.
@@ -5530,6 +5533,9 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             h.add(m.textures);
             h.add(m.anisotropy);
             h.add(m.anisotropyRotation);
+            h.add(m.clearCoat);
+            h.add(m.clearCoatRoughness);
+            h.add(m.clearCoatReflectance);
             h.add(m.doubleSided);
         }
         shader::PathWaterUniforms pw{};
@@ -5557,11 +5563,16 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         h.add(fu.fogParams);
         h.add(fu.fogColor);
         rayTracing.setSurroundings({reflectedSky, sea.waves, sea.bed});
-        const gpu::Texture& radiance = pathTracer.render(commands, rayTracing, hu, lu, pw, h.value, settings.pathBounces,
-                                                         settings.pathSamples, pointClamp, starMap);
-        commands.blit(
-            {.source = {.texture = radiance}, .destination = {.texture = hdr}, .filter = gpu::Filter::Nearest});
-        stats.pathSamples = pathTracer.samples();
+        if (livePath)
+            denoiseInputs = pathTracer.renderLive(commands, rayTracing, hu, lu, pw, settings.pathBounces, sequenceIndex,
+                                                  hdr, hdrFormat, depth, depthFormat, pointClamp, starMap);
+        else
+            commands.blit({.source = {.texture = pathTracer.render(commands, rayTracing, hu, lu, pw, h.value,
+                                                                   settings.pathBounces, settings.pathSamples,
+                                                                   pointClamp, starMap)},
+                           .destination = {.texture = hdr},
+                           .filter = gpu::Filter::Nearest});
+        stats.pathSamples = livePath ? 1 : pathTracer.samples();
     }
     commands.beginTiming("hdr");
     if (!pathFrame) {
@@ -5885,7 +5896,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         // The rays' own prepass may have left the rough surfaces out: their motion needs the whole depth.
         if (!velocityDrawn || (nearRays && nearDepth)) {
             drawVelocity(depth);
-        } else if (waterDrawn && fu.viewProjStable != fu.prevViewProj) {
+        } else if ((waterDrawn || waterInPaths) && fu.viewProjStable != fu.prevViewProj) {
             // That was the motion of what is solid. The water has come in front of some of it.
             const gpu::ColorTarget color{.texture = velocity, .load = gpu::LoadOp::Load};
             gpu::RenderPass pass = commands.beginRenderPass(color);
@@ -5949,7 +5960,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         if (effects.upscaling == Upscaling::TemporalDenoised) {
             u.diffuseAlbedo = rayTracing.diffuseAlbedo();
             u.specularAlbedo = rayTracing.specularAlbedo();
-            u.normal = rayTracing.gbufferNormal();
+            u.normal = pathFrame ? rayTracing.pathNormal() : rayTracing.gbufferNormal();
             u.roughness = rayTracing.roughness();
             std::memcpy(u.worldToView.data(), &view.view[0][0], sizeof(u.worldToView));
             std::memcpy(u.viewToClip.data(), &proj[0][0], sizeof(u.viewToClip)); // without the jitter
@@ -5968,7 +5979,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     }
     // ---- 3b. The rain's streaks and splashes and the snow's flakes, after TAA and upscaling (TAA's history is kept
     // as it is)
-    if (raining && !pathFrame && !cameraInWater) {
+    if (raining && (!pathFrame || livePath) && !cameraInWater) {
         // A lamp under a sea lights the drops through its water (a water with an end is left out: its level holds
         // only inside its bounds).
         glm::vec4 sea(0.0f, 0.0f, 0.0f, -1.0e9f);
@@ -6037,7 +6048,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                         iw,
                         ih,
                         -1};
-        if (support.sampledDepth && !pathFrame) ctx.renderDepth = depth;
+        if (support.sampledDepth && (!pathFrame || livePath)) ctx.renderDepth = depth;
         runPasses(PassStage::PostHdr, ctx, fu);
     }
 

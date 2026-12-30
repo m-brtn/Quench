@@ -218,6 +218,27 @@ Result<gpu::GraphicsPipeline> RayTracing::hitPipeline(const char* entry, Texture
     return p;
 }
 
+std::array<gpu::ColorTargetDesc, 5> RayTracing::pathFormats(TextureFormat image) {
+    return {gpu::ColorTargetDesc{image}, gpu::ColorTargetDesc{kAlbedoFormat}, gpu::ColorTargetDesc{kAlbedoFormat},
+            gpu::ColorTargetDesc{kRoughnessFormat}, gpu::ColorTargetDesc{kNormalFormat}};
+}
+
+Result<gpu::GraphicsPipeline> RayTracing::hitPipeline(const char* entry, std::span<const gpu::ColorTargetDesc> colors,
+                                                      TextureFormat depthFormat, const char* name, bool surfaces) {
+    const ShaderTable* table = surfaces ? m_surfaceTable : &shaders::render_raylight;
+    const ShaderBlob* shader = table ? table->find(entry) : nullptr;
+    if (!shader) return Error{std::format("the shader '{}' is not in this build", entry)};
+    Result<gpu::GraphicsPipeline> p =
+        m_device->createPipeline({.vertexShader = shaders::render_frame.find("fullscreen_vs"),
+                                  .fragmentShader = shader,
+                                  .depth = {.test = true, .write = true, .compare = gpu::CompareOp::Always},
+                                  .colorTargets = colors,
+                                  .depthFormat = depthFormat,
+                                  .name = name});
+    if (p && m_pipelineCount) ++*m_pipelineCount;
+    return p;
+}
+
 void RayTracing::setSurfaceHits(const ShaderTable* table) {
     if (table == m_surfaceTable) return;
     m_surfaceTable = table;
@@ -374,7 +395,8 @@ bool RayTracing::ensureTargets(std::uint32_t width, std::uint32_t height, Textur
     if (ok && targets.gbuffer && targets.denoiseInputs)
         ok = createTarget(m_diffuseAlbedo, kAlbedoFormat, width, height, "render diffuse albedo") &&
              createTarget(m_specularAlbedo, kAlbedoFormat, width, height, "render specular albedo") &&
-             createTarget(m_roughness, kRoughnessFormat, width, height, "render roughness");
+             createTarget(m_roughness, kRoughnessFormat, width, height, "render roughness") &&
+             (!targets.path || createTarget(m_pathNormal, kNormalFormat, width, height, "render path normal"));
     if (ok && targets.local)
         ok = createTarget(m_localRaw, kMaskFormat, width, height, "render ray local trace") &&
              createTarget(m_local, kMaskFormat, width, height, "render ray local shadows") &&
@@ -445,6 +467,7 @@ bool RayTracing::ensureTargets(std::uint32_t width, std::uint32_t height, Textur
 
 void RayTracing::releaseTargets() {
     m_depth = {};
+    m_pathNormal = {};
     m_gbufferNormal = {};
     m_gbufferAlbedo = {};
     m_diffuseAlbedo = {};
@@ -962,6 +985,8 @@ bool RayTracing::build(gpu::CommandBuffer& commands, const SceneImpl& scene, std
             d.normal0 = glm::vec4(normal[0][0], normal[1][0], normal[2][0], std::clamp(m.anisotropy, 0.0f, 1.0f));
             d.normal1 = glm::vec4(normal[0][1], normal[1][1], normal[2][1], std::cos(m.anisotropyRotation));
             d.normal2 = glm::vec4(normal[0][2], normal[1][2], normal[2][2], std::sin(m.anisotropyRotation));
+            d.coat = glm::vec4(std::clamp(m.clearCoat, 0.0f, 1.0f), std::clamp(m.clearCoatRoughness, 0.03f, 1.0f),
+                               std::clamp(m.clearCoatReflectance, 0.0f, 1.0f), 0.0f);
             d.maps = glm::vec4(layerOf(linearWanted, linearLayers, m.textures[2]), 0.0f, 0.0f, frontOnly ? 1.0f : 0.0f);
             m_normalMaps = m_normalMaps || d.maps.x >= 0.0f;
             if (c.rayHit > 0 && hitData) {

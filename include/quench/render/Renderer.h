@@ -474,7 +474,8 @@ struct ActiveEffects {
     int localShadowMaps = 0;
     Reflections reflections = Reflections::Sky;
     IndirectLight indirectLight = IndirectLight::Sky;
-    bool pathTracer = false; // then no TAA and no temporal upscaling
+    bool pathTracer = false; // then no TAA and no temporal upscaling, but for pathLive
+    bool pathLive = false;   // the path tracer's frame is finished by the denoising upscaler: for play, not a mean
     RayDenoiser rayDenoiser = RayDenoiser::Spatial;
     // With Upscaling::Temporal and TemporalDenoised: Taa's jitter, the upscaler resolves.
     AntiAliasing antiAliasing = AntiAliasing::None;

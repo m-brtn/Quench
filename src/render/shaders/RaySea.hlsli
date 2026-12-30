@@ -180,6 +180,7 @@ float3 rtSeaSeen(float3 P, float3 direction, float4 spread, int lights, out floa
     s.emissive = float3(0.0, 0.0, 0.0);
     s.anisotropy = 0.0;
     s.anisotropyDirection = float3(1.0, 0.0, 0.0);
+    s.coat = float3(0.0, 0.0, 0.0);
     s.light = 0;
     float3 color = float3(0.0, 0.0, 0.0), shine = color;
     const float3 sun = quenchFrame.sunDir.xyz;

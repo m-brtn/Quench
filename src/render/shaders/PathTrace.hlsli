@@ -27,8 +27,10 @@
 #include "RayHit.hlsli"
 #include "NightSky.hlsli"
 
+#if !defined(PT_LIVE)
 Texture2D<float4> accumulationTex : QUENCH_TEXTURE(10);
 SamplerState accumulationSampler : QUENCH_SAMPLER(10);
+#endif
 cbuffer PathWaterBlock : QUENCH_UNIFORM(3) {
     PathWaterUniforms wd;
 };
@@ -94,6 +96,16 @@ float3 ptLocalLight(LocalLight light, float3 P, out float3 L, out float distance
         attenuation *= t * t;
     }
     return light.color.rgb * attenuation;
+}
+
+// The light of one direction that the clear layer over a surface mirrors (quenchCoatLight of quench/Surface.hlsli).
+float3 ptCoatLight(RtSurface s, float3 V, float3 L, float3 E) {
+    const float NdotL = saturate(dot(s.normal, L));
+    if (s.coat.x <= 0.0 || NdotL <= 0.0) return float3(0.0, 0.0, 0.0);
+    const float3 H = normalize(L + V);
+    const float F = s.coat.z + (1.0 - s.coat.z) * pow(1.0 - saturate(dot(V, H)), 5.0);
+    const float NdotV = max(dot(s.normal, V), 1e-3);
+    return E * (s.coat.x * F * NdotL * ggxSpec(saturate(dot(s.normal, H)), NdotV, NdotL, s.coat.y));
 }
 
 float ptPowerHeuristic(float a, float b) { return a * a / max(a * a + b * b, 1e-30); }
@@ -210,10 +222,32 @@ float3 ptSunUnderWater(float3 P, out float3 L) {
     return light * rtVisibility(surface + float3(0.0, 0.01, 0.0), sun, 1e4);
 }
 
-float4 pt_fs(FullscreenOut vin) : SV_Target0 {
-    const int2 p = int2(vin.position.xy);
-    uint seed = rtSeed(uint2(p), uint(rtHit.path.y), 0x7f4au);
-    const float2 pixel = vin.position.xy - 0.5 + float2(rtRandom(seed), rtRandom(seed));
+#if defined(PT_LIVE)
+// The albedo and metallic of the prepass, whose depth, normal and roughness RayHit.hlsli has.
+Texture2D<float4> firstAlbedoTex : QUENCH_TEXTURE(10);
+SamplerState firstAlbedoSampler : QUENCH_SAMPLER(10);
+#endif
+
+// What a path met first, for the denoiser.
+struct PtFirst {
+    float3 position;
+    bool sky;
+    float3 normal;
+    float roughness;
+    float3 diffuse;  // its diffuse albedo
+    float3 specular; // the share of the light from around that it mirrors
+};
+
+// The light along the camera's ray through a place on the screen (pixels).
+float3 ptPath(float2 pixel, int2 p, inout uint seed, out PtFirst first) {
+    first.position = float3(0.0, 0.0, 0.0);
+    first.sky = true;
+    first.normal = float3(0.0, 1.0, 0.0);
+    first.roughness = 1.0;
+    first.diffuse = float3(1.0, 1.0, 1.0);
+    first.specular = float3(0.0, 0.0, 0.0);
+    bool looking = true;                        // nothing met yet
+    float3 seen = float3(0.0, 0.0, 0.0);        // the light of the first surface itself
     const float2 ndc = float2(pixel.x * quenchFrame.screen.z * 2.0 - 1.0, 1.0 - pixel.y * quenchFrame.screen.w * 2.0);
     const float4 away = mul(quenchFrame.invViewProj, float4(ndc, 1e-6, 1.0));
     float3 origin = quenchFrame.cameraPos.xyz;
@@ -248,19 +282,42 @@ float4 pt_fs(FullscreenOut vin) : SV_Target0 {
                 if (!surface) way = 1e5;
             }
         }
-        const RtHit hit = rtTraceClosest(origin, dir, inWater ? min(way, 1e4) : way,
+        RtHit hit = rtTraceClosest(origin, dir, inWater ? min(way, 1e4) : way,
                                          QUENCH_RT_MASK_VISIBLE | QUENCH_RT_MASK_SEE_THROUGH | QUENCH_RT_MASK_EMITTER,
                                          seed);
-        const float went = hit.hit ? hit.t : surface ? way : 1e4;
+#if defined(PT_LIVE)
+        // The prepass knows the first surface better than the rays: its textures at their full size, what the vertex
+        // shader moved, and what no ray meets (InstanceDesc::rayTraced). `own`: 1 the surface the ray met, 2 another one
+        // in front of it.
+        int own = 0;
+        float3 drawn = float3(0.0, 0.0, 0.0);
+        [branch] if (looking) {
+            const float z = rtDepth.Load(int3(p, 0));
+            [branch] if (z > 0.0) {
+                drawn = rtWorldAt(pixel, z);
+                const float there = length(drawn - origin), slack = 0.02 + 0.006 * there;
+                if (hit.hit && abs(there - hit.t) < slack) {
+                    own = 1;
+                } else if (there < hit.t - slack && there < way) {
+                    own = 2;
+                    hit.t = there;
+                }
+            }
+        }
+        const bool met = hit.hit || own == 2;
+#else
+        const bool met = hit.hit;
+#endif
+        const float went = met ? hit.t : surface ? way : 1e4;
         [branch] if (inWater) {
             ptVeil(origin, dir, went, within, throughput, radiance);
-            if (!hit.hit && !surface) break; // the deep
-        } else if (hit.hit || surface) {
+            if (!met && !surface) break; // the deep
+        } else if (met || surface) {
             const float4 air = fogAt(origin + dir * went, origin);
             radiance += throughput * air.rgb * air.a;
             throughput *= 1.0 - air.a;
         }
-        [branch] if (!hit.hit && surface) {
+        [branch] if (!met && surface) {
             const float3 P = origin + dir * way;
             travelled += way;
             const float width = cone * travelled;
@@ -271,6 +328,15 @@ float4 pt_fs(FullscreenOut vin) : SV_Target0 {
             float rough;
             float3 n = ptWaterNormal(P.xz, rtSeaDepth(P.xz), spread, seed, mean, rough);
             const float3 V = -dir;
+            if (looking) {
+                first.position = P;
+                first.sky = false;
+                first.normal = mean;
+                first.roughness = sqrt(sqrt(rough));
+                first.diffuse = float3(0.5, 0.5, 0.5);
+                first.specular = (0.02 + 0.98 * pow(1.0 - saturate(abs(dot(mean, V))), 5.0)).xxx;
+                looking = false;
+            }
             // The foam of a wake, and the bubbles under it, which send back light as milk does.
             const float3 near = rtSeaNear(P.xz, width);
             const float white = saturate(near.y + (1.0 - near.y) * near.z * (0.46 - 0.08 * near.z));
@@ -326,12 +392,52 @@ float4 pt_fs(FullscreenOut vin) : SV_Target0 {
             continue;
         }
         travelled += hit.t;
-        if (!hit.hit) {
+        if (!met) {
             const float3 sky = quenchCloudySky(dir);
             radiance += throughput * (bounce == 0 ? quenchVisibleSky(sky, dir) : sky);
             break;
         }
+#if defined(PT_LIVE)
+        RtSurface s;
+        if (own == 2) {
+            s.position = drawn;
+            s.back = false;
+            s.opacity = 1.0;
+            s.emissive = float3(0.0, 0.0, 0.0);
+            s.anisotropy = 0.0;
+            s.anisotropyDirection = float3(1.0, 0.0, 0.0);
+            s.coat = float3(0.0, 0.0, 0.0);
+            s.through = float3(0.0, 0.0, 0.0);
+            s.light = 0;
+        } else {
+            s = rtSurfaceAt(hit, origin, dir);
+        }
+        [branch] if (own > 0 && s.light == 0) {
+            const float4 g = rtGbuffer.Load(int3(p, 0));
+            const float4 a = firstAlbedoTex.Load(int3(p, 0));
+            const bool leaf = g.w > 1.5;
+            s.normal = normalize(g.xyz);
+            s.albedo = a.rgb;
+            s.metallic = a.a;
+            // Under a clear layer the prepass has the layer's roughness.
+            if (own == 2 || s.coat.x <= 0.05) s.roughness = saturate(leaf ? g.w - 2.0 : g.w);
+            if (own == 2 && leaf) s.through = 0.35 * a.rgb;
+            if (dot(s.normal, dir) > -1e-3) s.normal = normalize(s.normal - dir * (dot(s.normal, dir) + 2e-2));
+        }
+#else
         const RtSurface s = rtSurfaceAt(hit, origin, dir);
+#endif
+        if (looking) {
+            first.position = s.position;
+            first.sky = false;
+            first.normal = s.normal;
+            first.roughness = s.coat.x > 0.05 ? s.coat.y : s.roughness;
+            first.diffuse = s.albedo * (1.0 - s.metallic);
+            first.specular = envBRDFApprox(lerp((float3)(0.04), s.albedo, s.metallic), first.roughness,
+                                           saturate(-dot(s.normal, dir)));
+            seen = s.emissive;
+            looking = false;
+        }
         // The shape of an area light: its radiance as the camera sees it, or weighted against the light's sampling
         // (and with its range window, as its light) after a bounce. Shapes reflect nothing.
         if (s.light > 0) {
@@ -357,7 +463,13 @@ float4 pt_fs(FullscreenOut vin) : SV_Target0 {
         const float3 N = s.normal;
         const float3 P = s.position + N * (0.0005 * max(hit.t, 1.0));
         const float NdotV = max(dot(N, V), 1e-4);
-        const float3 F0 = lerp(((float3)(0.04)), s.albedo, s.metallic);
+        // The clear layer over the surface: it mirrors by its own Fresnel reflectance, and what it lets through meets the
+        // surface under it. One of the two is followed; lamps with a shape are met by the mirrored path alone.
+        const float coated = s.coat.x * (s.coat.z + (1.0 - s.coat.z) * pow(1.0 - saturate(NdotV), 5.0));
+        const float glaze = coated > 0.0 ? clamp(coated, 0.1, 0.9) : 0.0;
+        const float3 above = throughput;
+        throughput *= 1.0 - coated;
+        const float3 F0 = lerp(((float3)(0.04 * (1.0 - s.coat.x))), s.albedo, s.metallic);
         const float3 Fv = fresnelSchlick(F0, NdotV);
         const float specular = clamp(lerp(luminance(Fv), 1.0, s.metallic), 0.05, 0.95);
         // A thin surface: the light that comes through it, by its share of what leaves the surface.
@@ -367,7 +479,10 @@ float4 pt_fs(FullscreenOut vin) : SV_Target0 {
         [branch] if (inWater && quenchFrame.sunDir.w > 0.0) {
             float3 L;
             const float3 sunLight = ptSunUnderWater(P, L);
-            if (dot(N, L) > 0.0) radiance += throughput * rtDirectLight(s, V, L, sunLight);
+            if (dot(N, L) > 0.0) {
+                radiance += throughput * rtDirectLight(s, V, L, sunLight);
+                radiance += above * ptCoatLight(s, V, L, sunLight);
+            }
         }
         // The sun: a random point of its disc.
         if (!inWater && quenchFrame.sunDir.w > 0.0) {
@@ -379,7 +494,9 @@ float4 pt_fs(FullscreenOut vin) : SV_Target0 {
             const float3 L = normalize(sun + (T * cos(a) + B * sin(a)) * r);
             if (dot(N, L) > 0.0) {
                 const float3 sunLight = quenchFrame.sunColor.rgb * quenchOvercastSun();
-                radiance += throughput * rtDirectLight(s, V, L, sunLight * rtVisibility(P, L, 1e4));
+                const float3 arrives = sunLight * rtVisibility(P, L, 1e4);
+                radiance += throughput * rtDirectLight(s, V, L, arrives);
+                radiance += above * ptCoatLight(s, V, L, arrives);
             } else if (passing > 0.0) {
                 const float3 sunLight = quenchFrame.sunColor.rgb * quenchOvercastSun();
                 radiance += throughput * s.through * sunLight * rtVisibility(far, L, 1e4) * (-dot(N, L) / QUENCH_PI);
@@ -422,6 +539,7 @@ float4 pt_fs(FullscreenOut vin) : SV_Target0 {
                     }
                     const float3 visible = rtVisibility(P, toward, max(reach - light.cone.z, 0.0));
                     radiance += throughput * float(lights) * rtDirectLight(s, V, L, E * visible);
+                    radiance += above * float(lights) * ptCoatLight(s, V, L, E * visible);
                 }
             }
         }
@@ -429,6 +547,23 @@ float4 pt_fs(FullscreenOut vin) : SV_Target0 {
         // The next direction: GGX visible normals or the cosine lobe, for a thin surface also over its other side.
         float3 next;
         origin = P;
+        [branch] if (glaze > 0.0) {
+            if (rtRandom(seed) < glaze) {
+                const float alpha = max(s.coat.y * s.coat.y, 1e-3);
+                const float3 H = rtGgxVisibleNormal(N, V, alpha, float2(rtRandom(seed), rtRandom(seed)));
+                next = reflect(-V, H);
+                const float NdotL = dot(N, next);
+                if (NdotL <= 0.0) break;
+                const float F = s.coat.z + (1.0 - s.coat.z) * pow(1.0 - saturate(dot(V, H)), 5.0);
+                throughput = above * (s.coat.x * F * ptSmithG1(NdotL, alpha) / glaze);
+                cone = max(cone, alpha);
+                brdfPdf = 0.0;
+                dir = next;
+                ++bounce;
+                continue;
+            }
+            throughput /= 1.0 - glaze;
+        }
         const bool mirrored = rtRandom(seed) < specular;
         if (mirrored) {
             const float2 u = float2(rtRandom(seed), rtRandom(seed));
@@ -469,10 +604,53 @@ float4 pt_fs(FullscreenOut vin) : SV_Target0 {
         dir = next;
         ++bounce;
     }
-    radiance = min(radiance, (float3)1e4);
+#if defined(PT_LIVE)
+    // One path is all a frame has. A rare, very bright one would stay in the denoiser's picture as a spark.
+    const float3 rest = max(radiance - seen, 0.0);
+    const float most = 12.0 * luminance(quenchFrame.sunColor.rgb * quenchFrame.sunDir.w / QUENCH_PI +
+                                        quenchFrame.skyAmbient.rgb) + 0.5;
+    radiance = radiance - rest + rest * min(1.0, most / max(luminance(rest), 1e-6));
+#endif
+    return min(radiance, (float3)1e4);
+}
+
+#if !defined(PT_LIVE)
+float4 pt_fs(FullscreenOut vin) : SV_Target0 {
+    const int2 p = int2(vin.position.xy);
+    uint seed = rtSeed(uint2(p), uint(rtHit.path.y), 0x7f4au);
+    PtFirst first;
+    const float3 radiance =
+        ptPath(vin.position.xy - 0.5 + float2(rtRandom(seed), rtRandom(seed)), p, seed, first);
     const float n = rtHit.path.y;
     if (rtHit.path.z > 0.5) return float4(radiance, 1.0);
     const float3 previous = accumulationTex.Load(int3(p, 0)).rgb;
     return float4(lerp(previous, radiance, 1.0 / (n + 1.0)), 1.0);
 }
+#else
+// One path of a frame that a denoiser finishes (Upscaling::TemporalDenoised), through the frame's jittered pixel, with
+// what it needs to know of the first surface. The depth goes to the frame's own.
+struct PtLive {
+    float4 color : SV_Target0;
+    float4 diffuse : SV_Target1;
+    float4 specular : SV_Target2;
+    float4 roughness : SV_Target3;
+    float4 normal : SV_Target4;
+    float depth : SV_Depth;
+};
+PtLive pt_live_fs(FullscreenOut vin) {
+    const int2 p = int2(vin.position.xy);
+    uint seed = rtSeed(uint2(p), uint(rtHit.path.y), 0x7f4au);
+    PtFirst first;
+    const float3 radiance = ptPath(vin.position.xy, p, seed, first);
+    const float4 clip = mul(quenchFrame.viewProj, float4(first.position, 1.0));
+    PtLive o;
+    o.color = float4(radiance, 1.0);
+    o.diffuse = float4(first.diffuse, 1.0);
+    o.specular = float4(first.specular, 1.0);
+    o.roughness = float4(first.roughness, 0.0, 0.0, 0.0);
+    o.normal = float4(first.normal, 1.0);
+    o.depth = first.sky ? 0.0 : saturate(clip.z / max(clip.w, 1e-6));
+    return o;
+}
+#endif
 #endif

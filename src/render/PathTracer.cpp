@@ -75,9 +75,9 @@ void PathTracer::release() {
 }
 
 const gpu::Texture& PathTracer::render(gpu::CommandBuffer& commands, RayTracing& rays, shader::RayHitUniforms uniforms,
-                                       const shader::LightUniforms& lights,
-                                       const shader::PathWaterUniforms& water, std::uint64_t state, int bounces,
-                                       int maxSamples, const gpu::Sampler& point, const gpu::Texture& stars) {
+                                       const shader::LightUniforms& lights, const shader::PathWaterUniforms& water,
+                                       std::uint64_t state, int bounces, int maxSamples, const gpu::Sampler& point,
+                                       const gpu::Texture& stars) {
     if (state != m_state) {
         m_state = state;
         m_samples = 0;
@@ -104,6 +104,56 @@ const gpu::Texture& PathTracer::render(gpu::CommandBuffer& commands, RayTracing&
     m_index = write;
     ++m_samples;
     return m_accumulation[std::size_t(m_index)];
+}
+
+bool PathTracer::renderLive(gpu::CommandBuffer& commands, RayTracing& rays, shader::RayHitUniforms uniforms,
+                            const shader::LightUniforms& lights, const shader::PathWaterUniforms& water, int bounces,
+                            std::uint32_t frame, const gpu::Texture& image, gpu::TextureFormat imageFormat,
+                            const gpu::Texture& depth, gpu::TextureFormat depthFormat, const gpu::Sampler& point,
+                            const gpu::Texture& stars) {
+    m_samples = 0; // the mean, when it is asked for again, starts anew
+    const auto ready = [&](std::size_t set) {
+        if (m_live[set][0]) return true;
+        if (m_liveFailed[set]) return false;
+        const auto formats = RayTracing::pathFormats(imageFormat);
+        const char* const entries[] = {"pt_live_fs", "pt_live_maps_fs"};
+        for (std::size_t maps = 0; maps < 2; ++maps) {
+            Result<gpu::GraphicsPipeline> p =
+                rays.hitPipeline(entries[maps], formats, depthFormat, "render path tracer (live)", set == 1);
+            if (!p) {
+                log::error("render", "path tracer pipeline '{}': {}", entries[maps], p.error());
+                m_live[set] = {};
+                m_liveFailed[set] = true;
+                return false;
+            }
+            m_live[set][maps] = std::move(*p);
+        }
+        return true;
+    };
+    const std::size_t set = rays.surfaceHits() && ready(1) ? 1 : 0;
+    if (!ready(set)) return false;
+    uniforms.path = glm::vec4(float(std::clamp(bounces, 1, 16)), float(frame), 0.0f, 0.0f);
+    const gpu::ColorTarget colors[] = {{.texture = image, .load = gpu::LoadOp::DontCare, .cycle = true},
+                                       {.texture = rays.diffuseAlbedo(), .load = gpu::LoadOp::DontCare, .cycle = true},
+                                       {.texture = rays.specularAlbedo(), .load = gpu::LoadOp::DontCare, .cycle = true},
+                                       {.texture = rays.roughness(), .load = gpu::LoadOp::DontCare, .cycle = true},
+                                       {.texture = rays.pathNormal(), .load = gpu::LoadOp::DontCare, .cycle = true}};
+    const gpu::DepthTarget target{.texture = depth, .store = gpu::StoreOp::Store, .clearDepth = 0.0f, .cycle = true};
+    commands.beginTiming("path");
+    gpu::RenderPass pass = commands.beginRenderPass(colors, &target);
+    if (pass) {
+        pass.bindPipeline(m_live[set][rays.normalMaps() ? 1 : 0]);
+        rays.bindHits(pass, false, {}, true);
+        pass.bindSampler(ShaderStage::Fragment, 10, {rays.gbufferAlbedo(), point});
+        pass.bindSampler(ShaderStage::Fragment, 11, {stars, point});
+        pass.pushUniforms(ShaderStage::Fragment, 1, uniforms);
+        pass.pushUniforms(ShaderStage::Fragment, 2, lights);
+        pass.pushUniforms(ShaderStage::Fragment, 3, water);
+        pass.draw(3);
+        pass.end();
+    }
+    commands.endTiming();
+    return true;
 }
 
 } // namespace quench::render::detail

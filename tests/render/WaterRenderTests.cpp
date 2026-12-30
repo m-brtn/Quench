@@ -2722,7 +2722,8 @@ QUENCH_TEST(renderer_water_traces_the_sun) {
 }
 
 // The path tracer meets the water too: still water over a pale bed and over the deep has the colours of the real-time
-// frame, a red box over it is mirrored in it, the inside of a dry hull has none, and the mean stands while the time does.
+// frame, a red box over it is mirrored in it, the inside of a dry hull has none, and the mean stands while the time
+// does.
 QUENCH_TEST(renderer_path_tracer_water) {
     QUENCH_GPU_DEVICE(device);
     RenderSettings settings = plainSettings(Water::Medium);
@@ -2777,6 +2778,30 @@ QUENCH_TEST(renderer_path_tracer_water) {
     CHECK(glm::distance(shoal, shoalRaster) < 36.0f, "the shallows look as in the real-time frame");
     CHECK(glm::distance(deep, deepRaster) < 24.0f, "the deep looks as in the real-time frame");
     CHECK(glm::distance(shoal, deep) > 30.0f, "the bed shows through the water");
+
+    // For play: one path a frame, the first surface from the prepass, finished by the denoising upscaler. The same
+    // picture, and a sheet that no ray meets is in it.
+    if (device.caps().denoisedUpscaling) {
+        settings.pathTracer = true;
+        settings.upscaling = Upscaling::TemporalDenoised;
+        renderer->setSettings(settings);
+        CHECK(renderer->effects().pathLive && renderer->effects().upscaling == Upscaling::TemporalDenoised, "live");
+        const std::vector<Rgba8> live = traced(down, 48);
+        const glm::vec3 a = meanAround(live, 20, 48), b = meanAround(live, 76, 48);
+        std::printf("  live: over the bed %.0f %.0f %.0f, the deep %.0f %.0f %.0f\n", double(a.r), double(a.g),
+                    double(a.b), double(b.r), double(b.g), double(b.b));
+        CHECK(glm::distance(a, shoal) < 24.0f && glm::distance(b, deep) < 24.0f, "live as the mean");
+        const InstanceId sheet = scene.addInstance(
+            {.mesh = *box,
+             .material = scene.addMaterial({.baseColor = glm::vec4(0.9f, 0.05f, 0.05f, 1.0f), .roughness = 1.0f}),
+             .transform = glm::translate(glm::mat4(1.0f), glm::vec3(3.4f, 1.0f, 0.0f)),
+             .rayTraced = false});
+        const glm::vec3 red = meanAround(traced(down, 32), 76, 48, 2);
+        CHECK(red.r > 60.0f && red.r > 2.0f * red.b, "what no ray meets is lit and drawn: %.0f %.0f %.0f",
+              double(red.r), double(red.g), double(red.b));
+        scene.removeInstance(sheet);
+        settings.upscaling = Upscaling::Bilinear;
+    }
 
     // A box over the deep, mirrored; then a dry hull where its image was.
     settings.pathTracer = true;

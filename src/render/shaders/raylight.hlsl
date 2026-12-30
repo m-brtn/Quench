@@ -101,6 +101,14 @@ int3 rtProbeSlotOfRow(uint row, uint turns) {
 #define QUENCH_ENTRY_rt_probe_trace_fs
 #define rt_probe_trace_fs rt_probe_trace_maps_fs
 #endif
+#if defined(QUENCH_ENTRY_pt_live_maps_fs)
+#define QUENCH_ENTRY_pt_live_fs
+#define pt_live_fs pt_live_maps_fs
+#endif
+#if defined(QUENCH_ENTRY_pt_live_fs)
+#define PT_LIVE
+#define QUENCH_ENTRY_pt_fs
+#endif
 #if defined(QUENCH_ENTRY_pt_maps_fs)
 #define QUENCH_ENTRY_pt_fs
 #define pt_fs pt_maps_fs
@@ -115,6 +123,7 @@ int3 rtProbeSlotOfRow(uint row, uint turns) {
 #endif
 #if defined(QUENCH_ENTRY_rt_reflect_maps_fs) || defined(QUENCH_ENTRY_rt_indirect_maps_fs) ||                         \
     defined(QUENCH_ENTRY_rt_probe_trace_maps_fs) || defined(QUENCH_ENTRY_pt_maps_fs) ||                              \
+    defined(QUENCH_ENTRY_pt_live_maps_fs) ||                                                                          \
     defined(QUENCH_ENTRY_rt_water_maps_fs) || defined(QUENCH_ENTRY_rt_gather_maps_fs)
 #define QUENCH_RT_NORMAL_MAPS
 #endif

@@ -252,6 +252,7 @@ struct RtSurface {
     float3 emissive;
     float anisotropy; // 0: isotropic
     float3 anisotropyDirection;
+    float3 coat; // the clear layer over it: its share, roughness and reflectance (the path tracer)
     int light; // the shape of an area light: 1 + its id (LocalLight::shape.w), else 0
 };
 
@@ -335,6 +336,7 @@ RtSurface rtSurfaceAt(RtHit h, float3 origin, float3 direction) {
     s.emissive = emissive;
     s.anisotropy = anisotropy;
     s.anisotropyDirection = anisotropyDirection;
+    s.coat = d.coat.xyz;
     s.light = int(d.layers.w);
 #if QUENCH_RT_SURFACES
     // The surface's own function, with the input its raster entries would build for this point.
@@ -362,7 +364,7 @@ RtSurface rtSurfaceAt(RtHit h, float3 origin, float3 direction) {
         quenchMaterial.params[2] = d.params[2];
         quenchMaterial.params[3] = d.params[3];
         quenchMaterial.shading = float4(d.normal0.w, d.normal1.w, d.normal2.w, 0.0);
-        quenchMaterial.coat = float4(0.0, 0.05, 0.04, 0.0);
+        quenchMaterial.coat = float4(d.coat.xyz, 0.0);
         quenchTexture0.layer = d.layers.x;
         quenchTexture0.fromLinear = false;
         quenchTexture1.layer = d.layers.y;
@@ -379,6 +381,7 @@ RtSurface rtSurfaceAt(RtHit h, float3 origin, float3 direction) {
         s.emissive = c.emissive;
         s.anisotropy = saturate(c.anisotropy);
         s.anisotropyDirection = c.anisotropyDirection;
+        s.coat = float3(c.coat, c.coatRoughness, c.coatReflectance);
         // A shading normal that faces away from the ray's origin is not used (as a mapped one above).
         if (dot(c.normal, c.normal) > 1e-8 && dot(c.normal, direction) < 0.0) s.normal = normalize(c.normal);
     }

@@ -62,7 +62,7 @@ ActiveEffects selectEffects(const RenderSettings& settings, const DeviceSupport&
         if (support.spatialUpscaling && settings.renderScale < 1.0f) e.upscaling = Upscaling::Spatial;
         break;
     case Upscaling::TemporalDenoised:
-        if (support.denoisedUpscaling && traced && temporalInputs) {
+        if (support.denoisedUpscaling && (traced || e.pathTracer) && temporalInputs) {
             e.upscaling = Upscaling::TemporalDenoised;
             e.antiAliasing = AntiAliasing::Taa;
             break;
@@ -75,8 +75,10 @@ ActiveEffects selectEffects(const RenderSettings& settings, const DeviceSupport&
         }
         break;
     }
-    // The path tracer accumulates jittered samples itself: no TAA, and nothing for a temporal upscaler to resolve.
-    if (e.pathTracer) {
+    // The path tracer accumulates jittered samples itself: no TAA, and nothing for a temporal upscaler to resolve. With
+    // the denoising upscaler it gives that one path per pixel and frame instead.
+    e.pathLive = e.pathTracer && e.upscaling == Upscaling::TemporalDenoised;
+    if (e.pathTracer && !e.pathLive) {
         e.antiAliasing = AntiAliasing::None;
         if (e.upscaling == Upscaling::Temporal || e.upscaling == Upscaling::TemporalDenoised)
             e.upscaling =
@@ -87,12 +89,12 @@ ActiveEffects selectEffects(const RenderSettings& settings, const DeviceSupport&
         e.clouds = marchedClouds(settings.clouds) && support.cloudVolume ? settings.clouds : Clouds::Layer;
     e.skyCube = e.clouds != Clouds::Off && settings.skyCubeSize > 0 && support.skyCube;
     // The path tracer's frame has no rain or snow: it is the reference of the real-time lighting.
-    if (support.rain && !e.pathTracer) {
+    if (support.rain && (!e.pathTracer || e.pathLive)) {
         e.rain = settings.rain;
         e.snow = settings.snow;
     }
     e.rainShafts = (e.rain != Rain::Off || e.snow != Snow::Off) && settings.rainShafts && e.clouds != Clouds::Off;
-    if (settings.particles != ParticleSimulation::Off && support.particles && !e.pathTracer)
+    if (settings.particles != ParticleSimulation::Off && support.particles && (!e.pathTracer || e.pathLive))
         e.particles = settings.particles == ParticleSimulation::Gpu && support.particleCompute
                           ? ParticleSimulation::Gpu
                           : ParticleSimulation::Cpu;
