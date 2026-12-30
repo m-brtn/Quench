@@ -100,6 +100,11 @@ struct WaterLook {
     float foamDecay = 0.5f; // 1/s: how fast it fades
     glm::vec3 foamColor{0.92f, 0.95f, 0.96f};
     float whitecaps = 1.0f; // scales crest foam independently of wakes and surf
+    // On a sea without end: fields of wind and lulls between them, seen from the air as darker and paler patches
+    // where single waves are smaller than a pixel (0: none, 1: strong). They roughen and calm the short waves of the
+    // picture alone. `windPatchSize`: how wide the patches are across the wind (m); they are longer along it.
+    float windPatches = 0.0f;
+    float windPatchSize = 160.0f;
     // Broad, overlapping plumes. Added after the base look, independent of waves, foam and currents.
     std::array<WaterPatch, QUENCH_WATER_PATCHES> patches{};
     shader::QuenchWaterMap opticalMap() const;

@@ -689,6 +689,48 @@ QUENCH_TEST(renderer_water_gale_streaks_follow_wind) {
     CHECK(changedPixels(bare, turned) == 0, "no streaks without whitecaps");
 }
 
+// From high up the open sea shows fields of wind and lulls (WaterLook::windPatches). They change the picture without
+// making the sea as a whole much lighter or darker, and a water with an end has none.
+QUENCH_TEST(renderer_water_wind_patches) {
+    QUENCH_GPU_DEVICE(device);
+    const RenderSettings settings = plainSettings(Water::Medium);
+    auto renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    Environment e = sunOnly();
+    e.skyAmbient = glm::vec3(0.4f);
+    scene.setEnvironment(e);
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 7.0f;
+    desc.look.scattering = glm::vec3(0.02f, 0.05f, 0.05f); // a pale sea: the frame has no bright sky to mirror
+    auto target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const View view{.view = glm::lookAt(glm::vec3(0, 300, 500), glm::vec3(0), glm::vec3(0, 1, 0)),
+                    .fovY = 0.9f,
+                    .nearPlane = 0.1f,
+                    .time = 3.0};
+    const auto capture = [&](float patches) {
+        desc.look.windPatches = patches;
+        scene.setWater(desc);
+        return renderOnce(device, *renderer, scene, view, *target);
+    };
+    const auto even = capture(0.0f), patchy = capture(1.0f);
+    REQUIRE(even.size() == kSize * kSize && patchy.size() == even.size(), "captures of the sea");
+    const int changed = changedPixels(even, patchy, 3);
+    CHECK(changed > int(even.size()) / 20, "the wind's patches show at %d pixels", changed);
+    const auto green = [](const auto& image) {
+        double sum = 0.0;
+        for (const auto& p : image) sum += p.g;
+        return sum / double(image.size());
+    };
+    const double a = green(even), b = green(patchy);
+    CHECK(std::abs(a - b) < 0.15 * a, "the sea's mean stays: green %.1f and %.1f", a, b);
+    desc.halfExtent = glm::vec2(200.0f);
+    const auto pond = capture(0.0f), still = capture(1.0f);
+    REQUIRE(pond.size() == even.size() && still.size() == even.size(), "captures of a pond");
+    CHECK(changedPixels(pond, still) == 0, "no patches on a water with an end");
+}
+
 // Where it rains on the water each drop leaves a splash beside its rings: white water for an instant where it fell,
 // lit as the foam is.
 QUENCH_TEST(renderer_water_shows_the_rains_splashes) {

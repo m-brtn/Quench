@@ -802,6 +802,8 @@ m_renderer->render(*m_scene, {.view = view, .fovY = fov, .time = m_time}, frame.
   water costs nothing.
 - The water shows what is under it: a pale seabed makes shallows turquoise, deep water is blue by itself. Murkier
   water: more `look.absorption` and `look.scattering`. `look.foam = 0` leaves the whitecaps out.
+- An open sea that is seen from the air: `look.windPatches` (0..1, 0.7 for a natural sea) draws fields of wind and lulls,
+  `look.windPatchSize` says how wide. Without it the distance is a smooth gradient.
 - A new `SeaState` makes the waves anew (milliseconds, on the calling thread) and the surface jumps to them: follow
   the weather in steps (`m_sea.sea.windSpeed = glm::length(weather.windAt(p))` when it has changed by a metre a
   second, say), and make the game's own `water::Waves` again from the same state.

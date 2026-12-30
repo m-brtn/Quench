@@ -1810,7 +1810,8 @@ The game chooses how the materials' textures are filtered, usually in its graphi
 The biases need `gpu::Caps::samplerLodBias` (Vulkan and Direct3D 12 off Apple platforms, native Metal from macOS 26 and iOS 26), elsewhere they are
 ignored. `RenderStats::textureAnisotropy` and `textureMipBias` say what the frame used. Shadow maps and rays keep the engine's
 filter. A game that uses `SceneAssets::fitTextures()` with the bias passes the target's height, not the smaller frame's, or the
-sharper level may not be loaded. A surface shader that fades fine detail by the pixel's size should measure the footprint's
+sharper level may not be loaded. The sea's waves follow the anisotropy above 8 and both biases, also on devices without
+`samplerLodBias`. A surface shader that fades fine detail by the pixel's size should measure the footprint's
 short side: by the long one the detail goes at a shallow angle whatever the filter does.
 
 ### Upscaling

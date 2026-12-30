@@ -85,6 +85,8 @@ public:
         const shader::LightUniforms* lights = nullptr;
         const gpu::Sampler* linearClamp = nullptr;
         const gpu::Sampler* pointClamp = nullptr;
+        float anisotropy = 8.0f;      // of the waves' sampler (at least 8)
+        float footprint = 1.0f;       // times the pixel's size on the water where the waves' mips are picked
         int reflectionSteps = 0;      // of the scene's reflection (0: the sky's only)
         float reflectionHeight = 0.f; // top of the reflected scene above sea level (m), 0 without filtering
         bool behindNear = false;      // this frame has copies without what is near the camera
@@ -222,6 +224,7 @@ private:
     gpu::GraphicsPipeline m_nearPipeline;    // none: the rays meet the water at its level
     gpu::Sampler m_bedSampler;               // clamp, bilinear
     gpu::ComputePipeline m_spectrumPipeline, m_fftPipeline;
+    float m_wavesAnisotropy = 8.0f;
     gpu::Sampler m_wavesSampler;  // repeat, trilinear, anisotropic: the pixels'
     gpu::Sampler m_vertexSampler; // repeat, trilinear: the vertices'
     gpu::Sampler m_floorSampler;  // clamp, trilinear: the traced floor of a water with an end

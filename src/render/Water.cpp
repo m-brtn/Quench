@@ -1234,6 +1234,18 @@ bool WaterRenderer::draw(gpu::CommandBuffer& commands, const gpu::Texture& hdr, 
     placeSurface(wd, desc);
     wd.lens = glm::vec4(0.5f * draw.proj[0][0], 0.5f * draw.proj[1][1], draw.nearPlane, 0.0f);
     wd.optics = desc.look.opticalMap();
+    const float anisotropy = std::clamp(draw.anisotropy, 8.0f, 16.0f);
+    if (anisotropy != m_wavesAnisotropy) {
+        m_wavesAnisotropy = anisotropy; // also when it fails: logged once
+        if (Result<gpu::Sampler> made =
+                m_device->createSampler({.maxAnisotropy = anisotropy, .name = "render water waves"}))
+            m_wavesSampler = std::move(*made);
+        else
+            log::error("render", "the waves' filter: {}; the last one stays", made.error());
+    }
+    wd.surface =
+        glm::vec4(anisotropy, draw.footprint, desc.bounded() ? 0.0f : std::clamp(desc.look.windPatches, 0.0f, 1.0f),
+                  1.0f / std::max(desc.look.windPatchSize, 10.0f));
     // The share of the sea that breaking waves whiten for a wind (Monahan and O'Muircheartaigh 1980).
     const float whitecaps =
         std::min(3.84e-6f * std::pow(std::max(desc.sea.windSpeed, 0.0f), 3.41f), 0.3f) * desc.sea.choppiness;

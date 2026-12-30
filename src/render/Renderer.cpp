@@ -626,6 +626,7 @@ struct RendererImpl {
     gpu::Sampler materialSampler; // of shadow maps and rays, which choose their level by other footprints
     gpu::Sampler surfaceSampler;  // of the camera's passes: RenderSettings::textureFilter, bias included
     gpu::SamplerDesc surfaceFilter{};
+    float surfaceBias = 0.0f; // of the mip level, also where samplers have none (the waves)
     gpu::Texture white, dummyShadow, dummyTransmittance, areaTable, noSkyCube;
     gpu::Texture stars;
     bool starsTried = false;
@@ -3474,13 +3475,12 @@ void RendererImpl::updateSurfaceSampler(float scale) {
     if (settings.textureFilter == TextureFilter::Bilinear) want.mipmapMode = gpu::MipmapMode::Nearest;
     if (settings.textureFilter == TextureFilter::Anisotropic)
         want.maxAnisotropy = std::floor(std::clamp(settings.textureAnisotropy, 1.0f, 16.0f));
-    if (device->caps().samplerLodBias) {
-        float bias = std::clamp(settings.textureMipBias, -4.0f, 4.0f);
-        if (settings.textureUpscaleBias && scale < 1.0f &&
-            (effects.upscaling == Upscaling::Temporal || effects.upscaling == Upscaling::TemporalDenoised))
-            bias += std::log2(scale);
-        want.mipLodBias = std::round(bias * 16.0f) / 16.0f; // a governor moves the scale in small steps
-    }
+    float bias = std::clamp(settings.textureMipBias, -4.0f, 4.0f);
+    if (settings.textureUpscaleBias && scale < 1.0f &&
+        (effects.upscaling == Upscaling::Temporal || effects.upscaling == Upscaling::TemporalDenoised))
+        bias += std::log2(scale);
+    surfaceBias = std::round(bias * 16.0f) / 16.0f; // a governor moves the scale in small steps
+    if (device->caps().samplerLodBias) want.mipLodBias = surfaceBias;
     if (!surfaceSampler || want.mipmapMode != surfaceFilter.mipmapMode ||
         want.maxAnisotropy != surfaceFilter.maxAnisotropy || want.mipLodBias != surfaceFilter.mipLodBias) {
         surfaceFilter = want; // also when it fails: logged once, not every frame
@@ -5835,6 +5835,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                          .lights = &lu,
                          .linearClamp = &linearClamp,
                          .pointClamp = &pointClamp,
+                         .anisotropy = surfaceFilter.maxAnisotropy,
+                         .footprint = std::exp2(surfaceBias),
                          .reflectionSteps = waterReflectionSteps,
                          .reflectionHeight = settings.waterReflectionFilter && (mirrored || rayMirror)
                                                  ? std::max(0.f, sceneTop - scene.water->level) + 1.f

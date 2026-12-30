@@ -125,6 +125,10 @@ struct QUENCH_ALIGN16 WaterDrawUniforms {
     float4 shelfStern;
     // Per cascade: how much of a cat's paw its waves follow (water::Basin::paws)
     float4 pawShares;
+    // The open sea's filter and wind: x: the anisotropy of the waves' sampler, y: the pixel's size on the water that
+    // picks their mips, relative to its real one (below 1 under a temporal upscaler), z: how much the wind's patches
+    // roughen and calm the water (0..1), w: 1 / how wide they are (1/m)
+    float4 surface;
     // The sheet of water behind the dry transom nearest to the camera (Scene::setWakeTransom): xy: the middle of the
     // transom's lower edge (world xz, m), zw: the hull's heading
     float4 sheetEdge;

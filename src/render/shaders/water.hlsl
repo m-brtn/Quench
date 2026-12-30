@@ -1479,7 +1479,7 @@ float waterLightWindow(LocalLight light, float3 toLight, float d2) {
 
 // The anisotropy of the waves' samplers (src/render/Water.cpp): a pixel's footprint is filtered along its long axis
 // up to this many times its short one.
-static const float kWaterAnisotropy = 8.0;
+#define kWaterAnisotropy wd.surface.x
 // Where the folded water's mark (the surface's Jacobian minus 1, kept low for a while) starts to show as foam and
 // where the foam is closed: the water breaks where the waves have pressed it to about half its width, which is
 // what leaves the share of whitecaps a wind of that speed has at sea (some thousandths in a breeze, some hundredths
@@ -1716,6 +1716,30 @@ float2 waterRipples(float2 rest, float2 dx, float2 dy, float shortSide, float lo
         }
     }
     return sum * (seat * sqrt(0.5 * kWaterRippleShare * wd.waves.x / all));
+}
+
+// The wind over the open sea, patch by patch: -1 in a lull, where the water lies smooth and shows the sky, to 1 where
+// the wind presses and its ripples darken the water (WaterLook::windPatches). Seen from afar this is what is left of
+// the sea's texture: the waves are smaller than a pixel there. Four sizes, drawn out along the wind: fields some
+// patches wide, the patches, and two of streaks that fray them. Each fades out as a pixel outgrows it, and the
+// two halves of each drift at different speeds, so that the patches change shape on their way.
+float waterWindPatch(float2 rest, float longSide) {
+    const float2 dir = wd.basin.yz;
+    const float2 p = float2(dot(rest, dir) * 0.5, rest.y * dir.x - rest.x * dir.y) * wd.surface.w;
+    const float drift = quenchFrame.cameraPos.w * wd.surface.w * 0.5;
+    const float wide = longSide * wd.surface.w;
+    const float2 bend = 0.9 * float2(valueNoise(p * 0.9 + 71.3), valueNoise(p * 0.7 + 5.3));
+    float sum = 0.0;
+    const float4 often = float4(0.31, 1.0, 3.3, 10.3), much = float4(0.55, 0.50, 0.30, 0.18);
+    [unroll] for (int k = 0; k < 4; ++k) {
+        const float2 q = (p + bend) * often[k];
+        const float d = drift * often[k];
+        const float n = valueNoise(q - float2(2.2 * d, 0.0) + 17.0 * k) +
+                        valueNoise(q * 1.31 - float2(3.9 * d, 0.0) + 41.0 + 17.0 * k) - 1.0;
+        sum += n * much[k] * (1.0 - smoothstep(0.35, 1.2, wide * often[k]));
+    }
+    // More lull than gust: a pixel full of rough water only shows a blurred sky, a grey haze without waves.
+    return clamp(2.1 * sum - 0.3, -1.0, 0.8);
 }
 
 // What ground that the water has just left keeps of its colour: wet sand and stone are darker than dry (the water
@@ -2222,6 +2246,9 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
     const float2 rx = ddx(i.rest.xy), ry = ddy(i.rest.xy);
     const float lx = dot(rx, rx), ly = dot(ry, ry);
     const float longSide = sqrt(max(lx, ly)), shortSide = sqrt(min(lx, ly));
+    // With a temporal upscaler the waves are read as fine as its target shows them.
+    const float2 wx = rx * wd.surface.y, wy = ry * wd.surface.y;
+    const float waveLong = longSide * wd.surface.y, waveShort = shortSide * wd.surface.y;
 
     // The waves the pixel resolves, from the cascades' textures, and the mean square slope of those it does not:
     // the sampler filters along the long side, which hides the waves across it up to its length.
@@ -2240,6 +2267,13 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
     float squall = 0.0;
 #if !defined(QUENCH_WATER_BOUNDED)
     if (wd.waves.z > 0.0) squall = clamp(i.rest.w, -0.65, 0.85);
+#endif
+    float blown = 0.0;
+#if !defined(QUENCH_WATER_BOUNDED)
+    [branch] if (wd.surface.z > 0.0) {
+        blown = waterWindPatch(i.rest.xy, longSide) * wd.surface.z;
+        squall = clamp(squall + 0.7 * blown, -0.9, 1.1);
+    }
 #endif
     float2 slope = float2(0.0, 0.0);
     float3 stretch = float3(0.0, 0.0, 0.0); // along x, along z, shear
@@ -2290,14 +2324,14 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
     for (int c = 0; c < count; ++c) {
         const float2 slopeBefore = slope;
         const float texels = wd.patches[c] * n; // per metre
-        const float lod = log2(max(max(shortSide, longSide / kWaterAnisotropy) * texels, 1e-6));
+        const float lod = log2(max(max(waveShort, waveLong / kWaterAnisotropy) * texels, 1e-6));
         // The waves a pixel does not resolve roughen it; a shore's shallows and a basin's lee smooth them, but never
         // to a mirror.
         const float here = shares[c] * min(basin.shares[c], 1.0);
         hidden += lerp(0.3, 1.0, here) * pawRuffle[c] * 0.5 *
-                  (waterHidden(c, lod) + waterHidden(c, log2(max(longSide * texels, 1e-6))));
+                  (waterHidden(c, lod) + waterHidden(c, log2(max(waveLong * texels, 1e-6))));
         [branch] if (lod < wd.place.w) {
-            const float2 gx = rx * wd.patches[c], gy = ry * wd.patches[c];
+            const float2 gx = wx * wd.patches[c], gy = wy * wd.patches[c];
             const WaterTaps t = waterTaps(i.rest.xy, c);
             float4 d = float4(0.0, 0.0, 0.0, 0.0), e = d;
             [unroll] for (int j = 0; j < 3; ++j) {
@@ -2365,7 +2399,7 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
     float drawnRipples = 0.0;
 #if !defined(QUENCH_WATER_BOUNDED)
     [branch] if (count > 1 && wd.waves.x > 0.0 && wd.slopes[QUENCH_WATER_SLOPE_LEVELS - 1][count - 1] > 0.0) {
-        const float2 ripples = waterRipples(i.rest.xy, rx, ry, shortSide, longSide, slope, drawnRipples);
+        const float2 ripples = waterRipples(i.rest.xy, wx, wy, waveShort, waveLong, slope, drawnRipples);
         const float2 slopeBefore = slope;
         slope += ripples * lerp(0.3, 1.0, shares.w) * sqrt(clamp(1.0 + 1.8 * i.rest.w, 0.4, 2.6));
         [branch] if (filterImage) {
@@ -2385,7 +2419,7 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
     // The short waves the pixel does not resolve are the wind's own: a gust roughens them (a darker patch that
     // crosses the water), a lull smooths them; those no texture holds are shorter than the last cascade's and reach
     // a shore as far as its waves do.
-    const float ruffle = clamp(1.0 + 1.8 * i.rest.w, 0.4, 2.6);
+    const float ruffle = clamp(1.0 + 1.8 * i.rest.w, 0.4, 2.6) * exp2(blown * (blown > 0.0 ? 0.6 : 1.7));
     float variance =
         (hidden + wd.waves.x * (1.0 - drawnRipples) * lerp(0.3, 1.0, shares.w * min(basin.shares.w, 1.0)) * pawGain *
                       pawGain) *
@@ -2849,7 +2883,17 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
     // The water's own colour: the light it scatters back, all of it where no bed shows (the reflectance of deep
     // water, a third of scattering / extinction, times the light that enters).
     const float3 deep = 0.33 * medium.scattering.rgb / max(extinction, 1e-6);
-    const float3 entering = sun * (saturate(L.y) / QUENCH_PI) + ambient;
+    float3 entering = sun * (saturate(L.y) / QUENCH_PI) + ambient;
+#if !defined(QUENCH_WATER_BOUNDED)
+    // Seen from high up hardly any sky is mirrored, and light that enters a level sea alike everywhere is one flat
+    // colour. The face of a wave turned to the sun takes in more of it than its back, and where the wind breaks the
+    // small crests the air in the water sends a little more back. Shares by eye, with the wind's patches only.
+    [branch] if (wd.surface.z > 0.0) {
+        const float facet = clamp(dot(N, L), 0.0, 1.6 * saturate(L.y)) - saturate(L.y);
+        entering += sun * (1.4 * wd.surface.z * facet / QUENCH_PI);
+        entering *= 1.0 + 0.08 * blown;
+    }
+#endif
     under += deep * entering * (1.0 - exp(-extinction * (path + below)));
     // The sun through a crest between it and the viewer: thin water lit from behind glows in the water's colour.
     const float crest = saturate((i.world.y - i.open.y - wd.place.x) / max(wd.waves.y, 0.05) * 1.6 + 0.15);

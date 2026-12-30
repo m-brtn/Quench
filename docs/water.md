@@ -180,7 +180,8 @@ vertex takes the displacement filtered to its spacing.
 
 **The light.** Per pixel:
 
-- the normal from the cascades' derivative textures (anisotropic filtering; the mips hide the waves a pixel does
+- the normal from the cascades' derivative textures (anisotropic filtering, 8 taps or as many as
+  `RenderSettings::textureAnisotropy` asks for if that is more, with the texture filter's mip bias on every device; the mips hide the waves a pixel does
   not resolve), and those waves' mean square slope as the roughness of what is drawn there (GGX), from
   `Waves::unresolvedSlopes`;
 - the sun's glitter with that roughness, under the scene's sun shadows and the clouds' shadow;
@@ -590,6 +591,12 @@ With a `weather::Weather` in the scene:
   half a metre) and how strongly a breaking crest whitens. This is shading only. The swell, displacements
   and buoyancy queries keep following the sea state. In a basin the wind's own chop also rises and falls
   with the gusts ("Basins", gusts).
+- **Wind patches** (`WaterLook::windPatches`, 0 to 1, off by default; `windPatchSize`, 160 m). From high up single waves are smaller than a
+  pixel, and an even roughness makes the sea one smooth gradient. With this the open sea has fields of wind and lulls of
+  about 40 m to 500 m, longer along the wind, that drift with it and change shape. They calm or roughen the short waves
+  per pixel, each size only while the pixel resolves it. The light that the water scatters back also follows the
+  slopes of the waves and, a little, the patches, for the view from straight above. The sizes and strengths are chosen by eye.
+  Shading only, as the gusts. It needs no weather, and a water with an end has none.
 - **The white of a gale**. The marks of folded water count every wave. In a strong wind the short ones fold all the
   time and everywhere, so foam by those marks was an even scatter of white spots that flickered from afar. From 13.5
   to 19 m/s of weather wind at 10 m open water changes over to foam of its own (`waterGaleFoam`). It breaks where the waves
