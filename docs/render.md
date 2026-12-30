@@ -1873,7 +1873,12 @@ When a foreground object passes over a more distant surface, the background can 
 inherit the colour of the object. The filter keeps the last reversed depth and motion with
 the trend. If either frame has more than 0.05 pixel of motion on either axis and the depths
 differ by more than 5 % of the larger value, it starts again with the current colour.
-Projection jitter alone leaves the history of stationary slats intact. Both trend textures
+At similar depths it also starts again when the speeds differ by more than half a pixel
+per frame plus 10 % of the larger speed. Speed is the larger absolute component in
+rendered pixels per frame. A pixel can carry the motion of water or glass in front of
+a moving object. To limit trails in that case, the weight of the current frame grows
+from 1/8 to 1 as the faster motion crosses more of the five-pixel neighbourhood in
+one frame. Projection jitter alone leaves the history of stationary slats intact. Both trend textures
 use `Rgba16Float`, together 16 bytes per rendered pixel while the filter is active.
 
 ### Upscaling

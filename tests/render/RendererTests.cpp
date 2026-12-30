@@ -3829,9 +3829,7 @@ QUENCH_TEST(renderer_flicker_filter_reveals_background) {
     const View view = lookAt(glm::vec3(0, 0, 4), glm::vec3(0));
     const float pixel = 8.f * std::tan(view.fovY * .5f) / float(kSize);
     const auto backdrop = scene.addMaterial({.baseColor = glm::vec4(0, 0, 0, 1), .emissive = {.04f, .14f, .26f}});
-    scene.addInstance({.mesh = addMesh(scene, boxMesh({40.f, 40.f, .01f})),
-                       .material = backdrop,
-                       .transform = glm::translate(glm::mat4(1), {0.f, 0.f, -16.f})});
+    const auto plane = scene.addInstance({.mesh = addMesh(scene, boxMesh({40.f, 40.f, .01f})), .material = backdrop});
     scene.addInstance({.mesh = addMesh(scene, boxMesh({3.f * pixel, 2.5f * pixel, .001f})),
                        .material = scene.addMaterial({.emissive = glm::vec3(1.f)})});
     const auto cap = scene.addMaterial({.baseColor = glm::vec4(0, 0, 0, 1)});
@@ -3840,7 +3838,9 @@ QUENCH_TEST(renderer_flicker_filter_reveals_background) {
                            .material = cap,
                            .transform = glm::translate(glm::mat4(1), {0.f, y * pixel, 0.f})});
     constexpr int mid = int(kSize / 2);
-    const auto trail = [&](float strength) {
+    const auto trail = [&](float strength, float gap, int side) {
+        const glm::mat4 start = glm::translate(glm::mat4(1), {0.f, 0.f, -gap});
+        scene.setTransform(plane, start, true);
         settings.flickerFilter = strength;
         renderer->setSettings(settings);
         std::vector<Rgba8> frame;
@@ -3850,17 +3850,28 @@ QUENCH_TEST(renderer_flicker_filter_reveals_background) {
         int peak = 0;
         for (int i = 1; i <= 6; ++i) {
             const float dx = float(i) * 4.65f;
-            const glm::vec3 offset(-dx * pixel, 0.f, 0.f);
+            const glm::vec3 offset(-float(side) * dx * pixel, 0.f, 0.f);
+            // Give the near surface the same screen motion as the distant plane at 20 m.
+            // At the waterline the surfaces slide past one another at almost the same depth.
+            const float follow = 1.f - (4.f + gap) / 20.f;
+            if (follow > 0.f) scene.setTransform(plane, glm::translate(start, offset * follow));
             frame = renderOnce(device, *renderer, scene, lookAt(offset + glm::vec3(0, 0, 4), offset), *target);
-            for (int x = -3; x <= int(dx) - 7; ++x)
+            for (int x = -3; x <= int(dx) - 7; ++x) {
+                const int column = side > 0 ? mid + x : mid - 1 - x;
                 for (int y = -5; y <= 5; ++y)
-                    peak = std::max(peak, std::abs(int(at(frame, {mid + x, mid + y}).r) - reference));
+                    peak = std::max(peak, std::abs(int(at(frame, {column, mid + y}).r) - reference));
+            }
         }
         return peak;
     };
-    const int off = trail(0.f), on = trail(1.f);
+    const int off = trail(0.f, 16.f, 1), on = trail(1.f, 16.f, 1);
     std::printf("uncovered background: peak red error %d, filtered %d\n", off, on);
     CHECK(on <= off + 3, "a passing light leaves the background clear: %d from %d", on, off);
+    for (int side : {-1, 1}) {
+        const int plain = trail(0.f, .08f, side), filtered = trail(1.f, .08f, side);
+        std::printf("near surface (%d): peak red error %d, filtered %d\n", side, plain, filtered);
+        CHECK(filtered <= plain + 3, "no trail at similar depth (%d): %d from %d", side, filtered, plain);
+    }
 }
 
 // A one-pixel rail straddles two columns. Jitter moves its coverage between them. Measure both the

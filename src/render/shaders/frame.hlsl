@@ -219,7 +219,7 @@ SamplerState depthSampler : QUENCH_SAMPLER(4);
 struct SteadyOut {
     float4 color : SV_Target0; // the image for TAA or the upscaler
     float4 mean : SV_Target1;  // rgb: the running mean of the neighbourhood (tone-mapped), a: how far it swings
-    float4 trend : SV_Target2; // signed swing, pixel mean, reversed depth and motion in pixels (up to one)
+    float4 trend : SV_Target2; // signed swing, pixel mean, reversed depth and speed in pixels per frame
 };
 
 // Where the spacing of slats nears a pixel, the sub-pixel jitter moves a whole patch from their lit sides to their gaps
@@ -255,17 +255,23 @@ SteadyOut steady_fs(FullscreenOut vin) {
     const float2 velocity = velocityTex.Load(int3(pixel, 0)).xy;
     const float depth = depthTex.Load(int3(pixel, 0));
     const float2 motion = abs(velocity * post.texel.zw);
-    o.trend = float4(0.0, own, depth, saturate(max(motion.x, motion.y)));
+    o.trend = float4(0.0, own, depth, max(motion.x, motion.y));
     const float2 before = vin.uv - velocity;
     if (post.params.x > 0.5 || any(before < 0.0) || any(before > 1.0)) return o;
     // A passing light briefly covers the background. Restart on the newly visible surface
     // before the filter can mistake that bright-dark cycle for a flashing grating. At rest
     // jitter alone can swap a slat for a gap, precisely the change we want to smooth.
     const float4 prior = trendTex.SampleLevel(trendSampler, before, 0);
-    if (max(prior.w, o.trend.w) > 0.05 && abs(prior.z - depth) > 0.05 * max(prior.z, depth)) return o;
+    const float speed = max(prior.w, o.trend.w);
+    if (speed > 0.05 && abs(prior.z - depth) > 0.05 * max(prior.z, depth)) return o;
+    // At a waterline the hull and the sea can have the same depth. When the camera
+    // follows the hull, the water moves across the image much faster than the hull.
+    if (abs(prior.w - o.trend.w) > 0.5 + 0.1 * speed) return o;
     const float4 past = meanTex.SampleLevel(meanSampler, before, 0);
-    // The jitter repeats after 8 frames.
-    const float share = 0.125;
+    // Follow at most one jitter cycle. A single motion vector can only carry the
+    // 5 x 5 neighbourhood for as long as it takes to cross it. This also bounds
+    // trails where glass or water supplies the motion of the layer in front.
+    const float share = clamp(speed / 5.0, 0.125, 1.0);
     const float swing = level - luminance(past.rgb);
     o.mean = float4(lerp(past.rgb, around, share), lerp(past.a, abs(swing), share));
     o.trend.xy = lerp(prior.xy, float2(swing, own), share);
