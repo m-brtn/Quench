@@ -954,7 +954,11 @@ m_sea.stir = 0.0f;           // ripples of decimetres that pumps and eddies keep
   Leave radii zero to disable a patch. Query `m_sea.look.at(xz)` for the local coefficients in the first
   three channels. Set the patch once per place and keep its centre fixed when the eye moves. Check two
   columns together from sea level and from the air. Include a submerged view and a change of weather.
-  Waves and buoyancy are independent of this map.
+  Waves and buoyancy are independent of this map. Negative values make a place clearer than around it.
+- **Water that turns blue offshore.** `look.deepAbsorption` and `look.deepScattering` are the shares left over a deep bed, e.g.
+  `{1.f, .62f, .50f}` and `{.16f, .22f, .36f}`, from `look.clearDepths.x` to `.y` metres. Mark the bed with
+  `waterBed`, also far tiles. Pass the depth to `look.at(xz, depth)` for effects that need the local water. `look.clears()`
+  says whether it is on. A shader that calls `quenchWaterAt` passes the depth as its last argument.
 - **A pond or a lake**: `WaterDesc::centre` and `halfExtent`; the edge is a straight cut that should lie in the
   banks, which are its bed. `desc.contains(xz)` before floating something. One water per scene.
 - **Under water** needs nothing: when the camera goes under the surface the frame shows the water's fog, the

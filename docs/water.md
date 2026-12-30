@@ -108,7 +108,8 @@ not every frame.
 
 A single sea can hold up to six overlapping patches of suspended matter. Give each
 `WaterPatch` a centre in world xz, two radii along the axes in metres and the extra
-absorption and backscatter per metre at its centre. Both additions are nonnegative.
+absorption and backscatter per metre at its centre. A negative value takes matter away, for water clearer than
+around it, down to none.
 Leave either radius at zero to disable the patch. For example, for a green inlet:
 
 ```cpp
@@ -130,6 +131,24 @@ a column by its surface sample. Submerged viewing rays use the midpoint of the f
 The distant sea in the sky and precipitation passes retain the base look. This static
 field has no sediment transport. The tests `water_optics_in_world_space` and
 `renderer_water_patch_stays_on_the_bed` cover overlaps and two views of the same bank.
+
+### Colour by depth
+
+Waves stir the bed of a shallow, so water is as a rule murkiest near a shore and clears offshore. With one set of
+coefficients a murky sea has one flat colour wherever its bed is out of sight, over 8 m as over 150.
+`WaterLook::deepAbsorption` and `deepScattering` say per colour how much of the absorption and scattering is left over a deep
+bed. The change runs from `clearDepths.x` to `clearDepths.y` metres of depth. Both are 1 by default: the same water everywhere.
+
+```cpp
+sea.look.deepAbsorption = {1.f, .62f, .50f}; // a green coastal water that turns blue offshore
+sea.look.deepScattering = {.16f, .22f, .36f};
+sea.look.clearDepths = {4.f, 26.f};
+```
+
+The depth comes from the bed map (see [Shores](#shores)). For this it gets a third square, 12288 m a side, which the waves do not
+read. It is drawn only while the look clears. Beyond it, and where no bed is marked, the water counts as deep. What a patch adds
+stays over any depth, what it takes away is a share of what is there. `at(xz, depth)` gives a game the coefficients over a bed that deep.
+In Cruiser: Saltbay the water pass took about 0.5 ms more of GPU time at 1920 x 1080 and 60 % on an M4 Pro.
 
 ## The waves
 
