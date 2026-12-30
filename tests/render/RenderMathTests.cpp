@@ -269,8 +269,13 @@ QUENCH_TEST(effects_ray_traced_lighting_falls_back) {
           "without motion vectors: the spatial denoiser, no temporal upscaling");
 
     s.pathTracer = true;
+    s.upscaling = Upscaling::TemporalDenoised;
     e = selectEffects(s, full);
-    CHECK(e.pathTracer && e.antiAliasing == AntiAliasing::None && e.upscaling == Upscaling::Spatial,
+    CHECK(e.pathTracer && e.pathLive && e.upscaling == Upscaling::TemporalDenoised,
+          "the path tracer with the denoising upscaler: a live frame");
+    s.upscaling = Upscaling::Temporal;
+    e = selectEffects(s, full);
+    CHECK(e.pathTracer && !e.pathLive && e.antiAliasing == AntiAliasing::None && e.upscaling == Upscaling::Spatial,
           "the path tracer: no TAA, spatial upscaling in place of the temporal one");
     CHECK(!selectEffects(s, noLighting).pathTracer, "the path tracer needs the lighting shaders");
 }

@@ -337,7 +337,7 @@ void SceneImpl::releaseRayStructures() {
 bool RayTracing::ensurePlaceholders() {
     return ensureBuffer(m_vertices, m_vertexBytes, 256, "render ray vertices") &&
            ensureBuffer(m_indices, m_indexBytes, 256, "render ray indices") &&
-           ensureBuffer(m_instanceTable, m_instanceBytes, 256, "render ray instances");
+           ensureBuffer(m_instanceTable, m_instanceBytes, sizeof(shader::RayInstanceData), "render ray instances");
 }
 
 void RayTracing::releaseData() {
@@ -986,7 +986,7 @@ bool RayTracing::build(gpu::CommandBuffer& commands, const SceneImpl& scene, std
             d.normal1 = glm::vec4(normal[0][1], normal[1][1], normal[2][1], std::cos(m.anisotropyRotation));
             d.normal2 = glm::vec4(normal[0][2], normal[1][2], normal[2][2], std::sin(m.anisotropyRotation));
             d.coat = glm::vec4(std::clamp(m.clearCoat, 0.0f, 1.0f), std::clamp(m.clearCoatRoughness, 0.03f, 1.0f),
-                               std::clamp(m.clearCoatReflectance, 0.0f, 1.0f), 0.0f);
+                               std::clamp(m.clearCoatReflectance, 0.0f, 1.0f), c.hitOnly ? 1.0f : 0.0f);
             d.maps = glm::vec4(layerOf(linearWanted, linearLayers, m.textures[2]), 0.0f, 0.0f, frontOnly ? 1.0f : 0.0f);
             m_normalMaps = m_normalMaps || d.maps.x >= 0.0f;
             if (c.rayHit > 0 && hitData) {

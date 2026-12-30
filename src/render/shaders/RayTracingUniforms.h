@@ -69,7 +69,8 @@ struct QUENCH_ALIGN16 RayInstanceData {
     // its vertices: its hits are candidates, opaque or not)
     float4 maps;
     // The clear layer over it (MaterialUniforms::coat): x: its share, y: its roughness, z: what it reflects seen
-    // straight on. Read by the path tracer.
+    // straight on, w: 1 when only the surface's own function knows its look (it has no SurfaceDesc::gbufferShader, so
+    // the prepass has the material's values). Read by the path tracer.
     float4 coat;
     // For a surface's own function (maps.y > 0; else not filled): the material's base color and params, the
     // instance's color and custom vector.

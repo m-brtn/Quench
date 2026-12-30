@@ -351,7 +351,7 @@ float3 ptPath(float2 pixel, int2 p, inout uint seed, out PtFirst first) {
                 drawn = rtWorldAt(pixel, z);
                 const float there = length(drawn - origin), slack = 0.02 + 0.006 * there;
                 if (hit.hit && abs(there - hit.t) < slack) {
-                    own = 1;
+                    own = rtInstances[hit.instance].coat.w > 0.5 ? 0 : 1;
                 } else if (there < hit.t - slack && there < way) {
                     own = 2;
                     hit.t = there;

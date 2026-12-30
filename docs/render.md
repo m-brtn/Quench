@@ -1781,7 +1781,7 @@ the mean MetalFX's temporal scalers have nothing to resolve: they become the spa
 The first surface comes from the depth prepass: its textures at full size, what a vertex shader moved, and what no ray meets
 (`InstanceDesc::rayTraced = false`, woods of pictures for one). Later hits know nothing of those: such a wood is missing in
 the sea's mirror image. They read the hit textures of 256 x 256. Hits on custom surfaces use the material's values, or their
-own function where they have ray hits. The mean does not notice a change of an instance that no ray meets.
+own function where they have ray hits (also for the first surface, unless there is a `gbufferShader`). The mean does not notice a change of an instance that no ray meets.
 
 The scene's water: a path from the eye follows both what the surface mirrors and what lies in it, later ones choose by the
 Fresnel reflectance. The surface has the slopes of the waves and of the short ripples, those narrower than the ray as spread.

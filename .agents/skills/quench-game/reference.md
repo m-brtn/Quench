@@ -144,6 +144,9 @@ private:
   direction of the light, so it comes through leaves. Bound it with `indirectRange` (a few tens of metres) and
   measure: `stats().gatherRays`, GPU range `gather`. Put a baked shade through `quenchBakedShade(share, i.world)`
   in the surface function, or crowns darken twice. Give every opaque surface its `surface_gbuffer_fs`.
+- `RenderSettings::pathTracer` traces the frame with whole paths (native Metal). It is a mean over many frames for stills of a
+  stopped scene, or with `Upscaling::TemporalDenoised` a live frame each time (`Renderer::effects().pathLive`), several times
+  slower than the usual one. What it leaves out is in `docs/render.md`, "Path tracer".
 - **Traced reflections.** Bound them with `reflectionRange` in metres (0: everywhere), as `indirectRange` bounds
   the light. With both set the prepass and the rays cover only what lies in reach, and `RenderStats::raysIdle`
   tells that nothing did. A surface function that discards by itself defines `QUENCH_SURFACE_CUT(i)` before

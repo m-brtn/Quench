@@ -4418,7 +4418,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                                       m.doubleSided,
                                       surface->rayHit,
                                       surface->shadowVertex != nullptr,
-                                      prominent});
+                                      prominent,
+                                      surface->rayHit > 0 && !surface->gbufferFragment});
             }
         }
         if (waterMode != Water::Off && inst->desc.waterBed) {

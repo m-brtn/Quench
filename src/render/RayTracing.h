@@ -57,6 +57,7 @@ struct RayCaster {
     // so its bottom level, is. Rays pass the back of such an instance when it is single-sided.
     bool moved = false;
     bool prominent = false; // large in the current view, prefer its maps to background maps on overflow
+    bool hitOnly = false;   // its look is known to rayHit alone: the prepass has the material's values
 };
 
 // The rays of a frame by what they meet.
