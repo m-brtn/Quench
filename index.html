@@ -3,13 +3,14 @@
     if (!navigator.gpu) return;
     var done = 0;
     async function load(names) {
-        var parts = names.map(function (name) { return fetch(name + '?v=' + version); }), next = 0, reader = null;
-        parts.forEach(function (part) { part.catch(function () {}); });
+        // One part after the other: over HTTP/2 the parts that nobody reads yet fill the connection's window, and the
+        // one that is being read stops for good.
+        var next = 0, reader = null;
         var packed = new ReadableStream({ pull: async function (out) {
             for (;;) {
                 if (!reader) {
-                    if (next === parts.length) return out.close();
-                    var response = await parts[next++];
+                    if (next === names.length) return out.close();
+                    var response = await fetch(names[next++] + '?v=' + version);
                     if (!response.ok) throw new Error(names[next - 1] + ' HTTP ' + response.status);
                     reader = response.body.getReader();
                 }
@@ -42,5 +43,5 @@
         console.error(error);
         Module.quenchStopped('download', error.message);
     }
-})(["quench-demo.code"], ["quench-demo.pack.0", "quench-demo.pack.1"], 141008898, "b106d6e09495", "quench-demo.js");
+})(["quench-demo.code"], ["quench-demo.pack.0", "quench-demo.pack.1"], 141028925, "8fe9e141396b", "quench-demo.js");
 </script></body></html>
