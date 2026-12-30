@@ -24,7 +24,8 @@ public:
     // Adds a path per pixel to the mean (none once it holds `maxSamples`; a different `state` starts it again) and
     // returns it: linear radiance at the render size. The frame uniforms are pushed already.
     const gpu::Texture& render(gpu::CommandBuffer& commands, RayTracing& rays, shader::RayHitUniforms uniforms,
-                               const shader::LightUniforms& lights, std::uint64_t state, int bounces, int maxSamples,
+                               const shader::LightUniforms& lights, const shader::PathWaterUniforms& water,
+                               std::uint64_t state, int bounces, int maxSamples,
                                const gpu::Sampler& point, const gpu::Texture& stars);
     std::uint32_t samples() const { return m_samples; }
 

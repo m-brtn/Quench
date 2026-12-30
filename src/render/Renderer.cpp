@@ -1397,9 +1397,8 @@ void RendererImpl::applySettings() {
                                    ? "particles on the GPU: the step's compute pipeline failed; on the CPU"
                                    : "particles on the GPU: no compute shaders (gpu::Caps); on the CPU");
     if (settings.water != Water::Off && next.water == Water::Off)
-        fallbacks.emplace_back(next.pathTracer ? "water: not in the path tracer's frame; none"
-                                               : "water: no depth texture to sample, no 16-bit float texture arrays "
-                                                 "or R32Float target to render to, or its pipelines failed; none");
+        fallbacks.emplace_back("water: no depth texture to sample, no 16-bit float texture arrays or R32Float target to "
+                               "render to, or its pipelines failed; none");
     if (next.water != Water::Off && settings.waterCompute && !next.waterCompute)
         fallbacks.emplace_back(device->caps().computeShaders
                                    ? "water's waves on the GPU: their compute pipelines failed; on the CPU"
@@ -3793,7 +3792,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     // The floor of a water with an end, seen along rays bent at its level.
     bool rayWater = !pathTracing && effects.waterRefraction == WaterRefraction::RayTraced && scene.water &&
                     scene.water->bounded() && cameraPos.y > scene.water->level;
-    bool rayMirror = effects.waterRayReflections && scene.water && cameraPos.y > scene.water->level &&
+    bool rayMirror = !pathTracing && effects.waterRayReflections && scene.water && cameraPos.y > scene.water->level &&
                      hdrFormat == TextureFormat::Rgba16Float;
     // A frame that traces rays for its light (the water's floor alone does not make it one: it would bring the
     // lamps' images their shadow rays, the cost of another effect).
@@ -3905,7 +3904,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     }
     if (particleMode == ParticleSimulation::Off && settings.particles == ParticleSimulation::Off) particles.release();
     // The water: its pipelines when a scene first has some.
-    Water waterMode = scene.water && !pathTracing ? effects.water : Water::Off;
+    Water waterMode = scene.water ? effects.water : Water::Off;
     if (waterMode != Water::Off && !water.ready()) {
         if (!waterTried) {
             const TextureFormat bedFormat = support.shadowArray ? shadowFormat : TextureFormat::Invalid;
@@ -5394,11 +5393,11 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     }
 
     // ---- 1w. The water's waves at the frame's time, into their textures (the surface is drawn in the HDR pass)
-    bool waterDrawn = waterMode != Water::Off && !pathFrame;
+    bool waterDrawn = waterMode != Water::Off; // from below the wakes on: by the HDR pass
     // Nothing is mirrored where no opaque surface in view stands over the water (the open sea): no march then,
     // except from under the surface, which mirrors the bed.
     const bool mirrored =
-        waterDrawn && settings.waterReflections && waterMode != Water::Low &&
+        waterDrawn && !pathFrame && settings.waterReflections && waterMode != Water::Low &&
         (sceneTop > scene.water->level + 0.05f || water.cameraNearSurface(*scene.water, cameraPos, view.nearPlane));
     const int waterReflectionSteps = !mirrored ? 0 : waterMode == Water::High ? 24 : 12;
     const bool waterCaustics = settings.waterCaustics && waterMode != Water::Low;
@@ -5412,9 +5411,9 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                                      .rays = hitData,
                                      .blank = white},
                                     pointClamp, stats);
-        if (waterDrawn && wantsSlopes && waterCaustics && !scene.water->bounded())
+        if (waterDrawn && !pathFrame && wantsSlopes && waterCaustics && !scene.water->bounded())
             slopes = water.copySlopes(commands, scene.water->level);
-        if (waterDrawn && wantsWaterLight && waterCaustics && !scene.water->bounded())
+        if (waterDrawn && !pathFrame && wantsWaterLight && waterCaustics && !scene.water->bounded())
             waterLight = water.castLight(commands, scene.water->level, towardSun);
         commands.endTiming();
     }
@@ -5475,6 +5474,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         water.dropWakes();
     }
     scene.strikes.clear();
+    const bool waterInPaths = waterDrawn && pathFrame; // the path tracer meets it, no pass draws it
+    if (pathFrame) waterDrawn = false;
 
     // ---- 2. HDR pass: opaque surfaces, game passes, sky, the water, transparent surfaces
     bool hasLaterPasses = false;
@@ -5531,7 +5532,32 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             h.add(m.anisotropyRotation);
             h.add(m.doubleSided);
         }
-        const gpu::Texture& radiance = pathTracer.render(commands, rayTracing, hu, lu, h.value, settings.pathBounces,
+        shader::PathWaterUniforms pw{};
+        WaterRenderer::RayView sea;
+        const float pixelAngle = 2.0f / (std::abs(proj[1][1]) * float(rh));
+        pw.view.x = pixelAngle;
+        if (waterInPaths) {
+            sea = water.describeToRays(*scene.water, hu);
+            pw = water.describeToPaths(*scene.water, pixelAngle, waterCaustics ? 1.0f : 0.0f);
+            // The waves move with the time, and the wakes with every frame of it: the mean stands only on still water.
+            h.add(view.time);
+            h.add(hu.sea);
+            h.add(hu.seaNear);
+            h.add(hu.seaPatches);
+            h.add(hu.seaSlopes);
+            h.add(hu.seaBounds);
+            h.add(hu.seaFoam);
+            h.add(hu.seaOptics);
+            h.add(fu.skyAmbient);
+            h.add(pw);
+            stats.water = waterMode;
+            stats.waterCompute = effects.waterCompute;
+            stats.waterBedLayers = std::uint32_t(water.bedLayers());
+        }
+        h.add(fu.fogParams);
+        h.add(fu.fogColor);
+        rayTracing.setSurroundings({reflectedSky, sea.waves, sea.bed});
+        const gpu::Texture& radiance = pathTracer.render(commands, rayTracing, hu, lu, pw, h.value, settings.pathBounces,
                                                          settings.pathSamples, pointClamp, starMap);
         commands.blit(
             {.source = {.texture = radiance}, .destination = {.texture = hdr}, .filter = gpu::Filter::Nearest});

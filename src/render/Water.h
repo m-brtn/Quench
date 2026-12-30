@@ -112,6 +112,8 @@ public:
         gpu::TextureSamplerBinding waves, bed;
     };
     RayView describeToRays(const water::WaterDesc& desc, shader::RayHitUniforms& uniforms) const;
+    // What the path tracer needs besides that: the dry inside of a hull, the angle of a pixel (radians), the caustics.
+    static shader::PathWaterUniforms describeToPaths(const water::WaterDesc& desc, float pixelAngle, float caustics);
     // The open sea as it is seen from afar (CloudUniforms::sea): rgb: the share of the light that comes back from its
     // depth, w: the mean square slope of all its waves. 0 for a water with an end.
     glm::vec4 fromAfar(const water::WaterDesc& desc) const;

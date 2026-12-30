@@ -136,7 +136,7 @@ int3 rtProbeSlotOfRow(uint row, uint turns) {
 #endif
 
 #if defined(QUENCH_ENTRY_pt_fs)
-#define QUENCH_RT_SAMPLERS 9
+#define QUENCH_RT_SAMPLERS 12
 #include "PathTrace.hlsli"
 #endif
 

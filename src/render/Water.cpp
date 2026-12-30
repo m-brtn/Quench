@@ -109,6 +109,36 @@ int log2Of(int v) {
     return bits;
 }
 
+// The dry inside of a hull for WaterHull.hlsli, in the block of whichever shader reads it.
+template <class Uniforms>
+void placeHull(Uniforms& wd, const water::DryHull& hull) {
+    if (hull.halfLength <= 0 || hull.halfHeight <= 0) return;
+    const auto& pose = hull.transform;
+    const auto& w = hull.halfWidths;
+    wd.hullCentre = glm::vec4(glm::vec3(pose[3]), hull.halfLength);
+    wd.hullRight = glm::vec4(glm::vec3(pose[0]), w[0]);
+    wd.hullUp = glm::vec4(glm::vec3(pose[1]), hull.halfHeight);
+    wd.hullAft = glm::vec4(glm::vec3(pose[2]), 2.f / hull.halfLength);
+    wd.hullWidths = glm::vec4(w[1], w[2], w[3], w[4]);
+    // Upright sides are a vee as wide at the bottom as at the top.
+    const auto& keel = hull.veeHeight > 0 ? hull.keelWidths : hull.halfWidths;
+    wd.hullVee = glm::vec4(keel[0], hull.veeHeight > 0 ? 1.f / hull.veeHeight : 0.f, hull.halfLength, 0.f);
+    wd.hullKeel = glm::vec4(keel[1], keel[2], keel[3], keel[4]);
+    static_assert(std::tuple_size_v<decltype(hull.shelves)> == glm::vec4::length());
+    for (int i = 0; i < glm::vec4::length(); ++i) {
+        const auto& shelf = hull.shelves[i];
+        if (shelf.outer <= 0 || shelf.stern <= shelf.bow) continue;
+        wd.hullVee.z = std::max({wd.hullVee.z, -shelf.bow, shelf.stern});
+        wd.hullVee.w = std::max(wd.hullVee.w, shelf.outer);
+        wd.shelfInner[i] = shelf.inner;
+        wd.shelfSlope[i] = shelf.innerSlope;
+        wd.shelfOuter[i] = shelf.outer;
+        wd.shelfBottom[i] = shelf.bottom;
+        wd.shelfBow[i] = shelf.bow;
+        wd.shelfStern[i] = shelf.stern;
+    }
+}
+
 } // namespace
 
 bool WaterRenderer::supported(const gpu::Device& device) {
@@ -1182,6 +1212,14 @@ WaterRenderer::RayView WaterRenderer::describeToRays(const water::WaterDesc& des
     return view;
 }
 
+shader::PathWaterUniforms WaterRenderer::describeToPaths(const water::WaterDesc& desc, float pixelAngle,
+                                                         float caustics) {
+    shader::PathWaterUniforms uniforms{};
+    placeHull(uniforms, desc.dryHull);
+    uniforms.view = glm::vec4(pixelAngle, caustics, 0.0f, 0.0f);
+    return uniforms;
+}
+
 bool WaterRenderer::draw(gpu::CommandBuffer& commands, const gpu::Texture& hdr, const gpu::Texture& depth,
                          bool storeDepth, const water::WaterDesc& desc, const Draw& draw, RenderStats& stats) {
     if (!ready() || !m_displacement || !m_behind || !m_fullIndices || !draw.linearClamp || !draw.pointClamp ||
@@ -1236,33 +1274,7 @@ bool WaterRenderer::draw(gpu::CommandBuffer& commands, const gpu::Texture& hdr, 
         wd.sheet = m_sheet;
     }
     if (desc.bounded()) wd.bounds = glm::vec4(desc.centre, desc.halfExtent);
-    const auto& hull = desc.dryHull;
-    const auto& pose = hull.transform;
-    if (hull.halfLength > 0 && hull.halfHeight > 0 && (desc.bounded() || m_hullPipeline)) {
-        const auto& w = hull.halfWidths;
-        wd.hullCentre = glm::vec4(glm::vec3(pose[3]), hull.halfLength);
-        wd.hullRight = glm::vec4(glm::vec3(pose[0]), w[0]);
-        wd.hullUp = glm::vec4(glm::vec3(pose[1]), hull.halfHeight);
-        wd.hullAft = glm::vec4(glm::vec3(pose[2]), 2.f / hull.halfLength);
-        wd.hullWidths = glm::vec4(w[1], w[2], w[3], w[4]);
-        // Upright sides are a vee as wide at the bottom as at the top.
-        const auto& keel = hull.veeHeight > 0 ? hull.keelWidths : hull.halfWidths;
-        wd.hullVee = glm::vec4(keel[0], hull.veeHeight > 0 ? 1.f / hull.veeHeight : 0.f, hull.halfLength, 0.f);
-        wd.hullKeel = glm::vec4(keel[1], keel[2], keel[3], keel[4]);
-        static_assert(std::tuple_size_v<decltype(hull.shelves)> == glm::vec4::length());
-        for (int i = 0; i < glm::vec4::length(); ++i) {
-            const auto& shelf = hull.shelves[i];
-            if (shelf.outer <= 0 || shelf.stern <= shelf.bow) continue;
-            wd.hullVee.z = std::max({wd.hullVee.z, -shelf.bow, shelf.stern});
-            wd.hullVee.w = std::max(wd.hullVee.w, shelf.outer);
-            wd.shelfInner[i] = shelf.inner;
-            wd.shelfSlope[i] = shelf.innerSlope;
-            wd.shelfOuter[i] = shelf.outer;
-            wd.shelfBottom[i] = shelf.bottom;
-            wd.shelfBow[i] = shelf.bow;
-            wd.shelfStern[i] = shelf.stern;
-        }
-    }
+    if (desc.bounded() || m_hullPipeline) placeHull(wd, desc.dryHull);
     // On the open sea only the way the wind blows, for the ripples.
     const float windLength = glm::length(desc.sea.windDirection);
     wd.basin = glm::vec4(-1.0f, windLength > 1e-4f ? desc.sea.windDirection / windLength : glm::vec2(1.0f, 0.0f), 0.0f);

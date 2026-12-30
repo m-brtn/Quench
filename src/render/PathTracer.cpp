@@ -75,7 +75,8 @@ void PathTracer::release() {
 }
 
 const gpu::Texture& PathTracer::render(gpu::CommandBuffer& commands, RayTracing& rays, shader::RayHitUniforms uniforms,
-                                       const shader::LightUniforms& lights, std::uint64_t state, int bounces,
+                                       const shader::LightUniforms& lights,
+                                       const shader::PathWaterUniforms& water, std::uint64_t state, int bounces,
                                        int maxSamples, const gpu::Sampler& point, const gpu::Texture& stars) {
     if (state != m_state) {
         m_state = state;
@@ -90,11 +91,12 @@ const gpu::Texture& PathTracer::render(gpu::CommandBuffer& commands, RayTracing&
         .texture = m_accumulation[std::size_t(write)], .load = gpu::LoadOp::DontCare, .cycle = true};
     if (gpu::RenderPass pass = commands.beginRenderPass(color)) {
         pass.bindPipeline(m_pipelines[surfaces ? 1 : 0][rays.normalMaps() ? 1 : 0]);
-        rays.bindHits(pass, false);
-        pass.bindSampler(ShaderStage::Fragment, 7, {m_accumulation[std::size_t(m_index)], point});
-        pass.bindSampler(ShaderStage::Fragment, 8, {stars, point});
+        rays.bindHits(pass, false, {}, true);
+        pass.bindSampler(ShaderStage::Fragment, 10, {m_accumulation[std::size_t(m_index)], point});
+        pass.bindSampler(ShaderStage::Fragment, 11, {stars, point});
         pass.pushUniforms(ShaderStage::Fragment, 1, uniforms);
         pass.pushUniforms(ShaderStage::Fragment, 2, lights);
+        pass.pushUniforms(ShaderStage::Fragment, 3, water);
         pass.draw(3);
         pass.end();
     }

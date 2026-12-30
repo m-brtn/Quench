@@ -12,6 +12,7 @@
 #include <quench/water/Water.h>
 #include <quench/weather/Weather.h>
 
+#include <glm/ext/matrix_clip_space.hpp>
 #include <glm/ext/matrix_transform.hpp>
 
 #include <algorithm>
@@ -2718,6 +2719,95 @@ QUENCH_TEST(renderer_water_traces_the_sun) {
     settings.shadowCascades = 0;
     renderer->setSettings(settings);
     CHECK(sample() > shadow + 30.f, "no stale mask with shadows disabled");
+}
+
+// The path tracer meets the water too: still water over a pale bed and over the deep has the colours of the real-time
+// frame, a red box over it is mirrored in it, the inside of a dry hull has none, and the mean stands while the time does.
+QUENCH_TEST(renderer_path_tracer_water) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings(Water::Medium);
+    settings.pathTracer = true;
+    settings.pathBounces = 4;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    if (!renderer->effects().pathTracer) QUENCH_SKIP("no ray tracing: no path tracer");
+    CHECK(renderer->effects().water == Water::Medium, "the path tracer keeps the water");
+    Scene scene(device);
+    scene.addLight({.type = LightType::Directional,
+                    .color = glm::vec3(3.0f),
+                    .direction = glm::normalize(glm::vec3(0.4f, -0.8f, 0.2f))});
+    auto plane = scene.addMesh(planeMesh(glm::vec2(8.0f)).desc());
+    auto box = scene.addMesh(boxMesh(glm::vec3(1.0f)).desc());
+    REQUIRE(plane && box, "meshes");
+    // The bed under the left half of the view.
+    scene.addInstance(
+        {.mesh = *plane,
+         .material = scene.addMaterial({.baseColor = glm::vec4(0.7f, 0.65f, 0.5f, 1.0f), .roughness = 1.0f}),
+         .transform = glm::translate(glm::mat4(1.0f), glm::vec3(-8.0f, -1.5f, 0.0f)),
+         .waterBed = true});
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 0.0f;
+    desc.sea.swellHeight = 0.0f;
+    desc.look.foam = 0.0f;
+    scene.setWater(desc);
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const View down{.view = glm::lookAt(glm::vec3(0, 14, 0), glm::vec3(0), glm::vec3(0, 0, -1)),
+                    .fovY = 0.7f,
+                    .nearPlane = 0.1f,
+                    .time = 5.0};
+    const auto traced = [&](const View& view, int samples) {
+        std::vector<Rgba8> pixels;
+        for (int i = 0; i < samples; ++i) pixels = renderOnce(device, *renderer, scene, view, *target);
+        return pixels;
+    };
+    const std::vector<Rgba8> paths = traced(down, 192);
+    CHECK(renderer->stats().pathSamples == 192 && renderer->stats().water == Water::Medium,
+          "%u samples in the mean on still time", renderer->stats().pathSamples);
+    settings.pathTracer = false;
+    renderer->setSettings(settings);
+    const std::vector<Rgba8> raster = traced(down, 2);
+    const glm::vec3 shoal = meanAround(paths, 20, 48), deep = meanAround(paths, 76, 48);
+    const glm::vec3 shoalRaster = meanAround(raster, 20, 48), deepRaster = meanAround(raster, 76, 48);
+    std::printf("  over the bed: paths %.0f %.0f %.0f, raster %.0f %.0f %.0f; the deep: paths %.0f %.0f %.0f, raster "
+                "%.0f %.0f %.0f\n",
+                double(shoal.r), double(shoal.g), double(shoal.b), double(shoalRaster.r), double(shoalRaster.g),
+                double(shoalRaster.b), double(deep.r), double(deep.g), double(deep.b), double(deepRaster.r),
+                double(deepRaster.g), double(deepRaster.b));
+    CHECK(glm::distance(shoal, shoalRaster) < 36.0f, "the shallows look as in the real-time frame");
+    CHECK(glm::distance(deep, deepRaster) < 24.0f, "the deep looks as in the real-time frame");
+    CHECK(glm::distance(shoal, deep) > 30.0f, "the bed shows through the water");
+
+    // A box over the deep, mirrored; then a dry hull where its image was.
+    settings.pathTracer = true;
+    renderer->setSettings(settings);
+    scene.addInstance({.mesh = *box,
+                       .material = scene.addMaterial({.emissive = glm::vec3(20.0f, 0.0f, 0.0f)}),
+                       .transform = glm::translate(glm::mat4(1.0f), glm::vec3(8.0f, 1.5f, -6.0f))});
+    const View across{.view = glm::lookAt(glm::vec3(8, 1.5f, 6), glm::vec3(8, 0, -2), glm::vec3(0, 1, 0)),
+                      .fovY = 0.9f,
+                      .nearPlane = 0.1f,
+                      .time = 5.0};
+    // The mirrored box's middle: the ray to its image at y = -1.5.
+    const glm::vec4 clip = glm::perspective(across.fovY, 1.0f, 0.1f, 100.0f) * across.view * glm::vec4(8, -1.5f, -6, 1);
+    const int row = int((0.5f - 0.5f * clip.y / clip.w) * float(kSize));
+    const glm::vec3 image = meanAround(traced(across, 64), 48, row, 2);
+    CHECK(image.r > 1.5f * image.b, "the box in the water: %.0f %.0f %.0f", double(image.r), double(image.g),
+          double(image.b));
+    desc.dryHull = {.transform = glm::translate(glm::mat4(1.0f), glm::vec3(8, 0, 0)),
+                    .halfLength = 3.0f,
+                    .halfHeight = 1.0f,
+                    .halfWidths = {2, 2, 2, 2, 2}};
+    scene.setWater(desc);
+    const glm::vec3 dry = meanAround(traced(across, 64), 48, row, 2);
+    CHECK(dry.r < 1.2f * dry.b + 4.0f, "no water in the hull: %.0f %.0f %.0f", double(dry.r), double(dry.g),
+          double(dry.b));
+
+    // The waves move with the time: the mean starts again.
+    View later = across;
+    later.time = 5.1;
+    traced(later, 1);
+    CHECK(renderer->stats().pathSamples == 1, "restarted: %u samples", renderer->stats().pathSamples);
 }
 
 QUENCH_TEST(effects_water_falls_back) {

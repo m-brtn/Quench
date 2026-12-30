@@ -9,8 +9,15 @@
 // probability of their transparency. The sky is seen without the sun disc after the first bounce (the sun comes by
 // its shadow rays), so mirrors show no sun disc. Uses ray queries: compiled by DXC.
 //
-// Bindings: those of RayHit.hlsli with QUENCH_RT_SAMPLERS 9 (raylight.hlsl includes it so for pt_fs); sampler 7 the
-// accumulation so far, 8 the star catalogue.
+// The scene's water (RaySea.hlsli knows where it stands; it is not in the top level): a path that comes to its surface
+// goes on as the mirrored or the bent ray, chosen by the Fresnel reflectance, about the slope of its waves with the
+// spread of those narrower than the ray. In the water the light falls off with the way, what the water scatters toward
+// the eye is added from the formula of water.hlsl (no scattered paths: its colour is that of the real-time frame), and
+// what lies there gets the sun bent at the surface and gathered by the waves (caustics). A wake's foam is a white,
+// diffuse surface. Between two places over the water lies the frame's fog and haze.
+//
+// Bindings: those of RayHit.hlsli with QUENCH_RT_SAMPLERS 12 (raylight.hlsl includes it so for pt_fs); samplers 7 to 9
+// those of RaySea.hlsli, 10 the accumulation so far, 11 the star catalogue; uniform 3 PathWaterUniforms.
 
 #ifndef QUENCH_PATH_TRACE_HLSLI
 #define QUENCH_PATH_TRACE_HLSLI
@@ -20,8 +27,12 @@
 #include "RayHit.hlsli"
 #include "NightSky.hlsli"
 
-Texture2D<float4> accumulationTex : QUENCH_TEXTURE(7);
-SamplerState accumulationSampler : QUENCH_SAMPLER(7);
+Texture2D<float4> accumulationTex : QUENCH_TEXTURE(10);
+SamplerState accumulationSampler : QUENCH_SAMPLER(10);
+cbuffer PathWaterBlock : QUENCH_UNIFORM(3) {
+    PathWaterUniforms wd;
+};
+#include "WaterHull.hlsli"
 
 // Smith's masking of GGX for one direction (alpha = roughness^2).
 float ptSmithG1(float NdotX, float alpha) {
@@ -87,6 +98,118 @@ float3 ptLocalLight(LocalLight light, float3 P, out float3 L, out float distance
 
 float ptPowerHeuristic(float a, float b) { return a * a / max(a * a + b * b, 1e-30); }
 
+// ---------------------------------------------------------------- the water
+
+static const float kPtWaterIndex = 1.333;
+
+// How much longer the sun's light travels in the water than straight down.
+float ptSunSlant() {
+    const float y = quenchFrame.sunDir.y;
+    return 1.0 / sqrt(1.0 - (1.0 - y * y) / 1.777);
+}
+
+// The surface's height at a place (world y).
+float ptSeaHeight(float2 xz) { return rtHit.sea.x + rtSeaNear(xz, 0.0).x; }
+
+// Fresnel's reflectance of the surface for light that comes from one side of it. `eta`: the index of the side it comes
+// from over that of the other. `cosine`: of the angle it comes in at. `bent`: the cosine on the other side.
+float ptWaterFresnel(float cosine, float eta, out float bent) {
+    const float k = 1.0 - eta * eta * (1.0 - cosine * cosine);
+    bent = sqrt(max(k, 0.0));
+    if (k <= 0.0) return 1.0;
+    const float a = (eta * cosine - bent) / (eta * cosine + bent), b = (cosine - eta * bent) / (cosine + eta * bent);
+    return 0.5 * (a * a + b * b);
+}
+
+// The surface's normal at a place (up) for a ray that covers `spread` of it: the slope of the waves it resolves, and a
+// random one of those it does not. `mean`: without that random part, `rough`: its mean square slope.
+float3 ptWaterNormal(float2 xz, float depth, float4 spread, inout uint seed, out float3 mean, out float rough) {
+    const float2 slope = rtSeaSlope(xz, depth, spread, rough);
+    mean = normalize(float3(-slope.x, 1.0, -slope.y));
+    const float r = sqrt(-rough * log(max(1.0 - rtRandom(seed), 1e-6)));
+    const float a = 6.2831853 * rtRandom(seed);
+    const float2 s = slope + r * float2(cos(a), sin(a));
+    return normalize(float3(-s.x, 1.0, -s.y));
+}
+
+// What the water between two places leaves of the light, and what it scatters toward `origin` on the way (waterVeil()
+// of water.hlsl, which has the derivation).
+void ptVeil(float3 origin, float3 ray, float distance, bool within, inout float3 throughput, inout float3 radiance) {
+    const float2 mid = origin.xz + ray.xz * min(0.5 * distance, 10.0);
+    const QuenchWaterOptics medium = quenchWaterAt(rtHit.seaOptics, mid.x, mid.y);
+    const float3 extinction = medium.absorption.rgb + medium.scattering.rgb;
+    const float3 deep = 0.33 * medium.scattering.rgb / max(extinction, 1e-6);
+    const float3 L = quenchFrame.sunDir.xyz;
+    const float slant = ptSunSlant();
+    const float depth = max(rtHit.sea.x - origin.y, 0.0);
+    const float sunRate = max(1.0 - slant * ray.y, 0.08), skyRate = max(1.0 - ray.y, 0.08);
+    float3 sun = float3(0.0, 0.0, 0.0);
+    [branch] if (quenchFrame.sunDir.w > 0.0 && L.y > 0.0) {
+        const float3 bent = normalize(float3(L.x / kPtWaterIndex, 1.0 / slant, L.z / kPtWaterIndex));
+        // The shadow of what stands over the water: where the ray's light comes from, not far under the surface.
+        const float3 from = float3(mid.x, rtHit.sea.x + 0.03, mid.y);
+        sun = quenchFrame.sunColor.rgb * quenchOvercastSun(from) * rtVisibility(from, L, 1e4) * (L.y / QUENCH_PI) *
+              (within ? 1.0 + 2.5 * pow(saturate(dot(ray, bent)), 6.0) : 1.0);
+    }
+    float3 added = deep * (sun * exp(-extinction * (slant * depth)) * (1.0 - exp(-extinction * (sunRate * distance))) /
+                               sunRate +
+                           quenchFrame.skyAmbient.rgb * exp(-extinction * depth) *
+                               (1.0 - exp(-extinction * (skyRate * distance))) / skyRate);
+    // `deep` is what leaves a deep sea upward, light scattered more than once included. The sums above have half of it for
+    // a ray from the air, whose light goes down and comes back; from within as waterVeil().
+    added *= within ? 1.8 : 2.0;
+    radiance += throughput * added;
+    throughput *= exp(-extinction * distance);
+}
+
+// The sun's light on what lies `below` m under the surface, over what flat water would give it (waterCaustics() of
+// water.hlsl for the open sea).
+float ptCaustics(float3 bed, float below, float slant) {
+    if (wd.view.y <= 0.0 || below < 0.03 || quenchFrame.sunDir.y < 0.05) return 1.0;
+    const float2 at = bed.xz + quenchFrame.sunDir.xz * (below * slant / kPtWaterIndex);
+    const float depth = rtSeaDepth(at), modes = rtHit.seaGrid.x;
+    float hxx = 0.0, hzz = 0.0, hxz = 0.0;
+    for (int c = rtHit.seaBounds.z > 0.0 ? 0 : 1; c < int(rtHit.sea.y); ++c) {
+        const float texels = rtHit.seaPatches[c] * modes;
+        const float lod = log2(max(0.05 * below * texels, 1.0));
+        [branch] if (texels > 0.0 && lod < log2(modes) - 1.0) {
+            const float step = exp2(lod) / texels;
+            const float2 uv = at * rtHit.seaPatches[c] + 0.5 / modes, o = float2(step * rtHit.seaPatches[c], 0.0);
+            const float2 x1 = rtWaves.SampleLevel(rtWavesSampler, float3(uv + o.xy, float(c)), lod).xy;
+            const float2 x0 = rtWaves.SampleLevel(rtWavesSampler, float3(uv - o.xy, float(c)), lod).xy;
+            const float2 z1 = rtWaves.SampleLevel(rtWavesSampler, float3(uv + o.yx, float(c)), lod).xy;
+            const float2 z0 = rtWaves.SampleLevel(rtWavesSampler, float3(uv - o.yx, float(c)), lod).xy;
+            const float share = rtHit.seaGrid.y > 0.5 ? quenchWaterShoal(depth, rtHit.seaShoal[c]) : 1.0;
+            const float scale = 0.5 / step * share;
+            hxx += (x1.x - x0.x) * scale;
+            hzz += (z1.y - z0.y) * scale;
+            hxz += 0.5 * ((x1.y - x0.y) + (z1.x - z0.x)) * scale;
+        }
+    }
+    const float g = 0.25 * below * slant * wd.view.y;
+    const float spread = (1.0 + g * hxx) * (1.0 + g * hzz) - g * g * hxz * hxz;
+    return lerp(1.0, 0.92 * min(1.0 / max(abs(spread), 0.15), 5.0), saturate(below / 0.15));
+}
+
+// The sun on something under the water: its direction there, and its light on a face that turns to it.
+float3 ptSunUnderWater(float3 P, out float3 L) {
+    const float3 sun = quenchFrame.sunDir.xyz;
+    L = sun;
+    if (sun.y < 0.02) return float3(0.0, 0.0, 0.0);
+    const float slant = ptSunSlant();
+    L = normalize(float3(sun.x / kPtWaterIndex, 1.0 / slant, sun.z / kPtWaterIndex));
+    const float below = max(ptSeaHeight(P.xz) - P.y, 0.0), way = below * slant;
+    const float3 surface = P + L * way;
+    float bent;
+    const float enters = 1.0 - ptWaterFresnel(sun.y, 1.0 / kPtWaterIndex, bent);
+    const QuenchWaterOptics medium = quenchWaterAt(rtHit.seaOptics, P.x, P.z);
+    const float3 kept = exp(-(medium.absorption.rgb + medium.scattering.rgb) * way);
+    float3 light = quenchFrame.sunColor.rgb * quenchOvercastSun(surface) * kept *
+                   (enters * sun.y / L.y * ptCaustics(P, below, slant));
+    light *= rtVisibility(P, L, way);
+    return light * rtVisibility(surface + float3(0.0, 0.01, 0.0), sun, 1e4);
+}
+
 float4 pt_fs(FullscreenOut vin) : SV_Target0 {
     const int2 p = int2(vin.position.xy);
     uint seed = rtSeed(uint2(p), uint(rtHit.path.y), 0x7f4au);
@@ -101,10 +224,108 @@ float4 pt_fs(FullscreenOut vin) : SV_Target0 {
     const int bounces = int(rtHit.path.x);
     const int lights = int(rtLights.count.z); // the nearest, as the ray hits
     const float sunCos = quenchFrame.sunDisc.w;
-    for (int bounce = 0; bounce <= bounces; ++bounce) {
-        const RtHit hit = rtTraceClosest(origin, dir, 1e5,
+    const bool sea = rtHit.sea.w > 0.0;
+    bool inWater = sea && origin.y < ptSeaHeight(origin.xz) && !waterInHull(origin) &&
+                   (rtHit.seaBounds.z <= 0.0 || all(abs(origin.xz - rtHit.seaBounds.xy) < rtHit.seaBounds.zw));
+    const bool within = inWater; // the eye is in the water
+    float cone = wd.view.x;      // how fast the ray widens (radians)
+    float travelled = 0.0;       // from the eye (m)
+    int bounce = 0;
+    // The water's surface is crossed besides the bounces: a pool's floor would be black with few of them.
+    for (int step = 0; step <= bounces + 6 && bounce <= bounces; ++step) {
+        // How far the water's surface is: from the air down to it, or from the water up.
+        float way = 1e5;
+        bool surface = false;
+        [branch] if (sea) {
+            if (inWater) {
+                surface = dir.y > 1e-3;
+                if (surface) {
+                    way = max(ptSeaHeight(origin.xz) - origin.y, 0.0) / dir.y;
+                    way = min(max(ptSeaHeight(origin.xz + dir.xz * min(way, 100.0)) - origin.y, 0.0) / dir.y, 1e4);
+                }
+            } else {
+                surface = rtSeaMet(origin, dir, bounce == 0, way) && !waterInHull(origin + dir * way);
+                if (!surface) way = 1e5;
+            }
+        }
+        const RtHit hit = rtTraceClosest(origin, dir, inWater ? min(way, 1e4) : way,
                                          QUENCH_RT_MASK_VISIBLE | QUENCH_RT_MASK_SEE_THROUGH | QUENCH_RT_MASK_EMITTER,
                                          seed);
+        const float went = hit.hit ? hit.t : surface ? way : 1e4;
+        [branch] if (inWater) {
+            ptVeil(origin, dir, went, within, throughput, radiance);
+            if (!hit.hit && !surface) break; // the deep
+        } else if (hit.hit || surface) {
+            const float4 air = fogAt(origin + dir * went, origin);
+            radiance += throughput * air.rgb * air.a;
+            throughput *= 1.0 - air.a;
+        }
+        [branch] if (!hit.hit && surface) {
+            const float3 P = origin + dir * way;
+            travelled += way;
+            const float width = cone * travelled;
+            // The piece of the water that the ray covers: longer along it.
+            const float2 along = dir.xz / max(length(dir.xz), 1e-4);
+            const float4 spread = float4(along * (width / max(abs(dir.y), 0.03)), float2(-along.y, along.x) * width);
+            float3 mean;
+            float rough;
+            float3 n = ptWaterNormal(P.xz, rtSeaDepth(P.xz), spread, seed, mean, rough);
+            const float3 V = -dir;
+            // The foam of a wake, and the bubbles under it, which send back light as milk does.
+            const float3 near = rtSeaNear(P.xz, width);
+            const float white = saturate(near.y + (1.0 - near.y) * near.z * (0.46 - 0.08 * near.z));
+            [branch] if (!inWater && rtRandom(seed) < white) {
+                const float3 albedo = 0.94 * rtHit.seaFoam.rgb;
+                [branch] if (quenchFrame.sunDir.w > 0.0 && quenchFrame.sunDir.y > 0.0) {
+                    const float3 from = P + float3(0.0, 0.03, 0.0);
+                    radiance += throughput * albedo * quenchFrame.sunColor.rgb * quenchOvercastSun(P) *
+                                rtVisibility(from, quenchFrame.sunDir.xyz, 1e4) *
+                                (saturate(dot(mean, quenchFrame.sunDir.xyz)) / QUENCH_PI);
+                }
+                throughput *= albedo;
+                dir = rtCosineDirection(mean, float2(rtRandom(seed), rtRandom(seed)));
+                dir.y = max(dir.y, 0.01);
+                origin = P + float3(0.0, 0.01, 0.0);
+                brdfPdf = max(dir.y, 0.0) / QUENCH_PI;
+                cone = max(cone, 0.35);
+                ++bounce;
+                continue;
+            }
+            // The normal on the side the light comes from.
+            const float side = inWater ? -1.0 : 1.0;
+            n *= side;
+            mean *= side;
+            if (dot(n, V) < 0.02) n = normalize(n + V * (0.02 - dot(n, V)));
+            const float cosine = saturate(dot(n, V)), eta = inWater ? kPtWaterIndex : 1.0 / kPtWaterIndex;
+            float bent;
+            const float F = ptWaterFresnel(cosine, eta, bent);
+            // The sun's glitter: the mirrored paths find no disc in the sky.
+            [branch] if (!inWater && quenchFrame.sunDir.w > 0.0 && quenchFrame.sunDir.y > 0.0) {
+                const float3 L = quenchFrame.sunDir.xyz, H = normalize(L + V);
+                const float NdotL = saturate(dot(mean, L)), NdotV = clamp(dot(mean, V), 0.04, 1.0);
+                const float glint = ggxSpec(saturate(dot(mean, H)), NdotV, NdotL, sqrt(sqrt(rough + 0.0008))) * NdotL;
+                [branch] if (glint > 1e-5) {
+                    float unused;
+                    radiance += throughput * quenchFrame.sunColor.rgb * quenchOvercastSun(P) *
+                                (glint * ptWaterFresnel(saturate(dot(V, H)), eta, unused)) *
+                                rtVisibility(P + float3(0.0, 0.03, 0.0), L, 1e4);
+                }
+            }
+            if (rtRandom(seed) < F) {
+                dir = reflect(dir, n);
+                dir.y = side * max(side * dir.y, 0.005);
+            } else {
+                dir = eta * dir + (eta * cosine - bent) * n;
+                dir.y = -side * max(-side * dir.y, 0.005);
+                inWater = !inWater;
+            }
+            dir = normalize(dir);
+            origin = P;
+            brdfPdf = 0.0; // the lamps' shapes are met as the camera meets them
+            cone += sqrt(0.5 * rough);
+            continue;
+        }
+        travelled += hit.t;
         if (!hit.hit) {
             const float3 sky = quenchCloudySky(dir);
             radiance += throughput * (bounce == 0 ? quenchVisibleSky(sky, dir) : sky);
@@ -115,7 +336,7 @@ float4 pt_fs(FullscreenOut vin) : SV_Target0 {
         // (and with its range window, as its light) after a bounce. Shapes reflect nothing.
         if (s.light > 0) {
             if (s.back) break;
-            if (bounce == 0) {
+            if (bounce == 0 || brdfPdf <= 0.0) {
                 radiance += throughput * s.emissive;
                 break;
             }
@@ -143,8 +364,13 @@ float4 pt_fs(FullscreenOut vin) : SV_Target0 {
         const float passing = luminance(s.through) / max(luminance(s.through) + luminance(s.albedo), 1e-6);
         const float3 far = s.position - N * (0.0005 * max(hit.t, 1.0));
 
+        [branch] if (inWater && quenchFrame.sunDir.w > 0.0) {
+            float3 L;
+            const float3 sunLight = ptSunUnderWater(P, L);
+            if (dot(N, L) > 0.0) radiance += throughput * rtDirectLight(s, V, L, sunLight);
+        }
         // The sun: a random point of its disc.
-        if (quenchFrame.sunDir.w > 0.0) {
+        if (!inWater && quenchFrame.sunDir.w > 0.0) {
             const float3 sun = quenchFrame.sunDir.xyz;
             const float3 T = rtPerpendicular(sun);
             const float3 B = cross(sun, T);
@@ -203,7 +429,8 @@ float4 pt_fs(FullscreenOut vin) : SV_Target0 {
         // The next direction: GGX visible normals or the cosine lobe, for a thin surface also over its other side.
         float3 next;
         origin = P;
-        if (rtRandom(seed) < specular) {
+        const bool mirrored = rtRandom(seed) < specular;
+        if (mirrored) {
             const float2 u = float2(rtRandom(seed), rtRandom(seed));
             if (s.anisotropy > 0.0) {
                 float3 T, B;
@@ -238,7 +465,9 @@ float4 pt_fs(FullscreenOut vin) : SV_Target0 {
             if (rtRandom(seed) > survive) break;
             throughput /= survive;
         }
+        cone = max(cone, mirrored ? s.roughness * s.roughness : 0.35);
         dir = next;
+        ++bounce;
     }
     radiance = min(radiance, (float3)1e4);
     const float n = rtHit.path.y;

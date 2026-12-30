@@ -114,20 +114,16 @@ float3 rtSkyAt(float3 direction, float roughness) {
 // How much longer than wide the hardware's anisotropic filter makes a piece of the water at most.
 static const float kRtSeaAnisotropy = 8.0;
 
-// The light that comes back from the water at P (on its surface) against `direction`. `spread`: the piece of it that the
-// ray stands for, xy and zw its two edges (world xz, m): narrower waves are not seen one by one, they roughen the
-// surface. `lights`: how many of the frame's lights shine on it. `sunlit`: how much of the sun reaches it.
-float3 rtSeaSeen(float3 P, float3 direction, float4 spread, int lights, out float sunlit) {
-    sunlit = 0.0;
-    const float3 V = -direction;
-    const float depth = rtSeaDepth(P.xz);
+// The slope of the water's waves at a place over a piece of it (`spread`, as rtSeaSeen() has it), and in `rough` the
+// mean square slope of the waves narrower than that.
+float2 rtSeaSlope(float2 xz, float depth, float4 spread, out float rough) {
     const int held = int(rtHit.sea.y);
     const float modes = rtHit.seaGrid.x;
     const float2 edges = float2(length(spread.xy), length(spread.zw));
     const float longer = max(edges.x, edges.y);
     const float shorter = max(min(edges.x, edges.y), longer / kRtSeaAnisotropy);
     float2 slope = float2(0.0, 0.0);
-    float rough = rtHit.sea.z;
+    rough = rtHit.sea.z;
     for (int c = 0; c < 4; ++c) {
         const float scale = rtHit.seaPatches[c];
         if (scale <= 0.0) continue;
@@ -136,11 +132,26 @@ float3 rtSeaSeen(float3 P, float3 direction, float4 spread, int lights, out floa
         const float2 lod = log2(max(float2(shorter, longer) * (scale * modes), 1.0));
         const float2 seen = c < held ? saturate(1.0 - lod / log2(modes)) : float2(0.0, 0.0);
         [branch] if (seen.x > 0.05 && share > 0.0)
-            slope += rtWaves.SampleGrad(rtWavesSampler, float3(P.xz * scale + 0.5 / modes, float(c)),
+            slope += rtWaves.SampleGrad(rtWavesSampler, float3(xz * scale + 0.5 / modes, float(c)),
                                         spread.xy * scale, spread.zw * scale).xy * share;
         rough += rtHit.seaSlopes[c] * share * share * (1.0 - 0.5 * (seen.x + seen.y));
     }
     rough = clamp(rough, 1e-4, 0.4);
+    return slope;
+}
+
+// The light that comes back from the water at P (on its surface) against `direction`. `spread`: the piece of it that the
+// ray stands for, xy and zw its two edges (world xz, m): narrower waves are not seen one by one, they roughen the
+// surface. `lights`: how many of the frame's lights shine on it. `sunlit`: how much of the sun reaches it.
+float3 rtSeaSeen(float3 P, float3 direction, float4 spread, int lights, out float sunlit) {
+    sunlit = 0.0;
+    const float3 V = -direction;
+    const float depth = rtSeaDepth(P.xz);
+    const float2 edges = float2(length(spread.xy), length(spread.zw));
+    const float longer = max(edges.x, edges.y);
+    const float shorter = max(min(edges.x, edges.y), longer / kRtSeaAnisotropy);
+    float rough;
+    const float2 slope = rtSeaSlope(P.xz, depth, spread, rough);
     float3 n = normalize(float3(-slope.x, 1.0, -slope.y));
     const float facing = dot(n, V);
     if (facing < 0.04) n = normalize(n + V * (0.04 - facing));

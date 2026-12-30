@@ -96,7 +96,7 @@ ActiveEffects selectEffects(const RenderSettings& settings, const DeviceSupport&
         e.particles = settings.particles == ParticleSimulation::Gpu && support.particleCompute
                           ? ParticleSimulation::Gpu
                           : ParticleSimulation::Cpu;
-    if (settings.water != Water::Off && support.water && !e.pathTracer) {
+    if (settings.water != Water::Off && support.water) {
         e.water = settings.water;
         e.waterCompute = settings.waterCompute && support.waterCompute;
         e.waterRayReflections =

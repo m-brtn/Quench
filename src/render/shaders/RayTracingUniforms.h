@@ -118,6 +118,26 @@ struct QUENCH_ALIGN16 RayHitUniforms {
     float4 gather;
 };
 
+// The water of the path tracer besides RayHitUniforms (PathTrace.hlsli): the dry inside of a hull, with the names and
+// the meaning of WaterDrawUniforms (WaterHull.hlsli reads either).
+struct QUENCH_ALIGN16 PathWaterUniforms {
+    float4 hullCentre; // w: half length (0: no hull)
+    float4 hullRight;
+    float4 hullUp;
+    float4 hullAft;
+    float4 hullWidths;
+    float4 hullVee;
+    float4 hullKeel;
+    float4 shelfInner;
+    float4 shelfSlope;
+    float4 shelfOuter;
+    float4 shelfBottom;
+    float4 shelfBow;
+    float4 shelfStern;
+    // x: the angle a pixel sees (radians), y: the caustics' strength (0: none), zw: unused
+    float4 view;
+};
+
 // A mesh for rthin.hlsl.
 struct QUENCH_ALIGN16 RayThinUniforms {
     float4 mesh; // x: first index in the index table, y: its vertices (RayInstanceData::geometry.y), both asuint(),
