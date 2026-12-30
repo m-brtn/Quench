@@ -1,5 +1,5 @@
 // The reference path tracer of quench::render::Renderer (RenderSettings::pathTracer; docs/render.md, "Path tracer"):
-// one path per pixel and frame through a random point of the pixel, accumulated into a running mean until the
+// one path per pixel and frame through the frame's jittered point of the pixel, accumulated into a running mean until the
 // camera, the scene or the settings change. At each hit: the emissive light, the sun (a random point of its disc,
 // with a shadow ray) and one local light chosen at random (with a shadow ray toward a point of its sphere, or of an
 // area light's shape), then the next direction from the standard surface's BRDF (GGX visible normals, anisotropic
@@ -10,14 +10,14 @@
 // its shadow rays), so mirrors show no sun disc. Uses ray queries: compiled by DXC.
 //
 // The scene's water (RaySea.hlsli knows where it stands; it is not in the top level): a path that comes to its surface
-// goes on as the mirrored or the bent ray, chosen by the Fresnel reflectance, about the slope of its waves with the
+// goes on as the mirrored or the bent ray, chosen by the Fresnel reflectance (from the eye as both, in turn), about the slope of its waves with the
 // spread of those narrower than the ray. In the water the light falls off with the way, what the water scatters toward
 // the eye is added from the formula of water.hlsl (no scattered paths: its colour is that of the real-time frame), and
 // what lies there gets the sun bent at the surface and gathered by the waves (caustics). A wake's foam is a white,
 // diffuse surface. Between two places over the water lies the frame's fog and haze.
 //
 // Bindings: those of RayHit.hlsli with QUENCH_RT_SAMPLERS 13 (raylight.hlsl includes it so for pt_fs); samplers 7 to 9
-// those of RaySea.hlsli, 10 the accumulation so far, 11 the star catalogue; uniform 3 PathWaterUniforms.
+// those of RaySea.hlsli, 10 the accumulation so far, 11 the star catalogue, 12 the albedo of the prepass, which has the first surface; uniform 3 PathWaterUniforms.
 
 #ifndef QUENCH_PATH_TRACE_HLSLI
 #define QUENCH_PATH_TRACE_HLSLI

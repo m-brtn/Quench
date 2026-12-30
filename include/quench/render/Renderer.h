@@ -307,8 +307,8 @@ struct RenderSettings {
     RayDenoiser rayDenoiser = RayDenoiser::Temporal;
     // The reference path tracer (gpu::Caps::rayTracing): every frame adds one path per pixel to a running mean of
     // the scene's light, until pathSamples or a change of the camera, the scene or the settings, in place of the
-    // whole frame up to bloom (no TAA, no game passes before PostHdr). For comparing the real-time effects with,
-    // not for play: docs/render.md, "Path tracer".
+    // whole frame up to bloom (no TAA, no game passes before PostHdr). For comparing the real-time effects with.
+    // With Upscaling::TemporalDenoised each frame is finished by itself instead: docs/render.md, "Path tracer".
     bool pathTracer = false;
     int pathBounces = 4;    // 1..16
     int pathSamples = 1024; // the mean stops changing after this many

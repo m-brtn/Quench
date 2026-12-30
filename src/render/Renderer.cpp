@@ -855,6 +855,7 @@ struct RendererImpl {
     const ShaderTable* rayHitShaders = nullptr; // the surfaces' quench_add_ray_hits() set (SurfaceDesc)
     std::vector<RayCaster> rayCasters;
     PathTracer pathTracer;
+    glm::mat4 pathView{1.0f}; // the camera that its mean stands for
     bool pathTracerTried = false;
     // The screen-space effects (AmbientOcclusion::ScreenSpace, and the fallbacks of the traced effects)
     ScreenSpace screenSpace;
@@ -5512,7 +5513,12 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     if (pathFrame) {
         // ---- 2. The path tracer's mean in place of the HDR pass (sky, lights and materials as the hits see them)
         StateHash h;
-        h.add(fu.viewProjStable);
+        // A camera on a spring creeps on by hundredths of a millimetre for a second: that is still the same picture.
+        float turned = 0.0f;
+        for (int k = 0; k < 3; ++k) turned = std::max(turned, glm::length(glm::vec3(invView[k] - pathView[k])));
+        if (turned > 1e-5f || glm::length(glm::vec3(invView[3] - pathView[3])) > 1e-3f) pathView = invView;
+        h.add(pathView);
+        h.add(proj);
         h.add(fu.screen);
         h.add(fu.skyZenith);
         h.add(fu.skyHorizon);

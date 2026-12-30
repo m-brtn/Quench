@@ -1153,7 +1153,7 @@ material.clearCoatRoughness = 0.05f; // a sharp image
   out in the other. `rt_reflect_fs` follows the rays of the pixels beside it to the same place, by the surface drawn
   there, and takes that piece of the world: the hit's textures at the level that fits it, the sea's waves filtered along
   its two sides, the finer ones as roughness.
-- Not covered: the area lights' highlights in the layer, the hits of rays and the path tracer.
+- Not covered: the area lights' highlights in the layer and the hits of rays. The path tracer has the layer.
 - A custom surface that fills a `QuenchSurface` itself sets `coat` (0 for none); starting from
   `quenchStandardSurface` or `(QuenchSurface)0` does it.
 
@@ -1761,21 +1761,38 @@ and 0.0760 with 100.9 and 11.8 %.
 
 ### Path tracer
 
-`RenderSettings::pathTracer` (native Metal backend; else the real-time frame): a reference to compare the real-time
-effects with, not for play. Every frame adds one path per pixel through a random point of the pixel to a running mean
-(`Rgba32Float`) until `pathSamples` (1024); a change of the camera, the environment, the lights, an instance's
-transform, a skinned pose or a material, or of `pathBounces` (4) starts it again. At each hit: the emissive light,
-the sun (a random point of its disc, with a shadow ray), one local light chosen at random (with a shadow ray), then
-the next direction from the standard surface's BRDF (GGX visible normals or a cosine lobe by the Fresnel weight),
-Russian roulette after the second bounce; translucent surfaces are crossed with the probability of their
-transparency. The mean replaces the HDR pass and TAA (no game passes before `PostHdr`); bloom and tone mapping
-follow. MetalFX's temporal scalers have nothing to resolve then: they become the spatial one below render scale 1,
-or bilinear. Hits on custom surfaces use the material's values, or their own function where they have ray hits
-(the demo's checker ground has them). Test
-`renderer_path_tracer_furnace`: a white sphere under a uniform sky of radiance 1 reads 0.992 in the middle, 0.962
-half way out and 0.863 at the silhouette pixel (sky 0.999): the BRDF's Fresnel and single-scattering GGX lose a few
-percent toward grazing views, as in the raster path; the mean restarts after a move and after a new pose, not after
-the same pose set again.
+`RenderSettings::pathTracer` (native Metal backend; else the real-time frame) replaces the HDR pass. It has two uses:
+
+- **A mean**, to compare the real-time effects with. Every frame adds one path per pixel through another point of the pixels
+  to a running mean (`Rgba32Float`) until `pathSamples` (1024). A change of the camera, the environment, the lights, an
+  instance's transform, a skinned pose or a material, or of `pathBounces` (4) starts it again. So does time on a scene with
+  water: stop the clock for a still. A camera that creeps by less than a millimetre counts as standing.
+- **A live frame**, with `Upscaling::TemporalDenoised` (`ActiveEffects::pathLive`): one path per pixel and frame, finished by
+  MetalFX's denoising upscaler from the first surface's depth, motion, normal, roughness and albedo. Set `renderScale` to 0.5
+  for speed. Rain, snow and particles are drawn over it.
+
+At each hit: the emissive light, the sun (a random point of its disc, with a shadow ray), one local light chosen at random
+(with a shadow ray), then the next direction from the standard surface's BRDF (GGX visible normals or a cosine lobe by the
+Fresnel weight) or from the clear coat over it, Russian roulette after the second bounce; translucent surfaces are crossed
+with the probability of their transparency. Fog and haze lie between two places over the water. A path's brightness has a
+bound that rises with the samples, against sparks. No game passes run before `PostHdr`; bloom and tone mapping follow. For
+the mean MetalFX's temporal scalers have nothing to resolve: they become the spatial one below render scale 1, or bilinear.
+
+The first surface comes from the depth prepass: its textures at full size, what a vertex shader moved, and what no ray meets
+(`InstanceDesc::rayTraced = false`, woods of pictures for one). Later hits know nothing of those: such a wood is missing in
+the sea's mirror image. They read the hit textures of 256 x 256. Hits on custom surfaces use the material's values, or their
+own function where they have ray hits. The mean does not notice a change of an instance that no ray meets.
+
+The scene's water: a path from the eye follows both what the surface mirrors and what lies in it, later ones choose by the
+Fresnel reflectance. The surface has the slopes of the waves and of the short ripples, those narrower than the ray as spread.
+Light falls off in the water, the scattered light comes from the formula of the raster water with a shadow ray from a random
+place on the way, and the bed has caustics. Missing: whitecaps and storm foam, the slopes of a wake (its foam is there), lamps
+that shine into the water, `MaterialDesc::waterLight`, the high clouds of the visible sky.
+
+Tests on native Metal: `renderer_path_tracer_furnace`, a white sphere under a uniform sky of radiance 1, reads 0.976 in the
+middle, 0.984 half way out and 0.846 at the silhouette pixel (sky 0.999): the BRDF's Fresnel and single-scattering GGX lose
+a few percent toward grazing views, as in the raster path. `renderer_path_tracer_water` compares the colour of shallow and
+deep water with the raster frame, the live frame with the mean, and looks for a surface that no ray meets.
 
 ### Upscaling
 
@@ -1795,8 +1812,8 @@ the same pose set again.
   specular albedo (the split-sum reflectance of the roughness and the view angle), the normal and the roughness
   (`rt_denoise_inputs_fs`), denoised and scaled up in one pass in place of TAA and the engine's denoiser; the
   exposure goes in as `UpscaleDesc::exposure`. It needs something traced and TAA's inputs; otherwise it falls back
-  to `Temporal` with the engine's denoiser, or to bilinear. A frame without its inputs (the path tracer just turned
-  off) is scaled by a blit and the scaler's history reset.
+  to `Temporal` with the engine's denoiser, or to bilinear. With the path tracer it finishes
+  the live frame ([Path tracer](#path-tracer)). A frame without its inputs is scaled by a blit and the scaler's history reset.
 - Without the capability: bilinear, with the anti-aliasing the settings ask for. After MetalFX the game's `PostHdr`
   passes get the target-size image and no depth (`PassContext::depth` is empty). The scene's depth in its own, smaller
   size is in `PassContext::renderDepth`: read it by uv.
@@ -1838,10 +1855,10 @@ maps"), so a game can show them (the demo's "Frame and fallbacks" panel); it is 
 | Denoising upscaling (MetalFX) | `gpu::Caps::denoisedUpscaling`, a traced effect, TAA's inputs | temporal upscaling with the engine's denoiser, then bilinear |
 | Volumetric clouds | sampled `Rgb10a2Unorm` and `R16Float` 3D textures, a renderable `Rgb10a2Unorm` 2D array and a renderable `R16Float` 2D texture (copied into them), `Rgba16Float` targets | the 2D cloud layer |
 | Sky cube | a renderable, sampleable `Rgba16Float` cube | the sky's reflection without clouds |
-| Rain | renderable, sampleable `Rgba16Float` 2D textures and a sampleable depth format (the cascades'); not in the path tracer's frame | no rain |
+| Rain | renderable, sampleable `Rgba16Float` 2D textures and a sampleable depth format (the cascades'); not in the path tracer's mean | no rain |
 | Snow | the same as the rain | no snow |
 | Rain shafts | the rain or the snow, and clouds (they read the clouds' weather map) | none |
-| Water | a sampleable depth format, renderable and sampleable `Rgba16Float` and `Rg16Float` 2D arrays and an `R32Float` target; not in the path tracer's frame | no water |
+| Water | a sampleable depth format, renderable and sampleable `Rgba16Float` and `Rg16Float` 2D arrays and an `R32Float` target | no water |
 | The water's waves on the GPU | `gpu::Caps::computeShaders` and their compute pipelines | on the CPU, 64 modes per side at most |
 | The water's shores (the bed map) | a renderable and sampleable `R16Float` 2D array and a sampleable depth format; instances marked as the bed | the sea as deep everywhere: the waves whole to the waterline, no surf |
 | [Ray-traced water reflections](water.md#ray-traced-reflections-on-nearby-water) | `waterRayReflections`, `waterReflections`, Medium or High water and ray lighting | screen space and the sky |
@@ -2237,14 +2254,14 @@ through MoltenVK and the native Metal backend, and `scene_assets_blend_shapes`.
   history's 32 frames; its third a-trous pass blurs the indirect light over about 15 pixels on one plane. Without ray tracing local lights are unshadowed unless
   `localShadowMapSize` is set; the point and spot lights' shadow maps are hard (a 4 x 4 filter, not softened by
   `sourceRadius`), the area lights' soft by an estimate (one mean blocker depth per pixel) and missing on transparent
-  surfaces, and all of them dither translucent casters. The path tracer has no refraction, and its translucency is
-  a coin flip.
+  surfaces, and all of them dither translucent casters. The path tracer refracts in the scene's
+  water only, and its translucency is a coin flip.
 - Area lights: a tube's LTC has no end caps (-4.7 % against the integral for a 1.2 m tube of 5 cm); the traced
   shadow is the light's mean visibility, not weighted over the shape; anisotropic surfaces take the LTC with a bent
   normal and the mean roughness; rays do not see the shapes' emission in the real-time frame; at most 8 area lights
   per frame. The path tracer's light samples use the Karis G term and its BRDF samples the exact Smith G1 (-2.4 %
   on the disk test).
-- Clear coat: ray hits and the path tracer do not know it (a lacquered hull in a mirror is its paint), and an area
+- Clear coat: ray hits outside the path tracer do not know it (a lacquered hull in a mirror is its paint), and an area
   light has no highlight of its own in it. Only the nearest pane of a pixel has a traced mirror image. The panes
   behind it take the sky cube.
 - Mirror images in lacquer are traced for half of the blocks of a frame. Where the history is lost (a cut, the edge
