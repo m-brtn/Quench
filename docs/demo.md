@@ -217,7 +217,7 @@ count of fallbacks, "Use section defaults" (gives every option back) and how man
 
 | Group | Options (keys in `settings.json`) |
 |---|---|
-| Anti-aliasing and resolution | anti-aliasing `aa` (none, FXAA, TAA), sharpen `sharpen` (0 to 1), render scale `scale` (0.25 to 1), upscaling `upscaling` (bilinear, MetalFX spatial, MetalFX temporal, MetalFX denoising) |
+| Anti-aliasing and resolution | anti-aliasing `aa` (none, FXAA, TAA), sharpen `sharpen` (0 to 1), render scale `scale` (0.25 to 1), upscaling `upscaling` (bilinear, MetalFX spatial, MetalFX temporal, MetalFX denoising), texture filter `texture_filter` (bilinear, trilinear, anisotropic) with `texture_anisotropy` (1 to 16) and `texture_upscale_bias` |
 | Sun shadows | `sun_shadows` (shadow maps, ray traced), `cascades` (0 to 4), map size `shadow_size` (512 to 4096), `shadow_distance` (m), filter `shadow_filter` (1, 4, 12 taps), translucent shadows `translucent_shadows` (transmittance map, dithered), shadow rays `shadow_rays` (1 to 8), softness `shadow_softness` (times the sun's angular radius) |
 | Ambient occlusion | `ao` (none, ray traced, screen space: GTAO), rays `ao_rays` (1 to 8; GTAO's slices), radius `ao_radius` (m), strength `ao_strength` (0 to 1), screen-space fallbacks `screen_fallbacks` (on, off: GTAO where the occlusion cannot be traced, SSR where the reflections cannot; `RenderSettings::screenSpaceFallbacks`) |
 | Ray-traced lighting | lamp shadows `local_shadows` (0 to 4 lights), their shadow maps where they are not traced `local_shadow_maps` (off, 256, 512, 1024 texels; `RenderSettings::localShadowMapSize`), reflections `reflections` (sky, ray traced, screen: SSR), their roughness limit `reflection_roughness`, indirect light `indirect` (sky, probes, ray traced, `screen`, `hybrid`, `gather`: the screen's probes, docs/render.md), probe spacing `probe_spacing` (m), probe updates `probe_updates` (1, 2, 4, 8: every probe per frame, 1/2, 1/4, 1/8 of them; `RenderSettings::probeUpdatePeriod`), probe cascades `probe_cascades` (1 to 4), probes moved out of geometry `probe_relocation` and probes in the open left out `probe_classification` (on, off), denoiser `denoiser` (spatial, temporal), path tracer `path_tracer` (on, off) and its bounces `path_bounces` (1 to 16) |
@@ -744,7 +744,7 @@ Game values a scenario can read: `section`, `sections`, `ui`, `aa` (0 none, 1 FX
 transmittance map, 1 dithered, after fallbacks), `moved`, `lights`, `render_w`, `render_h`,
 `camera_yaw`, `camera_pitch`, `camera_distance`, `clicks`, `skinned_instances`, `skinned_vertices`, `sun_shadows`
 (0 maps, 1 ray traced), `ambient_occlusion` (0 none, 1 ray traced, 2 screen space), `screen_occlusion` (GTAO ran),
-`screen_prepass_draws`, `reflections` (0 sky, 1 ray traced, 2 screen space), `screen_reflections` (SSR ran), `upscaling` (0 bilinear, 1 spatial, 2 temporal),
+`screen_prepass_draws`, `reflections` (0 sky, 1 ray traced, 2 screen space), `screen_reflections` (SSR ran), `upscaling` (0 bilinear, 1 spatial, 2 temporal), `texture_anisotropy`, `texture_mip_bias`,
 `render_scale`, `ray_instances`, `ray_builds`, `ray_refits`, `ray_hit_surfaces` (instances whose hits run
 their surface's function) (all after fallbacks), `fallbacks` (their count),
 `camera_x`, `camera_z` (the target); the demo's own: `section_ready`, `sections_ready`, `init_ms`, `switch_ms`,
@@ -778,7 +778,8 @@ of the showcase's right pair and the other characters: 1 dual quaternion, 0 line
 `load_raise SECONDS` (the wait before a step up for this run, not saved); render settings: `aa none|fxaa|taa`,
 `tone aces|agx`, `cascades`, `shadow_size`, `shadow_filter`, `shadow_distance`, `translucent_shadows map|dithered`,
 `sun_shadows maps|rt`, `shadow_rays`, `shadow_softness`, `ao none|rt`, `ao_rays`, `ao_radius`,
-`upscaling bilinear|spatial|temporal`, `scale`, `bloom`, `bloom_strength`,
+`upscaling bilinear|spatial|temporal`, `texture_filter bilinear|trilinear|anisotropic`, `texture_anisotropy`,
+`texture_upscale_bias`, `scale`, `bloom`, `bloom_strength`,
 `sky`, `dither`, `sharpen`, `vignette`; otherwise the section's options, for the physics section `wind` (m/s at 10 m),
 `gusts`, `light_balls N` (drops N light balls upwind); for the assets section `latency SECONDS`,
 `texture_budget BYTES|unlimited`, `upload_budget BYTES|unlimited`, `focus_angle DEGREES`, `move_focus`, `reload`,
