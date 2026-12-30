@@ -165,16 +165,27 @@ float2 ptRipples(float2 xz, float4 spread, float2 longer, out float share) {
 
 // The surface's normal at a place (up) for a ray that covers `spread` of it: the slope of the waves it resolves, and a
 // random one of those it does not. `mean`: without that random part, `rough`: its mean square slope.
-float3 ptWaterNormal(float2 xz, float depth, float4 spread, inout uint seed, out float3 mean, out float rough) {
+float3 ptWaterNormal(float2 xz, float depth, float4 spread, float3 V, inout uint seed, out float3 mean,
+                     out float rough) {
     float2 slope = rtSeaSlope(xz, depth, spread, rough);
     float share;
     slope += ptRipples(xz, spread, slope, share);
-    rough = max(rough - rtHit.sea.z * share, 1e-4);
+    // rtSeaSlope() keeps 1e-4 for the filtered reflections. A path needs none of it: still water is a mirror.
+    rough = max(rough - 1e-4 - rtHit.sea.z * share, 1e-8);
     mean = normalize(float3(-slope.x, 1.0, -slope.y));
-    const float r = sqrt(-rough * log(max(1.0 - rtRandom(seed), 1e-6)));
-    const float a = 6.2831853 * rtRandom(seed);
-    const float2 s = slope + r * float2(cos(a), sin(a));
-    return normalize(float3(-s.x, 1.0, -s.y));
+    // The viewer sees a slope by the area it turns to them, and none that faces away: a few are drawn, and one of them
+    // is kept by that area. Turned to the edge instead, those that face away would all mirror the foot of the shore.
+    float2 kept = slope;
+    float sum = 0.0;
+    [loop] for (int i = 0; i < 6; ++i) {
+        const float r = sqrt(-rough * log(max(1.0 - rtRandom(seed), 1e-6)));
+        const float a = 6.2831853 * rtRandom(seed);
+        const float2 s = slope + r * float2(cos(a), sin(a));
+        const float area = max(V.y - s.x * V.x - s.y * V.z, 0.0);
+        sum += area;
+        if (area > 0.0 && rtRandom(seed) * sum <= area) kept = s;
+    }
+    return normalize(float3(-kept.x, 1.0, -kept.y));
 }
 
 // What the water between two places leaves of the light, and what it scatters toward `origin` on the way (waterVeil()
@@ -377,7 +388,7 @@ float3 ptPath(float2 pixel, int2 p, inout uint seed, out PtFirst first) {
             const float4 spread = float4(along * (width / max(abs(dir.y), 0.03)), float2(-along.y, along.x) * width);
             float3 mean;
             float rough;
-            float3 n = ptWaterNormal(P.xz, rtSeaDepth(P.xz), spread, seed, mean, rough);
+            float3 n = ptWaterNormal(P.xz, rtSeaDepth(P.xz), spread, inWater ? dir : -dir, seed, mean, rough);
             const float3 V = -dir;
             if (looking) {
                 first.position = P;
@@ -412,7 +423,9 @@ float3 ptPath(float2 pixel, int2 p, inout uint seed, out PtFirst first) {
             const float side = inWater ? -1.0 : 1.0;
             n *= side;
             mean *= side;
-            if (dot(n, V) < 0.02) n = normalize(n + V * (0.02 - dot(n, V)));
+            // Level water far away is seen at less than 0.02. Turned up too it would mirror one height all along.
+            const float least = clamp(abs(V.y), 1e-3, 0.02);
+            if (dot(n, V) < least) n = normalize(n + V * (least - dot(n, V)));
             const float cosine = saturate(dot(n, V)), eta = inWater ? kPtWaterIndex : 1.0 / kPtWaterIndex;
             float bent;
             const float F = ptWaterFresnel(cosine, eta, bent);
@@ -441,7 +454,8 @@ float3 ptPath(float2 pixel, int2 p, inout uint seed, out PtFirst first) {
             }
             if (both || rtRandom(seed) < F) {
                 dir = reflect(dir, n);
-                dir.y = side * max(side * dir.y, 0.005);
+                // What would go down meets the next wave, which sends it up.
+                dir.y = side * max(abs(dir.y), 0.0005);
             } else {
                 dir = through;
                 dir.y = -side * max(-side * dir.y, 0.005);

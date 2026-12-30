@@ -6,11 +6,16 @@ people who want to make games: what the engine does and where it runs; verificat
 
 ## Project overview
 
-**Current release (2026-12-30) · [0.46.1](docs/releases/v0.46.1.md).** Rain and snow streak by the way they move past
+**Current release (2026-12-30) · [0.46.2](docs/releases/v0.46.2.md).** The open sea's filtered image of a shore leans
+towards the viewer as the sky's does, so crests no longer show the foot of the shore as bright threads. The path tracer
+meets water, clear coat and haze, and with `Upscaling::TemporalDenoised` finishes each frame by itself. The notes list
+what ran.
+
+**Previous release (2026-12-30) · [0.46.1](docs/releases/v0.46.1.md).** Rain and snow streak by the way they move past
 the camera, so in fast flight they come at the windscreen. Released without tests at the maintainer's request; the
 notes say what was looked at.
 
-**Previous release (2026-12-30) · [0.46.0](docs/releases/v0.46.0.md).** Use `HullSlam` to detect hard landings
+**Earlier release (2026-12-30) · [0.46.0](docs/releases/v0.46.0.md).** Use `HullSlam` to detect hard landings
 and `Scene::strikeWater` to send a ring of waves across the water. A dry hull can follow a keel and raised decks.
 `WaterLook::patches` changes the clarity and colour of local water. Gather steadies the light along narrow seams.
 

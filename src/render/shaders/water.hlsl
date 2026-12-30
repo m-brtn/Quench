@@ -2596,8 +2596,19 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
 #if !defined(QUENCH_WATER_BOUNDED)
     [branch] if (filterImage) {
         imageSlope = imageSlope * wavesLeft + 0.72 * (steep - windSlope);
-        const float3 imageNormal = normalize(float3(-imageSlope.x, 1.0, -imageSlope.y));
-        imageRay = reflect(-V, imageNormal);
+        float3 imageNormal = normalize(float3(-imageSlope.x, 1.0, -imageSlope.y));
+        // Level water far away is seen at less than that. Turned up too it would mirror one height all along.
+        const float imageFacing = dot(imageNormal, V), imageLeast = clamp(V.y, 1e-3, 0.03);
+        if (imageFacing < imageLeast) imageNormal = normalize(imageNormal + V * (imageLeast - imageFacing));
+        // Of the waves left out here too the viewer sees more of the slopes that face them (`leaning` above). Without
+        // it the crests all mirror the foot of the shore, as a bright thread.
+        const float imageCos = saturate(dot(imageNormal, V));
+        const float loose2 = 0.5 * kWaterImageSpread * kWaterImageSpread *
+                             (variance + imageLoose * wavesLeft * wavesLeft);
+        const float3 aside = V - imageNormal * imageCos;
+        const float tilt = loose2 * length(aside) / max(imageCos, 1e-3);
+        const float tilted = tilt / sqrt(1.0 + tilt * tilt / max(1.57 * loose2, 1e-8));
+        imageRay = reflect(-V, normalize(imageNormal + aside * (tilted / max(length(aside), 1e-4))));
         imageRay.y = abs(imageRay.y);
     }
 #endif

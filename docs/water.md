@@ -397,7 +397,11 @@ shoreline together in short waves. The switch defaults to false. It applies to M
 scene reflections enabled. It reuses the four wave samples to form a second slope for the reflected
 scene. The shortest waves lose influence with distance and the size of a pixel on the water. Swell,
 wakes and rain still move the reflection. The sky, sun glints, refraction and wave displacement keep
-their existing detail. The scene ray follows the long-wave normal without the sky lobe's upward bias.
+their existing detail. The scene ray follows the long-wave normal and leans towards the viewer as the sky
+lobe does, by the 0.62 of the slopes' spread that the image takes (`kWaterImageSpread`): of the waves that a pixel
+does not resolve, the eye sees more of those that face it. Until 2026-12-30 the ray had no lean. The crests then
+mirrored the foot of a shore as bright threads, with torn scraps of its image between them. On still water the
+lean vanishes and the image is unchanged.
 
 Pixels inside and outside the reflected silhouette share the full wave normal for Fresnel. The
 scene ray keeps more of the short slopes near the camera. The slope left out of the ray softens its
