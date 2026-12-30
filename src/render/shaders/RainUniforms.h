@@ -48,6 +48,7 @@ struct QUENCH_ALIGN16 RainUniforms {
     float4x4 rainViewProj;
     float4x4 previousRainViewProj;
     float4x4 previousInvRainViewProj;
+    float4 travel; // xyz: the camera's own velocity (m/s): what falls streaks by how it moves past the lens, w: unused
     float4 memory; // x: 1 when the last frame's memory is there, y: the share of the way from the remembered depth to
                    // this frame's top that it moves (where the rain no longer reaches, the surfaces dry), zw: unused
 };

@@ -162,6 +162,9 @@ private:
     bool m_dropsNear = false, m_flakesNear = false;
     bool m_idle = false;
     shader::WeatherUniforms m_field{};
+    glm::vec3 m_travel{0.0f}, m_travelFrom{0.0f}; // the camera's velocity (m/s), and where it was a frame ago
+    double m_travelTime = 0.0;
+    std::uint64_t m_travelScene = 0;
     glm::vec3 m_camera{0.0f};
     glm::mat4 m_viewProj{1.0f};
     glm::vec3 m_velocity{0.0f};

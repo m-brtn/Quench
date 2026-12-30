@@ -47,6 +47,10 @@ constexpr float kWindHeight = 10.0f;
 // about as bright as what lies around it, so it shows as a faint brighter line against a dark wall and hardly at
 // all against the sky.
 constexpr float kStreakExposure = 1.0f / 60.0f;
+// The camera's own velocity counts for the streaks, up to this speed (m/s). What jumps farther between two frames is a
+// cut, and so is a pause this long (s): then the drops streak as before a camera that stands.
+constexpr float kTravelMost = 180.0f;
+constexpr double kTravelPause = 0.25;
 constexpr float kDropLight = 0.001f;
 constexpr float kDropHeavy = 0.0025f;
 constexpr float kLensAperture = 0.006f;
@@ -332,6 +336,17 @@ bool RainRenderer::prepare(const Frame& frame, shader::FrameUniforms& fu, Render
     // The map's square around the camera, with room for its slant along a wind-driven rain.
     m_idle = !wetNear(weather, glm::vec2(camera.x, camera.z), kMapExtent * 0.75f);
     m_uniforms = {};
+    // How the camera moves. While the time stands still so does the picture.
+    if (const double passed = frame.time - m_travelTime; frame.scene != m_travelScene || passed != 0.0) {
+        const glm::vec3 way = camera - m_travelFrom;
+        const bool runs = frame.scene == m_travelScene && passed > 0.0 && passed < kTravelPause &&
+                          glm::length(way) < kTravelMost * float(passed);
+        m_travel = runs ? way / float(passed) : glm::vec3(0.0f);
+        m_travelFrom = camera;
+        m_travelTime = frame.time;
+        m_travelScene = frame.scene;
+    }
+    m_uniforms.travel = glm::vec4(m_travel, 0.0f);
     m_uniforms.invRainViewProj = glm::inverse(m_viewProj);
     // The memory: this frame's map and the last one's, and how far the remembered depth moves toward this frame's
     // highest surface in the weather time since then.

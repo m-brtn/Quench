@@ -8,8 +8,8 @@
 // from a place of its own and wrapped around the box, so nothing is simulated or stored; the wind's gusts and eddies
 // carry it off that path by their offset there (quench/Wind.hlsli) and turn its streak. A drop is drawn where the
 // weather's rain there (its precipitation times the share that falls as rain) is above its own random threshold and
-// the rain occlusion map lets the rain reach it. Its streak is the path it moved along during an exposure (a sixtieth
-// of a second), a soft capsule as wide as the drop and the lens's blur of it, at least a pixel and a half (its
+// the rain occlusion map lets the rain reach it. Its streak is the path it moved along past the camera during an
+// exposure (a sixtieth of a second), a soft capsule as wide as the drop and the lens's blur of it, at least a pixel and a half (its
 // opacity thinned by its width below that), mostly transparent, lit by the sky and the ground it refracts and the sun
 // it sends forward. The splashes spread briefly along the highest surface in the rain map; a jet or satellite
 // breaks off some of the impacts. The flakes are the same with the snow's velocity, a flutter of their own and the
@@ -206,7 +206,8 @@ RainDropOut rain_streak_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
 
     // A drop travels with its fall and the local gust over the shutter interval. Differencing offsets at two
     // heights also subtracts the long-term deflections of distinct air parcels, metres apart in a surface gust.
-    const float3 tail = head - (velocity + wind.gust) * rain.streaks.y;
+    // Seen from an aircraft or a fast boat the drops come at the lens: the camera's own way counts as well.
+    const float3 tail = head - (velocity + wind.gust - rain.travel.xyz) * rain.streaks.y;
     const float4 c0 = mul(rain.viewProjStable, float4(head, 1.0));
     const float4 c1 = mul(rain.viewProjStable, float4(tail, 1.0));
     // The lens's near fade uses optical depth at both endpoints, as the projected width and length do.
@@ -378,28 +379,30 @@ RainDropOut rain_flake_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     if (rainRandom(id + 4u) >= weather.b * (1.0 - weather.a) * quenchFallReach(P.y)) return rainCulled();
     if (quenchRainExposure(mapsTex, mapsSampler, P) < 0.5) return rainCulled();
 
-    // Its motion now (the fall, the wind with its gusts and the flutter's) over the exposure, in pixels on the screen.
+    // Its motion now (the fall, the wind with its gusts and the flutter's) past the camera over the exposure, in pixels
+    // on the screen.
     const float3 now = velocity + wind.gust +
                        float3(cos(t * rate + phase), 0.0, -0.8 * sin(t * rate * 0.8 + phase * 1.3)) * (reach * rate);
     const float4 c0 = mul(rain.viewProjStable, float4(P, 1.0));
-    const float4 c1 = mul(rain.viewProjStable, float4(P - now * kFlakeExposure, 1.0));
+    const float4 c1 = mul(rain.viewProjStable, float4(P - (now - rain.travel.xyz) * kFlakeExposure, 1.0));
     if (c0.w < 0.1 || c1.w < 0.1) return rainCulled();
     const float2 halfSize = 0.5 * rain.target.xy;
     float2 axis = (c1.xy / c1.w - c0.xy / c0.w) * halfSize;
     const float streak = sqrt(dot(axis, axis));
     axis = streak > 1e-3 ? axis / streak : float2(0.0, -1.0);
     const float2 across = float2(-axis.y, axis.x);
-    const float pixels = rain.flakes.z * lerp(0.6, 1.4, rainRandom(id + 8u)) * rain.light.w / c0.w;
+    const float pixels = rain.flakes.z * lerp(0.6, 1.4, rainRandom(id + 8u)) * rain.light.w / sqrt(c0.w * c1.w);
     const float radius = max(pixels, kFlakeMinPixels) * 0.5;
 
     // A capsule from the flake back along its motion: x across (-1..1 of its radius), y along (in radii, 0 at the
     // flake, z at the end of its motion).
     const float2 corner = kRainCorners[vid];
     const float along = lerp(-radius, streak + radius, corner.y);
-    float4 position = c0;
-    position.xy += (across * (corner.x * radius) + axis * along) / halfSize * position.w;
+    // Its depth runs from end to end, as a rain streak's does: past a fast camera the ends lie a metre apart.
+    const float2 ndc = c0.xy / c0.w + (across * (corner.x * radius) + axis * along) / halfSize;
+    const float depth = lerp(c0.z / c0.w, c1.z / c1.w, saturate(along / max(streak, 1e-3)));
     RainDropOut o;
-    o.position = position;
+    o.position = float4(ndc, depth, 1.0);
     o.coord = float4(corner.x, along / radius, streak / radius, 0.0);
     // Opaque, thinned below its least size by its area and spread along its motion.
     const float small = min(pixels / kFlakeMinPixels, 1.0);

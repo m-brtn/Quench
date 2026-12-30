@@ -634,7 +634,9 @@ off with a line; the path tracer's frame has no rain (a line). Every backend has
    against the scene's depth in the shader. Procedural: a fixed set of drops in a box around the camera, each falling
    with the rain's velocity from a place of its own and wrapped around the box, so nothing is simulated or stored; a
    drop is drawn where the precipitation there is above its own threshold and the occlusion map lets the rain reach
-   it. A streak follows the drop's velocity and the local gust over a sixtieth of a second (12.5 cm at 7.5 m/s).
+   it. A streak follows the drop's velocity and the local gust over a sixtieth of a second (12.5 cm at 7.5 m/s), less
+   the camera's own velocity since 0.46.1: from an aircraft the drops and the flakes come at the lens and fan out from
+   where it flies to. The velocity comes from the camera's place in the last frame; a cut counts as standing still.
    Its width combines the drop's diameter (1–2.5 mm depending on the rain) and a lens blur (6 mm aperture focused
    at 6 m), with a minimum of 1.5 pixels. Its opacity accounts for the fraction of the exposure spent crossing a
    pixel, so fast motion spreads the drop's light along its trail. Half of the streaks fall in a box 0.4 times the
