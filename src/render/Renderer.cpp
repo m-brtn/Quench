@@ -3570,6 +3570,15 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         const glm::vec2 j = subpixelJitter(sequenceIndex);
         projJ[2][0] += j.x * 2.0f / float(rw);
         projJ[2][1] += j.y * 2.0f / float(rh);
+    } else if (effects.pathTracer) {
+        // Each sample of the path tracer's mean goes through another point of the pixels (Halton 2, 3).
+        const auto halton = [](std::uint32_t i, std::uint32_t base) {
+            float f = 1.0f, r = 0.0f;
+            for (++i; i > 0; i /= base) r += (f /= float(base)) * float(i % base);
+            return r - 0.5f;
+        };
+        projJ[2][0] += halton(pathTracer.samples(), 2) * 2.0f / float(rw);
+        projJ[2][1] += halton(pathTracer.samples(), 3) * 2.0f / float(rh);
     }
     const glm::mat4 viewProjStable = proj * view.view;
 
@@ -4072,7 +4081,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     const bool hitData = rayReflections || probes || pathTracing || rayWater || rayMirror;
     const bool denoisedUpscale = effects.upscaling == Upscaling::TemporalDenoised;
     const bool livePath = pathTracing && effects.pathLive;
-    const bool gbuffer = rayReflections || rayIndirect || rayGather || denoisedUpscale || screenReflections;
+    const bool gbuffer =
+        pathTracing || rayReflections || rayIndirect || rayGather || denoisedUpscale || screenReflections;
     if (rayTraced || stats.raysIdle) {
         raylessFrames = scene.raylessFrames = 0;
         rayData = rayData || rayTraced;
@@ -4292,8 +4302,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             if (pipeline) {
                 const bool skinnedHere = skinnedOffset(*inst, i, *mesh) != kNotSkinned;
                 Item item{0, glm::length(center - cameraPos), i, pipeline};
-                if ((rayTraced || screenPrepass || (sceneHiZ && !temporal)) && (!pathTracing || livePath) &&
-                    m.blend == BlendMode::Opaque &&
+                if ((rayTraced || screenPrepass || (sceneHiZ && !temporal)) && m.blend == BlendMode::Opaque &&
                     (!nearDepth || item.distance - radius <= depthReach ||
                      (mirrorDepth && item.distance - radius <= mirrorReach && mirrors(m, surface != &standard)))) {
                     const bool cutOut = m.alphaCutoff > 0.0f;
@@ -5065,7 +5074,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     const gpu::Texture* sceneZ = nullptr;
     bool denoiseInputs = false; // the denoising upscaler's G-buffer inputs are written
     if (denoisedUpscale && !rayMask) denoiseInputs = rayTracing.writeDenoiseInputs(commands, false);
-    if (rayMask && (!pathFrame || livePath)) {
+    if (rayMask) {
         commands.beginTiming("prepass");
         {
             const gpu::DepthTarget dt{
@@ -5503,7 +5512,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     if (pathFrame) {
         // ---- 2. The path tracer's mean in place of the HDR pass (sky, lights and materials as the hits see them)
         StateHash h;
-        h.add(fu.viewProj);
+        h.add(fu.viewProjStable);
         h.add(fu.screen);
         h.add(fu.skyZenith);
         h.add(fu.skyHorizon);

@@ -1216,7 +1216,9 @@ shader::PathWaterUniforms WaterRenderer::describeToPaths(const water::WaterDesc&
                                                          float caustics) {
     shader::PathWaterUniforms uniforms{};
     placeHull(uniforms, desc.dryHull);
-    uniforms.view = glm::vec4(pixelAngle, caustics, 0.0f, 0.0f);
+    const float wind = glm::length(desc.sea.windDirection);
+    uniforms.view =
+        glm::vec4(pixelAngle, caustics, wind > 1e-4f ? desc.sea.windDirection / wind : glm::vec2(1.0f, 0.0f));
     return uniforms;
 }
 

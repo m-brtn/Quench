@@ -16,7 +16,7 @@
 // what lies there gets the sun bent at the surface and gathered by the waves (caustics). A wake's foam is a white,
 // diffuse surface. Between two places over the water lies the frame's fog and haze.
 //
-// Bindings: those of RayHit.hlsli with QUENCH_RT_SAMPLERS 12 (raylight.hlsl includes it so for pt_fs); samplers 7 to 9
+// Bindings: those of RayHit.hlsli with QUENCH_RT_SAMPLERS 13 (raylight.hlsl includes it so for pt_fs); samplers 7 to 9
 // those of RaySea.hlsli, 10 the accumulation so far, 11 the star catalogue; uniform 3 PathWaterUniforms.
 
 #ifndef QUENCH_PATH_TRACE_HLSLI
@@ -133,10 +133,43 @@ float ptWaterFresnel(float cosine, float eta, out float bent) {
     return 0.5 * (a * a + b * b);
 }
 
+// The ripples shorter than the last cascade's waves (waterRipples() of water.hlsl, which has the reasons for the numbers):
+// their slope, and in `share` how much of the variance of those short waves the ray sees one by one.
+float2 ptRipples(float2 xz, float4 spread, float2 longer, out float share) {
+    share = 0.0;
+    float2 sum = float2(0.0, 0.0);
+    const int c = int(rtHit.sea.y) - 1;
+    if (c < 1 || rtHit.sea.z <= 0.0 || rtHit.seaSlopes[c] <= 0.0) return sum;
+    const float2 wind = wd.view.zw;
+    const float2 sides = float2(length(spread.xy), length(spread.zw));
+    const float longSide = max(sides.x, sides.y), shortSide = max(min(sides.x, sides.y), longSide / 8.0);
+    const float modes = rtHit.seaGrid.x;
+    [unroll] for (int k = 0; k < 2; ++k) {
+        const float side = rtHit.seaPatches[c] * (k == 0 ? 4.23 : 6.71);
+        const float2 lod = log2(max(float2(shortSide, longSide) * (side * modes), 1.0));
+        [branch] if (lod.x < 4.0) {
+            const float2 t = k == 0 ? float2(0.829, 0.559) : float2(0.743, -0.669);
+            const float2 at = xz - wind * (0.17 * quenchFrame.cameraPos.w);
+            const float2 uv = float2(t.x * at.x + t.y * at.y, t.x * at.y - t.y * at.x) * side + 0.37 * float(k + 1);
+            const float2 gx = float2(t.x * spread.x + t.y * spread.y, t.x * spread.y - t.y * spread.x) * side;
+            const float2 gy = float2(t.x * spread.z + t.y * spread.w, t.x * spread.w - t.y * spread.z) * side;
+            const float2 d = rtWaves.SampleGrad(rtWavesSampler, float3(uv, float(c)), gx, gy).xy;
+            sum += float2(t.x * d.x - t.y * d.y, t.y * d.x + t.x * d.y);
+            const float2 seen = saturate(1.0 - lod / log2(modes));
+            share += 0.25 * 0.78 * (seen.x + seen.y);
+        }
+    }
+    const float seat = clamp(1.0 - 1.7 * dot(longer, wind), 0.45, 1.6);
+    return sum * (seat * sqrt(0.5 * 0.78 * rtHit.sea.z / rtHit.seaSlopes[c]));
+}
+
 // The surface's normal at a place (up) for a ray that covers `spread` of it: the slope of the waves it resolves, and a
 // random one of those it does not. `mean`: without that random part, `rough`: its mean square slope.
 float3 ptWaterNormal(float2 xz, float depth, float4 spread, inout uint seed, out float3 mean, out float rough) {
-    const float2 slope = rtSeaSlope(xz, depth, spread, rough);
+    float2 slope = rtSeaSlope(xz, depth, spread, rough);
+    float share;
+    slope += ptRipples(xz, spread, slope, share);
+    rough = max(rough - rtHit.sea.z * share, 1e-4);
     mean = normalize(float3(-slope.x, 1.0, -slope.y));
     const float r = sqrt(-rough * log(max(1.0 - rtRandom(seed), 1e-6)));
     const float a = 6.2831853 * rtRandom(seed);
@@ -146,7 +179,8 @@ float3 ptWaterNormal(float2 xz, float depth, float4 spread, inout uint seed, out
 
 // What the water between two places leaves of the light, and what it scatters toward `origin` on the way (waterVeil()
 // of water.hlsl, which has the derivation).
-void ptVeil(float3 origin, float3 ray, float distance, bool within, inout float3 throughput, inout float3 radiance) {
+void ptVeil(float3 origin, float3 ray, float distance, bool within, inout uint seed, inout float3 throughput,
+            inout float3 radiance) {
     const float2 mid = origin.xz + ray.xz * min(0.5 * distance, 10.0);
     const QuenchWaterOptics medium = quenchWaterAt(rtHit.seaOptics, mid.x, mid.y);
     const float3 extinction = medium.absorption.rgb + medium.scattering.rgb;
@@ -158,9 +192,15 @@ void ptVeil(float3 origin, float3 ray, float distance, bool within, inout float3
     float3 sun = float3(0.0, 0.0, 0.0);
     [branch] if (quenchFrame.sunDir.w > 0.0 && L.y > 0.0) {
         const float3 bent = normalize(float3(L.x / kPtWaterIndex, 1.0 / slant, L.z / kPtWaterIndex));
-        // The shadow of what stands over the water: where the ray's light comes from, not far under the surface.
-        const float3 from = float3(mid.x, rtHit.sea.x + 0.03, mid.y);
-        sun = quenchFrame.sunColor.rgb * quenchOvercastSun(from) * rtVisibility(from, L, 1e4) * (L.y / QUENCH_PI) *
+        // The shadow in the water of what stands in it and over it: whether the sun reaches one place on the ray, chosen
+        // as often as light comes from there. One place for all three colours (a partial shadow's hue is approximate).
+        const float rate = max(dot(extinction, float3(0.3333, 0.3333, 0.3333)) * sunRate, 1e-4);
+        const float at = -log(max(1.0 - rtRandom(seed) * (1.0 - exp(-rate * distance)), 1e-6)) / rate;
+        const float3 place = origin + ray * min(at, distance);
+        const float up = max(ptSeaHeight(place.xz) - place.y, 0.0) / max(bent.y, 0.1);
+        const float3 from = place + bent * up + float3(0.0, 0.01, 0.0);
+        sun = quenchFrame.sunColor.rgb * quenchOvercastSun(from) * rtVisibility(place, bent, up) *
+              rtVisibility(from, L, 1e4) * (L.y / QUENCH_PI) *
               (within ? 1.0 + 2.5 * pow(saturate(dot(ray, bent)), 6.0) : 1.0);
     }
     float3 added = deep * (sun * exp(-extinction * (slant * depth)) * (1.0 - exp(-extinction * (sunRate * distance))) /
@@ -222,11 +262,9 @@ float3 ptSunUnderWater(float3 P, out float3 L) {
     return light * rtVisibility(surface + float3(0.0, 0.01, 0.0), sun, 1e4);
 }
 
-#if defined(PT_LIVE)
 // The albedo and metallic of the prepass, whose depth, normal and roughness RayHit.hlsli has.
-Texture2D<float4> firstAlbedoTex : QUENCH_TEXTURE(10);
-SamplerState firstAlbedoSampler : QUENCH_SAMPLER(10);
-#endif
+Texture2D<float4> firstAlbedoTex : QUENCH_TEXTURE(12);
+SamplerState firstAlbedoSampler : QUENCH_SAMPLER(12);
 
 // What a path met first, for the denoiser.
 struct PtFirst {
@@ -265,6 +303,23 @@ float3 ptPath(float2 pixel, int2 p, inout uint seed, out PtFirst first) {
     float cone = wd.view.x;      // how fast the ray widens (radians)
     float travelled = 0.0;       // from the eye (m)
     int bounce = 0;
+    // Water that the eye sees from the air: both what it mirrors and what lies in it are followed, one after the other.
+    // Chance alone would hide the waves in noise.
+    bool split = false;
+    float3 deepOrigin = float3(0.0, 0.0, 0.0), deepDir = deepOrigin, deepThroughput = deepOrigin;
+    float deepCone = 0.0, deepTravelled = 0.0;
+    for (int part = 0; part < 2; ++part) {
+    if (part == 1) {
+        if (!split) break;
+        origin = deepOrigin;
+        dir = deepDir;
+        throughput = deepThroughput;
+        cone = deepCone;
+        travelled = deepTravelled;
+        inWater = true;
+        brdfPdf = 0.0;
+        bounce = 0;
+    }
     // The water's surface is crossed besides the bounces: a pool's floor would be black with few of them.
     for (int step = 0; step <= bounces + 6 && bounce <= bounces; ++step) {
         // How far the water's surface is: from the air down to it, or from the water up.
@@ -285,7 +340,6 @@ float3 ptPath(float2 pixel, int2 p, inout uint seed, out PtFirst first) {
         RtHit hit = rtTraceClosest(origin, dir, inWater ? min(way, 1e4) : way,
                                          QUENCH_RT_MASK_VISIBLE | QUENCH_RT_MASK_SEE_THROUGH | QUENCH_RT_MASK_EMITTER,
                                          seed);
-#if defined(PT_LIVE)
         // The prepass knows the first surface better than the rays: its textures at their full size, what the vertex
         // shader moved, and what no ray meets (InstanceDesc::rayTraced). `own`: 1 the surface the ray met, 2 another one
         // in front of it.
@@ -305,12 +359,9 @@ float3 ptPath(float2 pixel, int2 p, inout uint seed, out PtFirst first) {
             }
         }
         const bool met = hit.hit || own == 2;
-#else
-        const bool met = hit.hit;
-#endif
         const float went = met ? hit.t : surface ? way : 1e4;
         [branch] if (inWater) {
-            ptVeil(origin, dir, went, within, throughput, radiance);
+            ptVeil(origin, dir, went, within, seed, throughput, radiance);
             if (!met && !surface) break; // the deep
         } else if (met || surface) {
             const float4 air = fogAt(origin + dir * went, origin);
@@ -377,11 +428,22 @@ float3 ptPath(float2 pixel, int2 p, inout uint seed, out PtFirst first) {
                                 rtVisibility(P + float3(0.0, 0.03, 0.0), L, 1e4);
                 }
             }
-            if (rtRandom(seed) < F) {
+            const float3 through = eta * dir + (eta * cosine - bent) * n;
+            const bool both = !split && bounce == 0 && !inWater;
+            [branch] if (both) {
+                split = true;
+                deepOrigin = P;
+                deepDir = normalize(float3(through.x, min(through.y, -0.005), through.z));
+                deepThroughput = throughput * (1.0 - F);
+                deepCone = cone + sqrt(0.5 * rough);
+                deepTravelled = travelled;
+                throughput *= F;
+            }
+            if (both || rtRandom(seed) < F) {
                 dir = reflect(dir, n);
                 dir.y = side * max(side * dir.y, 0.005);
             } else {
-                dir = eta * dir + (eta * cosine - bent) * n;
+                dir = through;
                 dir.y = -side * max(-side * dir.y, 0.005);
                 inWater = !inWater;
             }
@@ -397,7 +459,6 @@ float3 ptPath(float2 pixel, int2 p, inout uint seed, out PtFirst first) {
             radiance += throughput * (bounce == 0 ? quenchVisibleSky(sky, dir) : sky);
             break;
         }
-#if defined(PT_LIVE)
         RtSurface s;
         if (own == 2) {
             s.position = drawn;
@@ -424,9 +485,6 @@ float3 ptPath(float2 pixel, int2 p, inout uint seed, out PtFirst first) {
             if (own == 2 && leaf) s.through = 0.35 * a.rgb;
             if (dot(s.normal, dir) > -1e-3) s.normal = normalize(s.normal - dir * (dot(s.normal, dir) + 2e-2));
         }
-#else
-        const RtSurface s = rtSurfaceAt(hit, origin, dir);
-#endif
         if (looking) {
             first.position = s.position;
             first.sky = false;
@@ -604,13 +662,18 @@ float3 ptPath(float2 pixel, int2 p, inout uint seed, out PtFirst first) {
         dir = next;
         ++bounce;
     }
-#if defined(PT_LIVE)
-    // One path is all a frame has. A rare, very bright one would stay in the denoiser's picture as a spark.
+    }
+    // A rare, very bright path would stay in the picture as a spark: in the denoiser's, for which a frame is one path, and
+    // in a mean of some hundred. The bound rises with the samples, so the mean still goes where it should.
     const float3 rest = max(radiance - seen, 0.0);
     const float most = 12.0 * luminance(quenchFrame.sunColor.rgb * quenchFrame.sunDir.w / QUENCH_PI +
                                         quenchFrame.skyAmbient.rgb) + 0.5;
-    radiance = radiance - rest + rest * min(1.0, most / max(luminance(rest), 1e-6));
+#if defined(PT_LIVE)
+    const float bound = most;
+#else
+    const float bound = most * sqrt(rtHit.path.y + 1.0);
 #endif
+    radiance = radiance - rest + rest * min(1.0, bound / max(luminance(rest), 1e-6));
     return min(radiance, (float3)1e4);
 }
 
@@ -620,7 +683,7 @@ float4 pt_fs(FullscreenOut vin) : SV_Target0 {
     uint seed = rtSeed(uint2(p), uint(rtHit.path.y), 0x7f4au);
     PtFirst first;
     const float3 radiance =
-        ptPath(vin.position.xy - 0.5 + float2(rtRandom(seed), rtRandom(seed)), p, seed, first);
+        ptPath(vin.position.xy, p, seed, first);
     const float n = rtHit.path.y;
     if (rtHit.path.z > 0.5) return float4(radiance, 1.0);
     const float3 previous = accumulationTex.Load(int3(p, 0)).rgb;

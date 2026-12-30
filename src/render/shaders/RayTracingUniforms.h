@@ -137,7 +137,8 @@ struct QUENCH_ALIGN16 PathWaterUniforms {
     float4 shelfBottom;
     float4 shelfBow;
     float4 shelfStern;
-    // x: the angle a pixel sees (radians), y: the caustics' strength (0: none), zw: unused
+    // x: the angle a pixel sees (radians), y: the caustics' strength (0: none), zw: the wind's direction (unit, world
+    // xz)
     float4 view;
 };
 
