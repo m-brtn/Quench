@@ -69,6 +69,51 @@ QUENCH_TEST(water_optics_in_world_space) {
     CHECK(look.opticalMap().scattering.w == look.whitecaps, "foam stays independent");
 }
 
+// A murky water that clears over a deep bed: the shallows keep the look, the change is smooth and ends, what a patch
+// adds floats over any depth and what it takes away is a share of what is there.
+QUENCH_TEST(water_optics_clear_with_the_depth) {
+    WaterLook look;
+    look.absorption = {0.3f, 0.12f, 0.08f};
+    look.scattering = {0.01f, 0.03f, 0.02f};
+    const glm::vec2 out(900, -300);
+    const auto absorbed = [&](glm::vec2 xz, float depth) { return glm::vec3(look.at(xz, depth).absorption); };
+    const auto scattered = [&](glm::vec2 xz, float depth) { return glm::vec3(look.at(xz, depth).scattering); };
+    CHECK(!look.clears() && absorbed(out, 200) == look.absorption && scattered(out, 200) == look.scattering,
+          "the same water over every depth by default");
+    look.deepAbsorption = {1.0f, 0.6f, 0.5f};
+    look.deepScattering = {0.2f, 0.25f, 0.4f};
+    look.clearDepths = {4.0f, 24.0f};
+    CHECK(look.clears(), "a look that clears says so");
+    CHECK(look.at(out).absorption == look.at(out, 4).absorption && absorbed(out, 4) == look.absorption &&
+              absorbed(out, -3) == look.absorption && scattered(out, 4) == look.scattering,
+          "the shallows and the land keep the look");
+    const glm::vec3 deepA = look.absorption * look.deepAbsorption, deepS = look.scattering * look.deepScattering;
+    CHECK(glm::distance(absorbed(out, 24), deepA) < 1e-6f && glm::distance(scattered(out, 24), deepS) < 1e-6f,
+          "the whole change at the far depth");
+    CHECK(absorbed(out, 256) == absorbed(out, 24), "and no more below it");
+    CHECK(glm::distance(scattered(out, 14), 0.5f * (look.scattering + deepS)) < 1e-6f, "half way in the middle");
+    float last = look.scattering.y, step = 0;
+    for (float d = 4; d <= 24.01f; d += 0.5f) {
+        const float now = scattered(out, d).y;
+        CHECK(now <= last + 1e-7f, "clears steadily, %.1f m", double(d));
+        step = std::max(step, last - now);
+        last = now;
+    }
+    CHECK(step < 0.05f * look.scattering.y, "without a step, the largest %.5f", double(step));
+
+    const glm::vec2 inlet(0, 0);
+    const glm::vec3 dye(0.02f, 0.03f, 0.05f), half = -0.5f * look.scattering;
+    look.patches[0] = {inlet, {100, 100}, dye, half};
+    CHECK(glm::distance(absorbed(inlet, 0), look.absorption + dye) < 1e-6f &&
+              glm::distance(absorbed(inlet, 100), deepA + dye) < 1e-6f,
+          "what is added stays over any depth");
+    CHECK(glm::distance(scattered(inlet, 0), 0.5f * look.scattering) < 1e-6f &&
+              glm::distance(scattered(inlet, 100), 0.5f * deepS) < 1e-6f,
+          "what is taken away is a share");
+    look.patches[0].scattering = -3.0f * look.scattering;
+    CHECK(scattered(inlet, 0) == glm::vec3(0) && scattered(inlet, 100) == glm::vec3(0), "never below clear water");
+}
+
 QUENCH_TEST(water_current_independent_targets) {
     WaterDesc sea;
     auto& flow = sea.current;

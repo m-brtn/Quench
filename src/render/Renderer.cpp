@@ -5039,7 +5039,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     }
     // ---- 0d. The water's bed map: the layers that are out of date, each from the depth of the bed's instances seen
     // from straight above (drawn as cascade 0 of a frame with the layer's projection).
-    if (bedStale[0] || bedStale[1]) {
+    if (std::find(bedStale.begin(), bedStale.end(), true) != bedStale.end()) {
         commands.beginTiming("water_bed");
         for (int layer = 0; layer < WaterRenderer::kBedLayers; ++layer) {
             if (!bedStale[std::size_t(layer)]) continue;

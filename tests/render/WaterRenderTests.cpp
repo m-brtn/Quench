@@ -245,6 +245,66 @@ QUENCH_TEST(renderer_water_patch_stays_on_the_bed) {
     CHECK(glm::distance(meanAround(high, 72, 48), meanAround(clear, 72, 48)) < 2.f, "same clear column from above");
 }
 
+// A water that clears over a deep bed has its colour by the depth, near the camera and over a kilometre away, where
+// only the bed map's wide square reaches. Both beds are out of sight.
+QUENCH_TEST(renderer_water_clears_over_a_deep_bed) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::Low));
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    // The sun stands square to the line between the two samples, or it would light them differently.
+    scene.addLight({.type = LightType::Directional,
+                    .color = glm::vec3(6.0f),
+                    .direction = glm::normalize(glm::vec3(0.0f, -0.8f, 0.5f))});
+    auto target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    auto bed = scene.addMesh(planeMesh(glm::vec2(2500.f)).desc());
+    REQUIRE(bed, "%s", bed.error().c_str());
+    const MaterialId grey = scene.addMaterial({.baseColor = glm::vec4(0.3f, 0.3f, 0.3f, 1.0f)});
+    // A shelf 6 m down to the west, 90 m to the east.
+    for (const float side : {-1.f, 1.f})
+        scene.addInstance(
+            {.mesh = *bed,
+             .material = grey,
+             .transform = glm::translate(glm::mat4(1.f), glm::vec3(side * 2500.f, side < 0.f ? -6.f : -90.f, 0)),
+             .waterBed = true});
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 0.f;
+    desc.look.absorption = glm::vec3(0.9f);
+    desc.look.scattering = glm::vec3(0.9f);
+    desc.look.clearDepths = {8.f, 40.f};
+    const auto sample = [&](float height) {
+        const View view{.view = glm::lookAt(glm::vec3(0, height, 0), glm::vec3(0), glm::vec3(0, 0, -1)),
+                        .fovY = 2.f * std::atan(0.5f),
+                        .nearPlane = 0.1f,
+                        .time = 1.0};
+        scene.setWater(desc);
+        return renderOnce(device, *renderer, scene, view, *target);
+    };
+    // Both samples lie three tenths of the eye's height from the edge between the beds.
+    const auto west = [&](const std::vector<Rgba8>& image) { return meanAround(image, 18, 48); };
+    const auto east = [&](const std::vector<Rgba8>& image) { return meanAround(image, 78, 48); };
+    for (const float height : {60.f, 4200.f}) {
+        desc.look.deepScattering = glm::vec3(1.f);
+        const auto same = sample(height);
+        const std::uint32_t shores = renderer->stats().waterBedLayers;
+        CHECK(shores == 2, "a water of one colour draws no wide square: %u layers", shores);
+        CHECK(glm::distance(west(same), east(same)) < 3.f, "one colour from %.0f m: %.1f and %.1f", double(height),
+              double(west(same).g), double(east(same).g));
+        desc.look.deepScattering = {0.1f, 0.1f, 0.6f};
+        const auto clears = sample(height);
+        CHECK(renderer->stats().waterBedLayers == 3, "the wide square: %u layers", renderer->stats().waterBedLayers);
+        std::printf("  from %.0f m: shelf %.1f %.1f, deep %.1f %.1f (g b), before %.1f\n", double(height),
+                    double(west(clears).g), double(west(clears).b), double(east(clears).g), double(east(clears).b),
+                    double(east(same).g));
+        CHECK(glm::distance(west(clears), west(same)) < 3.f, "the shelf keeps its colour from %.0f m", double(height));
+        CHECK(east(same).g - east(clears).g > 25.f, "the deep darkens from %.0f m: %.1f to %.1f", double(height),
+              double(east(same).g), double(east(clears).g));
+        CHECK(east(clears).b - east(clears).g > 15.f, "and turns blue: g %.1f, b %.1f", double(east(clears).g),
+              double(east(clears).b));
+    }
+}
+
 // What stands above the water keeps its pixels: the water is drawn behind it, and what it shows of the scene is
 // what lies under it, not what stands in front.
 QUENCH_TEST(renderer_water_leaves_what_is_above_it) {

@@ -128,8 +128,8 @@ add where patches overlap. The first three components of `at(xz).absorption` and
 Use broad patches compared with the sight distance in water. The renderer approximates
 a column by its surface sample. Submerged viewing rays use the midpoint of the first
 20 m or the midpoint of the ray if shorter. Traced reflections sample the surface hit.
-The distant sea in the sky and precipitation passes retain the base look. This static
-field has no sediment transport. The tests `water_optics_in_world_space` and
+The distant sea in the sky pass has the look over a deep bed, the precipitation pass the base look.
+This static field has no sediment transport. The tests `water_optics_in_world_space` and
 `renderer_water_patch_stays_on_the_bed` cover overlaps and two views of the same bank.
 
 ### Colour by depth
@@ -148,6 +148,8 @@ sea.look.clearDepths = {4.f, 26.f};
 The depth comes from the bed map (see [Shores](#shores)). For this it gets a third square, 12288 m a side, which the waves do not
 read. It is drawn only while the look clears. Beyond it, and where no bed is marked, the water counts as deep. What a patch adds
 stays over any depth, what it takes away is a share of what is there. `at(xz, depth)` gives a game the coefficients over a bed that deep.
+Like the other squares it is drawn again whenever a bed instance changes. A game that swaps terrain tiles on the move pays for that,
+which has not been measured. The test `renderer_water_clears_over_a_deep_bed` covers both ends from 60 and 4200 m.
 In Cruiser: Saltbay the water pass took about 0.5 ms more of GPU time at 1920 x 1080 and 60 % on an M4 Pro.
 
 ## The waves
@@ -304,7 +306,7 @@ side, 256, 512 or 1024 texels by the quality level), each snapped to an eighth o
 it moves or a bed instance changes (the timed range `water_bed`; `RenderStats::waterBedInstances`,
 `waterBedLayers`, `waterBedDraws`). It holds beds from 512 m under the level to 256 m over it; beyond the larger
 square, and in a scene without a marked instance, the sea is deep everywhere and nothing below is drawn or costs
-anything. What stands over the water (a pier, a boat) is not marked. A water with an end has its finer square over
+anything. A water that [clears over a deep bed](#colour-by-depth) reads a third, wide square for its colour only. What stands over the water (a pier, a boat) is not marked. A water with an end has its finer square over
 itself instead (its longer half side times 1.25, plus a metre, at most 256 m; it stays in place), so that a pool's
 steps and walls are a few texels each: Serein Baths' 12 by 20 m pool, 27 m, 2.6 cm a texel at `High` (it was 25 cm,
 and the bent view below drew the steps' edges as blocks).
@@ -1906,5 +1908,5 @@ Known weaknesses of what is built:
 - **Every frame generates the mips** of the three array textures, whether the camera needs them or not.
 - **The surface has no motion vectors of its own**: TAA and temporal upscaling reproject it as if it stood still.
 - **The first patch repeats**: from high up, its period (hundreds of metres to kilometres) can show in the swell.
-- **The bed map is drawn again whenever one of its squares moves** (every 32 m and 256 m of the camera's way), all
-  of the bed's instances in reach, in that frame.
+- **The bed map is drawn again whenever one of its squares moves** (every 32 m and 256 m of the camera's way, and
+  every 1536 m the wide one of a water that clears over a deep bed), all of the bed's instances in reach, in that frame.

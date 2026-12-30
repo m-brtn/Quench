@@ -723,8 +723,8 @@ under the water glows in the water's colour (no shadows; [Water](water.md#in-the
 Parts 2 to 4 (the same day), each with nothing to pay where a scene does not use it:
 
 - **Shores**: instances marked `InstanceDesc::waterBed` (`Scene::setWaterBed`) are the ground under the water. A bed
-  map (the depth over them from straight above, two squares around the camera, drawn when a square moves: the range
-  `water_bed`) fades the waves toward the waterline, and foam breaks over shallows and washes up beaches
+  map (the depth over them from straight above, two squares around the camera and a wide third for a water that
+  [clears over a deep bed](water.md#colour-by-depth), drawn when a square moves: the range `water_bed`) fades the waves toward the waterline, and foam breaks over shallows and washes up beaches
   ([Water](water.md#shores)).
 - **The scene's reflection** (`RenderSettings::waterReflections`, `Medium` and `High`): a march through the copied
   depth, 12 or 24 steps, in place of the sky's reflection where it meets something
