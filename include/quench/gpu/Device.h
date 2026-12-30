@@ -67,6 +67,9 @@ struct Caps {
     // Compute pipelines and passes (both backends on every device they run on; a backend without them, as WebGL
     // would be, leaves it false and the renderer takes its CPU paths).
     bool computeShaders = false;
+    // SamplerDesc::mipLodBias works: native Metal from macOS 26 and iOS 26, Vulkan and Direct3D 12 off Apple.
+    // Elsewhere it is ignored.
+    bool samplerLodBias = false;
     bool bcTextures = false;   // BC1-BC7 can be sampled
     bool astcTextures = false; // ASTC 4x4 can be sampled
     bool etc2Textures = false; // ETC2 RGB8 and RGBA8 can be sampled (native Metal backend only; not in SDL GPU)

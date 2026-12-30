@@ -622,7 +622,10 @@ struct RendererImpl {
     gpu::ComputePipeline skinMorphPipeline; // blend shapes, then skinning
     std::map<TextureFormat, FramePipeline> tonemapPipelines, farPipelines, fxaaPipelines;
 
-    gpu::Sampler shadowSampler, linearClamp, pointClamp, materialSampler;
+    gpu::Sampler shadowSampler, linearClamp, pointClamp;
+    gpu::Sampler materialSampler; // of shadow maps and rays, which choose their level by other footprints
+    gpu::Sampler surfaceSampler;  // of the camera's passes: RenderSettings::textureFilter, bias included
+    gpu::SamplerDesc surfaceFilter{};
     gpu::Texture white, dummyShadow, dummyTransmittance, areaTable, noSkyCube;
     gpu::Texture stars;
     bool starsTried = false;
@@ -908,6 +911,7 @@ struct RendererImpl {
 
     Result<void> init();
     void applySettings();
+    void updateSurfaceSampler(float scale);
     Result<FramePipeline> createPipeline(const gpu::GraphicsPipelineDesc& desc);
     const FramePipeline* surfacePipeline(SurfaceEntry& surface, std::uint32_t variant);
     FramePipeline& plainCaster(DepthPass pass) {
@@ -3464,6 +3468,31 @@ void RendererImpl::buildBatches(const SceneImpl& scene, std::vector<Item>& items
     }
 }
 
+// The camera's filter of the materials' textures, made again when the settings or the scale ask for another one.
+void RendererImpl::updateSurfaceSampler(float scale) {
+    gpu::SamplerDesc want{.name = "render surface"};
+    if (settings.textureFilter == TextureFilter::Bilinear) want.mipmapMode = gpu::MipmapMode::Nearest;
+    if (settings.textureFilter == TextureFilter::Anisotropic)
+        want.maxAnisotropy = std::floor(std::clamp(settings.textureAnisotropy, 1.0f, 16.0f));
+    if (device->caps().samplerLodBias) {
+        float bias = std::clamp(settings.textureMipBias, -4.0f, 4.0f);
+        if (settings.textureUpscaleBias && scale < 1.0f &&
+            (effects.upscaling == Upscaling::Temporal || effects.upscaling == Upscaling::TemporalDenoised))
+            bias += std::log2(scale);
+        want.mipLodBias = std::round(bias * 16.0f) / 16.0f; // a governor moves the scale in small steps
+    }
+    if (!surfaceSampler || want.mipmapMode != surfaceFilter.mipmapMode ||
+        want.maxAnisotropy != surfaceFilter.maxAnisotropy || want.mipLodBias != surfaceFilter.mipLodBias) {
+        surfaceFilter = want; // also when it fails: logged once, not every frame
+        if (Result<gpu::Sampler> made = device->createSampler(want))
+            surfaceSampler = std::move(*made);
+        else
+            log::error("render", "texture filter: {}; the last one stays", made.error());
+    }
+    stats.textureAnisotropy = surfaceFilter.maxAnisotropy;
+    stats.textureMipBias = surfaceFilter.mipLodBias;
+}
+
 void RendererImpl::bindMaterial(gpu::RenderPass& pass, const SceneImpl& scene, const MaterialEntry& material,
                                 bool shadowPass, bool localMap, const WaterRenderer::SlopeMap& slopes,
                                 const WaterRenderer::SlopeMap& waterLight) {
@@ -3476,11 +3505,12 @@ void RendererImpl::bindMaterial(gpu::RenderPass& pass, const SceneImpl& scene, c
         !shadowPass && depthCopied && m.blend != BlendMode::Opaque ? std::max(m.softness, 0.0f) : 0.0f;
     u.emissive = glm::vec4(m.emissive, dithered ? 1.0f : softness);
     std::array<gpu::TextureSamplerBinding, 4> bindings{};
+    const gpu::Sampler& sampler = shadowPass || !surfaceSampler ? materialSampler : surfaceSampler;
     std::uint32_t mask = 0;
     for (std::size_t i = 0; i < 4; ++i) {
         const TextureEntry* t = scene.textures.get(m.textures[i]);
         const bool bound = t && t->texture; // an empty texture (still loading) samples as unset
-        bindings[i] = {bound ? gpu::TextureRef(t->texture) : gpu::TextureRef(white), materialSampler};
+        bindings[i] = {bound ? gpu::TextureRef(t->texture) : gpu::TextureRef(white), sampler};
         if (bound) mask |= 1u << i;
     }
     u.surface = glm::vec4(m.roughness, m.metallic, m.alphaCutoff, float(mask));
@@ -3491,7 +3521,7 @@ void RendererImpl::bindMaterial(gpu::RenderPass& pass, const SceneImpl& scene, c
         if (lit)
             bindings[3] = waterLight.binding;
         else
-            bindings[3] = {gpu::TextureRef(white), materialSampler};
+            bindings[3] = {gpu::TextureRef(white), sampler};
         u.surface.w = float(mask & ~8u);
     } else if (m.waterSlopes) {
         u.params[3] = slopes.mapping;
@@ -3544,6 +3574,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     }
     stats.renderWidth = rw;
     stats.renderHeight = rh;
+    updateSurfaceSampler(scale);
     // taa: the jittered projection and motion vectors; resolved by TAA or by the temporal upscaler.
     const bool taa = effects.antiAliasing == AntiAliasing::Taa;
     const bool upscaling = effects.upscaling != Upscaling::Bilinear;

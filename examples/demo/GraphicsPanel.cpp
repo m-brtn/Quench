@@ -67,6 +67,18 @@ constexpr std::array<OptionInfo, kGraphicsOptions> kOptions{{
      3,
      {"bilinear", "spatial", "temporal", "denoised"},
      {"Bilinear", "MetalFX spatial", "MetalFX temporal", "MetalFX denoising"}},
+    {O::TextureFilter,
+     "texture_filter",
+     "texture filter",
+     "Texture filter",
+     Kind::Choice,
+     0,
+     2,
+     {"bilinear", "trilinear", "anisotropic"},
+     {"Bilinear", "Trilinear", "Anisotropic"}},
+    {O::TextureAnisotropy, "texture_anisotropy", "anisotropy", "Anisotropy", Kind::Integer, 1, 16},
+    {O::TextureUpscaleBias, "texture_upscale_bias", "texture detail for the upscaler", "Detail for the upscaler",
+     Kind::Flag, 0, 1},
     {O::SunShadows,
      "sun_shadows",
      "sun shadows",
@@ -187,6 +199,9 @@ void setValue(RenderSettings& s, GraphicsOption option, double v) {
     case O::Sharpen: s.sharpen = float(v); break;
     case O::RenderScale: s.renderScale = float(v); break;
     case O::Upscaling: s.upscaling = render::Upscaling(int(v)); break;
+    case O::TextureFilter: s.textureFilter = render::TextureFilter(int(v)); break;
+    case O::TextureAnisotropy: s.textureAnisotropy = float(v); break;
+    case O::TextureUpscaleBias: s.textureUpscaleBias = v != 0.0; break;
     case O::SunShadows: s.sunShadows = render::SunShadows(int(v)); break;
     case O::Cascades: s.shadowCascades = int(v); break;
     case O::ShadowMapSize: s.shadowMapSize = std::uint32_t(v); break;
@@ -383,6 +398,9 @@ double graphicsValue(const RenderSettings& s, GraphicsOption option) {
     case O::Sharpen: return double(s.sharpen);
     case O::RenderScale: return double(s.renderScale);
     case O::Upscaling: return double(int(s.upscaling));
+    case O::TextureFilter: return double(int(s.textureFilter));
+    case O::TextureAnisotropy: return double(s.textureAnisotropy);
+    case O::TextureUpscaleBias: return s.textureUpscaleBias ? 1.0 : 0.0;
     case O::SunShadows: return double(int(s.sunShadows));
     case O::Cascades: return double(s.shadowCascades);
     case O::ShadowMapSize: return double(s.shadowMapSize);
@@ -654,6 +672,14 @@ void DemoGame::graphicsContents(App& app, bool sheet) {
                                  metalHint),
                      true);
         }
+        rows.row(O::TextureFilter, [&] { return combo(O::TextureFilter, int(s.textureFilter)); });
+        rows.row(O::TextureAnisotropy, [&] { return sliderInt(int(s.textureAnisotropy), 1, 16); });
+        if (s.textureFilter != render::TextureFilter::Anisotropic) note("Not used: another filter", false);
+        rows.row(O::TextureUpscaleBias, [&] { return checkbox(s.textureUpscaleBias); });
+        if (s.textureUpscaleBias)
+            note(!caps.samplerLodBias ? "Not on this device (gpu::Caps::samplerLodBias)"
+                                      : std::format("Mip bias {:.2f}", stats.textureMipBias),
+                 !caps.samplerLodBias);
     }
 
     if (header("Sun shadows")) {

@@ -777,6 +777,8 @@ std::optional<double> DemoGame::scenarioValue(std::string_view name) const {
     if (name == "sun_shadows") return double(int(e.sunShadows));
     if (name == "ambient_occlusion") return double(int(e.ambientOcclusion));
     if (name == "upscaling") return double(int(e.upscaling));
+    if (name == "texture_anisotropy") return double(s.textureAnisotropy);
+    if (name == "texture_mip_bias") return double(s.textureMipBias);
     if (name == "ray_instances") return double(s.rayInstances);
     if (name == "ray_builds") return double(s.rayBuilds);
     if (name == "ray_refits") return double(s.rayRefits);

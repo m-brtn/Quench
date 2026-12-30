@@ -81,6 +81,15 @@ enum class Upscaling : std::uint8_t {
     TemporalDenoised,
 };
 
+// How surfaces read the mip levels of their textures (RenderSettings::textureFilter).
+enum class TextureFilter : std::uint8_t {
+    Bilinear,  // the nearest level: cheapest, with a visible step where the level changes
+    Trilinear, // blended between two levels: no steps, but blurred where a surface is seen at a shallow angle
+    // Several taps along the long side of the pixel's footprint, RenderSettings::textureAnisotropy at most: floors,
+    // roads and walls stay sharp towards the horizon.
+    Anisotropic,
+};
+
 // How the noise of the traced effects (soft and local light shadows, ambient occlusion, reflections, indirect light)
 // is filtered before the surfaces read them.
 enum class RayDenoiser : std::uint8_t {
@@ -226,6 +235,15 @@ struct DistanceDetail {
 struct RenderSettings {
     float renderScale = 1.0f; // 3D resolution relative to the target, 0.25..1 (scaled up by `upscaling`)
     Upscaling upscaling = Upscaling::Bilinear;
+    // The filter of the materials' textures, for a game's graphics menu. May change every frame.
+    TextureFilter textureFilter = TextureFilter::Anisotropic;
+    // 1..16 taps with Anisotropic. A floor seen from h metres up stays sharp to about h times this many metres.
+    float textureAnisotropy = 4.0f;
+    // Added to the mip level: below 0 sharper and less steady, above 0 softer. Needs gpu::Caps::samplerLodBias.
+    float textureMipBias = 0.0f;
+    // With a temporal upscaler below renderScale 1, read the levels that suit the target's size (a bias of
+    // log2(renderScale)): the upscaler gathers that detail from the jittered frames. Off: those of the smaller frame.
+    bool textureUpscaleBias = false;
     SunShadows sunShadows = SunShadows::ShadowMaps;
     int shadowCascades = 3; // 0..kMaxCascades; 0: no sun shadows (also no ray-traced ones)
     std::uint32_t shadowMapSize = 2048;
@@ -594,6 +612,8 @@ struct View {
 };
 
 struct RenderStats {
+    float textureAnisotropy = 1.0f;    // of the materials' textures in this frame (1: none)
+    float textureMipBias = 0.0f;       // with the upscaler's share; 0 without gpu::Caps::samplerLodBias
     std::uint32_t instances = 0;       // instances drawn in the HDR pass
     std::uint32_t culled = 0;          // visible instances outside the view
     std::uint32_t draws = 0;           // draw calls of scene surfaces in the HDR pass

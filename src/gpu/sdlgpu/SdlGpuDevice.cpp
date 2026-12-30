@@ -206,6 +206,8 @@ Result<std::unique_ptr<DeviceImpl>> createSdlGpuDevice(const DeviceDesc& desc) {
     caps.indirectDraw = !(metal && QUENCH_PLATFORM_IOS_SIMULATOR);
     // Every SDL GPU driver (Metal, Vulkan, Direct3D 12) has compute pipelines.
     caps.computeShaders = true;
+    // SDL's Metal driver drops SDL_GPUSamplerCreateInfo::mip_lod_bias, and MoltenVK has no samplerMipLodBias.
+    caps.samplerLodBias = !QUENCH_PLATFORM_APPLE;
     return std::unique_ptr<DeviceImpl>(std::move(impl));
 }
 

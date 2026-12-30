@@ -133,7 +133,7 @@ struct SamplerDesc {
     AddressMode addressU = AddressMode::Repeat;
     AddressMode addressV = AddressMode::Repeat;
     AddressMode addressW = AddressMode::Repeat;
-    float mipLodBias = 0.0f;
+    float mipLodBias = 0.0f;    // where gpu::Caps::samplerLodBias
     float maxAnisotropy = 1.0f; // > 1 enables anisotropic filtering
     bool compare = false;       // depth comparison sampler (shadow maps)
     CompareOp compareOp = CompareOp::LessOrEqual;

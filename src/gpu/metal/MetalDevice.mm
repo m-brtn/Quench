@@ -306,6 +306,7 @@ Result<std::unique_ptr<DeviceImpl>> MetalDevice::create(const DeviceDesc& desc) 
         caps.indexedCommandLists = !QUENCH_PLATFORM_IOS_SIMULATOR && [device supportsFamily:MTLGPUFamilyApple7];
         caps.indirectDraw = !QUENCH_PLATFORM_IOS_SIMULATOR;
         caps.computeShaders = true;
+        if (@available(macOS 26.0, iOS 26.0, *)) caps.samplerLodBias = true;
 
         // Timestamps at encoder (stage) boundaries: Apple GPUs sample there, not between draws.
         if ([device supportsCounterSampling:MTLCounterSamplingPointAtStageBoundary]) {
@@ -498,7 +499,8 @@ Result<void*> MetalDevice::createSampler(const SamplerDesc& desc) {
         d.mipFilter = desc.mipmapMode == MipmapMode::Linear ? MTLSamplerMipFilterLinear : MTLSamplerMipFilterNearest;
         d.lodMinClamp = desc.minLod;
         d.lodMaxClamp = desc.maxLod;
-        // Metal samplers have no LOD bias (SDL GPU's Metal backend ignores it too).
+        // New in macOS 26 and iOS 26 (Caps::samplerLodBias). SDL GPU's Metal backend ignores it.
+        if (@available(macOS 26.0, iOS 26.0, *)) d.lodBias = desc.mipLodBias;
         d.maxAnisotropy = desc.maxAnisotropy > 1.0f ? NSUInteger(std::min(desc.maxAnisotropy, 16.0f)) : 1;
         d.compareFunction = desc.compare ? compareFunction(desc.compareOp) : MTLCompareFunctionAlways;
         if (m_debug && !desc.name.empty()) d.label = label(desc.name);

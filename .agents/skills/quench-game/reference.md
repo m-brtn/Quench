@@ -1414,6 +1414,13 @@ proportion. Draw it at a `renderScale` below 1 with `RenderSettings::upscaling =
 own `PassStage::PostHdr` passes then get the image at the window's size and no `PassContext::depth`: read
 `PassContext::renderDepth`, the depth at the size it was drawn at, by uv.
 
+**The texture filter is the game's choice.** Put it into the graphics menu: `RenderSettings::textureFilter`
+(`render::TextureFilter::Bilinear`, `Trilinear`, `Anisotropic`) with `textureAnisotropy` from 1 to 16. The default of 4 blurs a
+floor from about 7 m on for someone who stands on it, 16 from about 27 m. With a temporal upscaler set `textureUpscaleBias` as
+well, so that it gets the texture detail of the window's size, and pass the window's height to `SceneAssets::fitTextures()`.
+`textureMipBias` adds a bias of your own. Both need `gpu::Caps::samplerLodBias`. `RenderStats::textureAnisotropy` and
+`textureMipBias` report the frame's filter. See `docs/render.md`, "Texture filter".
+
 ## Profiling
 
 Configure the game with the engine's Tracy client (a preset of its own, as the engine's `profile`: Release with

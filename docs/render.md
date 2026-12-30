@@ -1794,6 +1794,25 @@ middle, 0.984 half way out and 0.846 at the silhouette pixel (sky 0.999): the BR
 a few percent toward grazing views, as in the raster path. `renderer_path_tracer_water` compares the colour of shallow and
 deep water with the raster frame, the live frame with the mean, and looks for a surface that no ray meets.
 
+### Texture filter
+
+The game chooses how the materials' textures are filtered, usually in its graphics menu. The settings may change every frame:
+
+- `RenderSettings::textureFilter`: `Bilinear`, `Trilinear` or `Anisotropic` (the default).
+- `textureAnisotropy`: 1 to 16 taps along a pixel's footprint, 4 by default. On a floor seen from `h` metres up the footprint
+  is longer than `n` times its width from about `n * h` metres away, and beyond that the texture blurs. From the eyes of someone
+  standing, 4 reaches 7 m and 16 reaches 27 m.
+- `textureUpscaleBias`: with `Upscaling::Temporal` or `TemporalDenoised` below scale 1, read the levels for the target's size
+  (`log2(renderScale)`, -0.74 at 0.6). Off by default. Without it the upscaler gets textures already blurred for the smaller
+  frame. It has no effect with bilinear and spatial upscaling, which would only show more shimmer.
+- `textureMipBias`: a bias of the game's own on top.
+
+The biases need `gpu::Caps::samplerLodBias` (Vulkan and Direct3D 12 off Apple platforms, native Metal from macOS 26 and iOS 26), elsewhere they are
+ignored. `RenderStats::textureAnisotropy` and `textureMipBias` say what the frame used. Shadow maps and rays keep the engine's
+filter. A game that uses `SceneAssets::fitTextures()` with the bias passes the target's height, not the smaller frame's, or the
+sharper level may not be loaded. A surface shader that fades fine detail by the pixel's size should measure the footprint's
+short side: by the long one the detail goes at a shallow angle whatever the filter does.
+
 ### Upscaling
 
 `RenderSettings::upscaling`, with `renderScale` (the native Metal backend has MetalFX: `gpu::Caps::spatialUpscaling`,

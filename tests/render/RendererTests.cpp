@@ -168,6 +168,78 @@ QUENCH_TEST(renderer_draws_surfaces_over_the_sky) {
 
 // Cut-outs draw after every solid: behind drawn ground a leaf fails the depth test before it is shaded. Of two equal
 // boxes in one place the later one shows, here the one whose material came first.
+// Stripes that run away from the eye on a floor seen at a shallow angle: only a filter with taps along the pixel's
+// footprint keeps them apart, and the game's choice may change between frames.
+QUENCH_TEST(renderer_texture_filter) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings());
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    Scene scene(device);
+    std::vector<std::byte> pixels(256 * 256 * 4, std::byte{255});
+    for (std::size_t y = 0; y < 256; ++y)
+        for (std::size_t x = 0; x < 256; ++x)
+            for (std::size_t c = 0; c < 3; ++c) pixels[(y * 256 + x) * 4 + c] = std::byte(x / 8 % 2 ? 255 : 0);
+    const auto stripes = scene.addTexture({.width = 256, .height = 256, .pixels = pixels, .name = "stripes"});
+    REQUIRE(stripes, "%s", stripes.error().c_str());
+    MeshData floor = planeMesh(glm::vec2(40.0f));
+    for (auto& v : floor.vertices) v.uv = {v.position.x / 8.0f, v.position.z / 8.0f};
+    MaterialDesc material{.roughness = 1.0f};
+    material.textures[0] = *stripes;
+    const MaterialId m = scene.addMaterial(material);
+    scene.addInstance({.mesh = addMesh(scene, floor), .material = m});
+    addSun(scene, {0.0f, -1.0f, 0.0f});
+    const View view = lookAt({0, 0.5f, 0}, {0, 0.0f, -5.0f});
+    // How much neighbours along the rows differ on the floor some 4 to 8 m away.
+    const auto contrast = [&](RenderSettings s) {
+        renderer->setSettings(s);
+        const auto image = renderOnce(device, *renderer, scene, view, *target);
+        const int far = pixelOf(view, {0, 0, -8.0f}).y, near = pixelOf(view, {0, 0, -4.0f}).y;
+        double total = 0.0;
+        for (int y = far; y <= near; ++y)
+            for (int x = 1; x < int(kSize); ++x) total += std::abs(sum(at(image, {x, y})) - sum(at(image, {x - 1, y})));
+        return total / double((near - far + 1) * int(kSize - 1));
+    };
+    RenderSettings s = plainSettings();
+    s.sky = false;
+    s.textureFilter = TextureFilter::Trilinear;
+    const double trilinear = contrast(s);
+    CHECK(renderer->stats().textureAnisotropy == 1.0f, "trilinear: anisotropy %g",
+          double(renderer->stats().textureAnisotropy));
+    s.textureFilter = TextureFilter::Anisotropic;
+    s.textureAnisotropy = 4.0f;
+    const double four = contrast(s);
+    s.textureAnisotropy = 16.0f;
+    const double sixteen = contrast(s);
+    CHECK(renderer->stats().textureAnisotropy == 16.0f, "anisotropy %g", double(renderer->stats().textureAnisotropy));
+    std::printf("contrast: trilinear %.1f, 4x %.1f, 16x %.1f\n", trilinear, four, sixteen);
+    CHECK(four > trilinear + 1.0 && sixteen > four + 1.0, "trilinear %.1f, 4x %.1f, 16x %.1f", trilinear, four,
+          sixteen);
+    // A bias reads another level where the device has one, and is ignored elsewhere.
+    s.textureFilter = TextureFilter::Trilinear;
+    s.textureMipBias = -1.0f;
+    const double sharper = contrast(s);
+    const bool biased = device.caps().samplerLodBias;
+    CHECK(renderer->stats().textureMipBias == (biased ? -1.0f : 0.0f), "bias %g",
+          double(renderer->stats().textureMipBias));
+    CHECK(biased ? sharper > trilinear + 1.0 : std::abs(sharper - trilinear) < 0.5, "bias: %.1f from %.1f", sharper,
+          trilinear);
+    // The upscaler's share only with a temporal upscaler below full size.
+    s.textureMipBias = 0.0f;
+    s.textureUpscaleBias = true;
+    contrast(s);
+    CHECK(renderer->stats().textureMipBias == 0.0f, "no bias at full size");
+    s.renderScale = 0.5f;
+    contrast(s);
+    CHECK(renderer->stats().textureMipBias == 0.0f, "no bias with bilinear upscaling");
+    s.upscaling = Upscaling::Temporal;
+    contrast(s);
+    const bool temporal = renderer->effects().upscaling == Upscaling::Temporal;
+    CHECK(renderer->stats().textureMipBias == (biased && temporal ? -1.0f : 0.0f), "with a temporal upscaler: %g",
+          double(renderer->stats().textureMipBias));
+}
+
 QUENCH_TEST(renderer_cutouts_after_solids) {
     QUENCH_GPU_DEVICE(device);
     RenderSettings settings = plainSettings();
