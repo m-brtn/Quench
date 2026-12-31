@@ -6,11 +6,15 @@ people who want to make games: what the engine does and where it runs; verificat
 
 ## Project overview
 
-**Current release (2026-12-30) · [0.47.1](docs/releases/v0.47.1.md).** Fixes water that clears over a deep bed when a game
+**Current release (2026-12-31) · [0.47.2](docs/releases/v0.47.2.md).** Restores reflections, waves and distant
+tree shadows in Live, improves sunlight through glass and reduces trails and uneven lighting during fast turns.
+The maintainer requested publication without further checks. The notes list the development runs.
+
+**Previous release (2026-12-30) · [0.47.1](docs/releases/v0.47.1.md).** Fixes water that clears over a deep bed when a game
 switches it on under a camera at rest: the shallows had the deep colour too. Released without the full checks at the maintainer's
 request. The notes list what ran.
 
-**Previous release (2026-12-30) · [0.47.0](docs/releases/v0.47.0.md).** Water can clear over a deep bed
+**Earlier release (2026-12-30) · [0.47.0](docs/releases/v0.47.0.md).** Water can clear over a deep bed
 (`WaterLook::deepAbsorption`, `deepScattering`, `clearDepths`), so its colour follows the depth up to 6 km away. The game
 chooses the texture filter, `RenderSettings::flickerFilter` calms gratings that flash from afar and `WaterLook::windPatches`
 draws fields of wind on the open sea. Released without the full checks at the maintainer's request. The notes list what ran.
