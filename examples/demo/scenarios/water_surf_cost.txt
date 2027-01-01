@@ -1,0 +1,112 @@
+# The cost of the surf per quality level (docs/water.md, "Surf on rocks and walls"): the water section's steep coast
+# without and with surf, in a gale from 30 m before the mound and in a storm from 45 m before the stack, whose blows fill
+# much of the picture, then one hard blow by itself from 17 m, and the coast from half a kilometre out. 4 s per setting
+# after 4 s to settle. The GPU busy time per range comes from the line after each perf line (water_surf: a step of the
+# surf map; water_stone: the wet stone; water_bursts: what blows throw into the air; water_bed: the bed map, when it
+# moves; water: the copies of the image and the surface's draw). Offscreen, for example on the native Metal backend:
+#   quench-demo --gpu-backend metal --frame-size 1920x1080 --offscreen --script water_surf_cost.txt
+section water
+reset_section
+windows off
+set dither 0
+set clouds 0
+set sail 0
+set steep_coast 1
+set wind_from 270
+set swell_from 270
+until coast_maps == 5 12
+
+set quality high
+set sea gale
+camera -60 8 30 -65 2 348
+wait 4
+perf_begin gale_high_without
+wait 4
+perf_end
+set surf 1
+wait 4
+perf_begin gale_high_surf
+wait 4
+perf_end
+set quality medium
+wait 2
+perf_begin gale_medium_surf
+wait 4
+perf_end
+set quality low
+wait 2
+perf_begin gale_low_surf
+wait 4
+perf_end
+set surf 0
+wait 2
+perf_begin gale_low_without
+wait 4
+perf_end
+set quality medium
+wait 2
+perf_begin gale_medium_without
+wait 4
+perf_end
+
+set quality high
+set sea storm
+camera -75 7 45 -86 4 259
+wait 4
+perf_begin storm_high_without
+wait 4
+perf_end
+set surf 1
+wait 4
+perf_begin storm_high_surf
+wait 4
+perf_end
+set quality medium
+wait 2
+perf_begin storm_medium_surf
+wait 4
+perf_end
+set quality low
+wait 2
+perf_begin storm_low_surf
+wait 4
+perf_end
+
+# One hard blow in a calm, while its water is in the air.
+set surf 0
+set sea calm
+camera -50 6 17 -64 2.5 352
+set quality high
+wait 3
+set burst 16
+wait 0.2
+perf_begin blow_high
+wait 1.2
+perf_end
+set quality medium
+wait 5
+set burst 16
+wait 0.2
+perf_begin blow_medium
+wait 1.2
+perf_end
+set quality low
+wait 5
+set burst 16
+wait 0.2
+perf_begin blow_low
+wait 1.2
+perf_end
+
+set quality high
+set sea fresh
+camera -80 3 520 -60 2 330
+wait 4
+perf_begin far_high_without
+wait 4
+perf_end
+set surf 1
+wait 4
+perf_begin far_high_surf
+wait 4
+perf_end
