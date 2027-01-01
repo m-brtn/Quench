@@ -874,6 +874,8 @@ Part 2: foam and shores (built 2026-12-03, [Water](water.md#shores)).
 
 - [x] The lee of headlands, islands, breakwaters and quays (2027-01-01, [Shelter](water.md#shelter)): a field of shares per
   cascade for the picture and the queries, worked out in the background, with finer squares over harbours.
+- [x] Surf on rocks, mounds of rubble and quay walls (2027-01-01, [Surf on rocks and walls](water.md#surf-on-rocks-and-walls)):
+  white water, wet stone, thrown water, and the blows for a game's sound (`water::Surf`).
 - [ ] Waves that turn in a lee and over shoals. The shares change the height alone.
 
 Part 3: bodies in the water (built 2026-12-03, [Water](water.md#wakes)).

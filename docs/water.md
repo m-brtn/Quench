@@ -8,7 +8,8 @@ of breaking crests, and the same surface on the CPU for what floats on it (part 
 and surf washes up, the scene mirrored in the water, the rain's rings and the wind's gusts on it (part 2); wakes
 behind moving bodies and buoyancy for the bodies a game floats (part 3); caustics on the bed, the view from under
 the surface and a water with an end, a pond or a lake (part 4). Since 2027-01-01 headlands, islands and breakwaters
-shelter the water behind them ([Shelter](#shelter)). Rivers, more than one water in a scene and the water
+shelter the water behind them ([Shelter](#shelter)), and the sea breaks on rock, rubble and quay walls
+([Surf on rocks and walls](#surf-on-rocks-and-walls)). Rivers, more than one water in a scene and the water
 in the ray tracing structures are not built ([Limitations](#limitations)). `quench_water` is headless (the sea
 state, its waves, where the surface is at a time); `quench_render` evaluates the waves on the GPU every frame and
 draws the surface; `quench_physics` has the buoyancy. Written for the engine, not moved from a game. The scene's
@@ -62,7 +63,7 @@ sea.lee = 1.5f;            // the wind comes down to the water 1.5 m past the ed
 ```
 
 What floats by the physics is under [Buoyancy](#buoyancy), calm water behind a coast or a breakwater under
-[Shelter](#shelter).
+[Shelter](#shelter), breaking waves at rock and walls under [Surf on rocks and walls](#surf-on-rocks-and-walls).
 
 `quench_water` is linked with `quench_render`, so a game that renders needs no new target. Nothing else is needed:
 no asset, no texture.
@@ -545,6 +546,171 @@ in `JobSystem::runFor` and take their time from the frames, so prefer 256 cells 
 - The light that waves throw on hulls, `MaterialDesc::waterSlopes` and the far sea in the sky's cube keep the open
   sea's waves.
 - Rays that are traced before the water is drawn read the field of the last frame.
+
+## Surf on rocks and walls
+
+The [surf of a beach](#shores) is foam drawn by the depth, and the waves fade before they reach the waterline. At steep
+stone the sea does something else: the waves arrive as they are, climb the face, break on it, throw their water up and run
+back off it in streaks. `Scene::setWaterSurf` draws that at every steep shore among the scene's water bed: rock, mounds of
+rubble, breakwaters and quay walls. `quench::water::Surf` finds the same shores on the CPU and tells the game of every
+crest that strikes one, how high the water stands on the stone and how high the stone is wet.
+
+```cpp
+#include <quench/water/Surf.h>
+
+// Once. The depths of the game's own ground, and the walls and mounds that are not in it (the shelter's list).
+water::SurfDesc steep;
+steep.depth = [&](glm::vec2 p) { return sea.level - groundHeight(p); }; // m, negative: land
+steep.barriers = coast.barriers;                                        // the water::ShelterDesc of above
+steep.level = sea.level;
+water::Surf surf(std::move(steep));
+
+// Every frame, after the surface has the frame's waves and their lee:
+surface.evaluate(waves, gameTime);
+surface.setShelter(shelter.field());          // for a game with a shelter
+scene.setWaterShelter(shelter.field());
+surf.update(waves, surface, cameraPosition);
+scene.setWaterSurf(surf);                     // the picture, with the water of every new blow
+
+// What a game hangs on it:
+for (const water::SurfBlow& blow : surf.blows())                 // the crests that struck in this update
+    playBlow(blow.position, blow.speed, blow.volume);
+const float wet = surf.wetAt({at.x, at.z});                      // the stone there is wet up to here (m over the level)
+```
+
+The picture takes the stone from the [bed map](#shores), so what the sea breaks on needs `InstanceDesc::waterBed`. The finder
+takes it from `SurfDesc::depth` and `barriers`. Give both the same ground. `SurfDesc::of(coast)` makes the description from a
+shelter's. Its squares are as coarse as their cells, so prefer the ground itself where the game has a function for it.
+What neither of them shows, such as a ship that lies before the quay or a deck on piles, goes into `SurfDesc::lets`: the
+share of the waves' height that gets to a place. Where it says 0 nothing strikes. An instance that stops being ground leaves
+the bed map with `Scene::setWaterBed` or `SceneAssets::setWaterBed`.
+
+Without a steep shore in reach `setWaterSurf` changes nothing, and the sea is the same to the bit. The surf ends by itself
+when the last steep shore has gone out of reach: after 5 s its white water fades for 2 s, by the surface's clock. So a shore
+at the edge of the reach does not blink. `clearWaterSurf` ends it at once, and a player's setting is
+`RenderSettings::waterSurf` (on by default), which also covers the bursts below.
+
+### Where a crest strikes
+
+A shore counts as steep from a slope of 0.2 on and fully from 0.5 (`SurfDesc::steep`). Flatter ones are beaches. `Surf`
+follows the steep ones around the camera in pieces of 3 m, beyond 90 m of 6 m and beyond 240 m of 12 m, out to `reach`
+(640 m). It looks up the ground only where the camera comes to new places, and a barrier that lets more than half of the
+waves through (a pier on piles) has no face.
+
+Nothing runs on a timer. Each piece follows the game's `water::Surface` in front of it, with the lee and with what the
+ground leaves of the waves. A crest strikes where the surface has come up fast from a trough, its water runs at the stone
+and its rise slows down. So a sea that leaves the shore gives no blow, a lee gives none, a clock that stands still gives
+none, and the same steps of time give the same blows. A sea that is swapped for another between two frames, or a lee that
+comes or goes at once, moves the whole surface. That is no wave, and the look at the crest starts anew.
+
+| `water::SurfBlow` | |
+|---|---|
+| `time`, `position`, `out` | when and where it struck: the middle of the struck line on the water, and the way from the stone to the sea |
+| `speed`, `way` | the fastest water (m/s, it rises `speed² / 2 g`) and where the middle of it flies: up a wall, over a slope |
+| `halfLength`, `volume` | of the struck line (m) and of the water thrown (m³) |
+| `wave`, `upright`, `distance`, `serial` | the wave's height (m), 0 for a slope and 1 for a wall, metres from the camera, and a number that counts up |
+
+| `water::SurfPlace` (`places()`) | |
+|---|---|
+| `position`, `out`, `length`, `depth` | a piece of the shore, and the water at its foot |
+| `steep`, `upright`, `hollow` | its shape: a head that stands out has `hollow` below 0, a gully above |
+| `climbs` | how many times its own height, from trough to crest, a wave runs up the stone |
+| `wave` | the significant height of the sea that gets there (m) |
+| `runup`, `wet` | how high the water stands on the stone now, and up to where the stone is wet (m over the level at rest) |
+| `white` | how much white water lies in front of it (0 to 1), for the hiss of the surf |
+
+The speed grows with the square root of the wave's height, in units of `sqrt(g H)` from 0.85 for a long low swell to 2.9 for
+a steep front. It is somewhat higher at a wall and in a gully, lower where the sea runs along the shore, and ends at 21 m/s.
+These factors are **estimates from photographs**: a sea of 0.7 m that stood 4 to 5 m up
+[a quay](https://commons.wikimedia.org/wiki/File:Brandung_am_Strand_von_Malinska.JPG), one of 1 to 1.5 m as high
+[over rubble](https://commons.wikimedia.org/wiki/File:Break_a_wave_rompe_la_ola.JPG). Waves under 0.35 m only slop against the
+stone, and up to 0.9 m they strike more softly. `blowsPerSecond` (14) is the budget, the near and the hard ones first. What
+strikes close beside another within 0.45 s belongs to it and adds half of its water.
+
+The **run-up** is the height of the wave times `climbs`: 1.25 on rubble that lets water in, 1.7 on bare steep rock, 1.3 at a
+wall and less on ground that hardly counts as steep. `SurfDesc::reflects` and `ShelterBarrier::reflects` tell rubble (0.35 and
+less) from rock (0.5 and more). The water then drains more slowly than the wave falls. The numbers come from
+[EurOtop 2018](https://overtopping-manual.com/assets/downloads/EurOtop_II_2018_Final_version.pdf) (equations 6.1, 5.6 and
+7.24), which has the run-up that two waves in a hundred pass. For the run-up of a single wave it is divided here by the height
+that two waves in a hundred pass, 1.4 times the significant one.
+
+| Two waves in a hundred climb over (`water_surf_climbs_as_measured`) | Rubble, 1 : 1.5 | Bare rock, 1 : 1 | A wall |
+|---|---|---|---|
+| by the height of such a wave: EurOtop | 1.25 | 1.7 | 1.3 |
+| a wind sea of 3.2 m, a swell with some wind of 2.9 m | 1.29, 1.26 | 1.72, 1.67 | 1.34, 1.30 |
+| by the significant height of the sea: EurOtop | 1.75 | 2.4 | 1.8 |
+| the same two seas | 1.48, 1.82 | 1.98, 2.43 | 1.54, 1.89 |
+
+In the short-crested wind sea two waves in a hundred pass less than 1.4 times the significant height, so the run-up lies below
+the flume's there.
+
+### In the picture
+
+- **The waves come up to the stone.** With surf the bed map also holds the depth of the water close by, the way to the
+  waterline and the steepness, worked out in two passes when a square moves. A wave at a steep foot is the one of the deep
+  water before it. It stands up at the face by what the face sends back (0.45 of it), and ends within a few metres behind
+  the edge, so a low rock is washed over and a quay's far side stays dry.
+- **The surf map** is a square of 192 m around the camera, stepped 30 times a second: the foam, the air under it, how high
+  the sheet of water stands on the stone and how high the stone is wet. Foam comes where a wave rises against the stone, in a
+  collar of uneven width with gaps, and where a blow beats the water white or falls back into it. It runs back off the stone
+  while the sheet drains, turns in eddies, goes with the wind and is gone within tens of seconds. It is drawn as
+  [wakes](#wakes) are. Beyond the map the collar stands for its average.
+- **Wet stone.** A pass over the image darkens the stone of the water bed as high as it is wet and gives it a broken shine, with
+  white water in threads where it still runs down. It works on what has been drawn, whatever shader drew it, and leaves
+  alone what is not the bed: a hull at the quay, a bollard, people. It dries over minutes.
+- **The surface has motion vectors** (open seas, with temporal anti-aliasing or upscaling): each pixel of the water follows its
+  waves, so the foam on a wave that rises is not drawn out into strokes.
+- **What a blow throws up** is drawn after temporal anti-aliasing and upscaling, so nothing smears it. Every place in the air
+  belongs to the one velocity of launch that brings water there by now, so the sheet rises, tears and falls back on true paths.
+  Each burst is marched in a box of its own: a white sheet of clumps with gaps between them, which tears from the lip
+  down, and a fine mist that the wind takes. All bursts are added up in half the image's size and shaded once at its full size,
+  with the sun and its shadows, the clouds' shadow, the sky's light and the haze. They end softly at stone and water. There
+  are no single drops: the largest common ones are smaller than a pixel from some ten metres on.
+- **The path tracer** shows bursts in its live frame only. A mean that converges stays free of them, as of rain and particles.
+
+A game can throw up water of its own, for a hull that lands or a rock that falls:
+
+```cpp
+scene.burstWater({.position = {at.x, sea.level, at.z}, // the middle of the struck line, on the water
+                  .out = {side.x, side.z},             // across it, away from what was struck
+                  .way = {0.2f, 1.0f, 0.0f},           // where the middle flies
+                  .halfLength = 2.0f, .speed = 7.0f, .volume = 0.6f,
+                  .spread = 0.42f});                   // rad, how far it flies to either side of `way`
+```
+
+`time` is the moment of the blow on `View::time`'s clock, by default the next frame's. The looks follow from these numbers, the
+`seed` and the age alone. Of more than 64 in the air the oldest are forgotten. It needs no steep shore and no `Surf`.
+
+The clumps come from a noise of 128 x 128 x 128 texels. The renderer makes it in pieces of about a millisecond a frame, 94 of
+them, from the first frame with a steep shore in reach on. Water that flies before it is ready (a burst without any shore) has
+the rest made at once, up to 0.1 s.
+
+| `RenderSettings::water` | The surf map, texels per side | Bursts in a frame | Looks along a line of sight: to the front, into the sheet, through the mist |
+|---|---|---|---|
+| `Low` | 256 | 16 | 5, 4, 2 |
+| `Medium` | 512 | 32 | 6, 5, 2 |
+| `High` | 768 | 48 | 8, 6, 3 |
+
+`RenderStats::waterSurf` and `waterBursts` say what was drawn.
+
+### What surf costs
+
+COSTS
+
+### What surf leaves out
+
+- **Nobody has judged it in a window yet.** It was looked at in offscreen films, frame by frame beside photographs.
+- **The depth at the foot does not decide how a wave strikes.** In deep water before a wall a real sea mostly rises and sinks
+  without a burst (EurOtop: below `h² / (Hs L)` of 0.23 some waves hit). Here the steepness of the front alone decides.
+- `water::Surface` does not know surf. It fades the waves over a steep foot as over a beach and has none of the reflected
+  height, so a body that floats at a quay's face moves less than the picture there. `Surf` corrects its own places.
+- The waves that the stone sends back add to the height and bring no second set of crests.
+- The view from under the water and the sea that rays meet read the plain depth of the bed.
+- In a bounded water there is no surf, and its surface has no motion vectors.
+- The foam lies on the water, without a relief of its own.
+- The collar of shores farther off than `reach` ends with the surf. Raise `reach` where a camera looks at far rocks from the
+  open sea.
+- The speed, the volume and the foam's life are estimates.
 
 ## The scene's reflection
 
@@ -1623,7 +1789,8 @@ one of them that fails to build takes that part away, with a log line, and leave
 `waterHeight` (the significant wave height, m), `waterLights` (the frame's point and spot lights, which light the
 water where they reach), `waterBedInstances`, `waterBedLayers`, `waterBedDraws`, `waterWash` (how high the washes
 run up a shore, m), `waterReflectionSteps`, `waterCaustics`, `waterWakes`, `waterWakeSteps`, `waterWakeMap`, `waterUnder` and
-`waterFloorTraced`, and `waterShelter`, the squares of a [shelter](#shelter) in it.
+`waterFloorTraced`, `waterShelter`, the squares of a [shelter](#shelter) in it, and `waterSurf` and `waterBursts` of the
+[surf](#surf-on-rocks-and-walls).
 
 ## Cost
 
@@ -1916,6 +2083,12 @@ Tests:
   `render.renderer_water_is_low_in_a_lee`, `renderer_water_paints_its_shelter` and
   `renderer_path_tracer_water_in_a_lee`: the drawn surface stands where `water::Surface` has it, and a field of whole shares
   and no field give the same picture.
+- `water.water_surf_*` (`tests/water/SurfTests.cpp`, headless): blows where a crest comes and nowhere else, the run-up against
+  EurOtop, other seas and lees from one frame to the next, `SurfDesc::lets`, faces inside other walls, the same blows at
+  three frame rates and the costs. `render.renderer_water_surf_*`, `renderer_water_burst_*`,
+  `renderer_path_tracer_water_bursts` and `renderer_water_motion_follows_the_waves` (`tests/render/SurfRenderTests.cpp`): what
+  switches the surf on and off, the foam at a wall, the wet stone, the thrown water, the frame of the first burst, the bed map that
+  an instance leaves, a wake beside a quay, and the surface's motion vectors against the waves on the processor.
 - `water.*` (`tests/water/WaterTests.cpp`, 10 cases, headless, also under Node.js): the sampled waves' significant
   height against the spectrum's integral (2.686 m for 2.680 m), a calm sea and a swell alone (1.501 m for 1.500 m),
   the same waves for the same seed and after one period, the two long cascades alone as the long waves, waves
@@ -2019,7 +2192,8 @@ Not built (the rest of part 4 of the [Roadmap](roadmap.md), and what the parts l
   outside the acceleration structures, so the water cannot cast ray-traced shadows or appear in the reference path
   tracer.
 - **A lee is calmer, and its waves keep the sea's direction** ([Shelter](#what-it-leaves-out)).
-- **The waves only fade at a shore**, the long ones first. They do not slow, steepen, turn toward a beach or roll
+- **The waves only fade at a beach**, the long ones first. At steep stone they arrive whole with
+  [surf](#surf-on-rocks-and-walls). They do not slow, steepen, turn toward a beach or roll
   over: the surf is foam drawn by the depth, the place and the time, and what a long wave loses over a shelf does
   not become a bore of white water. The waves left over a shallow bed are higher than a real sea's there (up to
   0.91 of the depth in the demo's storm, where an irregular sea breaks down to about 0.6 of it). One
@@ -2084,7 +2258,8 @@ Known weaknesses of what is built:
   the clock by more than a second the marks start anew.
 - **A long fetch overshoots a fully developed sea** by about a third in height (above).
 - **Every frame generates the mips** of the three array textures, whether the camera needs them or not.
-- **The surface has no motion vectors of its own**: TAA and temporal upscaling reproject it as if it stood still.
+- **Only an open sea has motion vectors** of its surface ([In the picture](#in-the-picture-1)), and those leave out waves of less
+  than some decimetres, the wakes and the washes. TAA and temporal upscaling reproject a bounded water as if it stood still.
 - **The first patch repeats**: from high up, its period (hundreds of metres to kilometres) can show in the swell.
 - **The bed map is drawn again whenever one of its squares moves** (every 32 m and 256 m of the camera's way, and
   every 1536 m the wide one of a water that clears over a deep bed), all of the bed's instances in reach, in that frame.
