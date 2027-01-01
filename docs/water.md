@@ -658,16 +658,21 @@ the flume's there.
   while the sheet drains, turns in eddies, goes with the wind and is gone within tens of seconds. It is drawn as
   [wakes](#wakes) are. Beyond the map the collar stands for its average.
 - **Wet stone.** A pass over the image darkens the stone of the water bed as high as it is wet and gives it a broken shine, with
-  white water in threads where it still runs down. From a steep face it comes down in falls for two or three seconds. It works on what has been drawn, whatever shader drew it, and leaves
+  white water where the sea beats against it. As soon as the wave drops away the water on the stone is clear: it runs down in
+  glittering folds, and only in the clefts between stones it stays white for two or three seconds, as thin cords. It works on what has been drawn, whatever shader drew it, and leaves
   alone what is not the bed: a hull at the quay, a bollard, people. It dries over minutes.
 - **The surface has motion vectors** (open seas, with temporal anti-aliasing or upscaling): each pixel of the water follows its
   waves, so the foam on a wave that rises is not drawn out into strokes.
-- **What a blow throws up** is drawn after temporal anti-aliasing and upscaling, so nothing smears it. Every place in the air
-  belongs to the one velocity of launch that brings water there by now, so the sheet rises, tears and falls back on true paths.
-  Each burst is marched in a box of its own: a white sheet of clumps with gaps between them, which tears from the lip
-  down, and a fine mist that the wind takes. All bursts are added up in half the image's size and shaded once at its full size,
-  with the sun and its shadows, the clouds' shadow, the sky's light and the haze. They end softly at stone and water. There
-  are no single drops: the largest common ones are smaller than a pixel from some ten metres on.
+- **What a blow throws up** is drawn after temporal anti-aliasing and upscaling, so nothing smears it. It is made of drops, up
+  to some ten thousand a burst. Each has a number, from which follow its place on the struck line, the moment it leaves the
+  stone and its velocity, and it flies on that one path until it is in the sea or behind a stone. Nothing appears or fades in
+  the air, and nothing is stored. The numbers fill the line and the directions evenly, and smooth fields over them make the
+  broad lobes, the points of the lip and the net of holes that opens as the sheet grows. So any first thousand drops show the
+  same water as all of them, and their count follows the size on the screen without a jump.
+  Two kinds are added up and shaded once, with the sun and its shadows, the clouds' shadow, the sky's light and the haze. Soft
+  puffs at half the image's size are the white body. Clumps of a few dozen fine drops and single drops, at the full size, stand
+  at its rim. The clumps thin out into drops on the way down, and the puffs are gone before the last drops land. Before a wall
+  the air stands, so the wind carries the drops only a little and the finest spray a fifth of its way.
 - **The path tracer** shows bursts in its live frame only. A mean that converges stays free of them, as of rain and particles.
 
 A game can throw up water of its own, for a hull that lands or a rock that falls:
@@ -683,21 +688,33 @@ scene.burstWater({.position = {at.x, sea.level, at.z}, // the middle of the stru
 `time` is the moment of the blow on `View::time`'s clock, by default the next frame's. The looks follow from these numbers, the
 `seed` and the age alone. Of more than 64 in the air the oldest are forgotten. It needs no steep shore and no `Surf`.
 
-The clumps come from a noise of 64 x 64 x 64 texels. The renderer makes it in pieces of about a millisecond a frame, 94 of
+The lobes and the net come from a noise of 64 x 64 x 64 texels. The renderer makes it in pieces of about a millisecond a frame, 94 of
 them, from the first frame with a steep shore in reach on. Water that flies before it is ready (a burst without any shore) has
 the rest made at once, up to 0.1 s.
 
-| `RenderSettings::water` | The surf map, texels per side | Bursts in a frame | Looks along a line of sight: to the front, into the sheet, through the mist |
-|---|---|---|---|
-| `Low` | 256 | 16 | 5, 4, 2 |
-| `Medium` | 512 | 32 | 6, 5, 2 |
-| `High` | 768 | 48 | 8, 6, 3 |
+| `RenderSettings::water` | The surf map, texels per side | Bursts in a frame | Puffs of a burst | Drops of a burst, of a frame |
+|---|---|---|---|---|
+| `Low` | 256 | 16 | 3,000 | 3,000, 20,000 |
+| `Medium` | 512 | 32 | 8,000 | 20,000, 120,000 |
+| `High` | 768 | 48 | 15,000 | 50,000, 300,000 |
+
+Those are the most of a burst that fills the image. One of 100 pixels takes some hundred.
 
 `RenderStats::waterSurf` and `waterBursts` say what was drawn.
 
 ### What surf costs
 
-COSTS
+Graphics time of the surf's own passes on an M4 Pro at 1920 x 1080 with `Water::High`, in a game's bay of 4 km with other work
+on the machine (`RenderStats` names them so):
+
+| | A mole from 15 m, 1.5 m of sea | The same from 55 m | The same, a usual day | A cliff from 40 m, a usual day |
+|---|---|---|---|---|
+| `water_surf`, the map | 0.13 ms | 0.12 ms | 0.12 ms | 0.19 ms |
+| `water_stone`, the wet stone | 1.48 ms | 0.43 ms | 0.32 ms | 0.65 ms |
+| `water_bursts`, in the mean | 0.17 ms | 0.15 ms | below 0.1 ms | 0.38 ms |
+
+The wet stone costs by what it covers of the image. The bed map works out its shores again where its squares move, and when a
+part of the bed changes its level of detail.
 
 ### What surf leaves out
 
