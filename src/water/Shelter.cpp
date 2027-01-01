@@ -52,9 +52,10 @@ struct Mask {
 };
 
 // One state of a march at a cell: the energy lost of a beam of short waves, that energy times the distance since it was
-// lost (m), the same with each metre over the open fetch at its place (Mask::again), and per marched wave its envelope
-// (complex, 1 in the open sea).
-constexpr std::size_t kEnvelopes = 3;
+// lost (m), the same with each metre over the open fetch at its place (Mask::again), what stands of it although it was
+// lost, because it had stood again and came through a mound, and per marched wave its envelope (complex, 1 in the open
+// sea).
+constexpr std::size_t kEnvelopes = 4;
 using State = std::array<float, kEnvelopes + 2 * std::size_t(kWaveBands)>;
 constexpr State kOpen = [] {
     State s{};
@@ -94,8 +95,18 @@ float smooth(float from, float to, float v) {
     return t * t * (3.0f - 2.0f * t);
 }
 
-// How much of the sea's energy stands again after this part of the open fetch.
+// How much of the sea's energy stands again after this part of the open fetch, and the part after which so much does.
 float standsAgain(float run) { return smooth(0.2f, 0.8f, run); }
+float runFor(float stands) {
+    return 0.5f - 0.6f * std::sin(std::asin(std::clamp(1.0f - 2.0f * stands, -1.0f, 1.0f)) / 3.0f);
+}
+
+// The same of the energy that a beam has lost, by the numbers of its State.
+float raisedAgain(float lost, float opened, float passed) {
+    if (lost <= kNoLoss) return 0.0f;
+    const float came = passed / lost;
+    return came + (1.0f - came) * standsAgain(opened / lost);
+}
 
 float segmentDistance(glm::vec2 p, glm::vec2 a, glm::vec2 b, float& along) {
     const glm::vec2 d = b - a;
@@ -207,9 +218,8 @@ struct Solution {
     double patch = 0.0; // the first cascade's (m)
     detail::SeaBands bands;
     std::vector<Line> lines;
-    // The growth of the waves over open water, per step of detail::kGrowthPerOctave: the wind's and the swell's, whole
-    // after ShelterDesc::openFetch, and both as the wind alone raises them, for squares with ShelterSquare::openFetch.
-    std::array<std::array<BandShares, detail::kGrowthSteps>, 4> growth{};
+    // The growth of the waves over open water, per step of detail::kGrowthPerOctave: the wind's and the swell's (none).
+    std::array<std::array<BandShares, detail::kGrowthSteps>, 2> growth{};
     // Per finer square and beam: what the march over the widest square left.
     std::vector<std::array<Window, kBeams>> windows;
     // The energy of the square that is worked on, per order of the march (Mask::closed), and its lock.
@@ -250,18 +260,7 @@ void Solution::prepare() {
     }
     lines = linesOf(*desc);
     bands = detail::seaBands(sea, patch, kWindBeams, kSwellBeams);
-    // The growth of the wind sea, and the stretch of open water after which the whole sea stands again.
-    const float open = desc->openFetch;
-    for (int i = 0; i < detail::kGrowthSteps; ++i) {
-        const float run = std::exp2(float(i) / float(detail::kGrowthPerOctave));
-        // Whole a step before its end, as the table is read between its steps.
-        const float again = open > 0.0f ? standsAgain(run / open) : 0.0f;
-        for (std::size_t c = 0; c < std::size_t(kBands); ++c) {
-            growth[0][std::size_t(i)][c] = std::max(bands.growth[std::size_t(i)][c], again);
-            growth[1][std::size_t(i)][c] = again;
-            growth[2][std::size_t(i)][c] = bands.growth[std::size_t(i)][c];
-        }
-    }
+    growth[0] = bands.growth;
     maps = std::make_shared<ShelterMaps>();
     maps->resolution = desc->resolution;
     maps->count = int(desc->squares.size());
@@ -397,11 +396,11 @@ void Solution::march(int square, int index, std::vector<float>& sums) {
 
     const std::size_t room = std::size_t(cells) + 2;
     std::vector<float> lost(room, 0.0f), since(room, 0.0f), lostNext(room, 0.0f), sinceNext(room, 0.0f);
-    // The open fetch by place, and the third number of a State for it. The rows lie as those of Mask::closed.
+    // The open fetch, by place or one number, and the numbers of a State for it. The rows lie as those of Mask::closed.
     const std::vector<float>& again = mask.again[order];
-    const bool placed = !again.empty();
-    const float even = desc->openFetch > 0.0f ? 1.0f / desc->openFetch : 0.0f; // where it is one number
-    std::vector<float> opened(placed ? room : 0, 0.0f), openedNext(placed ? room : 0, 0.0f);
+    const bool placed = !again.empty(), opens = placed || desc->openFetch > 0.0f;
+    const float even = desc->openFetch > 0.0f ? 1.0f / desc->openFetch : 0.0f;
+    std::vector<float> opened(opens ? room : 0, 0.0f), openedNext(opened), passed(opened), passedNext(opened);
     std::array<std::vector<float>, kWaveBands> re, im;
     for (std::size_t b = 0; b < std::size_t(kWaveBands); ++b) {
         re[b].assign(room, 1.0f);
@@ -415,7 +414,10 @@ void Solution::march(int square, int index, std::vector<float>& sums) {
         const std::size_t at = std::size_t(i);
         lost[at] += (s[0] - lost[at]) * share;
         since[at] += (s[1] - since[at]) * share;
-        if (placed) opened[at] += (s[2] - opened[at]) * share;
+        if (opens) {
+            opened[at] += (s[2] - opened[at]) * share;
+            passed[at] += (s[3] - passed[at]) * share;
+        }
         for (std::size_t b = 0; b < std::size_t(kWaveBands); ++b) {
             re[b][at] += (s[kEnvelopes + 2 * b] - re[b][at]) * share;
             im[b][at] += (s[kEnvelopes + 2 * b + 1] - im[b][at]) * share;
@@ -533,7 +535,7 @@ void Solution::march(int square, int index, std::vector<float>& sums) {
     std::sort(fronts.begin(), fronts.end(), sooner);
     auto cut = cuts.begin(), front = fronts.begin();
 
-    const std::array<BandShares, detail::kGrowthSteps>& grows = growth[(placed ? 2u : 0u) + (beam.swell ? 1u : 0u)];
+    const std::array<BandShares, detail::kGrowthSteps>& grows = growth[beam.swell ? 1u : 0u];
     const std::vector<std::uint8_t>& closed = mask.closed[order];
     const auto rowOf = [&](int step) { return back ? n - 1 - step : step; };
     for (int step = 0; step < n; ++step) {
@@ -548,7 +550,10 @@ void Solution::march(int square, int index, std::vector<float>& sums) {
                 // Between two cells the nearer edge counts: the smaller distance of the two that have one.
                 lostNext[at] = lost[at];
                 sinceNext[at] = since[at];
-                if (placed) openedNext[at] = opened[at];
+                if (opens) {
+                    openedNext[at] = opened[at];
+                    passedNext[at] = passed[at];
+                }
             }
             const auto away = [&](std::size_t at) { return lost[at] > kNoLoss ? since[at] / lost[at] : 1e9f; };
             float here = away(std::size_t(first));
@@ -564,10 +569,12 @@ void Solution::march(int square, int index, std::vector<float>& sums) {
                 lostNext[at + 1] -= flow;
                 sinceNext[at] += late;
                 sinceNext[at + 1] -= late;
-                if (placed) {
-                    const float open = share * (opened[at + 1] - opened[at]);
+                if (opens) {
+                    const float open = share * (opened[at + 1] - opened[at]), came = share * (passed[at + 1] - passed[at]);
                     openedNext[at] += open;
                     openedNext[at + 1] -= open;
+                    passedNext[at] += came;
+                    passedNext[at + 1] -= came;
                 }
             }
             const float* rate = placed ? again.data() + std::size_t(rowOf(step)) * std::size_t(n) : nullptr;
@@ -576,10 +583,11 @@ void Solution::march(int square, int index, std::vector<float>& sums) {
                 const std::size_t at = std::size_t(i);
                 lost[at] = lostNext[at] > kNoLoss ? lostNext[at] : 0.0f;
                 since[at] = lostNext[at] > kNoLoss ? sinceNext[at] + lost[at] * stretch : 0.0f;
-                if (placed)
-                    opened[at] = lostNext[at] > kNoLoss
-                                     ? openedNext[at] + lost[at] * stretch * rate[std::clamp(i + nearest, 0, n - 1)]
-                                     : 0.0f;
+                if (opens) {
+                    const float each = placed ? rate[std::clamp(i + nearest, 0, n - 1)] : even;
+                    opened[at] = lostNext[at] > kNoLoss ? openedNext[at] + lost[at] * stretch * each : 0.0f;
+                    passed[at] = lostNext[at] > kNoLoss ? passedNext[at] : 0.0f;
+                }
             }
             for (std::size_t b = 0; b < std::size_t(kWaveBands); ++b)
                 if (waved[b])
@@ -622,9 +630,10 @@ void Solution::march(int square, int index, std::vector<float>& sums) {
                 const float between = std::min(float(bits - (place << 21)) * (1.0f / float(1u << 21)), 1.0f);
                 const BandShares &g0 = grows[place], &g1 = grows[place + 1];
                 for (std::size_t b = 0; b < std::size_t(kBands); ++b) stands[b] = g0[b] + (g1[b] - g0[b]) * between;
-                if (placed) {
-                    const float whole = standsAgain((opened[at] + (opened[at + 1] - opened[at]) * part) / gone);
-                    for (float& share : stands) share = std::max(share, whole);
+                if (opens) {
+                    const float raised = raisedAgain(gone, opened[at] + (opened[at + 1] - opened[at]) * part,
+                                                     passed[at] + (passed[at + 1] - passed[at]) * part);
+                    for (float& share : stands) share = std::max(share, raised);
                 }
             }
             for (std::size_t b = 0; b < std::size_t(kBands); ++b) {
@@ -646,7 +655,8 @@ void Solution::march(int square, int index, std::vector<float>& sums) {
                 const auto mix = [&](const std::vector<float>& f) { return f[at] + (f[at + 1] - f[at]) * part; };
                 to[y][0] = mix(lost);
                 to[y][1] = mix(since);
-                to[y][2] = placed ? mix(opened) : to[y][1] * even;
+                to[y][2] = opens ? mix(opened) : 0.0f;
+                to[y][3] = opens ? mix(passed) : 0.0f;
                 for (std::size_t b = 0; b < std::size_t(kWaveBands); ++b) {
                     to[y][kEnvelopes + 2 * b] = mix(re[b]);
                     to[y][kEnvelopes + 2 * b + 1] = mix(im[b]);
@@ -658,10 +668,18 @@ void Solution::march(int square, int index, std::vector<float>& sums) {
         // What is closed on this row and on the way from it to the next one, and the barriers on that way.
         const auto pass = [&](std::size_t at, float t) {
             if (t >= 1.0f) return;
-            const float kept = t * t;
-            lost[at] = 1.0f - (1.0f - lost[at]) * kept;
-            since[at] *= kept; // what the wind had raised again is stopped as well
-            if (placed) opened[at] *= kept;
+            const float kept = t * t, left = 1.0f - (1.0f - lost[at]) * kept;
+            if (opens) {
+                // The sea that had stood again meets the barrier too, and the same share of it gets on. Behind a mound
+                // the way to the whole sea starts anew, behind piles it goes back to where so much stood.
+                const float stood = kept > 0.0f ? kept * lost[at] * raisedAgain(lost[at], opened[at], passed[at]) : 0.0f;
+                const float run = lost[at] > kNoLoss ? opened[at] / lost[at] : 0.0f;
+                passed[at] = t > float(kMound) ? kept * passed[at] : stood;
+                const float rest = (stood - passed[at]) / std::max(left - passed[at], kNoLoss);
+                opened[at] = t > float(kMound) ? left * std::min(run, runFor(rest)) : 0.0f;
+            }
+            lost[at] = left;
+            since[at] *= t > float(kMound) ? kept : 0.0f; // what the wind alone had raised
             for (std::size_t b = 0; b < std::size_t(kWaveBands); ++b) {
                 re[b][at] *= t;
                 im[b][at] *= t;

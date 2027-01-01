@@ -328,6 +328,26 @@ QUENCH_TEST(water_shelter_sea_stands_again) {
     for (const float x : {1400.0f, 1900.0f, 2600.0f, 3900.0f})
         CHECK(bay.at({x, 0.0f})[0] > 0.98f, "the sea that stands again runs on, at %.0f: %.2f", double(x),
               double(bay.at({x, 0.0f})[0]));
+
+    // A mole and a pier in a sea that has come half way back take the same share from it as from a whole one. Behind the
+    // mole it stays calm, behind the pier the sea goes on as it did.
+    ShelterDesc half = desc;
+    half.squares.clear();
+    half.openFetch = 4000.0f;
+    half.addSquare({1500.0f, 0.0f}, 5120.0f, [](glm::vec2 p) { return p.x; });
+    const ShelterField before = solved(half, waves);
+    for (const float lets : {0.1f, 0.4f, 0.9f}) {
+        half.barriers = {{.from = {1900.0f, -9000.0f}, .to = {1900.0f, 9000.0f}, .width = 10.0f, .lets = lets}};
+        const ShelterField after = solved(half, waves);
+        const auto left = [&](float x, std::size_t c) { return after.at({x, 0.0f})[c] / before.at({x, 0.0f})[c]; };
+        CHECK(before.at({1900.0f, 0.0f})[0] > 0.5f && before.at({1900.0f, 0.0f})[0] < 0.9f, "half way back: %.2f",
+              double(before.at({1900.0f, 0.0f})[0]));
+        for (const std::size_t c : {0u, 1u}) // the shorter waves rise anew at once
+            CHECK(std::abs(left(1940.0f, c) - lets) < 0.04f, "%.2f gets on, cascade %zu: %.2f", double(lets), c,
+                  double(left(1940.0f, c)));
+        if (lets < 0.5f) CHECK(left(2300.0f, 0) < lets + 0.05f, "still calm farther on: %.2f", double(left(2300.0f, 0)));
+        else CHECK(left(2300.0f, 0) > lets, "and the rest comes back: %.2f", double(left(2300.0f, 0)));
+    }
 }
 
 // A fine square over a harbour shows what the wide one cannot, and lies in it without a step.

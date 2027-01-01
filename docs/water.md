@@ -462,8 +462,9 @@ on a loading screen or in a test.
   stays away. One number seldom suits a whole coast: where it keeps the sea in the mouth of a bay it also fills a harbour
   behind its moles. `ShelterSquare::openFetch`, or a second function for `addSquare`, gives the distance by place. Each
   metre of the waves' way then counts by the number at its place, so a sea that stands again in the open part of a bay
-  runs on into the arm beyond. Change it gently, over hundreds of metres, and by the same function in every square. It
-  adds some 5% to the work of a solution.
+  runs on into the arm beyond. Change it gently, over hundreds of metres, and by the same function in every square. A
+  barrier takes its share of a sea that is on its way back as well. Behind a mound that way starts anew, behind piles the
+  sea goes on rising from what they left.
 - **Changes.** `setDesc` takes a new description, for a breakwater that is built or a fine square that follows the player
   to the next harbour. A new description or another wind, fetch or swell starts a new solution, at most one in
   `fadeTime` (4 s), and the field crosses over to it in that time. The old field stays until then.
