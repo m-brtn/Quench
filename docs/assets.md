@@ -379,7 +379,8 @@ hand. A file system without hard links gets copies.
 
 When changing a converter, its validation rules, a codec or a file format, bump the corresponding
 `revision_*` in `cmake/QuenchCook.cmake`. Texture revisions also affect models and skeleton revisions affect
-animations. Rebuild external host tools before using a new converter in a cross build. To force a fresh cook,
+animations. Rebuild external host tools before using a new converter in a cross build: a host `quench_cook` from before
+the shared textures, for one, stops at `--texture-cache`. To force a fresh cook,
 configure with a new value such as `-DQUENCH_COOK_GENERATION=1` and build. The value persists until changed again.
 This also restores missing model textures when the main model output is still up to date.
 
