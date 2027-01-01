@@ -443,7 +443,7 @@ struct RenderSettings {
     // The wakes of the bodies a game adds (Scene::addWake): their waves and foam in a shared local map.
     bool waterWakes = true;
     // Surf on steep shores, where the scene has it (Scene::setWaterSurf), and the water of its blows and of
-    // Scene::burstWater. Its maps and its marches follow `water`.
+    // Scene::burstWater. Its maps and the count of its drops follow `water`.
     bool waterSurf = true;
     ToneCurve toneCurve = ToneCurve::Aces;
     float vignette = 0.28f;

@@ -424,6 +424,24 @@ QUENCH_TEST(renderer_water_burst_rises_and_falls) {
     CHECK(changed(with, without, 0) == 0 && renderer->stats().waterBursts == 0, "gone: %d pixels",
           changed(with, without, 0));
 
+    // The crest that struck stood 3 m over the trough after it: the water falls all the way down to the sea.
+    WaterBurst high = burst;
+    high.position.y = 3.0f;
+    int low = 0;
+    for (const double age : {1.4, 1.5, 1.6}) {
+        scene.clearWaterSurf();
+        without = renderOnce(device, *renderer, scene, from(kAway, kStruck + age), *target);
+        scene.burstWater(high);
+        with = renderOnce(device, *renderer, scene, from(kAway, kStruck + age), *target);
+        for (int y = 0; y < int(kSize); ++y) {
+            const float stands = 4.0f + (0.5f - float(y) / float(kSize)) * 14.0f;
+            if (stands < 0.3f || stands > 1.5f) continue;
+            for (int x = 0; x < int(kSize); ++x) low += light(at(with, x, y)) > light(at(without, x, y)) + 3 ? 1 : 0;
+        }
+    }
+    std::printf("  under the line of the blow: %d pixels\n", low);
+    CHECK(low > 20, "drops between the line of the blow and the sea under it: %d pixels", low);
+
     // From 15 times as far, in a picture of the same size: as much white water.
     pair(kAway, 0.5, with, without);
     const int near = changed(with, without, 12);

@@ -22,10 +22,13 @@ constexpr ShaderStage kFragment = ShaderStage::Fragment;
 constexpr float kGravity = 9.81f;
 constexpr std::uint32_t kNoiseSize = 64;
 constexpr gpu::TextureFormat kSumFormat = gpu::TextureFormat::Rgba16Float;
-// The drag of the sheet's water and of its mist (1/s), and how long the mist is seen (s). Estimates.
+// The drag of the water in the air (1/s). An estimate.
 constexpr float kSheetDrag = 0.42f;
 // How far the sheet fans out at its ends, as a share of its speed.
 constexpr float kFan = 0.22f;
+// How far under the line of a blow its water is followed (m). The crest that struck stands over the trough after it, the
+// higher the harder it struck: what falls is hidden by the sea itself, never by a floor over it.
+float deepOf(float speed) { return 1.2f + 0.04f * speed * speed; }
 
 struct Detail {
     std::uint32_t bursts; // drawn in a frame
@@ -290,7 +293,7 @@ SurfRenderer::SurfRenderer(SurfRenderer&&) noexcept = default;
 SurfRenderer& SurfRenderer::operator=(SurfRenderer&&) noexcept = default;
 
 float SurfRenderer::lifeOf(const WaterBurst& burst) {
-    return 2.5f * burst.speed / kGravity + 1.0f;
+    return 3.2f * burst.speed / kGravity + 1.2f;
 }
 
 bool SurfRenderer::init(gpu::Device& device, gpu::TextureFormat hdrFormat, std::uint32_t& pipelines) {
@@ -346,7 +349,11 @@ bool SurfRenderer::init(gpu::Device& device, gpu::TextureFormat hdrFormat, std::
 }
 
 void SurfRenderer::prepare(gpu::CommandBuffer& commands) {
-    if (!ready() || m_noise || m_noiseFailed) return;
+    if (!ready() || m_noiseFailed) return;
+    if (m_noise) {
+        makeClumps(commands);
+        return;
+    }
     if (!m_making) m_making = std::make_unique<Noise>();
     if (!m_making->step()) upload(commands);
 }
@@ -382,6 +389,7 @@ bool SurfRenderer::upload(gpu::CommandBuffer& commands) {
     }
     const std::span<std::byte> mapped = transfer->map();
     if (mapped.size() < bytes) {
+        log::error("render", "the surf's noise cannot be written; blows throw up no water");
         m_noiseFailed = true;
         return false;
     }
@@ -450,8 +458,7 @@ bool SurfRenderer::makeClumps(gpu::CommandBuffer& commands) {
 gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& frame, std::span<const WaterBurst> bursts,
                                    const shader::FrameUniforms& fu, RenderStats& stats) {
     gpu::TextureRef image = frame.image;
-    if (!ready() || bursts.empty() || !frame.depth || !frame.pointClamp || !image || frame.strength <= 0.0f)
-        return image;
+    if (!ready() || bursts.empty() || !frame.depth || !frame.pointClamp || !image) return image;
     const Detail detail = detailOf(frame.quality);
     const std::uint32_t w = image.desc.width, h = image.desc.height;
     const glm::uvec2 half_((w + 1) / 2, (h + 1) / 2);
@@ -511,10 +518,10 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
             high = glm::max(high, from + blown + glm::vec3(along_, 0.5f, 0.5f));
         };
         const float reach_ = 1.4f * fast * f.x, top = reach_ - f.y;
-        if (top > -0.3f)
+        if (top > -deepOf(fast))
             add(wind * (0.1f * (age - flightOf(kSheetDrag, age).x)), reach_, f.y, 1.6f * spread, 1.1f * (half + kFan * reach_));
         if (low.x > high.x) continue;
-        low.y = std::max(low.y, -0.5f);
+        low.y = std::max(low.y, -deepOf(fast));
 
         // In view?
         const glm::vec3 centre = 0.5f * (low + high), reach = 0.5f * (high - low);
@@ -557,17 +564,16 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
         u.field = u.target;
         // The cells of its net are some to the height of the sheet, its lobes some a third of it wide.
         u.look = glm::vec4(frame.white, std::clamp(0.30f * stood, 0.25f, 1.1f),
-                           std::clamp(0.71f * 2.0f * kGravity / (fast * fast), 0.045f, 0.75f), 0.0f);
+                           std::clamp(0.71f * 2.0f * kGravity / (fast * fast), 0.045f, 0.75f), -deepOf(fast));
         drawn.push_back(d);
     }
     if (drawn.empty() || !makeNoise(commands) || !makeClumps(commands)) return image;
-    // The biggest on the screen first when there are too many, then from the far ones to the near ones.
+    // The biggest on the screen first when there are too many. Their order is free: the water adds up.
     if (drawn.size() > detail.bursts) {
         std::partial_sort(drawn.begin(), drawn.begin() + detail.bursts, drawn.end(),
                           [](const Drawn& a, const Drawn& b) { return a.big > b.big; });
         drawn.resize(detail.bursts);
     }
-    std::sort(drawn.begin(), drawn.end(), [](const Drawn& a, const Drawn& b) { return a.away > b.away; });
     float all = 0.0f;
     for (const Drawn& d : drawn) all += d.u.net.x;
     const float share = std::min(detail.drops / all, 1.0f);

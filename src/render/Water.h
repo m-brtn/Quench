@@ -292,6 +292,7 @@ private:
     gpu::Texture m_displacement, m_derivatives, m_slopeMap;
     gpu::Texture m_before;    // m_displacement of the frame before (Frame::motion)
     bool m_moves = false;     // m_before is the same sea's a moment ago
+    bool m_beforeFailed = false; // no room for it: said once
     bool m_seaMade = false;   // ensureWaves has made another sea since the last frame
     bool m_slopesFailed = false;
     glm::vec4 m_near{0.0f};     // RayHitUniforms::seaNear: the map in the last layer of m_derivatives

@@ -666,9 +666,11 @@ the flume's there.
   waves, so the foam on a wave that rises is not drawn out into strokes.
 - **What a blow throws up** is drawn after temporal anti-aliasing and upscaling, so nothing smears it. It is made of drops, up
   to some ten thousand a burst. Each has a number, from which follow its place on the struck line, the moment it leaves the
-  stone and its velocity, and it flies on that one path until it is in the sea or behind a stone. Nothing appears or fades in
+  stone and its velocity, and it flies on that one path until it is in the sea or behind a stone, however far the trough lies
+  under the crest that struck. Nothing appears or fades in
   the air, and nothing is stored. The numbers fill the line and the directions evenly, and smooth fields over them make the
-  broad lobes, the points of the lip and the net of holes that opens as the sheet grows. So any first thousand drops show the
+  broad lobes, each leaning to a side of its own so that the water opens like a crown, the points of the lip and the net of
+  holes that opens as the sheet grows. Towards the ends of the line the blow dies away. So any first thousand drops show the
   same water as all of them, and their count follows the size on the screen without a jump.
   Two kinds are added up and shaded once, with the sun and its shadows, the clouds' shadow, the sky's light and the haze. Soft
   puffs at half the image's size are the white body. Clumps of a few dozen fine drops and single drops, at the full size, stand

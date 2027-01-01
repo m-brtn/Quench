@@ -4005,6 +4005,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         waterMode = water.ready() ? effects.water : Water::Off;
     }
     if (waterMode == Water::Off && (settings.water == Water::Off || !scene.water)) water.release();
+    if (waterMode == Water::Off || !settings.waterSurf) surf.release();
     // Surf on steep shores, and the water that blows throw up: a burst is in the air from the frame that first sees it.
     const bool surfOn = waterMode != Water::Off && settings.waterSurf && scene.waterSurf && !scene.water->bounded();
     water.setSurf(surfOn, scene.surfStrength);

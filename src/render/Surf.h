@@ -49,14 +49,12 @@ public:
         double time = 0.0;
         glm::vec3 wind{0.0f}; // m/s, some metres over the water
         float white = 0.9f;   // of the foam on the sea
-        float strength = 1.0f;
         Water quality = Water::Medium;
         gpu::TextureSamplerBinding shadowMap, weatherMaps;
         const gpu::Sampler* pointClamp = nullptr;
-        // Half the view's angles as tangents, for what lies outside it.
         glm::mat4 view{1.0f};
     };
-    // Outside passes: the bursts in view, the far ones first. Returns the image that holds them.
+    // Outside passes: the bursts in view. Returns the image that holds them.
     gpu::TextureRef draw(gpu::CommandBuffer& commands, const Frame& frame, std::span<const WaterBurst> bursts,
                          const shader::FrameUniforms& fu, RenderStats& stats);
     void release() {
@@ -74,7 +72,7 @@ private:
     gpu::Device* m_device = nullptr;
     gpu::GraphicsPipeline m_shadePipeline, m_dropPipeline;
     gpu::Sampler m_sampler, m_clamp; // trilinear, repeating and clamped
-    gpu::Texture m_noise, m_clumps; // m_clumps: a dozen drops each, eight by four
+    gpu::Texture m_noise, m_clumps; // m_clumps: some dozen drops each, eight by four
     gpu::Texture m_image;            // the frame, when TAA keeps its own
     gpu::Texture m_puffs, m_drops;   // the water added up: the puffs at half the image's size, the drops at its full one
     std::unique_ptr<Noise> m_making; // until it is uploaded

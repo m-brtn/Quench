@@ -365,6 +365,7 @@ void WaterRenderer::release() {
     m_transferSize = 0;
     m_displacement = {};
     m_before = {};
+    m_beforeFailed = false;
     m_moves = false;
     m_derivatives = {};
     m_extra[0] = {};
@@ -422,6 +423,7 @@ bool WaterRenderer::ensureTextures(int modes) {
     if (m_displacement && m_modes == modes) return true;
     m_displacement = {};
     m_before = {};
+    m_beforeFailed = false;
     m_derivatives = {};
     m_extra[0] = {};
     m_extra[1] = {};
@@ -734,11 +736,14 @@ bool WaterRenderer::simulate(gpu::CommandBuffer& commands, const water::WaterDes
     if (!frame.motion || !m_motionPipeline) {
         m_before = {};
     } else {
-        if (!m_before) {
-            m_moves = false;
+        if (!m_before) m_moves = false;
+        if (!m_before && !m_beforeFailed) {
             Result<gpu::Texture> made = m_device->createTexture(m_displacement.desc());
             if (made) m_before = std::move(*made);
-            else log::error("render", "the waves of the frame before: {}", made.error());
+            else {
+                m_beforeFailed = true;
+                log::error("render", "the waves of the frame before: {}", made.error());
+            }
         }
         if (m_before) std::swap(m_displacement, m_before);
     }

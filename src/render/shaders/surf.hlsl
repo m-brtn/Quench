@@ -240,9 +240,12 @@ DropVaryings surf_drop_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     const float point_ = noiseTex.SampleLevel(noiseSampler,
         mul(kAskew, float3(line_ * half_, 0.6 * across, 3.1)) / (4.0 * burst.look.y) + 0.31 * burst.out_.w, 2.0).r - 0.5;
     const float lip = lerp(0.05, 1.0, pow(up, 0.85));
-    float speed = 1.10 * burst.launch.x * lobes.x * lip * (1.0 - 0.18 * across * across) * (1.0 - 0.35 * line_ * line_ * line_ * line_);
+    // A wave strikes hardest in the middle of its line. Towards the ends the blow dies away and throws the water aside: with
+    // the same height all along, the burst would end like a wall.
+    const float end_ = smoothstep(0.35, 1.05, abs(line_));
+    float speed = 1.10 * burst.launch.x * lobes.x * lip * (1.0 - 0.18 * across * across) * (1.0 - 0.80 * end_);
     speed *= 1.0 + 1.1 * point_ * up * up;
-    const float angle = burst.fan.x + burst.fan.y * (lobes.y + 0.8 * across * (1.0 - 0.25 * lip));
+    const float angle = burst.fan.x + burst.fan.y * (lobes.y + across * (0.55 + 0.45 * up));
     const float3 way = float3(0.0, sin(angle), cos(angle));
     // It leaves the stone over a while, the fastest first.
     const float age = time - startOf(line_) - 0.10 * life * (1.0 - up);
@@ -264,12 +267,16 @@ DropVaryings surf_drop_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     // The wind hardly moves it: before a wall the air stands, and what is thrown there is heavy. With the whole wind the
     // burst slid aside in one piece as it fell.
     const float3 blown = burst.wind.xyz * (lerp(0.04, 0.22, light) * (age - flightOf(burst.launch.y, age).x));
-    const float3 d0 = float3(line_ * burst.wind.w, 0.0, 0.0) + way + float3(burst.launch.z, 0.0, 0.0);
+    // Each lobe leans to a side of its own, and the higher the water goes the farther it parts: it opens like a crown.
+    const float leans = noiseTex.SampleLevel(noiseSampler,
+        mul(kAskew, float3(line_ * half_, 1.7, 0.4 * across)) / (9.0 * burst.look.y) + 0.53 * burst.out_.w, 3.0).r - 0.5;
+    const float aside = up * (1.3 * leans + 0.16 * (e.x + e.y - 1.0)) + line_ * 0.45 * end_ * e.y;
+    const float3 d0 = float3(line_ * burst.wind.w + aside, 0.0, 0.0) + way + float3(burst.launch.z, 0.0, 0.0);
     float3 at = float3(line_ * half_, 0.0, 0.0) + d0 * (speed * f.x) - foot + blown + own * opens;
     at.y -= f.y * (1.0 - 0.5 * light);
     float3 gone = (d0 * speed + own / far_) * (f.x - g.x);
     gone.y -= (f.y - g.y) * (1.0 - 0.5 * light);
-    if (at.y < -1.2) return v;
+    if (at.y < burst.look.w) return v;
 
     const float2 o = burst.out_.xy;
     const float3 P = burst.place.xyz + float3(-o.y * at.x + o.x * at.z, at.y, o.x * at.x + o.y * at.z);
