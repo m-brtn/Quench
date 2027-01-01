@@ -43,7 +43,7 @@ constexpr std::uint32_t kRefitsPerBuild = 60;
 constexpr std::uint32_t kTopRefitsPerBuild = 30;
 // The hit texture arrays: every material texture once, scaled to one size with mip levels.
 constexpr std::uint32_t kHitTextureSize = QUENCH_RT_HIT_TEXTURE_SIZE;
-constexpr std::uint32_t kMaxHitLayers = 64;
+constexpr std::uint32_t kMostHitLayers = 2048; // of a texture array on Metal and Direct3D 12
 constexpr std::uint32_t kWaterFloorLevels = 6; // of the water's traced floor: a blur of up to 32 pixels
 // The rays of the screen's probes (m): what lies beyond is the sky's light. The frames that the mean of a probe holds,
 // and that of a pixel's light from the probes around it.
@@ -82,7 +82,11 @@ bool idLess(MeshId a, MeshId b) { return a.index != b.index ? a.index < b.index 
 std::uint64_t textureBytes(const gpu::Texture& t) {
     if (!t) return 0;
     const gpu::TextureDesc& d = t.desc();
-    return gpu::levelByteSize(d.format, d.width, d.height, d.layers);
+    std::uint64_t bytes = 0;
+    for (std::uint32_t level = 0; level < d.mipLevels; ++level)
+        bytes +=
+            gpu::levelByteSize(d.format, std::max(d.width >> level, 1u), std::max(d.height >> level, 1u), d.layers);
+    return bytes;
 }
 
 } // namespace
@@ -358,6 +362,7 @@ void RayTracing::releaseData() {
     for (HitArray* array : {&m_hitColor, &m_hitLinear}) {
         array->texture = {};
         array->layers.clear();
+        array->full = false;
     }
     m_transfer = {};
     m_vertices = {};
@@ -563,66 +568,110 @@ bool RayTracing::updateTables(gpu::CommandBuffer& commands, std::uint64_t scene,
     return true;
 }
 
+void RayTracing::wantHitTexture(HitArray& array, const SceneImpl& scene, TextureId id, float size, bool mask) {
+    const TextureEntry* t = scene.textures.get(id);
+    if (!t || !t->texture) return; // unset or still loading
+    // Of the handles with one index only the newest is alive, so the index alone names the texture.
+    if (id.index >= array.places.size()) array.places.resize(std::size_t(id.index) + 1, 0);
+    std::uint32_t& place = array.places[id.index];
+    if (place == 0) {
+        array.wanted.push_back({.id = id, .texture = &t->texture});
+        place = std::uint32_t(array.wanted.size());
+    }
+    HitWant& w = array.wanted[place - 1];
+    w.size = std::max(w.size, size);
+    w.mask = w.mask || mask;
+}
+
+float RayTracing::hitLayerOf(const HitArray& array, TextureId id) {
+    const std::uint32_t place = id.index < array.places.size() ? array.places[id.index] : 0;
+    return place > 0 && array.wanted[place - 1].id == id ? float(array.wanted[place - 1].layer) : -1.0f;
+}
+
 void RayTracing::updateHitArray(gpu::CommandBuffer& commands, HitArray& array, std::uint64_t scene,
-                                std::span<const std::pair<TextureId, const gpu::Texture*>> wanted,
-                                std::vector<int>& layers) {
-    layers.assign(wanted.size(), -1);
-    // Apply the request order before marking cached layers as used. Otherwise a cached opaque
-    // texture could block a newly loaded cut-out even though the cut-out has priority.
-    if (wanted.size() > kMaxHitLayers) {
-        if (!m_hitLayersLogged) {
-            log::warning("render",
-                         "ray tracing: more than {} material textures in {}. Additional hits use material values only",
-                         kMaxHitLayers, array.name);
-            m_hitLayersLogged = true;
-        }
-        wanted = wanted.first(kMaxHitLayers);
-    }
+                                std::uint32_t most) {
+    std::vector<HitWant>& wanted = array.wanted;
     for (HitLayer& l : array.layers) l.used = false;
-    const auto find = [&](TextureId id, const gpu::Texture* t) {
-        for (std::size_t i = 0; i < array.layers.size(); ++i) {
+    for (HitWant& w : wanted) {
+        const void* native = gpu::TextureRef(*w.texture).native;
+        for (std::size_t i = 0; i < array.layers.size() && w.layer < 0; ++i) {
             const HitLayer& l = array.layers[i];
-            if (l.scene == scene && l.id == id && l.native == gpu::TextureRef(*t).native) return int(i);
-        }
-        return -1;
-    };
-    std::vector<std::size_t> missing;
-    for (std::size_t i = 0; i < wanted.size(); ++i) {
-        const int layer = find(wanted[i].first, wanted[i].second);
-        if (layer >= 0) {
-            array.layers[std::size_t(layer)].used = true;
-            layers[i] = layer;
-        } else {
-            missing.push_back(i);
+            if (l.scene == scene && l.id == w.id && l.native == native) w.layer = int(i);
         }
     }
-    if (missing.empty()) return;
-    // Grow when the textures of this frame do not fit; the copies are made again into the new array.
-    const std::size_t count = wanted.size();
-    const std::uint32_t capacity = array.texture ? array.texture.desc().layers : 0;
-    if (count > capacity) {
-        const std::uint32_t layersNeeded = std::min(grown(capacity, count, 4), kMaxHitLayers);
+    std::uint32_t capacity = array.texture ? array.texture.desc().layers : 0;
+    const std::size_t room = array.full ? std::min(capacity, most) : most;
+    if (wanted.size() > room) {
+        // Again only when many more are wanted: a scene that loads asks for more in every frame.
+        if (wanted.size() > array.logged + array.logged / 4) {
+            log::warning(
+                "render",
+                "ray tracing: {} material textures wanted in {}, room for {} (RenderSettings::rayHitTextures). "
+                "The other hits use material values only",
+                wanted.size(), array.name, room);
+            array.logged = std::uint32_t(wanted.size());
+        }
+        // Masks first: opaque scenery must not close the holes in a canopy. Then the largest from the eye. What has a
+        // layer keeps it until another is clearly larger, or two of a size would take it from each other in turns.
+        const auto rank = [](const HitWant& w) { return w.layer >= 0 ? 1.5f * w.size : w.size; };
+        std::stable_sort(wanted.begin(), wanted.end(), [&](const HitWant& a, const HitWant& b) {
+            return a.mask != b.mask ? a.mask : rank(a) > rank(b);
+        });
+        for (std::size_t i = 0; i < wanted.size(); ++i) {
+            array.places[wanted[i].id.index] = std::uint32_t(i + 1);
+            if (i >= room) wanted[i].layer = -1;
+        }
+    }
+    const std::size_t count = std::min(wanted.size(), room);
+    // Grow when the textures of this frame do not fit, shrink when the setting asks for less than there is. The copies
+    // are made again into the new array.
+    bool fresh = false;
+    if (count > capacity || capacity > most) {
+        const std::uint32_t layers =
+            std::min(grown(capacity > most ? 0 : capacity, std::max<std::size_t>(count, 1), 4), most);
         Result<gpu::Texture> t = m_device->createTexture({.type = gpu::TextureType::Texture2DArray,
                                                           .format = array.format,
                                                           .usage = TextureUsage::ColorTarget | TextureUsage::Sampled,
                                                           .width = kHitTextureSize,
                                                           .height = kHitTextureSize,
-                                                          .layers = layersNeeded,
+                                                          .layers = layers,
                                                           .mipLevels = std::bit_width(kHitTextureSize),
                                                           .name = array.name});
-        if (!t) {
-            log::error("render", "hit texture array ({} layers): {}; hits read their material's values only",
-                       layersNeeded, t.error());
-            return;
+        if (t) {
+            array.texture = std::move(*t);
+            array.layers.assign(layers, {});
+            capacity = layers;
+            for (HitWant& w : wanted) w.layer = -1;
+            fresh = true;
+        } else {
+            log::error("render", "hit texture array ({} layers): {}; it stays at {}", layers, t.error(), capacity);
+            array.full = true;
         }
-        array.texture = std::move(*t);
-        array.layers.assign(layersNeeded, {});
-        std::fill(layers.begin(), layers.end(), -1);
-        missing.clear();
-        for (std::size_t i = 0; i < wanted.size(); ++i) missing.push_back(i);
     }
-    bool copied = false;
-    for (const std::size_t i : missing) {
+    std::vector<HitWant*> missing;
+    for (std::size_t i = 0; i < count; ++i) {
+        if (wanted[i].layer >= 0)
+            array.layers[std::size_t(wanted[i].layer)].used = true;
+        else
+            missing.push_back(&wanted[i]);
+    }
+    if (missing.empty() || capacity == 0) return;
+    // A few new ones get their mip levels in a small array of their own: those of the whole array would be made again
+    // for each texture that a scene under way loads.
+    gpu::Texture few;
+    if (!fresh && missing.size() * 2 < capacity) {
+        Result<gpu::Texture> t = m_device->createTexture({.type = gpu::TextureType::Texture2DArray,
+                                                          .format = array.format,
+                                                          .usage = TextureUsage::ColorTarget | TextureUsage::Sampled,
+                                                          .width = kHitTextureSize,
+                                                          .height = kHitTextureSize,
+                                                          .layers = std::uint32_t(missing.size()),
+                                                          .mipLevels = std::bit_width(kHitTextureSize),
+                                                          .name = "render new hit textures"});
+        if (t) few = std::move(*t);
+    }
+    std::vector<std::uint32_t> filled;
+    for (HitWant* w : missing) {
         // A layer not used this frame, empty ones first.
         int free = -1;
         for (std::size_t l = 0; l < array.layers.size(); ++l) {
@@ -630,25 +679,33 @@ void RayTracing::updateHitArray(gpu::CommandBuffer& commands, HitArray& array, s
             if (free < 0 || !array.layers[l].native) free = int(l);
             if (!array.layers[l].native) break;
         }
-        if (free < 0) continue;
-        const gpu::Texture& source = *wanted[i].second;
+        if (free < 0) break;
+        const gpu::Texture& source = *w->texture;
         const gpu::TextureDesc& d = source.desc();
         // The mip level nearest the array's size (at least its size where there is one).
         std::uint32_t level = 0;
         while (level + 1 < d.mipLevels && std::min(d.width >> (level + 1), d.height >> (level + 1)) >= kHitTextureSize)
             ++level;
         commands.blit({.source = {.texture = source, .mipLevel = level},
-                       .destination = {.texture = array.texture,
-                                       .layer = std::uint32_t(free),
+                       .destination = {.texture = few ? few : array.texture,
+                                       .layer = few ? std::uint32_t(filled.size()) : std::uint32_t(free),
                                        .width = kHitTextureSize,
                                        .height = kHitTextureSize},
                        .filter = gpu::Filter::Linear});
-        array.layers[std::size_t(free)] = {scene, wanted[i].first, gpu::TextureRef(source).native, true};
-        layers[i] = free;
-        copied = true;
+        array.layers[std::size_t(free)] = {scene, w->id, gpu::TextureRef(source).native, true};
+        w->layer = free;
+        filled.push_back(std::uint32_t(free));
     }
+    if (filled.empty()) return;
     // The levels under the copies, for rays as narrow as a pixel (rtHitFootprint).
-    if (copied) commands.generateMipmaps(array.texture);
+    commands.generateMipmaps(few ? few : array.texture);
+    if (!few) return;
+    gpu::CopyPass copy = commands.beginCopyPass();
+    for (std::uint32_t i = 0; i < filled.size(); ++i)
+        for (std::uint32_t level = 0; level < few.desc().mipLevels; ++level)
+            copy.copy({.texture = few, .mipLevel = level, .layer = i},
+                      {.texture = array.texture, .mipLevel = level, .layer = filled[i]});
+    copy.end();
 }
 
 void RayTracing::makeSolid(gpu::CommandBuffer& commands, const SceneImpl& scene, std::span<const RayCaster> casters) {
@@ -720,7 +777,7 @@ void RayTracing::makeSolid(gpu::CommandBuffer& commands, const SceneImpl& scene,
 
 bool RayTracing::build(gpu::CommandBuffer& commands, const SceneImpl& scene, std::span<const RayCaster> casters,
                        bool hitData, bool shadowQueries, RayKinds rays, const gpu::BufferRef& skinned,
-                       RayTracingStats& stats) {
+                       std::uint32_t hitTextures, RayTracingStats& stats) {
     m_instances.clear();
     m_data.clear();
     m_alphaTextures.clear();
@@ -737,17 +794,11 @@ bool RayTracing::build(gpu::CommandBuffer& commands, const SceneImpl& scene, std
         m_solidPlaces.clear();
 
     // The hit texture arrays: base color and emissive (sRGB), metallic-roughness and normal maps (linear).
-    std::vector<int> colorLayers, linearLayers;
-    std::vector<std::pair<TextureId, const gpu::Texture*>> colorWanted, linearWanted;
-    const auto want = [&scene](std::vector<std::pair<TextureId, const gpu::Texture*>>& list, TextureId id) {
-        const TextureEntry* t = scene.textures.get(id);
-        if (!t || !t->texture) return; // unset or still loading
-        for (const auto& w : list)
-            if (w.first == id) return;
-        list.emplace_back(id, &t->texture);
-    };
+    for (HitArray* array : {&m_hitColor, &m_hitLinear}) {
+        for (const HitWant& w : array->wanted) array->places[w.id.index] = 0;
+        array->wanted.clear();
+    }
     // Keep the first masks at native resolution. Extra masks share the hit color array and its cache.
-    // Request them before ordinary colors so opaque scenery cannot crowd out holes in the canopy.
     for (const RayCaster& c : casters) {
         const MaterialDesc& m = c.material->desc;
         if (!c.translucent && m.alphaCutoff <= 0.0f) continue;
@@ -761,41 +812,33 @@ bool RayTracing::build(gpu::CommandBuffer& commands, const SceneImpl& scene, std
                 if (!hitData) continue;
             }
         }
-        want(colorWanted, m.textures[0]);
+        wantHitTexture(m_hitColor, scene, m.textures[0], c.size, true);
     }
     if (hitData) {
-        // Keep silhouettes first, then the base colours of large subjects
-        // in the view. A late upload should not lose its paint to a distant
-        // prop. Leave TLAS order, layer count and cached assignments intact.
-        for (const RayCaster& c : casters)
-            if (c.prominent) want(colorWanted, c.material->desc.textures[0]);
         for (const RayCaster& c : casters) {
             const MaterialDesc& m = c.material->desc;
-            if (!c.prominent) want(colorWanted, m.textures[0]);
-            want(colorWanted, m.textures[3]);
-            want(linearWanted, m.textures[1]);
-            want(linearWanted, m.textures[2]);
+            wantHitTexture(m_hitColor, scene, m.textures[0], c.size, false);
+            wantHitTexture(m_hitColor, scene, m.textures[3], c.size, false);
+            wantHitTexture(m_hitLinear, scene, m.textures[1], c.size, false);
+            wantHitTexture(m_hitLinear, scene, m.textures[2], c.size, false);
         }
     }
-    if (hitData || !colorWanted.empty()) {
+    if (hitData || !m_hitColor.wanted.empty()) {
         if (m_hitColor.format == TextureFormat::Invalid) {
             m_hitColor.format = TextureFormat::Rgba8UnormSrgb;
             m_hitColor.name = "render hit colors";
             m_hitLinear.format = TextureFormat::Rgba8Unorm;
             m_hitLinear.name = "render hit data";
         }
-        updateHitArray(commands, m_hitColor, scene.serial, colorWanted, colorLayers);
-        updateHitArray(commands, m_hitLinear, scene.serial, linearWanted, linearLayers);
-        stats.hitTextures =
-            std::uint32_t(std::count_if(colorLayers.begin(), colorLayers.end(), [](int l) { return l >= 0; }) +
-                          std::count_if(linearLayers.begin(), linearLayers.end(), [](int l) { return l >= 0; }));
+        const std::uint32_t most = std::clamp(hitTextures, 1u, kMostHitLayers);
+        for (HitArray* array : {&m_hitColor, &m_hitLinear}) {
+            updateHitArray(commands, *array, scene.serial, most);
+            stats.hitTextures +=
+                std::uint32_t(std::ranges::count_if(array->wanted, [](const HitWant& w) { return w.layer >= 0; }));
+        }
+        stats.hitColorWanted = std::uint32_t(m_hitColor.wanted.size());
+        stats.hitDataWanted = std::uint32_t(m_hitLinear.wanted.size());
     }
-    const auto layerOf = [](const std::vector<std::pair<TextureId, const gpu::Texture*>>& list,
-                            const std::vector<int>& layers, TextureId id) {
-        for (std::size_t i = 0; i < list.size(); ++i)
-            if (list[i].first == id) return float(layers[i]);
-        return -1.0f;
-    };
 
     // The bottom levels and the top level in passes of their own, timed as "blas" and "tlas"; a frame that builds,
     // refits or compacts no bottom level has no "blas" pass.
@@ -981,15 +1024,14 @@ bool RayTracing::build(gpu::CommandBuffer& commands, const SceneImpl& scene, std
             // The shape of a one-sided area light: its back is a black surface (RtSurface::back).
             const bool twoSided = c.material->light > 0 ? c.material->lightTwoSided : m.doubleSided;
             d.surface = glm::vec4(m.roughness, m.metallic, float(alphaSlot), twoSided ? 1.0f : 0.0f);
-            d.layers = glm::vec4(layerOf(colorWanted, colorLayers, m.textures[0]),
-                                 layerOf(linearWanted, linearLayers, m.textures[1]),
-                                 layerOf(colorWanted, colorLayers, m.textures[3]), float(c.material->light));
+            d.layers = glm::vec4(hitLayerOf(m_hitColor, m.textures[0]), hitLayerOf(m_hitLinear, m.textures[1]),
+                                 hitLayerOf(m_hitColor, m.textures[3]), float(c.material->light));
             d.normal0 = glm::vec4(normal[0][0], normal[1][0], normal[2][0], std::clamp(m.anisotropy, 0.0f, 1.0f));
             d.normal1 = glm::vec4(normal[0][1], normal[1][1], normal[2][1], std::cos(m.anisotropyRotation));
             d.normal2 = glm::vec4(normal[0][2], normal[1][2], normal[2][2], std::sin(m.anisotropyRotation));
             d.coat = glm::vec4(std::clamp(m.clearCoat, 0.0f, 1.0f), std::clamp(m.clearCoatRoughness, 0.03f, 1.0f),
                                std::clamp(m.clearCoatReflectance, 0.0f, 1.0f), c.hitOnly ? 1.0f : 0.0f);
-            d.maps = glm::vec4(layerOf(linearWanted, linearLayers, m.textures[2]), 0.0f, 0.0f, frontOnly ? 1.0f : 0.0f);
+            d.maps = glm::vec4(hitLayerOf(m_hitLinear, m.textures[2]), 0.0f, 0.0f, frontOnly ? 1.0f : 0.0f);
             m_normalMaps = m_normalMaps || d.maps.x >= 0.0f;
             if (c.rayHit > 0 && hitData) {
                 // What the surface's function reads of the material (textures: the ones in the hit arrays).

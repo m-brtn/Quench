@@ -161,6 +161,10 @@ private:
   game's own views switch rays off and on. `RenderStats::rayMemoryBytes` is what is held. Set
   `InstanceDesc::rayTraced = false` for what rays cannot meet as it is drawn (quads that a vertex shader spreads out
   of points): its mesh then takes no memory for them. It casts no traced shadow and shows in no traced reflection.
+- **Textures of ray hits.** `RenderSettings::rayHitTextures` (64) is the room for material textures in each of two
+  arrays, colors and glow, and roughness, metal and relief. In a scene that logs "material textures wanted in render
+  hit" raise it to what `RenderStats::hitColorTexturesWanted` and `hitDataTexturesWanted` reach, when the scene is
+  loaded. Without room a hit has its material's plain values: a white base color then shows white in mirrors.
 - **Glossy paint and glass.** `MaterialDesc::clearCoat` (1 for lacquer or a pane), `clearCoatRoughness` (.03 to .1)
   and `clearCoatReflectance` (.04, a pane .08) add a reflecting layer over the material. A clear pane is an
   alpha-blended material of low opacity with a coat. A glTF's clear coat is cooked into the model.

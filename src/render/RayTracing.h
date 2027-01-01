@@ -56,8 +56,8 @@ struct RayCaster {
     // Its surface has a vertex function (SurfaceDesc::shadowVertexShader): it is drawn away from where its mesh, and
     // so its bottom level, is. Rays pass the back of such an instance when it is single-sided.
     bool moved = false;
-    bool prominent = false; // large in the current view, prefer its maps to background maps on overflow
-    bool hitOnly = false;   // its look is known to rayHit alone: the prepass has the material's values
+    float size = 0.0f;    // from the eye (radius over distance, less outside the view): whose textures hits keep first
+    bool hitOnly = false; // its look is known to rayHit alone: the prepass has the material's values
 };
 
 // The rays of a frame by what they meet.
@@ -74,6 +74,8 @@ struct RayTracingStats {
     std::uint64_t compactedBytes = 0; // saved by this frame's compactions
     bool topRefit = false;
     std::uint32_t hitTextures = 0;
+    std::uint32_t hitColorWanted = 0;
+    std::uint32_t hitDataWanted = 0;
     std::uint32_t surfaceHits = 0; // instances whose hits run their surface's function
     std::uint32_t solidLeaves = 0; // cut-out instances that the rays of the diffuse light meet as solid triangles
 };
@@ -218,8 +220,10 @@ public:
     // shadowQueries: the sun, occlusion or local lights use the direct shadow samplers.
     // rays: which rays the frame has; an instance that they meet in different shapes is in the top level twice.
     // skinned: this frame's skinned vertex buffer (read by hit shading).
+    // hitTextures: the most layers of each hit texture array (RenderSettings::rayHitTextures).
     bool build(gpu::CommandBuffer& commands, const SceneImpl& scene, std::span<const RayCaster> casters, bool hitData,
-               bool shadowQueries, RayKinds rays, const gpu::BufferRef& skinned, RayTracingStats& stats);
+               bool shadowQueries, RayKinds rays, const gpu::BufferRef& skinned, std::uint32_t hitTextures,
+               RayTracingStats& stats);
 
     // The passes below run after the prepass, with the frame uniforms pushed; lights: the frame's, with the channels
     // of the local lights with ray-traced shadows (LocalLight::cone.y).
@@ -296,9 +300,21 @@ private:
         void* native = nullptr;
         bool used = false; // this frame
     };
+    // A texture that this frame's hits want, once.
+    struct HitWant {
+        TextureId id{};
+        const gpu::Texture* texture = nullptr;
+        float size = 0.0f; // of the largest caster with it (RayCaster::size)
+        bool mask = false; // a cut-out's or a translucent caster's: before all others
+        int layer = -1;
+    };
     struct HitArray {
         gpu::Texture texture;
         std::vector<HitLayer> layers;
+        std::vector<HitWant> wanted;
+        std::vector<std::uint32_t> places; // by the texture's index: 1 + its place in wanted
+        std::uint32_t logged = 0;          // the most textures that a warning named
+        bool full = false;                 // the device gave no larger array
         gpu::TextureFormat format = gpu::TextureFormat::Invalid;
         const char* name = "";
     };
@@ -308,9 +324,10 @@ private:
     bool updateTables(gpu::CommandBuffer& commands, std::uint64_t scene, std::span<const RayCaster> casters, bool all);
     // The solid leaves of this frame's cut-out meshes that have none yet, as many as a frame has time for.
     void makeSolid(gpu::CommandBuffer& commands, const SceneImpl& scene, std::span<const RayCaster> casters);
-    // The layers of this frame's textures (-1: none) after copying new ones in; `layers` per texture of `wanted`.
-    void updateHitArray(gpu::CommandBuffer& commands, HitArray& array, std::uint64_t scene,
-                        std::span<const std::pair<TextureId, const gpu::Texture*>> wanted, std::vector<int>& layers);
+    static void wantHitTexture(HitArray& array, const SceneImpl& scene, TextureId id, float size, bool mask);
+    static float hitLayerOf(const HitArray& array, TextureId id); // -1: none
+    // Gives the textures of array.wanted their layers, at most `most`, and copies new ones in.
+    void updateHitArray(gpu::CommandBuffer& commands, HitArray& array, std::uint64_t scene, std::uint32_t most);
     // The tracing pipelines of the game's set; false when one fails (logged once: the engine's from then on).
     bool ensureSurfacePipelines();
     void bindShadowScene(gpu::RenderPass& pass, const gpu::Texture& sceneDepth);
@@ -412,7 +429,6 @@ private:
     std::vector<shader::RayInstanceData> m_data;
     std::vector<const gpu::Texture*> m_alphaTextures;
     HitArray m_hitColor, m_hitLinear;
-    bool m_hitLayersLogged = false;
     std::uint32_t m_skinnedBuilds = 0; // staggers the periodic builds of skinned bottom levels made together
 
     // The probe grid
