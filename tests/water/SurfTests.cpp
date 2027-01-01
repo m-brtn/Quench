@@ -297,6 +297,48 @@ QUENCH_TEST(water_surf_takes_no_jump_for_a_wave) {
     }
 }
 
+// A wind that freshens with every frame makes another sea of each of them. Its crests strike and climb as those of a
+// steady wind do.
+QUENCH_TEST(water_surf_goes_on_while_the_sea_turns) {
+    const SurfDesc desc = shore(3.0f);
+    const auto most = [](const Run& r) { return r.peaks.empty() ? 0.0f : r.peaks.back(); };
+    const Run steady = run(desc, seaToward(14.0f), 40.0, 1.0 / 30.0);
+    Surface surface;
+    Surf surf(desc);
+    std::size_t blows = 0;
+    float highest = 0.0f;
+    for (int i = 0; i < 40 * 30; ++i) {
+        const Waves waves(seaToward(13.0f + float(i) / 1200.0f), {.cascades = 2, .resolution = 64});
+        surface.evaluate(waves, 10.0 + i / 30.0);
+        surf.update(waves, surface, {-20.0f, 4.0f, 0.0f});
+        blows += surf.blows().size();
+        for (const SurfPlace& p : surf.places()) highest = std::max(highest, p.runup);
+    }
+    std::printf("  %zu blows and water up to %.2f m while the wind freshens, %zu and %.2f m in a steady one\n", blows,
+                double(highest), steady.blows.size(), double(most(steady)));
+    CHECK(2 * blows > steady.blows.size(), "crests strike");
+    CHECK(highest > 0.6f * most(steady) && highest < 1.3f * most(steady), "and climb as in a steady sea");
+}
+
+// A shelter's field holds the chop that a wall sends back, on top of the waves that come. They climb no higher for it.
+QUENCH_TEST(water_surf_climbs_by_the_waves_that_come) {
+    const SurfDesc desc = shore(8.0f);
+    ShelterMaps maps;
+    maps.resolution = 2;
+    maps.count = 1;
+    maps.places[0] = {0.0f, 0.0f, 1.0f / 4000.0f, 1.0f};
+    maps.texels.assign(16, std::uint8_t(std::lround(1.4f * 255.0f / QUENCH_WATER_SHELTER_TOP)));
+    ShelterField field;
+    field.maps = std::make_shared<const ShelterMaps>(maps);
+    const Run open = run(desc, seaToward(12.0f), 120.0, 1.0 / 30.0),
+              held = run(desc, seaToward(12.0f), 120.0, 1.0 / 30.0, {-20.0f, 4.0f, 0.0f}, field);
+    REQUIRE(!open.peaks.empty() && !held.peaks.empty(), "waves");
+    const float without = open.peaks[open.peaks.size() * 98 / 100], with = held.peaks[held.peaks.size() * 98 / 100];
+    std::printf("  two in a hundred climb %.2f m, %.2f m where the field holds what the wall sends back\n",
+                double(without), double(with));
+    CHECK(std::abs(with / without - 1.0f) < 0.06f, "as high with such a field");
+}
+
 // What a game knows of the way to a place (SurfDesc::lets): nothing strikes where nothing of the waves gets to.
 QUENCH_TEST(water_surf_asks_what_gets_there) {
     SurfDesc desc = shore(3.0f);

@@ -69,6 +69,7 @@ struct Tile {
     int tier = -1;
     double looked = -1e9;
     std::uint32_t sea = 0; // Impl::seas at that look
+    bool turning = false;  // the sea was another one at that look than at the one before
     std::vector<SurfPlace> places;
     std::vector<Memory> memories;
 };
@@ -431,10 +432,11 @@ struct Surf::Impl {
         }
 
         // The water on the stone: the wave carries it up as far as its height since the trough sends it, and it drains
-        // more slowly than the wave falls. A field that holds what the walls send back has raised the surface by it.
+        // more slowly than the wave falls. A field that holds what the walls send back has raised the surface by it: the
+        // wave that comes is lower than that.
         const float stands = height * (height > 0.0f ? gain : 1.0f + 0.4f * sends);
-        const float come = std::max(height - m.low, 0.0f) * gain / (1.0f + sends);
-        const float sent = height + come * (place.climbs - 0.5f);
+        const float comes = gain / (1.0f + sends);
+        const float sent = comes * (height + std::max(height - m.low, 0.0f) * (place.climbs - 0.5f));
         const float drains = 1.1f + 0.45f * std::sqrt(scale);
         m.climb = std::max(m.climb - 5.2f * dt, -drains);
         place.runup += m.climb * dt;
@@ -474,7 +476,10 @@ struct Surf::Impl {
                 if (std::ranges::all_of(tile.memories, &Memory::seen)) continue;
             }
             tile.looked = now;
-            const bool swapped = std::exchange(tile.sea, seas) != seas;
+            // One that is another at every look turns little by little: its crests are judged by how fast they rise alone.
+            const bool other = std::exchange(tile.sea, seas) != seas;
+            const bool swapped = other && !tile.turning;
+            tile.turning = other;
             for (std::size_t i = 0; i < tile.places.size(); ++i)
                 look(tile.places[i], tile.memories[i], waves, surface, float(since), now, swapped, camera, found);
         }
