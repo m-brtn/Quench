@@ -110,7 +110,7 @@ public:
     const ShelterField& field() const;
     // ShelterField::paint of the field from now on.
     void setPaint(int paint);
-    // A solution runs or a field is coming in.
+    // The field is not yet that of the last update's sea: a solution waits or runs, or its field is coming in.
     bool changing() const;
     // The work of the last solution, every thread's together (ms).
     double lastWork() const;

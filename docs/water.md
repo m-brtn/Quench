@@ -7,7 +7,8 @@ the wind, drawn to the horizon, coloured by its depth and by what is under it, w
 of breaking crests, and the same surface on the CPU for what floats on it (part 1); shores where the waves fade
 and surf washes up, the scene mirrored in the water, the rain's rings and the wind's gusts on it (part 2); wakes
 behind moving bodies and buoyancy for the bodies a game floats (part 3); caustics on the bed, the view from under
-the surface and a water with an end, a pond or a lake (part 4). Rivers, more than one water in a scene and the water
+the surface and a water with an end, a pond or a lake (part 4). Since 2027-01-01 headlands, islands and breakwaters
+shelter the water behind them ([Shelter](#shelter)). Rivers, more than one water in a scene and the water
 in the ray tracing structures are not built ([Limitations](#limitations)). `quench_water` is headless (the sea
 state, its waves, where the surface is at a time); `quench_render` evaluates the waves on the GPU every frame and
 draws the surface; `quench_physics` has the buoyancy. Written for the engine, not moved from a game. The scene's
@@ -60,7 +61,8 @@ sea.wallReflection = 0.9f; // upright walls send most of the waves back (0, the 
 sea.lee = 1.5f;            // the wind comes down to the water 1.5 m past the edge it crosses
 ```
 
-What floats by the physics is under [Buoyancy](#buoyancy).
+What floats by the physics is under [Buoyancy](#buoyancy), calm water behind a coast or a breakwater under
+[Shelter](#shelter).
 
 `quench_water` is linked with `quench_render`, so a game that renders needs no new target. Nothing else is needed:
 no asset, no texture.
@@ -398,6 +400,140 @@ in one step (0.29 of its rows at most, 0.17 on average; the bounds are 0.5 and 0
 the wash as released reads 0.40 and 0.17 there, so this number would not have caught the defect above: what shows
 it are the recordings of the demo's beach. The wash is the picture's only: `water::Surface` and `Buoyancy` do not
 know it.
+
+## Shelter
+
+Without more, a sea is the same everywhere: a pier head, a breakwater or an island changes nothing for the waves behind
+it, and a harbour has the waves of the open water. `quench::water::Shelter` works out the lee. A game describes the
+depths on a few squares of world xz and what stands in them, and gets a **field of shares**: for every place how much of
+the height of each cascade's waves arrives there. The queries of `water::Surface` and the renderer take the same field,
+so a boat floats on the calm water that the picture shows.
+
+```cpp
+#include <quench/water/Shelter.h>
+
+// Once: the bay with its open sea around it, and a finer square over the harbour. The function gives the depth under
+// the water's level at a world xz (m, negative: land). It is called resolution x resolution times per square.
+water::ShelterDesc coast;
+coast.addSquare({0, 0}, 12000, [&](glm::vec2 p) { return sea.level - groundHeight(p); });       // cells of 23 m
+coast.addSquare(harbour, 768, [&](glm::vec2 p) { return sea.level - groundHeight(p); });        // cells of 1.5 m
+coast.barriers.push_back({.from = a, .to = b, .width = 12, .lets = 0.1f, .reflects = 0.4f});    // a mound of rubble
+coast.barriers.push_back({.from = c, .to = d, .width = 6, .lets = 0, .reflects = 0.9f});        // a quay's upright face
+coast.barriers.push_back({.from = e, .to = f, .width = 3, .lets = 0.9f});                       // a pier on piles
+coast.openFetch = 4000;                       // the sea stands again after 4 km
+water::Shelter shelter(std::move(coast));
+
+// Every frame, before anything asks the surface:
+shelter.update(waves, dt, app.jobs());        // the game's own Waves; solves in the background when the sea changes
+surface.evaluate(waves, gameTime);
+surface.setShelter(shelter.field());          // height, normal, displacement, restPosition
+scene.setWaterShelter(shelter.field());       // the picture
+```
+
+`surface.height(xz)` then has the lee in it, and `surface.height(xz, waves.shoals(depth))` the lee and the shallows
+together. A game that keeps two surfaces (this frame's and the last one's) hands the field to both. `field().at(xz)`
+gives the shares themselves and `waves.heightFrom(0, field.at(xz))` the significant height at a place (m), for the
+sound of the sea, spray and the like. Call `solve(waves)` instead of `update` where the field has to be there at once:
+on a loading screen or in a test.
+
+### Describing a coast
+
+- **Squares.** The first is the widest and needs open sea around the coast: at its edge the waves are the open sea's.
+  The others lie in it, at most four squares together (`QUENCH_WATER_SHELTER_MAPS`). All have
+  `ShelterDesc::resolution` cells a side (512). A finer square starts from what the wider one brings to its edge and
+  takes over within its outer sixteenth, so no seam shows. Give a harbour cells of 1 to 2 m, so that its moles and its
+  entrance are some cells wide.
+- **Barriers** are for what is too narrow for the grid, or is not in the ground that the depth function knows. They are
+  lines with a width, and a line closes also when it runs aslant through the cells or is narrower than one. `lets` is the
+  share of the height that gets through: 0 for a wall, 0.7 to 0.95 for a pier on piles. `moundTransmission` gives it for a
+  mound of rubble from its crest, by the formula of
+  [d'Angremond, van der Meer and de Jong (1996)](https://doi.org/10.1061/9780784402429.187).
+- **Walls that send waves back.** `reflects` raises the chop in front of a face, by up to `sqrt(1 + R^2)` right at it, and
+  lets it ease out within a few wavelengths. This adds energy and no second set of crests, so no standing pattern shows.
+- **Dry ground.** Water no deeper than `dryDepth` (0.3 m) stops the waves. What the shallows take on top is the
+  [bed map's](#shores), and the two multiply.
+- **`openFetch`** is the distance over open water after which the sea is whole again, the swell as well. A real lee behind
+  a large island reaches much farther. This is a game's switch for how far calm water may reach into its sea. With 0
+  only the wind raises its waves again, by the growth of the sea's own spectrum with the fetch, and a swell that is gone
+  stays away.
+- **Changes.** `setDesc` takes a new description, for a breakwater that is built or a fine square that follows the player
+  to the next harbour. A new description or another wind, fetch or swell starts a new solution, at most one in
+  `fadeTime` (4 s), and the field crosses over to it in that time. The old field stays until then.
+
+### How it is worked out
+
+The energy of each cascade is split into 48 directions of the wind sea and 16 of the swell, by the spectrum's own
+spreading. Each of these beams marches over a square from its upwind edge, along the nearer axis of the grid, in
+coordinates that are sheared to its direction. The first two cascades' waves are marched as waves as long as
+they span 1.3 cells: the parabolic approximation of the wave equation, solved for an envelope a row at a time
+(Crank and Nicolson). So a long wave turns round a pier head and a short one hardly does. Shorter waves are energy that
+spreads to the side at the rate that diffraction gives it. The beams have unlike wavelengths, up to 30% longer or shorter
+than their cascade's mean, which wipes out the fringes of a single one. Behind an obstacle the wind raises its sea again,
+the short waves first, by a table of the spectrum's growth over the distance. Land takes the shares of the water beside it for eight
+cells, so the water's edge has no dark seam.
+
+The energy is added up in whole numbers, and the field is the same to the byte for any number of threads.
+
+Errors against published solutions, as shares of the wave height (`tests/water/ShelterTests.cpp`):
+
+| Case | Root mean square | Worst |
+|---|---|---|
+| A long breakwater, one swell, against Sommerfeld's solution, cells of a quarter of the wave, swell at 0, 20 and 65 degrees | 0.020, 0.015, 0.024 | 0.061, 0.036, 0.058 |
+| The same with cells of an eighth | 0.013, 0.012, 0.022 | 0.033, 0.031, 0.059 |
+| A long breakwater, random waves: a wind sea, a swell | 0.021, 0.051 | 0.043, 0.080 |
+| A gap of one wavelength: a wind sea, a swell | 0.028, 0.032 | 0.045, 0.060 |
+| A gap of four wavelengths: a wind sea, a swell | 0.046, 0.026 | 0.051, 0.048 |
+| A square of fine cells beside the wide one in open water | 0.002 | 0.006 |
+
+The random waves are compared with values read off the diagrams of
+[Goda, Takayama and Suzuki (1978)](https://icce-ojs-tamu.tdl.org/icce/article/download/3297/2965/14059), figures 6, 11 and
+13, for their wind waves (`Smax` 10) and swell (25 and 75). Reading them is good to about 0.02. The table for a long
+breakwater is in [Silvester and Lim (1980)](https://icce-ojs-tamu.tdl.org/icce/article/download/2517/2183/10924).
+
+### In the picture
+
+The field is one array texture of RGBA8 texels with linear filtering, which every backend and phone has: a channel per
+cascade, a layer per square and as many again for the field that it crosses over from. It is uploaded only when a solution
+comes in. It scales, per cascade and together with the bed's share, the vertices' displacement, the slopes, the folds and
+their foam, the far whitecaps, the surf and the washes at a shore, the caustics, and the roughness that stands for waves
+finer than a pixel. So the lee is smoother and darker from the air too. Rays, the path tracer and the map of the water
+close to the camera read it as well. All quality levels have it.
+
+**Without a field nothing changes**: no texture is made, no shader samples one, and the picture is the same to the bit.
+
+To look at the field, `shelter.setPaint(1..4)` paints the water by what is left of a cascade's waves, from the longest to
+the shortest: dark blue for none, turquoise, yellow, red for all, white where walls raise more. 5 shows the first three
+cascades as red, green and blue. The demo's Water section has it beside its **Shelter** switch.
+`RenderStats::waterShelter` counts the squares in the picture.
+
+### What it costs
+
+| | |
+|---|---|
+| A solution of one square of 512 x 512 | 190 to 230 ms of work, there after 101, 48 and 30 ms with 2, 5 and 11 workers |
+| Of three such squares | 830 to 990 ms of work, there after 430, 193 and 114 ms |
+| Of three squares of 256 x 256 | 230 to 260 ms of work, there after 121, 54 and 34 ms |
+| `Shelter::update` on the calling thread | under 0.1 ms |
+| `Surface::height` | 0.13 to 0.14 us without a field, 0.17 to 0.19 with one |
+| The GPU at 1920 x 1080, `High`, three views of a harbour in a 13 m/s wind | not to be told from the spread of the runs: `water` (6.4 to 9.6 ms) changed by -0.44, -0.09, 0.00, +0.15 and +0.19 ms with the field in five pairs of one process each |
+| Memory | 1 MB a square for the CPU, 2 MB a square on the GPU |
+
+The times are from the M4 Pro with nothing else in the job system. A busy game's background work goes slower, and a solution
+may take the whole of `fadeTime` without anyone seeing it. Without worker threads (a browser without threads) the jobs run
+in `JobSystem::runFor` and take their time from the frames, so prefer 256 cells there.
+
+### What it leaves out
+
+- The shares change the height alone. Waves in a lee keep the direction of the open sea, where real ones fan out from
+  the breakwater's head, and they do not bend toward a coast over shoals.
+- A bar or a reef that lies deeper than `dryDepth` stops nothing. Put a barrier on it with its `lets`.
+- A wall narrower than a cell of the wide square closes there, but the calm water behind it starts up to a cell late.
+  Put harbours in a fine square.
+- The normal does not know the slope of the shares themselves, which is small: they change over tens of metres.
+- The water of a basin ([Bounded water](#bounded-water)) has its own fetch and walls and ignores the field.
+- The light that waves throw on hulls, `MaterialDesc::waterSlopes` and the far sea in the sky's cube keep the open
+  sea's waves.
+- Rays that are traced before the water is drawn read the field of the last frame.
 
 ## The scene's reflection
 
@@ -1476,7 +1612,7 @@ one of them that fails to build takes that part away, with a log line, and leave
 `waterHeight` (the significant wave height, m), `waterLights` (the frame's point and spot lights, which light the
 water where they reach), `waterBedInstances`, `waterBedLayers`, `waterBedDraws`, `waterWash` (how high the washes
 run up a shore, m), `waterReflectionSteps`, `waterCaustics`, `waterWakes`, `waterWakeSteps`, `waterWakeMap`, `waterUnder` and
-`waterFloorTraced`.
+`waterFloorTraced`, and `waterShelter`, the squares of a [shelter](#shelter) in it.
 
 ## Cost
 
@@ -1756,8 +1892,19 @@ The [Water scenario](../examples/demo/scenarios/water.txt) exercises the water c
 buoyancy, hull changes and wake. [Water trees](../examples/demo/scenarios/water_trees.txt)
 checks wind, beacon rotation and boat switching and captures the shore, reef and limestone close up.
 
+The **Shelter** switch in the section's panel (`set shelter 1`, `set shelter_paint 0` to `5`) calms the sea behind the two
+islands. The [shelter scenario](../examples/demo/scenarios/water_shelter.txt) compares the same views without and with it
+in a fresh wind and a storm, paints the field and turns the wind. It is off by default and not a part of the batches.
+
 Tests:
 
+- `water.water_shelter_*` (`tests/water/ShelterTests.cpp`, 11 cases, headless): the errors against published diffraction
+  ([Shelter](#how-it-is-worked-out)), an open sea that stays whole, walls that do not leak at any angle, the sea that
+  stands again after `openFetch`, a fine square in a wide one, the same field for any number of threads, the crossover,
+  the queries of `Surface`, a mound's transmission and the costs.
+  `render.renderer_water_is_low_in_a_lee`, `renderer_water_paints_its_shelter` and
+  `renderer_path_tracer_water_in_a_lee`: the drawn surface stands where `water::Surface` has it, and a field of whole shares
+  and no field give the same picture.
 - `water.*` (`tests/water/WaterTests.cpp`, 10 cases, headless, also under Node.js): the sampled waves' significant
   height against the spectrum's integral (2.686 m for 2.680 m), a calm sea and a swell alone (1.501 m for 1.500 m),
   the same waves for the same seed and after one period, the two long cascades alone as the long waves, waves
@@ -1860,6 +2007,7 @@ Not built (the rest of part 4 of the [Roadmap](roadmap.md), and what the parts l
   of diffuse light end on the open sea ([The water as rays meet it](#the-water-as-rays-meet-it)). The waves remain
   outside the acceleration structures, so the water cannot cast ray-traced shadows or appear in the reference path
   tracer.
+- **A lee is calmer, and its waves keep the sea's direction** ([Shelter](#what-it-leaves-out)).
 - **The waves only fade at a shore**, the long ones first. They do not slow, steepen, turn toward a beach or roll
   over: the surf is foam drawn by the depth, the place and the time, and what a long wave loses over a shelf does
   not become a bore of white water. The waves left over a shallow bed are higher than a real sea's there (up to

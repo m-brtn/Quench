@@ -782,6 +782,7 @@ struct Shelter::Impl {
     Job job; // the last of `running`
     bool solved = false;
     bool changed = true;
+    bool waiting = false;  // another sea than the last solution's, not begun yet
     SeaState sea{};        // the last solution's
     float patch = 0.0f;    // and its first cascade's patch
     double waited = 1e9;   // since the last solution started (s)
@@ -796,6 +797,7 @@ struct Shelter::Impl {
         solution->sea = sea;
         solution->patch = double(patch);
         changed = false;
+        waiting = false;
         waited = 0.0;
         return solution;
     }
@@ -835,7 +837,7 @@ void Shelter::setDesc(ShelterDesc desc) {
 const ShelterDesc& Shelter::desc() const { return *m_impl->desc; }
 const ShelterField& Shelter::field() const { return m_impl->field; }
 void Shelter::setPaint(int paint) { m_impl->field.paint = paint; }
-bool Shelter::changing() const { return m_impl->running != nullptr || m_impl->field.shown < 1.0f; }
+bool Shelter::changing() const { return m_impl->waiting || m_impl->running != nullptr || m_impl->field.shown < 1.0f; }
 double Shelter::lastWork() const { return m_impl->lastWork; }
 
 void Shelter::solve(const Waves& waves) {
@@ -877,10 +879,11 @@ void Shelter::update(const Waves& waves, double seconds, JobSystem& jobs) {
         m.field = {.paint = m.field.paint};
         m.solved = false;
         m.changed = false;
+        m.waiting = false;
         return;
     }
-    const bool other = m.changed || !sameSea(m.sea, waves.sea()) || m.patch != waves.patchLength(0);
-    if (!other || (m.solved && m.waited < double(m.desc->fadeTime))) return;
+    m.waiting = m.changed || !sameSea(m.sea, waves.sea()) || m.patch != waves.patchLength(0);
+    if (!m.waiting || (m.solved && m.waited < double(m.desc->fadeTime))) return;
     const std::shared_ptr<Solution> solution = m.begin(waves);
     m.running = solution;
     Job before = jobs.run("water.shelter", [solution] { solution->prepare(); }, JobPriority::Low);

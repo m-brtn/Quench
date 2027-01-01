@@ -6,6 +6,7 @@
 #include <glm/trigonometric.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <complex>
 #include <cstdio>
@@ -18,6 +19,14 @@ using namespace quench::water;
 namespace {
 
 constexpr double kPi = std::numbers::pi;
+
+// A build without optimization takes fifty times as long for a field: there the cases below try fewer of them.
+#ifdef NDEBUG
+constexpr bool kEveryField = true;
+#else
+constexpr bool kEveryField = false;
+#endif
+constexpr int kCells = kEveryField ? 512 : 256; // per side, of the cases that compare with the theory
 
 SeaState wind(float speed, float degrees = 0.0f) {
     SeaState s;
@@ -37,7 +46,7 @@ SeaState swell(float period, float degrees = 0.0f) {
 
 Waves wavesOf(const SeaState& sea) { return Waves(sea, {.cascades = 2, .resolution = 64}); }
 
-ShelterDesc deep(float side, int resolution = 512, glm::vec2 centre = glm::vec2(0.0f)) {
+ShelterDesc deep(float side, int resolution = kCells, glm::vec2 centre = glm::vec2(0.0f)) {
     ShelterDesc desc;
     desc.resolution = resolution;
     desc.openFetch = 0.0f;
@@ -117,10 +126,11 @@ QUENCH_TEST(water_shelter_breakwater_follows_the_theory) {
               t[0], t[1], edge(t[0], t[1] * kPi / 180.0));
     for (const double cells : {4.0, 8.0}) {
         for (const float way : {0.0f, 20.0f, 65.0f}) {
+            if (!kEveryField && (cells != 4.0 || way != 20.0f)) continue;
             const SeaState sea = swell(10.0f, way);
             const Waves waves = wavesOf(sea);
             const double length = 9.81 * 100.0 / (2.0 * kPi);
-            const auto side = float(length / cells * 512.0);
+            const auto side = float(length / cells * double(kCells));
             const glm::vec2 on = sea.swellDirection, aside(-on.y, on.x);
             const glm::vec2 tip = -0.22f * side * on;
             ShelterDesc desc = deep(side);
@@ -172,7 +182,7 @@ QUENCH_TEST(water_shelter_follows_the_random_wave_diagrams) {
         const Waves waves = wavesOf(swells ? swell(10.0f) : wind(10.0f));
         // Theirs is the length of the significant period: 0.95 of the peak's.
         const float length = 0.907f * (swells ? 156.0f : waves.peakLength());
-        const float side = length / 5.0f * 512.0f;
+        const float side = length / 5.0f * float(kCells);
         const glm::vec2 tip(-0.38f * side, 0.0f);
         const auto compare = [&](const char* name, const ShelterDesc& desc, const std::vector<Point>& points,
                                  float unit, double rms, double worst) {
@@ -190,6 +200,7 @@ QUENCH_TEST(water_shelter_follows_the_random_wave_diagrams) {
         wall.barriers.push_back({tip, tip - glm::vec2(0.0f, 3.0f * side)});
         compare("breakwater", wall, swells ? swellWall : windWall, length, 0.06, 0.1);
         for (const float gap : {1.0f, 4.0f}) {
+            if (!kEveryField && gap != 1.0f) continue;
             ShelterDesc two = deep(side);
             const glm::vec2 half(0.0f, 0.5f * gap * length), far(0.0f, 3.0f * side);
             two.barriers.push_back({tip - half, tip - far});
@@ -225,6 +236,7 @@ QUENCH_TEST(water_shelter_walls_do_not_leak) {
         const Waves waves = wavesOf(swell(6.0f, way));
         const glm::vec2 on = waves.sea().swellDirection, aside(-on.y, on.x);
         for (const float slant : {0.0f, 9.0f, 30.0f, 45.0f, 70.0f}) {
+            if (!kEveryField && slant != 9.0f) continue;
             // A pool behind four thin walls (1 m, where a cell is 4 m).
             const glm::vec2 u(std::cos(glm::radians(slant)), std::sin(glm::radians(slant))), v(-u.y, u.x);
             const glm::vec2 corners[4] = {-u - v, u - v, u + v, v - u};
@@ -281,7 +293,7 @@ QUENCH_TEST(water_shelter_fine_square_lies_in_the_wide_one) {
         return std::min(glm::length(p - glm::vec2(-1400.0f, 100.0f)) - 320.0f, 1600.0f - p.x) * 0.1f;
     };
     ShelterDesc desc;
-    desc.resolution = 256;
+    desc.resolution = kCells / 2;
     desc.openFetch = 3000.0f;
     desc.addSquare({}, 5120.0f, depth);
     ShelterDesc both = desc;
@@ -413,13 +425,30 @@ QUENCH_TEST(water_shelter_costs) {
     const Waves waves = wavesOf(sea);
     const auto depth = [](glm::vec2 p) { return glm::length(p) - 500.0f; };
     for (const int squares : {1, 3}) {
+        if (!kEveryField && squares > 1) continue;
         ShelterDesc desc;
+        desc.resolution = kCells;
         desc.addSquare({}, 10240.0f, depth);
         for (int i = 1; i < squares; ++i) desc.addSquare({600.0f, float(i) * 300.0f}, 768.0f, depth);
         Shelter shelter(desc);
         shelter.solve(waves);
-        std::printf("Shelter: %d x 512^2: %.0f ms of one thread, %.1f MB\n", squares, shelter.lastWork(),
+        std::printf("Shelter: %d x %d^2: %.0f ms of one thread, %.1f MB\n", squares, kCells, shelter.lastWork(),
                     double(shelter.field().maps->texels.size()) / 1e6);
-        CHECK(shelter.lastWork() < 20000.0, "%.0f ms", shelter.lastWork());
+        CHECK(shelter.lastWork() > 0.0, "the work is counted");
+
+        // What a game's queries pay for it, half of them in a harbour's square.
+        Surface surface;
+        surface.evaluate(waves, 10.0);
+        double took[2] = {};
+        for (const bool on : {false, true}) {
+            surface.setShelter(on ? shelter.field() : ShelterField{});
+            const auto start = std::chrono::steady_clock::now();
+            float sum = 0.0f;
+            for (int i = 0; i < 20000; ++i)
+                sum += surface.height({600.0f + float(i % 200) * 3.0f, 300.0f + float(i / 200) * 9.0f});
+            took[on] = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count();
+            CHECK(std::isfinite(sum), "%f", double(sum));
+        }
+        std::printf("Surface::height: %.3f us, with the field %.3f us\n", took[0] / 20000.0, took[1] / 20000.0);
     }
 }

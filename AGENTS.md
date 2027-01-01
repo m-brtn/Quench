@@ -1417,7 +1417,8 @@ src/                   sources and internal headers per module (src/core/Platfor
                        obstacles (NavMesh.cpp), .qnav data and the asset type, queries, the crowd, debug geometry
                        (Recast & Detour inside); src/weather/: the weather map, its cells, queries, wetness,
                        the wind and lightning; src/water/: the sea's spectrum and its cascades (Waves.cpp), the
-                       surface on the CPU and its queries (Surface.cpp); src/particles/: descs and curves (Particles.cpp), spawns
+                       surface on the CPU and its queries (Surface.cpp), what coasts and breakwaters leave of it (Shelter.cpp);
+                       src/particles/: descs and curves (Particles.cpp), spawns
                        (Emitter.cpp), the CPU simulation, trails, paths; src/net/: the HTTP client, its rules and
                        log (Client.cpp, Rules.cpp), the backend interface (Backend.h), NSURLSession
                        (AppleBackend.m and .cpp), fetch (WebBackend.cpp), none (NoneBackend.cpp,
@@ -1445,7 +1446,8 @@ src/                   sources and internal headers per module (src/core/Platfor
                        where the clouds draw none; SunGlare, EyeAdaptation: the sun in the lens, the lift of
                        dark views; WallDepth: what authored walls hide, on the CPU; gather.hlsl, GatherRays.hlsli:
                        the screen's probes (IndirectLight::Gather); rthin.hlsl: leaves shrunk to what their texture
-                       covers, for the rays; RaySea.hlsli: the sea that rays meet)
+                       covers, for the rays; RaySea.hlsli: the sea that rays meet; WaterShelter.hlsli, ShelterUniforms.h: the
+                       lee of coasts in all of the water's shaders)
 shaders/quench/        the engine shader library (#include "quench/..."): BRDF (also anisotropic), shadows, sky, fog,
                        tone curves, surface shaders, the probe grid, area lights (AreaLights.hlsli: LTC), the
                        clouds' shadow and the sky cube (Clouds.hlsli, Cube.hlsli), the rain and snow on surfaces

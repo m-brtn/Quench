@@ -21,6 +21,7 @@
 #include <quench/render/BowSpray.h>
 #include <quench/render/Daylight.h>
 #include <quench/render/SceneAssets.h>
+#include <quench/water/Shelter.h>
 #include <quench/water/Water.h>
 #include <quench/weather/TreeWind.h>
 #include <quench/weather/Weather.h>
@@ -40,6 +41,7 @@
 #include <format>
 #include <map>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace demo {
@@ -1032,6 +1034,7 @@ public:
         }
         applyConditions();
         const float heading = m_boat.yaw;
+        if (m_shelter) shelterSea(frameDt);
         floatThings();
         updateBeacon();
 
@@ -1171,6 +1174,15 @@ public:
         ImGui::Checkbox("Waves on the GPU", &settings.waterCompute);
         bool shores = m_shores;
         if (ImGui::Checkbox("Shores", &shores)) setShores(shores); // the island as the water's bed
+        bool shelter = m_shelter.has_value();
+        if (ImGui::Checkbox("Shelter", &shelter)) setShelter(shelter); // calmer water behind the islands
+        if (m_shelter) {
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 9.f);
+            if (ImGui::Combo("##shelter", &m_shelterPaint,
+                             "Water\0Long waves\0Waves\0Short waves\0Ripples\0First three\0"))
+                m_shelter->setPaint(m_shelterPaint);
+        }
         ImGui::Checkbox("Reflections of the scene", &settings.waterReflections);
         ImGui::Checkbox("Caustics", &settings.waterCaustics);
         ImGui::Checkbox("Wakes", &settings.waterWakes);
@@ -1336,6 +1348,11 @@ public:
         if (name == "water_reflection_steps") return double(m_stats.waterReflectionSteps);
         if (name == "water_caustics") return m_stats.waterCaustics ? 1.0 : 0.0;
         if (name == "shores") return m_shores ? 1.0 : 0.0;
+        if (name == "water_shelter") return double(m_stats.waterShelter);
+        if (name == "shelter_changing") {
+            const bool busy = m_shelter && (m_shelter->field().empty() || m_shelter->changing());
+            return busy ? 1.0 : 0.0;
+        }
         if (name == "lights") return double(m_stats.lights);
         if (name == "boat_x") return double(m_boat.position.x);
         if (name == "boat_z") return double(m_boat.position.y);
@@ -1463,6 +1480,11 @@ public:
             settings.surfaceVertexBudget = *flag ? 262144 : 0;
         } else if (name == "simulation_lod" && flag) {
             m_simulationLod = *flag;
+        } else if (name == "shelter" && flag) {
+            setShelter(*flag);
+        } else if (name == "shelter_paint" && number && *number >= 0.f && *number <= 5.f) {
+            m_shelterPaint = int(*number);
+            if (m_shelter) m_shelter->setPaint(m_shelterPaint);
         } else if (name == "far_blur" && flag) {
             settings.distanceDetail.blur = *flag;
         } else if (name == "reduce_trees" && flag) {
@@ -2990,6 +3012,26 @@ private:
         m_scene->setWaterBed(m_eastRocks, on);
     }
 
+    // What the two islands leave of the sea around them, over 1.2 km (docs/water.md, "Shelter"). The sea is theirs to
+    // shelter for no more than that, so its waves stand again after 900 m.
+    void setShelter(bool on) {
+        m_shelter.reset();
+        if (on) {
+            water::ShelterDesc desc;
+            desc.openFetch = 900.f;
+            desc.addSquare(0.5f * (kCay + kEast), 1200.f, [&](glm::vec2 p) { return -seaFloor(p); });
+            m_shelter.emplace(std::move(desc));
+            m_shelter->setPaint(m_shelterPaint);
+        }
+        shelterSea(0);
+    }
+    void shelterSea(double dt) {
+        if (m_shelter) m_shelter->update(m_waves, dt, *m_jobs);
+        const water::ShelterField field = m_shelter ? m_shelter->field() : water::ShelterField{};
+        m_surface.setShelter(field);
+        if (m_scene) m_scene->setWaterShelter(field);
+    }
+
     int timeOfDay() const {
         if (m_minute >= 0) return m_minute;
         // Existing presets and manual directions may lie off the daily arc.
@@ -4148,6 +4190,8 @@ private:
     int m_colonies = 0;
     std::vector<assets::AssetRef<TextureAsset>> m_coastMaps;
     bool m_shores = true;
+    std::optional<water::Shelter> m_shelter;
+    int m_shelterPaint = 0;
     // The boat's wake and spray, and the boat under way (a body, an engine, a rudder).
     struct Pose {
         JPH::RVec3 position = JPH::RVec3::sZero();

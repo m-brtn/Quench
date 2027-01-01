@@ -872,6 +872,10 @@ Part 2: foam and shores (built 2026-12-03, [Water](water.md#shores)).
   height: they do not slow, steepen or roll over.
 - [x] The rain's rings and the wind's gusts on the water (with a scene's weather; the rings near the camera).
 
+- [x] The lee of headlands, islands, breakwaters and quays (2027-01-01, [Shelter](water.md#shelter)): a field of shares per
+  cascade for the picture and the queries, worked out in the background, with finer squares over harbours.
+- [ ] Waves that turn in a lee and over shoals. The shares change the height alone.
+
 Part 3: bodies in the water (built 2026-12-03, [Water](water.md#wakes)).
 
 - [x] Buoyancy and drag on the bodies a game adds (`quench::Buoyancy` in `quench_physics`, on Jolt's buoyancy

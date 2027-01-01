@@ -244,7 +244,9 @@ Link what the game uses beside `quench_add_game()`:
   on the same clock, then `height(xz)` and `normal(xz)` (near a shore `height(xz, waves.shoals(depth))`: what the
   bed leaves of each cascade's waves there, the long ones first); bodies of the
   physics float with `quench::Buoyancy` (`quench/physics/Buoyancy.h`: `add(body)`, `apply(world, waterAt, step)`
-  before each `PhysicsWorld::step`). Change the sea state in steps (it makes the waves anew), not every frame. Not
+  before each `PhysicsWorld::step`). Calm water behind headlands, islands, breakwaters and in harbours is a
+  `water::Shelter` (`quench/water/Shelter.h`): describe the depths and the walls once, `update(waves, dt, jobs)` every frame,
+  hand `field()` to `Surface::setShelter` and `Scene::setWaterShelter`. Change the sea state in steps (it makes the waves anew), not every frame. Not
   there: rivers and currents in the picture, two waters in a scene, waves that break, the water in ray tracing.
   [reference.md](reference.md), "Water"; `docs/water.md`.
 - **Physics.** `quench::PhysicsWorld` on `&app.jobs()` (Jolt, its jobs on the engine's pool); bodies through

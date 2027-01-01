@@ -1,0 +1,68 @@
+# What the two islands leave of the sea behind them (docs/water.md, "Shelter"): the same views without and with the
+# field, from above and from a boat, in a fresh wind and in a storm. Then the field itself in paint, and a wind that
+# goes round, which the field follows. The waves run east, along +x.
+section water
+reset_section
+windows off
+set dither 0
+set quality high
+set clouds 0
+until coast_maps == 5 12
+set sea fresh
+set wind_from 270
+set swell_from 270
+set clock 30
+set freeze 1
+camera 20 62 330 205 0 -95
+wait 0.5
+expect water_shelter == 0
+capture shelter_open.png
+set shelter 1
+until shelter_changing == 0 10
+wait 0.5
+expect water_shelter == 1
+capture shelter_lee.png
+camera 62 4 24 250 0.5 -86
+wait 0.5
+capture shelter_behind.png
+set shelter 0
+wait 0.5
+expect water_shelter == 0
+capture shelter_behind_open.png
+set shelter 1
+until shelter_changing == 0 10
+# The field from above: the longest waves' share, then that of the first three cascades as red, green and blue.
+camera 0 88 900 205 0 -95
+set shelter_paint 1
+wait 0.5
+capture shelter_long.png
+set shelter_paint 5
+wait 0.5
+capture shelter_colours.png
+# The wind goes round: a new field comes in over four seconds.
+set shelter_paint 1
+set freeze 0
+set wind_from 330
+set swell_from 330
+wait 0.1
+expect shelter_changing == 1
+wait 5
+capture shelter_turning.png
+until shelter_changing == 0 15
+set freeze 1
+wait 0.5
+capture shelter_turned.png
+set shelter_paint 0
+set sea storm
+set wind_from 270
+set swell_from 270
+until shelter_changing == 0 20
+camera 20 62 330 205 0 -95
+wait 0.5
+capture shelter_storm.png
+set quality low
+wait 0.3
+expect water_shelter == 1
+set quality medium
+wait 0.3
+expect water_shelter == 1
