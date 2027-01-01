@@ -286,7 +286,7 @@ DropVaryings surf_drop_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     else if (single) much = 2.5 * min(radius * radius / (rim * rim), 1.0);
     else much = 1.5 * radius * radius / (rim * rim);
     // The spray is gone before the last drops are down.
-    much *= (puff ? 1.0 - smoothstep(0.45, 1.05, t + 0.25 * up) : 1.0) * smoothstep(0.0, 0.03, age);
+    much *= (puff ? 1.0 - smoothstep(0.38, 0.95, t + 0.25 * up) : 1.0) * smoothstep(0.0, 0.03, age);
     v.tile = float4(floor(float2(8.0 * e.x, 4.0 * e.y)), puff ? -1.0 : single ? 0.0 : 1.0 + 0.55 * smoothstep(0.25, 1.0, t), puff ? 0.5 * rim + 0.05 : 0.04);
     sincos(2.0 * QUENCH_PI * e.z, v.turn.y, v.turn.x);
     v.turn *= radius;

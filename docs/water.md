@@ -659,8 +659,9 @@ the flume's there.
   [wakes](#wakes) are. Beyond the map the collar stands for its average.
 - **Wet stone.** A pass over the image darkens the stone of the water bed as high as it is wet and gives it a broken shine, with
   white water where the sea beats against it. As soon as the wave drops away the water on the stone is clear: it runs down in
-  glittering folds, and only in the clefts between stones it stays white for two or three seconds, as thin cords. It works on what has been drawn, whatever shader drew it, and leaves
-  alone what is not the bed: a hull at the quay, a bollard, people. It dries over minutes.
+  low, long folds that glitter. It works on what has been drawn, whatever shader drew it, and leaves alone what is not the
+  bed (`InstanceDesc::waterBed`): a hull at the quay, a bollard, people. Stone that the bed map does not know stays dry. It
+  dries over minutes.
 - **The surface has motion vectors** (open seas, with temporal anti-aliasing or upscaling): each pixel of the water follows its
   waves, so the foam on a wave that rises is not drawn out into strokes.
 - **What a blow throws up** is drawn after temporal anti-aliasing and upscaling, so nothing smears it. It is made of drops, up
