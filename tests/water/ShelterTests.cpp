@@ -229,8 +229,8 @@ QUENCH_TEST(water_shelter_leaves_the_open_sea) {
                   double(coast.at({x, z})[0]), double(x));
 }
 
-// A closed wall is closed at every slant to the grid and the sea, and where two pieces meet; a pier on piles lets its
-// share through.
+// A closed wall is closed at every slant to the grid and the sea, and where two pieces meet; a mound of rubble lets its
+// share through there and no more, as does a pier on piles.
 QUENCH_TEST(water_shelter_walls_do_not_leak) {
     for (const float way : {0.0f, 17.0f, 45.0f, 80.0f, 200.0f}) {
         const Waves waves = wavesOf(swell(6.0f, way));
@@ -243,12 +243,16 @@ QUENCH_TEST(water_shelter_walls_do_not_leak) {
             ShelterDesc desc = deep(1000.0f, 256);
             for (int i = 0; i < 4; ++i)
                 desc.barriers.push_back({corners[i] * 120.0f, corners[(i + 1) % 4] * 120.0f, 1.0f});
-            const ShelterField field = solved(desc, waves);
-            float most = 0.0f;
-            for (const float a : {-90.0f, -40.0f, 0.0f, 40.0f, 90.0f})
-                for (const float b : {-90.0f, -40.0f, 0.0f, 40.0f, 90.0f})
-                    most = std::max(most, field.at(u * a + v * b)[0]);
-            CHECK(most < 0.02f, "sea at %g, walls at %g: %.3f gets through", double(way), double(slant), double(most));
+            for (const float lets : {0.0f, 0.1f}) {
+                for (ShelterBarrier& wall : desc.barriers) wall.lets = lets;
+                const ShelterField field = solved(desc, waves);
+                float most = 0.0f;
+                for (const float a : {-90.0f, -40.0f, 0.0f, 40.0f, 90.0f})
+                    for (const float b : {-90.0f, -40.0f, 0.0f, 40.0f, 90.0f})
+                        most = std::max(most, field.at(u * a + v * b)[0]);
+                CHECK(most < lets + 0.03f, "sea at %g, walls at %g that let %.1f through: %.3f", double(way),
+                      double(slant), double(lets), double(most));
+            }
         }
         ShelterDesc pier = deep(1000.0f, 256);
         pier.barriers.push_back({aside * -3000.0f, aside * 3000.0f, 5.0f, 0.8f});
@@ -280,6 +284,30 @@ QUENCH_TEST(water_shelter_sea_stands_again) {
     const BandShares whole = game.at({2600.0f, 0.0f});
     for (const float share : whole)
         CHECK(std::abs(share - 1.0f) < 0.004f, "the whole sea after it: %.3f", double(share));
+
+    // The same distance given by place is the same field.
+    const auto island = [](glm::vec2 p) { return glm::length(p) - 250.0f; };
+    ShelterDesc even = desc;
+    even.squares.clear();
+    even.addSquare({1500.0f, 0.0f}, 5120.0f, island, [](glm::vec2) { return 2000.0f; });
+    const ShelterField placed = solved(even, waves);
+    float off = 0.0f;
+    for (float z = -900.0f; z <= 900.0f; z += 100.0f)
+        for (float x = -900.0f; x <= 3900.0f; x += 100.0f) {
+            const BandShares a = game.at({x, z}), b = placed.at({x, z});
+            for (std::size_t c = 0; c < a.size(); ++c) off = std::max(off, std::abs(a[c] - b[c]));
+        }
+    CHECK(off < 0.03f, "a distance by place beside the one number: %.3f", double(off));
+    // An arm behind a long shore, open water, then another arm: calm until the open water, whole from there to the end.
+    ShelterDesc arms = desc;
+    arms.squares.clear();
+    arms.addSquare({1500.0f, 0.0f}, 5120.0f, [](glm::vec2 p) { return p.x; },
+                   [](glm::vec2 p) { return p.x > 800.0f && p.x < 1800.0f ? 500.0f : 20000.0f; });
+    const ShelterField bay = solved(arms, waves);
+    CHECK(bay.at({700.0f, 0.0f})[0] < 0.2f, "calm in the arm: %.2f", double(bay.at({700.0f, 0.0f})[0]));
+    for (const float x : {1400.0f, 1900.0f, 2600.0f, 3900.0f})
+        CHECK(bay.at({x, 0.0f})[0] > 0.98f, "the sea that stands again runs on, at %.0f: %.2f", double(x),
+              double(bay.at({x, 0.0f})[0]));
 }
 
 // A fine square over a harbour shows what the wide one cannot, and lies in it without a step.

@@ -47,15 +47,18 @@ struct Mask {
     // whether a row has any such cell.
     std::array<std::vector<std::uint8_t>, 2> closed;
     std::array<std::vector<std::uint8_t>, 2> rowClosed;
+    // ShelterSquare::openFetch, one over it, in the same two orders. Empty: the description's one number.
+    std::array<std::vector<float>, 2> again;
 };
 
 // One state of a march at a cell: the energy lost of a beam of short waves, that energy times the distance since it was
-// lost (m), and per marched wave its envelope (complex, 1 in the open sea).
-constexpr int kState = 2 + 2 * kWaveBands;
-using State = std::array<float, kState>;
+// lost (m), the same with each metre over the open fetch at its place (Mask::again), and per marched wave its envelope
+// (complex, 1 in the open sea).
+constexpr std::size_t kEnvelopes = 3;
+using State = std::array<float, kEnvelopes + 2 * std::size_t(kWaveBands)>;
 constexpr State kOpen = [] {
     State s{};
-    for (int b = 0; b < kWaveBands; ++b) s[std::size_t(2 + 2 * b)] = 1.0f;
+    for (std::size_t b = 0; b < std::size_t(kWaveBands); ++b) s[kEnvelopes + 2 * b] = 1.0f;
     return s;
 }();
 
@@ -90,6 +93,9 @@ float smooth(float from, float to, float v) {
     const float t = std::clamp((v - from) / (to - from), 0.0f, 1.0f);
     return t * t * (3.0f - 2.0f * t);
 }
+
+// How much of the sea's energy stands again after this part of the open fetch.
+float standsAgain(float run) { return smooth(0.2f, 0.8f, run); }
 
 float segmentDistance(glm::vec2 p, glm::vec2 a, glm::vec2 b, float& along) {
     const glm::vec2 d = b - a;
@@ -142,13 +148,21 @@ Mask makeMask(const ShelterDesc& desc, const ShelterSquare& square) {
             }
         }
     }
-    constexpr int kTile = 16;
-    mask.closed[1].resize(cells);
-    for (int z0 = 0; z0 < n; z0 += kTile)
-        for (int x0 = 0; x0 < n; x0 += kTile)
-            for (int z = z0; z < std::min(z0 + kTile, n); ++z)
-                for (int x = x0; x < std::min(x0 + kTile, n); ++x)
-                    mask.closed[1][std::size_t(x) * std::size_t(n) + std::size_t(z)] = at(x, z);
+    const auto turn = [n](const auto& rows, auto& turned) {
+        constexpr int kTile = 16;
+        turned.resize(rows.size());
+        for (int z0 = 0; z0 < n; z0 += kTile)
+            for (int x0 = 0; x0 < n; x0 += kTile)
+                for (int z = z0; z < std::min(z0 + kTile, n); ++z)
+                    for (int x = x0; x < std::min(x0 + kTile, n); ++x)
+                        turned[std::size_t(x) * std::size_t(n) + std::size_t(z)] =
+                            rows[std::size_t(z) * std::size_t(n) + std::size_t(x)];
+    };
+    turn(mask.closed[0], mask.closed[1]);
+    if (square.openFetch.size() == cells) {
+        for (const float open : square.openFetch) mask.again[0].push_back(1.0f / std::max(open, 1.0f));
+        turn(mask.again[0], mask.again[1]);
+    }
     for (std::size_t order = 0; order < 2; ++order) {
         mask.rowClosed[order].assign(std::size_t(n), 0);
         for (int r = 0; r < n; ++r) {
@@ -190,8 +204,9 @@ struct Solution {
     double patch = 0.0; // the first cascade's (m)
     detail::SeaBands bands;
     std::vector<Line> lines;
-    // Per beam (wind's then swell's) the growth of its waves over open water, per step of detail::kGrowthPerOctave.
-    std::array<std::array<BandShares, detail::kGrowthSteps>, 2> growth{};
+    // The growth of the waves over open water, per step of detail::kGrowthPerOctave: the wind's and the swell's, whole
+    // after ShelterDesc::openFetch, and both as the wind alone raises them, for squares with ShelterSquare::openFetch.
+    std::array<std::array<BandShares, detail::kGrowthSteps>, 4> growth{};
     // Per finer square and beam: what the march over the widest square left.
     std::vector<std::array<Window, kBeams>> windows;
     // The energy of the square that is worked on, per order of the march (Mask::closed), and its lock.
@@ -237,10 +252,11 @@ void Solution::prepare() {
     for (int i = 0; i < detail::kGrowthSteps; ++i) {
         const float run = std::exp2(float(i) / float(detail::kGrowthPerOctave));
         // Whole a step before its end, as the table is read between its steps.
-        const float again = open > 0.0f ? smooth(0.2f * open, 0.8f * open, run) : 0.0f;
+        const float again = open > 0.0f ? standsAgain(run / open) : 0.0f;
         for (std::size_t c = 0; c < std::size_t(kBands); ++c) {
             growth[0][std::size_t(i)][c] = std::max(bands.growth[std::size_t(i)][c], again);
             growth[1][std::size_t(i)][c] = again;
+            growth[2][std::size_t(i)][c] = bands.growth[std::size_t(i)][c];
         }
     }
     maps = std::make_shared<ShelterMaps>();
@@ -369,15 +385,20 @@ void Solution::march(int square, int index, std::vector<float>& sums) {
         if (!outside) return kOpen;
         State s = outside->at(wideStep(step), (firstV + across * cell - wideV) / wide.cell);
         // A band that the wide cells could not show as waves comes in with its energy.
-        for (int b = outside->waves; b < kWaveBands; ++b) {
-            s[std::size_t(2 + 2 * b)] = std::sqrt(std::clamp(1.0f - s[0], 0.0f, 1.0f));
-            s[std::size_t(3 + 2 * b)] = 0.0f;
+        for (std::size_t b = std::size_t(outside->waves); b < std::size_t(kWaveBands); ++b) {
+            s[kEnvelopes + 2 * b] = std::sqrt(std::clamp(1.0f - s[0], 0.0f, 1.0f));
+            s[kEnvelopes + 2 * b + 1] = 0.0f;
         }
         return s;
     };
 
     const std::size_t room = std::size_t(cells) + 2;
     std::vector<float> lost(room, 0.0f), since(room, 0.0f), lostNext(room, 0.0f), sinceNext(room, 0.0f);
+    // The open fetch by place, and the third number of a State for it. The rows lie as those of Mask::closed.
+    const std::vector<float>& again = mask.again[order];
+    const bool placed = !again.empty();
+    const float even = desc->openFetch > 0.0f ? 1.0f / desc->openFetch : 0.0f; // where it is one number
+    std::vector<float> opened(placed ? room : 0, 0.0f), openedNext(placed ? room : 0, 0.0f);
     std::array<std::vector<float>, kWaveBands> re, im;
     for (std::size_t b = 0; b < std::size_t(kWaveBands); ++b) {
         re[b].assign(room, 1.0f);
@@ -391,9 +412,10 @@ void Solution::march(int square, int index, std::vector<float>& sums) {
         const std::size_t at = std::size_t(i);
         lost[at] += (s[0] - lost[at]) * share;
         since[at] += (s[1] - since[at]) * share;
+        if (placed) opened[at] += (s[2] - opened[at]) * share;
         for (std::size_t b = 0; b < std::size_t(kWaveBands); ++b) {
-            re[b][at] += (s[2 + 2 * b] - re[b][at]) * share;
-            im[b][at] += (s[3 + 2 * b] - im[b][at]) * share;
+            re[b][at] += (s[kEnvelopes + 2 * b] - re[b][at]) * share;
+            im[b][at] += (s[kEnvelopes + 2 * b + 1] - im[b][at]) * share;
         }
     };
     if (outside)
@@ -432,7 +454,7 @@ void Solution::march(int square, int index, std::vector<float>& sums) {
     // The barriers. Along the way of the beam (the sheared cells of this march) each covers an interval across it, and
     // a cell meets it on the step in which the barrier's middle line passes the cell: once, however it slants, so that
     // nothing leaks between two rows; at an end a cell is covered by its part.
-    std::vector<Cut> cuts, fronts; // fronts: the cells that a closed line keeps apart
+    std::vector<Cut> cuts, fronts; // fronts: the cells that a line keeps apart
     for (const Line& line : lines) {
         const auto place = [&](glm::dvec2 p) { // steps along, sheared cells across
             const double k = ((alongX ? p.x : p.y) - firstU) / cell;
@@ -467,7 +489,10 @@ void Solution::march(int square, int index, std::vector<float>& sums) {
             if (at >= 0.0 && at < double(n - 1))
                 cuts.push_back({int(at), i + low, float(1.0 - std::min(covered, 1.0) * (1.0 - lets))});
         }
-        if (lets > 0.0) continue;
+        // Beside a slanting line lie cells that the march has already taken over it and cells still in front of it. What
+        // spreads sideways between them would run through the line uncut, so a mole keeps them apart as a closed wall
+        // does. Between piles the waves spread as in open water.
+        if (line.lets > 0.5) continue;
         // On every step the cells in which it lies, from where it enters the step to where it leaves it.
         const glm::dvec2 &p = a.x <= b.x ? a : b, &q = a.x <= b.x ? b : a;
         const auto acrossAt = [&](double step) {
@@ -487,7 +512,7 @@ void Solution::march(int square, int index, std::vector<float>& sums) {
     std::sort(fronts.begin(), fronts.end(), sooner);
     auto cut = cuts.begin(), front = fronts.begin();
 
-    const std::array<BandShares, detail::kGrowthSteps>& grows = growth[beam.swell ? 1 : 0];
+    const std::array<BandShares, detail::kGrowthSteps>& grows = growth[(placed ? 2u : 0u) + (beam.swell ? 1u : 0u)];
     const std::vector<std::uint8_t>& closed = mask.closed[order];
     const auto rowOf = [&](int step) { return back ? n - 1 - step : step; };
     for (int step = 0; step < n; ++step) {
@@ -502,6 +527,7 @@ void Solution::march(int square, int index, std::vector<float>& sums) {
                 // Between two cells the nearer edge counts: the smaller distance of the two that have one.
                 lostNext[at] = lost[at];
                 sinceNext[at] = since[at];
+                if (placed) openedNext[at] = opened[at];
             }
             const auto away = [&](std::size_t at) { return lost[at] > kNoLoss ? since[at] / lost[at] : 1e9f; };
             float here = away(std::size_t(first));
@@ -517,11 +543,22 @@ void Solution::march(int square, int index, std::vector<float>& sums) {
                 lostNext[at + 1] -= flow;
                 sinceNext[at] += late;
                 sinceNext[at + 1] -= late;
+                if (placed) {
+                    const float open = share * (opened[at + 1] - opened[at]);
+                    openedNext[at] += open;
+                    openedNext[at + 1] -= open;
+                }
             }
+            const float* rate = placed ? again.data() + std::size_t(rowOf(step)) * std::size_t(n) : nullptr;
+            const int nearest = int(std::lround(shift)) - low; // the square's own cell beside a sheared one
             for (int i = first; i <= last; ++i) {
                 const std::size_t at = std::size_t(i);
                 lost[at] = lostNext[at] > kNoLoss ? lostNext[at] : 0.0f;
                 since[at] = lostNext[at] > kNoLoss ? sinceNext[at] + lost[at] * stretch : 0.0f;
+                if (placed)
+                    opened[at] = lostNext[at] > kNoLoss
+                                     ? openedNext[at] + lost[at] * stretch * rate[std::clamp(i + nearest, 0, n - 1)]
+                                     : 0.0f;
             }
             for (std::size_t b = 0; b < std::size_t(kWaveBands); ++b)
                 if (waved[b])
@@ -564,6 +601,10 @@ void Solution::march(int square, int index, std::vector<float>& sums) {
                 const float between = std::min(float(bits - (place << 21)) * (1.0f / float(1u << 21)), 1.0f);
                 const BandShares &g0 = grows[place], &g1 = grows[place + 1];
                 for (std::size_t b = 0; b < std::size_t(kBands); ++b) stands[b] = g0[b] + (g1[b] - g0[b]) * between;
+                if (placed) {
+                    const float whole = standsAgain((opened[at] + (opened[at + 1] - opened[at]) * part) / gone);
+                    for (float& share : stands) share = std::max(share, whole);
+                }
             }
             for (std::size_t b = 0; b < std::size_t(kBands); ++b) {
                 float energy = 1.0f - gone;
@@ -584,9 +625,10 @@ void Solution::march(int square, int index, std::vector<float>& sums) {
                 const auto mix = [&](const std::vector<float>& f) { return f[at] + (f[at + 1] - f[at]) * part; };
                 to[y][0] = mix(lost);
                 to[y][1] = mix(since);
+                to[y][2] = placed ? mix(opened) : to[y][1] * even;
                 for (std::size_t b = 0; b < std::size_t(kWaveBands); ++b) {
-                    to[y][2 + 2 * b] = mix(re[b]);
-                    to[y][3 + 2 * b] = mix(im[b]);
+                    to[y][kEnvelopes + 2 * b] = mix(re[b]);
+                    to[y][kEnvelopes + 2 * b + 1] = mix(im[b]);
                 }
             }
         }
@@ -598,6 +640,7 @@ void Solution::march(int square, int index, std::vector<float>& sums) {
             const float kept = t * t;
             lost[at] = 1.0f - (1.0f - lost[at]) * kept;
             since[at] *= kept; // what the wind had raised again is stopped as well
+            if (placed) opened[at] *= kept;
             for (std::size_t b = 0; b < std::size_t(kWaveBands); ++b) {
                 re[b][at] *= t;
                 im[b][at] *= t;
@@ -825,7 +868,8 @@ void Shelter::setDesc(ShelterDesc desc) {
         desc.squares.resize(std::size_t(QUENCH_WATER_SHELTER_MAPS));
     const std::size_t cells = std::size_t(desc.resolution) * std::size_t(desc.resolution);
     const auto broken = std::erase_if(desc.squares, [&](const ShelterSquare& square) {
-        return !(square.side > 0.0f) || (!square.depth.empty() && square.depth.size() != cells);
+        return !(square.side > 0.0f) || (!square.depth.empty() && square.depth.size() != cells) ||
+               (!square.openFetch.empty() && square.openFetch.size() != cells);
     });
     QUENCH_ASSERT(broken == 0, "ShelterSquare: a side and a depth per cell of ShelterDesc::resolution");
     (void)broken;

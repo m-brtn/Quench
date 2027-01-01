@@ -445,7 +445,8 @@ on a loading screen or in a test.
   entrance are some cells wide.
 - **Barriers** are for what is too narrow for the grid, or is not in the ground that the depth function knows. They are
   lines with a width, and a line closes also when it runs aslant through the cells or is narrower than one. `lets` is the
-  share of the height that gets through: 0 for a wall, 0.7 to 0.95 for a pier on piles. `moundTransmission` gives it for a
+  share of the height that gets through: 0 for a wall, 0.7 to 0.95 for a pier on piles. Up to 0.5 the waves spread to the
+  side on each side of the line by themselves, as at a mole, and above it through the line. `moundTransmission` gives it for a
   mound of rubble from its crest, by the formula of
   [d'Angremond, van der Meer and de Jong (1996)](https://doi.org/10.1061/9780784402429.187).
 - **Walls that send waves back.** `reflects` raises the chop in front of a face, by up to `sqrt(1 + R^2)` right at it, and
@@ -455,7 +456,11 @@ on a loading screen or in a test.
 - **`openFetch`** is the distance over open water after which the sea is whole again, the swell as well. A real lee behind
   a large island reaches much farther. This is a game's switch for how far calm water may reach into its sea. With 0
   only the wind raises its waves again, by the growth of the sea's own spectrum with the fetch, and a swell that is gone
-  stays away.
+  stays away. One number seldom suits a whole coast: where it keeps the sea in the mouth of a bay it also fills a harbour
+  behind its moles. `ShelterSquare::openFetch`, or a second function for `addSquare`, gives the distance by place. Each
+  metre of the waves' way then counts by the number at its place, so a sea that stands again in the open part of a bay
+  runs on into the arm beyond. Change it gently, over hundreds of metres, and by the same function in every square. It
+  adds some 5% to the work of a solution.
 - **Changes.** `setDesc` takes a new description, for a breakwater that is built or a fine square that follows the player
   to the next harbour. A new description or another wind, fetch or swell starts a new solution, at most one in
   `fadeTime` (4 s), and the field crosses over to it in that time. The old field stays until then.
@@ -1900,7 +1905,7 @@ Tests:
 
 - `water.water_shelter_*` (`tests/water/ShelterTests.cpp`, 11 cases, headless): the errors against published diffraction
   ([Shelter](#how-it-is-worked-out)), an open sea that stays whole, walls that do not leak at any angle, the sea that
-  stands again after `openFetch`, a fine square in a wide one, the same field for any number of threads, the crossover,
+  stands again after `openFetch` and by place, a fine square in a wide one, the same field for any number of threads, the crossover,
   the queries of `Surface`, a mound's transmission and the costs.
   `render.renderer_water_is_low_in_a_lee`, `renderer_water_paints_its_shelter` and
   `renderer_path_tracer_water_in_a_lee`: the drawn surface stands where `water::Surface` has it, and a field of whole shares

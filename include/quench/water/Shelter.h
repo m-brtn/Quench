@@ -31,6 +31,11 @@ struct ShelterSquare {
     float side = 0.0f;      // m
     // The depth (m, negative: land) at the middles of ShelterDesc::resolution cells per side, row by row (z, then x).
     std::vector<float> depth;
+    // ShelterDesc::openFetch (m, over 0) by place, in the order of `depth`, where one number does not suit a coast: long
+    // in a harbour or an arm of a bay, short where the open sea has to stand. A metre of the waves' way counts by the
+    // number at its place, so a sea that stands again runs on into the next arm. Let it change gently and give every
+    // square the same at the same place. Empty: the one number everywhere.
+    std::vector<float> openFetch{};
 };
 
 // Something too narrow for a grid of depths: a breakwater, a mole, a quay, a pier on piles. A straight piece.
@@ -65,14 +70,24 @@ struct ShelterDesc {
     // A square whose depths come from a function of world xz, called resolution x resolution times.
     template <class Depth>
     void addSquare(glm::vec2 centre, float side, Depth&& depth) {
-        ShelterSquare square{centre, side, {}};
-        square.depth.reserve(std::size_t(resolution) * std::size_t(resolution));
+        squares.push_back({centre, side, sampled(centre, side, depth), {}});
+    }
+    // And the open fetch from another one (ShelterSquare::openFetch).
+    template <class Depth, class OpenFetch>
+    void addSquare(glm::vec2 centre, float side, Depth&& depth, OpenFetch&& open) {
+        squares.push_back({centre, side, sampled(centre, side, depth), sampled(centre, side, open)});
+    }
+
+private:
+    template <class Value>
+    std::vector<float> sampled(glm::vec2 centre, float side, Value&& value) const {
+        std::vector<float> values;
+        values.reserve(std::size_t(resolution) * std::size_t(resolution));
         const float cell = side / float(resolution);
         for (int z = 0; z < resolution; ++z)
             for (int x = 0; x < resolution; ++x)
-                square.depth.push_back(
-                    float(depth(centre - 0.5f * side + (glm::vec2(float(x), float(z)) + 0.5f) * cell)));
-        squares.push_back(std::move(square));
+                values.push_back(float(value(centre - 0.5f * side + (glm::vec2(float(x), float(z)) + 0.5f) * cell)));
+        return values;
     }
 };
 
