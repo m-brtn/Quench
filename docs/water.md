@@ -656,7 +656,7 @@ the flume's there.
   while the sheet drains, turns in eddies, goes with the wind and is gone within tens of seconds. It is drawn as
   [wakes](#wakes) are. Beyond the map the collar stands for its average.
 - **Wet stone.** A pass over the image darkens the stone of the water bed as high as it is wet and gives it a broken shine, with
-  white water in threads where it still runs down. It works on what has been drawn, whatever shader drew it, and leaves
+  white water in threads where it still runs down. From a steep face it comes down in falls for two or three seconds. It works on what has been drawn, whatever shader drew it, and leaves
   alone what is not the bed: a hull at the quay, a bollard, people. It dries over minutes.
 - **The surface has motion vectors** (open seas, with temporal anti-aliasing or upscaling): each pixel of the water follows its
   waves, so the foam on a wave that rises is not drawn out into strokes.
@@ -681,7 +681,7 @@ scene.burstWater({.position = {at.x, sea.level, at.z}, // the middle of the stru
 `time` is the moment of the blow on `View::time`'s clock, by default the next frame's. The looks follow from these numbers, the
 `seed` and the age alone. Of more than 64 in the air the oldest are forgotten. It needs no steep shore and no `Surf`.
 
-The clumps come from a noise of 128 x 128 x 128 texels. The renderer makes it in pieces of about a millisecond a frame, 94 of
+The clumps come from a noise of 64 x 64 x 64 texels. The renderer makes it in pieces of about a millisecond a frame, 94 of
 them, from the first frame with a steep shore in reach on. Water that flies before it is ready (a burst without any shore) has
 the rest made at once, up to 0.1 s.
 
