@@ -1511,6 +1511,8 @@ public:
             setSurf(*flag);
         } else if (name == "water_surf" && flag) {
             settings.waterSurf = *flag;
+        } else if (name == "burst_water" && number && *number >= 0.f) {
+            m_burstWater = *number; // m3 for each metre of the blows that follow, 0: as much as such a wave brings
         } else if (name == "burst" && number && *number > 0.f) {
             // One blow on the mound, as hard as it is told (m/s).
             const float wave = *number * *number / 30.f;
@@ -1520,7 +1522,8 @@ public:
                                      .way = glm::normalize(glm::vec3(0.12f, 1.f, 0.05f)),
                                      .halfLength = 1.2f + 0.9f * wave,
                                      .speed = *number,
-                                     .volume = 0.22f * wave * wave * (1.2f + 0.9f * wave),
+                                     .volume = (m_burstWater > 0.f ? 2.f * m_burstWater : 0.22f * wave * wave) *
+                                               (1.2f + 0.9f * wave),
                                      .seed = ++m_bursts});
         } else if (name == "shelter_paint" && number && *number >= 0.f && *number <= 5.f) {
             m_shelterPaint = int(*number);
@@ -4286,6 +4289,7 @@ private:
     bool m_steepOn = false;
     std::optional<water::Surf> m_surf;
     std::uint32_t m_bursts = 0;
+    float m_burstWater = 0.f;
     float m_hardest = 0.f;
     int m_colonies = 0;
     std::vector<assets::AssetRef<TextureAsset>> m_coastMaps;

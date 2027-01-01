@@ -133,7 +133,18 @@ struct Surf::Impl {
         tile.places.push_back(place);
     }
 
-    void addFace(Tile& tile, glm::vec2 a, glm::vec2 b, glm::vec2 out, float upright, float cell, int& asked) const {
+    // Whether another wall stands there. Long walls are laid of short pieces that meet or overlap: only the faces that
+    // look at open water are struck.
+    bool walled(glm::vec2 p, const ShelterBarrier& own) const {
+        return std::ranges::any_of(desc.barriers, [&](const ShelterBarrier& b) {
+            if (&b == &own || b.lets > 0.5f) return false;
+            const glm::vec2 d = b.to - b.from;
+            const float t = glm::clamp(glm::dot(p - b.from, d) / std::max(glm::dot(d, d), 1e-6f), 0.0f, 1.0f);
+            return glm::distance(p, b.from + t * d) < 0.5f * b.width;
+        });
+    }
+
+    void addFace(Tile& tile, const ShelterBarrier& wall, glm::vec2 a, glm::vec2 b, glm::vec2 out, float upright, float cell, int& asked) const {
         // The part of the face in this tile.
         const glm::vec2 low = glm::vec2(tile.key) * side(), high = low + side(), d = b - a;
         float t0 = 0.0f, t1 = 1.0f;
@@ -153,6 +164,7 @@ struct Surf::Impl {
             const glm::vec2 p = a + d * glm::mix(t0, t1, (float(i) + 0.5f) / float(pieces));
             const float foot = depthAt(p + out * 1.0f, asked);
             if (foot < 0.3f || depthAt(p - out * 0.5f, asked) < -0.3f) continue; // the ground stands there already
+            if (walled(p + out * 1.5f, wall)) continue;
             SurfPlace place;
             place.position = {p.x, desc.level, p.y};
             place.out = out;
@@ -205,10 +217,10 @@ struct Surf::Impl {
             const glm::vec2 across{-along.y, along.x};
             const float half = 0.5f * wall.width;
             const float upright = smooth(0.35f, 0.85f, wall.reflects);
-            addFace(tile, wall.from + across * half, wall.to + across * half, across, upright, cell, asked);
-            addFace(tile, wall.from - across * half, wall.to - across * half, -across, upright, cell, asked);
-            addFace(tile, wall.from - across * half, wall.from + across * half, -along, upright, cell, asked);
-            addFace(tile, wall.to - across * half, wall.to + across * half, along, upright, cell, asked);
+            addFace(tile, wall, wall.from + across * half, wall.to + across * half, across, upright, cell, asked);
+            addFace(tile, wall, wall.from - across * half, wall.to - across * half, -across, upright, cell, asked);
+            addFace(tile, wall, wall.from - across * half, wall.from + across * half, -along, upright, cell, asked);
+            addFace(tile, wall, wall.to - across * half, wall.to + across * half, along, upright, cell, asked);
         }
         // A shore that the camera comes closer to keeps its wet stone and its waves.
         tile.memories.resize(tile.places.size());
@@ -367,14 +379,16 @@ struct Surf::Impl {
                     thrown = speed;
                     SurfBlow blow;
                     blow.time = now;
-                    blow.position = {stone.x, desc.level + height * gain, stone.y};
+                    // Over loose stones it starts at the outer ones.
+                    const glm::vec2 at = stone + place.out * (0.9f * (1.0f - place.upright));
+                    blow.position = {at.x, desc.level + height * gain, at.y};
                     blow.out = place.out;
                     // Up a wall, over a slope: the sheet keeps the wave's own way where the stone lets it.
-                    const float lean = glm::mix(0.55f, 0.06f, place.upright);
+                    const float lean = glm::mix(0.47f, 0.06f, place.upright);
                     blow.way = glm::normalize(glm::vec3(-place.out.x * lean, 1.0f, -place.out.y * lean));
                     blow.halfLength = std::clamp(0.5f * place.length + 0.55f * wave, 0.8f, 9.0f);
                     blow.speed = speed;
-                    blow.volume = 0.1f * wave * wave * (0.35f + 0.65f * toward) * (0.55f + 0.45f * front) *
+                    blow.volume = 0.3f * wave * wave * (0.35f + 0.65f * toward) * (0.55f + 0.45f * front) *
                                   place.steep * 2.0f * blow.halfLength;
                     blow.wave = wave;
                     blow.upright = place.upright;
@@ -430,19 +444,24 @@ struct Surf::Impl {
         } else {
             tokens = std::min(tokens + float(passed) * desc.blowsPerSecond, desc.blowsPerSecond);
         }
-        // The hard and the near ones first; what strikes beside another at the same moment belongs to it.
+        // The hard and the near ones first; what strikes close beside another at the same moment belongs to it.
         const auto weight = [](const SurfBlow& b) {
             return b.speed * b.speed * std::sqrt(b.volume) / (20.0f + b.distance);
         };
         std::ranges::stable_sort(found, [&](const SurfBlow& a, const SurfBlow& b) { return weight(a) > weight(b); });
         std::erase_if(recent, [&](const SurfBlow& b) { return now - b.time > 0.45; });
         for (const SurfBlow& blow : found) {
-            const bool beside = std::ranges::any_of(recent, [&](const SurfBlow& b) {
+            const auto beside = std::ranges::find_if(recent, [&](const SurfBlow& b) {
                 const glm::vec3 d = b.position - blow.position;
-                return glm::length(glm::vec2(d.x, d.z)) < 0.72f * (b.halfLength + blow.halfLength) &&
+                return glm::length(glm::vec2(d.x, d.z)) < 0.42f * (b.halfLength + blow.halfLength) &&
                        glm::dot(b.out, blow.out) > 0.0f;
             });
-            if (beside) continue;
+            if (beside != recent.end()) {
+                // One that is thrown up this very moment takes its water along.
+                const auto same = std::ranges::find(blows, beside->serial, &SurfBlow::serial);
+                if (same != blows.end()) same->volume = std::min(same->volume + 0.5f * blow.volume, 2.0f * beside->volume);
+                continue;
+            }
             if (tokens < 1.0f) break;
             tokens -= 1.0f;
             blows.push_back(blow);

@@ -404,7 +404,7 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
         const float wet = std::clamp(0.25f + perMetre * half * 0.35f, 0.25f, 1.0f);
         d.drops = top > -0.3f ? std::uint32_t(detail.drops * close * wet) : 0u;
         // Clumps of a hand's width in a slop, of half a metre and more in a big sheet.
-        const float clump = std::clamp(0.16f * fast * fast / (2.0f * kGravity), 0.16f, 0.9f);
+        const float clump = std::clamp(0.21f * fast * fast / (2.0f * kGravity), 0.18f, 1.2f);
         u.drops = glm::vec4(0.0f, 1.0f / 120.0f, frame.white, clump);
         const float texel = 2.0f * std::max(d.away - radius, 1.0f) / focal;
         u.view.w = texel < 0.4f * clump ? texel : 0.0f;

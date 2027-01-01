@@ -77,7 +77,7 @@ float clumpsAt(Texture3D<float4> noise, SamplerState s, float3 origin, float oct
     const float turns = 1.0 / (4.0 * size); // the noise has four cells a side
     const float first = floor(octave), share = octave - first, flown = kFirst * exp2(first);
     const float level = max(log2(pixel * turns * 64.0), 0.0);
-    seen = 1.0 - smoothstep(3.2, 4.3, level);
+    seen = 1.0 - smoothstep(2.6, 4.6, level);
     [branch] if (seen <= 0.0) return 0.0;
     const float3 one = mul(kAskew, float3(origin.x, origin.y * flown, origin.z * flown));
     const float3 two = mul(kAskew, float3(origin.x, 2.0 * origin.y * flown, 2.0 * origin.z * flown));
@@ -280,8 +280,8 @@ BurstSums surf_sum_fs(BurstVaryings i) {
     const float3 L = quenchFrame.sunDir.xyz;
     const float3 toSun = float3(dot(L.xz, a), L.y, dot(L.xz, o));
     // Drops throw most of the light on: a burst against the sun glows at its thin edges.
-    const float turn = dot(sight, L), forward = min(0.55 + 0.45 * phaseHG(turn, 0.72), 1.9);
-    const float spark = min(phaseHG(turn, 0.74) / 0.43, 3.2);
+    const float turn = dot(sight, L), forward = min(0.45 + 0.35 * phaseHG(turn, 0.72), 1.05);
+    const float spark = min(0.3 + phaseHG(turn, 0.74), 1.7);
     // Four neighbours look at four different places between two looks. The pass that shades takes them together.
     const uint2 corner = uint2(i.position.xy) & 1u;
     const float dither = 0.125 + 0.25 * float(corner.x ^ corner.y) + 0.5 * float(corner.y);
@@ -290,6 +290,7 @@ BurstSums surf_sum_fs(BurstVaryings i) {
     float2 far = 0.0; // its mean and its mean square
     float3 launch = 0.0;
     float open_ = 0.0; // how much of the sky it sees
+    float loose = 0.0, sunny = 1.0; // the drops around the body, and how much of the sun gets to them past it
     {
         const float age = burst.place.w;
         const float2 f = sheetFlight(age), f0 = sheetFlight(max(age - burst.air.w, 0.0));
@@ -347,8 +348,7 @@ BurstSums surf_sum_fs(BurstVaryings i) {
                 const float x = 0.36 * spray * spray * spray * smoothstep(0.05, 0.3, t) * smoothstep(1.25, 0.8, t) *
                                 smoothstep(0.25, 0.9, s_) * smoothstep(1.15, 0.9, abs(sheet.from.x));
                 const float z = s_ * ahead;
-                X = x;
-                lit = x * lerp(forward, spark, 0.5);
+                X = loose = x;
                 open_ = x * 0.8;
                 seen = x;
                 far = x * float2(z, z * z);
@@ -403,16 +403,18 @@ BurstSums surf_sum_fs(BurstVaryings i) {
                     last = s;
                 }
                 const float fold = smoothstep(-0.05, 0.45, sheetAt(q + N * 1.8 * h, true, other));
-                const float turned = saturate((lerp(dot(N, toSun), heap, 0.5) + 0.25) / 1.15);
+                const float turned = saturate((lerp(dot(N, toSun), heap, 0.4) + 0.12) / 1.02);
                 // Light that has gone astray in it still comes out on the far side.
-                const float body = 0.22 + 0.78 * turned * (0.15 + 0.85 * exp(-0.14 * behind));
-                const float thin = lerp(forward, spark, exp(-2.0 * X)) * exp(-0.10 * behind);
+                const float body = 0.16 + 0.84 * turned * (0.10 + 0.90 * exp(-0.17 * behind));
+                sunny = exp(-0.14 * behind);
+                const float thin = lerp(forward, spark, exp(-2.0 * X)) * sunny;
                 const float much = 1.0 - exp(-1.3 * X);
                 lit += clumped * lerp(thin, body, much);
-                open_ += clumped * (0.55 + 0.45 * N.y) * (1.0 - 0.60 * fold);
+                open_ += clumped * (0.55 + 0.45 * N.y) * (1.0 - 0.72 * fold);
                 seen += clumped;
             }
         }
+        lit += loose * lerp(forward, spark, 0.5) * sunny;
     }
     [branch] if (burst.air.z > 0.0) {
         const float age = burst.place.w, flown = flightOf(burst.air.y, age).x + burst.fan.w / fast;
@@ -509,26 +511,30 @@ float4 surf_shade_fs(float4 position : SV_Position) : SV_Target0 {
     const float spread = max(amount.z, 1.5 * pixel);
     X *= normalBelow((scene - amount.y) / spread);
 
-    // Clumps, and the side of them that looks at the sun.
+    // Clumps of three sizes, and the side of them that looks at the sun.
     const float2 o = normalize(state.zw + 1e-6), a = float2(-o.y, o.x);
     const float3 L = quenchFrame.sunDir.xyz;
     const float3 toSun = float3(dot(L.xz, a), dot(L.xz, o) / flown, L.y / flown);
-    const float coarse = 0.26 * burst.drops.w, fine = 0.06 * burst.drops.w, across = max(pixel, jump);
-    float seen = 0.0, seen2 = 0.0, unused;
-    const float big = clumpsAt(noiseTex, noiseSampler, origin.xyz, amount.w, coarse, across, 0.3, seen);
-    const float small_ = clumpsAt(noiseTex, noiseSampler, origin.xyz + 3.7, amount.w, fine, across, 0.0, seen2);
-    const float ahead_ =
-        clumpsAt(noiseTex, noiseSampler, origin.xyz + 0.25 * coarse * toSun, amount.w, coarse, across, 0.3, unused);
-    // The thinner the water, the finer its pieces.
-    const float thin = 1.0 - smoothstep(0.3, 2.2, X), least = lerp(0.35, 0.75, thin) * seen2;
-    const float n = seen * sqrt(1.0 - least) * big + sqrt(least) * small_;
-    const float relief = clamp(1.0 + 0.14 * seen * (big - ahead_) + 0.06 * seen2 * small_, 0.5, 1.5);
-    const float fold = clamp(1.0 + 0.08 * n, 0.8, 1.2);
+    const float across = max(pixel, jump), size = burst.drops.w;
+    float seen0 = 0.0, seen1 = 0.0, seen2 = 0.0, unused;
+    const float tongue = clumpsAt(noiseTex, noiseSampler, origin.xyz + 1.9, amount.w, 0.8 * size, across, 0.45, seen0);
+    const float clump = clumpsAt(noiseTex, noiseSampler, origin.xyz, amount.w, 0.24 * size, across, 0.3, seen1);
+    const float crumb = clumpsAt(noiseTex, noiseSampler, origin.xyz + 3.7, amount.w, 0.08 * size, across, 0.0, seen2);
+    const float beside =
+        clumpsAt(noiseTex, noiseSampler, origin.xyz + 0.06 * size * toSun, amount.w, 0.24 * size, across, 0.3, unused);
 
     // The water gathers in clumps, threads and drops and leaves the room between them: where there is little of it, its
     // amount along neighbouring lines of sight differs many times over.
-    const float rough = lerp(0.35, 1.8, max(thin, 0.45 * state.x)) * seen;
-    const float cover = min((1.0 - exp(-X * exp(rough * n - 0.25 * rough * rough))) / (1.0 - exp(-kMost)), 1.0);
+    const float thin = 1.0 - smoothstep(0.3, 2.2, X), tear = max(thin, 0.45 * state.x);
+    const float3 rough = float3(seen0, seen1, seen2) * lerp(float3(0.14, 0.18, 0.18), float3(0.70, 0.95, 1.00), tear);
+    const float n = dot(rough, float3(tongue, clump, crumb));
+    const float cover = min((1.0 - exp(-X * exp(n - 0.25 * dot(rough, rough)))) / (1.0 - exp(-kMost)), 1.0);
+    // Against the sun it is the other way round: what is thick there lies in its own shade, and the gaps glow.
+    const float through = smoothstep(0.2, 0.9, dot(sight, L));
+    const float relief = clamp(1.0 + lerp(0.15 * seen1 * (clump - beside) + 0.07 * seen2 * crumb,
+                                          -0.09 * (seen0 * tongue + seen1 * clump + seen2 * crumb), through),
+                               0.5, 1.5);
+    const float fold = clamp(1.0 + 0.05 * (seen0 * tongue + seen1 * clump + seen2 * crumb), 0.8, 1.2);
     [branch] if (cover < 2e-3) return 0.0;
 
     const float3 P = camera + sight * (max(amount.y - 0.5 * spread, burst.view.x) / ahead);
