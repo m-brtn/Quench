@@ -8,6 +8,7 @@
 #include "Island.h"
 #include "LightStation.h"
 #include "Reef.h"
+#include "SteepCoast.h"
 #include "TwinDrive.h"
 #include "WaterTrees.h"
 #include "YachtRide.h"
@@ -22,6 +23,7 @@
 #include <quench/render/Daylight.h>
 #include <quench/render/SceneAssets.h>
 #include <quench/water/Shelter.h>
+#include <quench/water/Surf.h>
 #include <quench/water/Water.h>
 #include <quench/weather/TreeWind.h>
 #include <quench/weather/Weather.h>
@@ -402,7 +404,10 @@ class WaterSection final : public Section {
             }
     }
 
-    float seaFloor(glm::vec2 p) const { return glm::max(m_west.height(p), m_east.height(p)); }
+    float seaFloor(glm::vec2 p) const {
+        const float cays = glm::max(m_west.height(p), m_east.height(p));
+        return m_steepOn ? glm::max(cays, m_steep->height(p)) : cays;
+    }
 
     // Carry the large-scale root distribution to the fragment shader in UV.x.
     // Fine blades and gaps are resolved there, below the terrain grid spacing.
@@ -1174,6 +1179,8 @@ public:
         ImGui::Checkbox("Waves on the GPU", &settings.waterCompute);
         bool shores = m_shores;
         if (ImGui::Checkbox("Shores", &shores)) setShores(shores); // the island as the water's bed
+        bool steep = m_steepOn;
+        if (ImGui::Checkbox("Steep coast", &steep)) setSteepCoast(steep); // rock, rubble and a quay, south of the cays
         bool shelter = m_shelter.has_value();
         if (ImGui::Checkbox("Shelter", &shelter)) setShelter(shelter); // calmer water behind the islands
         if (m_shelter) {
@@ -1482,6 +1489,8 @@ public:
             m_simulationLod = *flag;
         } else if (name == "shelter" && flag) {
             setShelter(*flag);
+        } else if (name == "steep_coast" && flag) {
+            return setSteepCoast(*flag);
         } else if (name == "shelter_paint" && number && *number >= 0.f && *number <= 5.f) {
             m_shelterPaint = int(*number);
             if (m_shelter) m_shelter->setPaint(m_shelterPaint);
@@ -1939,7 +1948,7 @@ private:
         }
         auto id = addMesh(scene, rocks);
         if (!id) return Error{id.error()};
-        const auto limestone = scene.addMaterial(
+        const auto limestone = m_limestone = scene.addMaterial(
             {.surface = shore,
              .roughness = .79f,
              .textures = {coastMap("cay/rock_face_03_diff_4k.ktx2"), coastMap("cay/rock_face_03_arm_2k.ktx2"),
@@ -3010,6 +3019,33 @@ private:
         m_scene->setWaterBed(m_rocks, on);
         m_scene->setWaterBed(m_eastBed, on);
         m_scene->setWaterBed(m_eastRocks, on);
+        for (const InstanceId part : m_steepParts) m_scene->setWaterBed(part, on && m_steepOn);
+    }
+
+    // The coast of rock, rubble and a quay south of the cays. Built the first time.
+    bool setSteepCoast(bool on) {
+        if (!m_scene || on == m_steepOn) return m_scene.has_value();
+        if (on && !m_steep) {
+            std::array<MeshData, 5> blocks;
+            for (int i = 0; i < 5; ++i) blocks[std::size_t(i)] = rockMesh(1.13f + 2.37f * float(i), 7);
+            m_steep = std::make_unique<SteepCoast>(valueNoise, blocks);
+            for (const MeshData* part : {&m_steep->ground, &m_steep->stones, &m_steep->quay}) {
+                const auto mesh = addMesh(*m_scene, *part);
+                if (!mesh) return false;
+                m_steepParts.push_back(
+                    m_scene->addInstance({.mesh = *mesh,
+                                          .material = m_limestone,
+                                          .transform = placed({SteepCoast::centre.x, 0.f, SteepCoast::centre.y}),
+                                          .waterBed = m_shores}));
+            }
+        }
+        m_steepOn = on;
+        for (const InstanceId part : m_steepParts) {
+            m_scene->setVisible(part, on);
+            m_scene->setWaterBed(part, on && m_shores);
+        }
+        if (m_shelter) setShelter(true);
+        return true;
     }
 
     // What the two islands leave of the sea around them, over 1.2 km (docs/water.md, "Shelter"). The sea is theirs to
@@ -3020,6 +3056,7 @@ private:
             water::ShelterDesc desc;
             desc.openFetch = 900.f;
             desc.addSquare(0.5f * (kCay + kEast), 1200.f, [&](glm::vec2 p) { return -seaFloor(p); });
+            if (m_steepOn) desc.addSquare(SteepCoast::centre, 320.f, [&](glm::vec2 p) { return -seaFloor(p); });
             m_shelter.emplace(std::move(desc));
             m_shelter->setPaint(m_shelterPaint);
         }
@@ -4187,6 +4224,10 @@ private:
     bool m_follow = false;
     std::vector<Lamp> m_lamps;
     InstanceId m_bed, m_rocks, m_eastBed, m_eastRocks;
+    MaterialId m_limestone;
+    std::unique_ptr<SteepCoast> m_steep;
+    std::vector<InstanceId> m_steepParts;
+    bool m_steepOn = false;
     int m_colonies = 0;
     std::vector<assets::AssetRef<TextureAsset>> m_coastMaps;
     bool m_shores = true;
