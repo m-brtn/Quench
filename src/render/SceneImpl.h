@@ -305,8 +305,10 @@ struct SceneImpl {
     std::optional<water::WaterDesc> water;
     water::ShelterField waterShelter;
     bool waterSurf = false;
-    std::uint32_t surfSerial = 0;   // the last blow of the game's water::Surf that was taken
-    std::vector<WaterBurst> bursts; // in the air, or waiting for the next frame (time < 0)
+    float surfStrength = 0.0f; // of its white water: below 1 once no steep shore has been in reach for some seconds
+    double surfSeen = 0.0, surfTime = 0.0; // on the water::Surf's clock: a steep shore in reach, the last call
+    std::uint32_t surfSerial = 0;          // the last blow of the game's water::Surf that was taken
+    std::vector<WaterBurst> bursts;        // in the air, or waiting for the next frame (time < 0)
     // The area lights' shapes (rect, disk, tube), made with the first light of each, and the scene's own entries
     // in the maps above.
     std::array<MeshId, 3> areaShapes{};

@@ -740,7 +740,20 @@ void Scene::clearWater() { m_impl->water.reset(); }
 void Scene::setWaterShelter(const water::ShelterField& shelter) { m_impl->waterShelter = shelter; }
 const water::ShelterField& Scene::waterShelter() const { return m_impl->waterShelter; }
 void Scene::setWaterSurf(const water::Surf& surf) {
-    if (!surf.places().empty()) m_impl->waterSurf = true;
+    // Shores that come and go at the edge of the reach neither switch the surf nor make it blink.
+    constexpr double kHolds = 5.0, kFades = 2.0; // s
+    const double now = surf.time(), passed = std::clamp(now - m_impl->surfTime, 0.0, kFades);
+    m_impl->surfTime = now;
+    if (!surf.places().empty() || now < m_impl->surfSeen) m_impl->surfSeen = now;
+    const double since = now - m_impl->surfSeen;
+    if (!surf.places().empty() && !m_impl->waterSurf) {
+        m_impl->waterSurf = true;
+        m_impl->surfStrength = 1.0f;
+    } else if (m_impl->waterSurf) {
+        m_impl->surfStrength += float((since > kHolds ? -passed : passed) / kFades);
+        m_impl->waterSurf = m_impl->surfStrength > 0.0f;
+    }
+    m_impl->surfStrength = std::clamp(m_impl->surfStrength, 0.0f, 1.0f);
     if (surf.count() < m_impl->surfSerial) m_impl->surfSerial = 0; // another water::Surf
     for (const water::SurfBlow& blow : surf.blows()) {
         if (blow.serial <= m_impl->surfSerial) continue;

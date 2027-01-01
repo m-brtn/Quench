@@ -463,7 +463,8 @@ public:
     // Surf on steep shores (docs/water.md, "Surf on rocks and walls"; RenderSettings::waterSurf), from the first call
     // with a steep shore in reach. The waves then come up to rock, rubble and walls among the water's bed instances,
     // stand up at them and leave white water and wet stone. Every new blow of `surf` throws up its water (burstWater).
-    // Call it every frame after its update(). Without a steep shore nothing is drawn another way and nothing costs.
+    // Call it every frame after its update(). Without a steep shore nothing is drawn another way and nothing costs, and
+    // it ends by itself when none has been in reach for some seconds of the surface's time.
     void setWaterSurf(const water::Surf& surf);
     void clearWaterSurf();
     bool waterSurf() const;
