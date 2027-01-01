@@ -63,6 +63,11 @@ float2 lobesAt(Texture3D<float4> noise, SamplerState s, float side, float climb,
     return float2(clamp(0.74 + 2.0 * n.x + 0.8 * n.y, 0.36, 1.0), 1.25 * n.y);
 }
 
+// The noise repeats. Cut at an odd angle to its axes it does so nowhere in the image.
+static const float3x3 kAskew = {0.38634, -0.18297, 0.90403,
+                                0.85842, 0.42989, -0.27984,
+                                -0.33744, 0.88415, 0.32315};
+
 // The clumps of one size (m) at a place in the water, from its place on the line and the velocity it came with: a normal
 // distribution with a deviation of one. They fly with the water. Left alone they would grow longer in the air and not
 // along the line, and comb it: so each pattern is used while the flight doubles and hands over to one twice as fine.
@@ -74,8 +79,8 @@ float clumpsAt(Texture3D<float4> noise, SamplerState s, float3 origin, float oct
     const float level = max(log2(pixel * turns * 64.0), 0.0);
     seen = 1.0 - smoothstep(3.2, 4.3, level);
     [branch] if (seen <= 0.0) return 0.0;
-    const float3 one = float3(origin.x, origin.y * flown, origin.z * flown);
-    const float3 two = float3(origin.x, 2.0 * one.y, 2.0 * one.z);
+    const float3 one = mul(kAskew, float3(origin.x, origin.y * flown, origin.z * flown));
+    const float3 two = mul(kAskew, float3(origin.x, 2.0 * origin.y * flown, 2.0 * origin.z * flown));
     const float2 a = noise.SampleLevel(s, one * turns + 0.19 * first, level).rg - 0.5;
     const float2 b = noise.SampleLevel(s, two * turns + 0.19 * (first + 1.0), level).rg - 0.5;
     return dot(sqrt(1.0 - share) * a + sqrt(share) * b, 6.0 * sqrt(float2(round_, 1.0 - round_)));
@@ -275,8 +280,8 @@ BurstSums surf_sum_fs(BurstVaryings i) {
     const float3 L = quenchFrame.sunDir.xyz;
     const float3 toSun = float3(dot(L.xz, a), L.y, dot(L.xz, o));
     // Drops throw most of the light on: a burst against the sun glows at its thin edges.
-    const float turn = dot(sight, L), forward = min(0.55 + 0.45 * phaseHG(turn, 0.72), 4.0);
-    const float spark = min(phaseHG(turn, 0.74) / 0.43, 9.0);
+    const float turn = dot(sight, L), forward = min(0.55 + 0.45 * phaseHG(turn, 0.72), 1.9);
+    const float spark = min(phaseHG(turn, 0.74) / 0.43, 3.2);
     // Four neighbours look at four different places between two looks. The pass that shades takes them together.
     const uint2 corner = uint2(i.position.xy) & 1u;
     const float dither = 0.125 + 0.25 * float(corner.x ^ corner.y) + 0.5 * float(corner.y);
@@ -383,6 +388,12 @@ BurstSums surf_sum_fs(BurstVaryings i) {
                                             sheetAt(q + float3(0.0, h, 0.0), true, other) - g,
                                             sheetAt(q + float3(0.0, 0.0, h), true, other) - g);
                 const float3 N = -slope / max(length(slope), 1e-4);
+                // And by that of the whole heap: one side of it lies in the shade.
+                const float h2 = 0.10 * fast * sheetFlight(age).x + 0.15, g2 = sheetAt(q, false, other);
+                const float3 broad = float3(g2 - sheetAt(q + float3(h2, 0.0, 0.0), false, other),
+                                            g2 - sheetAt(q + float3(0.0, h2, 0.0), false, other),
+                                            g2 - sheetAt(q + float3(0.0, 0.0, h2), false, other));
+                const float heap = dot(broad, toSun) / max(length(broad), 1e-4);
                 // What of it stands between there and the sun, and whether the place lies in a fold.
                 float behind = 0.0, last = 0.0;
                 for (int k = 1; k <= 3; ++k) {
@@ -392,11 +403,11 @@ BurstSums surf_sum_fs(BurstVaryings i) {
                     last = s;
                 }
                 const float fold = smoothstep(-0.05, 0.45, sheetAt(q + N * 1.8 * h, true, other));
-                const float turned = saturate((dot(N, toSun) + 0.20) / 1.20);
+                const float turned = saturate((lerp(dot(N, toSun), heap, 0.5) + 0.25) / 1.15);
                 // Light that has gone astray in it still comes out on the far side.
                 const float body = 0.22 + 0.78 * turned * (0.15 + 0.85 * exp(-0.14 * behind));
                 const float thin = lerp(forward, spark, exp(-2.0 * X)) * exp(-0.10 * behind);
-                const float much = 1.0 - exp(-0.5 * X);
+                const float much = 1.0 - exp(-1.3 * X);
                 lit += clumped * lerp(thin, body, much);
                 open_ += clumped * (0.55 + 0.45 * N.y) * (1.0 - 0.60 * fold);
                 seen += clumped;
@@ -521,7 +532,13 @@ float4 surf_shade_fs(float4 position : SV_Position) : SV_Target0 {
     [branch] if (cover < 2e-3) return 0.0;
 
     const float3 P = camera + sight * (max(amount.y - 0.5 * spread, burst.view.x) / ahead);
-    float shown = quenchFrame.sunDir.w * shadowFactor(sunMap, sunMapSampler, P, float3(0, 1, 0), 1);
+    // The light strays some decimetres in the water, so a shadow has no sharp edge on it.
+    const float3 aside = float3(a.x, 0.0, a.y) * 0.32, up = float3(0.0, 0.32, 0.0);
+    float shown = quenchFrame.sunDir.w * 0.25 *
+                  (shadowFactor(sunMap, sunMapSampler, P + aside + 0.5 * up, float3(0, 1, 0), 1) +
+                   shadowFactor(sunMap, sunMapSampler, P - aside - 0.5 * up, float3(0, 1, 0), 1) +
+                   shadowFactor(sunMap, sunMapSampler, P - 0.5 * aside + up, float3(0, 1, 0), 1) +
+                   shadowFactor(sunMap, sunMapSampler, P + 0.5 * aside - up, float3(0, 1, 0), 1));
     [branch] if (quenchFrame.cloudShadow.w > 0.0) shown *= quenchCloudShadow(weatherMaps, weatherSampler, P);
     float3 color = burst.drops.z * float3(0.985, 1.0, 1.01) *
                    (quenchFrame.sunColor.rgb * (shown * origin.w * relief / QUENCH_PI) +
