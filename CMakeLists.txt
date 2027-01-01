@@ -198,6 +198,7 @@ target_link_libraries(quench_particles PUBLIC quench_core quench_gpu_shaders que
 # CPU for a game's queries (docs/water.md). A mode's motion is shared with the renderer's compute pass
 # (shaders/quench/WaterField.h).
 add_library(quench_water STATIC
+    src/water/Shelter.cpp
     src/water/Surface.cpp
     src/water/Waves.cpp)
 quench_configure_target(quench_water)

@@ -1,3 +1,5 @@
+#include "SeaBands.h"
+
 #include <quench/water/Water.h>
 
 #include <quench/core/Assert.h>
@@ -20,6 +22,8 @@ constexpr double kTension = 7.4e-5;
 constexpr double kWindGamma = 3.3;
 constexpr double kSwellGamma = 8.0;
 constexpr double kSwellSpread = 40.0;
+// The fan of ways (rad) that hold a swell's energy (over 99.5 % of that spreading), for the shelter's solver.
+constexpr double kSwellFan = 1.4;
 // The shortest wave of the spectrum's integrals (m): shorter ripples are damped by the water's viscosity.
 constexpr double kShortestWave = 0.01;
 
@@ -175,6 +179,9 @@ public:
         return (windOmega(w) + swellOmega(w) + sloshOmega(w) + stirOmega(w)) * m_scale;
     }
     double windDensity(double w) const { return windOmega(w) * m_scale; }
+    // The shares of the wind sea's and the swell's energy at a frequency per radian, `theta` from their own ways.
+    double windFan(double w, double theta) const { return spreading(theta, windSpread(w)); }
+    static double swellFan(double theta) { return spreading(theta, kSwellSpread); }
     double swellDensity(double w) const { return (swellOmega(w) + sloshOmega(w) + stirOmega(w)) * m_scale; }
 
 private:
@@ -620,6 +627,17 @@ float Waves::heightFrom(int cascade) const {
     return m_heightsFrom[std::size_t(std::clamp(cascade, 0, kMaxCascades - 1))];
 }
 
+float Waves::heightFrom(int cascade, const BandShares& left) const {
+    // The heights from each cascade on are those of sums of independent waves: a band's own is their difference.
+    float squares = 0.0f;
+    for (int c = std::clamp(cascade, 0, kMaxCascades - 1); c < kMaxCascades; ++c) {
+        const float from = m_heightsFrom[std::size_t(c)];
+        const float next = c + 1 < kMaxCascades ? m_heightsFrom[std::size_t(c) + 1] : 0.0f;
+        squares += std::max(from * from - next * next, 0.0f) * left[std::size_t(c)] * left[std::size_t(c)];
+    }
+    return std::sqrt(squares);
+}
+
 BandShares Waves::shoals(float depth) const {
     BandShares left{};
     for (int c = 0; c < kMaxCascades; ++c) left[std::size_t(c)] = shoal(depth, c);
@@ -632,5 +650,94 @@ float Waves::unresolvedSlopes(int cascade, int mip) const {
     const int side = mip >= 30 ? 0 : m_resolution >> std::max(mip, 0);
     return from[std::size_t(std::min(side / 2, m_resolution / 2))];
 }
+
+namespace detail {
+
+SeaBands seaBands(const SeaState& sea, double patch, int windBeams, int swellBeams) {
+    SeaBands out;
+    const Spectrum spectrum(sea);
+    std::array<double, kMaxCascades + 1> bandFrom{};
+    for (int c = 1; c < kMaxCascades; ++c)
+        bandFrom[std::size_t(c)] =
+            double(kWavesAcross) * 2.0 * kPi * std::pow(double(kCascadeRatio), double(c)) / patch;
+    bandFrom[kMaxCascades] = 1e30;
+
+    // The energy and the mean length (over 2 pi) per band, and the wind sea's energy per band and way. The spreading
+    // changes slowly with the frequency: it is asked for every few steps.
+    const double windStep = kPi / double(windBeams), swellStep = kSwellFan / double(swellBeams);
+    std::vector<double> fan(std::size_t(windBeams), 0.0);
+    std::vector<std::array<double, kMaxCascades>> wind(std::size_t(windBeams), std::array<double, kMaxCascades>{});
+    std::array<glm::dvec2, kMaxCascades> energy{}, lengths{};
+    int band = 0, step = 0;
+    spectrum.sweep([&](double w, double k, double dw) {
+        while (band < kMaxCascades - 1 && k >= bandFrom[std::size_t(band) + 1]) ++band;
+        const glm::dvec2 here = glm::dvec2(spectrum.windDensity(w), spectrum.swellDensity(w)) * dw;
+        energy[std::size_t(band)] += here;
+        lengths[std::size_t(band)] += here / k;
+        if (step++ % 8 == 0 && spectrum.windPeak() > 0.0) {
+            double sum = 0.0;
+            for (int d = 0; d < windBeams; ++d) {
+                fan[std::size_t(d)] = spectrum.windFan(w, (double(d) + 0.5) * windStep - 0.5 * kPi);
+                sum += fan[std::size_t(d)];
+            }
+            for (double& share : fan) share /= sum;
+        }
+        for (int d = 0; d < windBeams; ++d) wind[std::size_t(d)][std::size_t(band)] += here.x * fan[std::size_t(d)];
+    });
+
+    const auto angleOf = [](glm::vec2 way) {
+        return glm::length(way) > 1e-9f ? std::atan2(double(way.y), double(way.x)) : 0.0;
+    };
+    const auto wayOf = [](double angle) { return glm::dvec2(std::cos(angle), std::sin(angle)); };
+    const auto total = [&](int c) { return energy[std::size_t(c)].x + energy[std::size_t(c)].y; };
+    for (int c = 0; c < kMaxCascades; ++c) {
+        const glm::dvec2 e = energy[std::size_t(c)], l = lengths[std::size_t(c)];
+        const double typical = c == 0 ? 2.0 * kPi / patch * double(kWavesAcross) : 2.0 * bandFrom[std::size_t(c)];
+        out.windNumber[std::size_t(c)] = e.x > 0.0 ? e.x / l.x : typical;
+        out.swellNumber[std::size_t(c)] = e.y > 0.0 ? e.y / l.y : typical;
+    }
+    // A cascade that holds next to nothing of the sea is left as it is.
+    constexpr double kNothing = 1e-12;
+    for (int d = 0; d < windBeams; ++d) {
+        SeaBeam beam;
+        beam.way = wayOf(angleOf(sea.windDirection) + (double(d) + 0.5) * windStep - 0.5 * kPi);
+        for (int c = 0; c < kMaxCascades; ++c)
+            if (total(c) > kNothing)
+                beam.energy[std::size_t(c)] = float(wind[std::size_t(d)][std::size_t(c)] / total(c));
+        out.beams.push_back(beam);
+    }
+    double sum = 0.0;
+    for (int d = 0; d < swellBeams; ++d) sum += Spectrum::swellFan((double(d) + 0.5) * swellStep - 0.5 * kSwellFan);
+    for (int d = 0; d < swellBeams; ++d) {
+        const double theta = (double(d) + 0.5) * swellStep - 0.5 * kSwellFan;
+        SeaBeam beam;
+        beam.swell = true;
+        beam.way = wayOf(angleOf(sea.swellDirection) + theta);
+        for (int c = 0; c < kMaxCascades; ++c)
+            if (total(c) > kNothing)
+                beam.energy[std::size_t(c)] =
+                    float(energy[std::size_t(c)].y * Spectrum::swellFan(theta) / sum / total(c));
+        out.beams.push_back(beam);
+    }
+
+    // What a shorter fetch raises of each band, as the shares of a basin (Waves::make).
+    for (int i = 0; i < kGrowthSteps; ++i) {
+        const double run = std::exp2(double(i) / double(kGrowthPerOctave));
+        if (run >= double(sea.fetch)) {
+            out.growth[std::size_t(i)].fill(1.0f);
+            continue;
+        }
+        SeaState young = sea;
+        young.swellHeight = 0.0f;
+        young.fetch = float(run);
+        const std::array<glm::dvec2, kMaxCascades> bands = bandVariances(Spectrum(young), bandFrom);
+        for (std::size_t c = 0; c < bands.size(); ++c)
+            out.growth[std::size_t(i)][c] =
+                energy[c].x > kNothing ? float(std::clamp(bands[c].x / energy[c].x, 0.0, 1.0)) : 1.0f;
+    }
+    return out;
+}
+
+} // namespace detail
 
 } // namespace quench::water

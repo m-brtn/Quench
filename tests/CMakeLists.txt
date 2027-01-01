@@ -231,7 +231,7 @@ quench_add_test_executable(quench_particles_tests PREFIX particles LABEL particl
     LIBS quench_particles)
 
 quench_add_test_executable(quench_water_tests PREFIX water LABEL water
-    SOURCES water/WaterTests.cpp
+    SOURCES water/WaterTests.cpp water/ShelterTests.cpp
     LIBS quench_water)
 
 quench_add_test_executable(quench_ecs_tests PREFIX ecs LABEL ecs

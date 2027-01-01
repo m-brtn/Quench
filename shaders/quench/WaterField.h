@@ -35,6 +35,10 @@
 #ifndef QUENCH_WATER_FETCH_STEPS
 #define QUENCH_WATER_FETCH_STEPS 12
 #endif
+// Shelter (docs/water.md, "Shelter"): the squares a sea's field of shares holds at most, and the share that a texel's
+// largest value stands for (more than 1 in front of a wall that sends waves back; 1 is a whole number of steps: 170).
+#define QUENCH_WATER_SHELTER_MAPS 4
+#define QUENCH_WATER_SHELTER_TOP 1.5f
 
 #ifdef __cplusplus
 namespace quench::shader {
@@ -109,6 +113,15 @@ QUENCH_WATER_FN float quenchWaterWholeDepth(float significantHeight) { return 1.
 QUENCH_WATER_FN float quenchWaterShoal(float depth, float perWholeDepth) {
     const float s = saturate(depth * perWholeDepth);
     return s * s * (3.0f - 2.0f * s);
+}
+
+// Shelter (docs/water.md, "Shelter"): how much a square of the field of shares counts at a place of its, `uv` (0..1
+// inside): wholly in the middle, not at all at its edge, so that a fine square lies in a coarse one without a seam and
+// the field ends in the open sea.
+QUENCH_WATER_FN float quenchWaterShelterWeight(float2 uv) {
+    const float x = min(uv.x, 1.0f - uv.x);
+    const float y = min(uv.y, 1.0f - uv.y);
+    return saturate(min(x, y) * 16.0f);
 }
 
 // Basins (docs/water.md, "Basins"): a water with an end, its rectangle `bounds` (xy: the centre, zw: the half

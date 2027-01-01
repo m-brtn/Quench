@@ -24,6 +24,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -308,6 +309,8 @@ public:
     // The significant height (m) of the sea that a cascade's waves and every shorter wave make, sampled here or not
     // (the same whatever the settings); the first cascade's is spectrumHeight().
     float heightFrom(int cascade) const;
+    // The same of a place where only these shares of the cascades' waves are left (ShelterField::at, shoals()).
+    float heightFrom(int cascade, const BandShares& left) const;
     // The depth (m) from which a cascade's waves are whole over a bed: about 1.25 of heightFrom(). The bed takes the
     // long waves first (a wave is no higher than about 0.8 of the water's depth), and the short ones the wind
     // raises ride on what is left: the first cascade's waves are whole where the whole sea is, the last one's
@@ -356,6 +359,38 @@ private:
     float m_subgridSlopes = 0.0f;
 };
 
+// What headlands, islands, breakwaters and quays leave of the sea around them (docs/water.md, "Shelter"): squares of
+// world xz with the share of each cascade's waves that gets to every place, a wide one around a bay and finer ones in
+// it over its harbours. water::Shelter (quench/water/Shelter.h) makes it; Surface::setShelter and
+// render::Scene::setWaterShelter take it. The maps are shared and never change: a copy is cheap and may be read on any
+// thread. Without maps (the default) every share is 1.
+struct ShelterMaps {
+    int resolution = 0; // texels per side of every square
+    int count = 0;      // squares, the widest first
+    // Per square: xy its centre (world xz, m), z 1 / its side (1/m).
+    std::array<glm::vec4, QUENCH_WATER_SHELTER_MAPS> places{};
+    // Square after square, row by row (z, then x): a byte per cascade, 255 for QUENCH_WATER_SHELTER_TOP.
+    std::vector<std::uint8_t> texels;
+
+    BandShares at(glm::vec2 xz) const;
+    std::size_t squareBytes() const { return std::size_t(resolution) * std::size_t(resolution) * 4; }
+};
+
+struct ShelterField {
+    std::shared_ptr<const ShelterMaps> maps;
+    // While the field changes: the maps it comes from (null: the open sea) and how much of `maps` shows (0..1).
+    std::shared_ptr<const ShelterMaps> before;
+    float shown = 1.0f;
+    // For looking at the field: the renderer paints the water by what is left of a cascade's waves (1..4: the first to
+    // the last one; 5: of the first three as red, green and blue; 0: no paint).
+    int paint = 0;
+
+    bool empty() const { return !maps; }
+    // The share of each cascade's waves (of their height) at a world xz.
+    BandShares at(glm::vec2 xz) const;
+    bool operator==(const ShelterField&) const = default;
+};
+
 // The sea's surface at a time, evaluated on the CPU from a Waves: for buoyancy, for what a game asks about the
 // water, and what a renderer without compute shaders draws. Positions are world xz relative to the water's own
 // origin, heights relative to its level (WaterDesc::level). The queries of the waves of a water with an end take its
@@ -371,6 +406,11 @@ public:
 
     bool empty() const { return m_layers.empty(); }
     double time() const { return m_time; }
+
+    // The shelter that the queries below count with from now on, as the renderer draws it (docs/water.md, "Shelter"):
+    // set it again when the field changes. An empty one (the default) costs nothing. The water of a basin has its own.
+    void setShelter(const ShelterField& shelter) { m_shelter = shelter; }
+    const ShelterField& shelter() const { return m_shelter; }
 
     // Where the water point that rests at `rest` is now, relative to (rest.x, 0, rest.y).
     glm::vec3 displacement(glm::vec2 rest) const;
@@ -411,6 +451,7 @@ private:
 
     std::vector<Layer> m_layers;
     Basin m_basin{};
+    ShelterField m_shelter{};
     // The layers the queries take (Waves::drawnCascades): the picture's.
     std::size_t m_drawn = 0;
     std::vector<float> m_work; // the transforms' scratch memory, kept between evaluations

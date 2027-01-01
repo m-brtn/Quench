@@ -149,6 +149,43 @@ constexpr BandShares kWhole = [] {
 }();
 } // namespace
 
+BandShares ShelterMaps::at(glm::vec2 xz) const {
+    BandShares out = kWhole;
+    for (int i = 0; i < count; ++i) {
+        const glm::vec4 place = places[std::size_t(i)];
+        const glm::vec2 uv = (xz - glm::vec2(place)) * place.z + 0.5f;
+        const float weight = shader::quenchWaterShelterWeight(uv);
+        if (weight <= 0.0f) continue;
+        // Bilinear between the texels' centres, as a sampler reads them.
+        const glm::vec2 p = glm::max(uv * float(resolution) - 0.5f, glm::vec2(0.0f));
+        const int x0 = std::min(int(p.x), resolution - 1), z0 = std::min(int(p.y), resolution - 1);
+        const int x1 = std::min(x0 + 1, resolution - 1), z1 = std::min(z0 + 1, resolution - 1);
+        const float fx = p.x - float(x0), fz = p.y - float(z0);
+        const std::uint8_t* square = texels.data() + squareBytes() * std::size_t(i);
+        const auto texel = [&](int x, int z) {
+            return square + (std::size_t(z) * std::size_t(resolution) + std::size_t(x)) * 4;
+        };
+        const std::uint8_t *a = texel(x0, z0), *b = texel(x1, z0), *c = texel(x0, z1), *d = texel(x1, z1);
+        for (std::size_t band = 0; band < out.size(); ++band) {
+            const float near = float(a[band]) + (float(b[band]) - float(a[band])) * fx;
+            const float far = float(c[band]) + (float(d[band]) - float(c[band])) * fx;
+            const float share = (near + (far - near) * fz) * (QUENCH_WATER_SHELTER_TOP / 255.0f);
+            out[band] += (share - out[band]) * weight;
+        }
+    }
+    return out;
+}
+
+BandShares ShelterField::at(glm::vec2 xz) const {
+    if (!maps) return kWhole;
+    BandShares out = maps->at(xz);
+    if (shown < 1.0f) {
+        const BandShares was = before ? before->at(xz) : kWhole;
+        for (std::size_t c = 0; c < out.size(); ++c) out[c] = was[c] + (out[c] - was[c]) * shown;
+    }
+    return out;
+}
+
 Surface::Sample Surface::layerAt(std::size_t cascade, glm::vec2 rest) const {
     const Layer& layer = m_layers[cascade];
     const glm::vec2 p = rest * (float(layer.size) / layer.length);
@@ -196,6 +233,9 @@ Surface::Sample Surface::sample(glm::vec2 rest, const BandShares& left) const {
         const BandShares run = m_basin.shares(rest);
         for (std::size_t c = 0; c < own.size(); ++c) own[c] *= run[c];
         count = m_basin.echoes(rest, echoes);
+    } else if (!m_shelter.empty()) {
+        const BandShares lee = m_shelter.at(rest);
+        for (std::size_t c = 0; c < own.size(); ++c) own[c] *= lee[c];
     }
     Sample out;
     for (std::size_t c = 0; c < m_drawn; ++c) {
