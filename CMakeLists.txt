@@ -199,6 +199,7 @@ target_link_libraries(quench_particles PUBLIC quench_core quench_gpu_shaders que
 # (shaders/quench/WaterField.h).
 add_library(quench_water STATIC
     src/water/Shelter.cpp
+    src/water/Surf.cpp
     src/water/Surface.cpp
     src/water/Waves.cpp)
 quench_configure_target(quench_water)
