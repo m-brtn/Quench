@@ -489,8 +489,7 @@ if(NOT QUENCH_HEADLESS)
     # The water that blows throw into the air (Scene::burstWater): the march through its sheet and mist, and the light on
     # the sum of them.
     quench_add_shaders(quench_render NAME render_surf SOURCE src/render/shaders/surf.hlsl
-        ENTRIES surf_burst_vs:vertex surf_sum_fs:fragment surf_shade_fs:fragment surf_drop_vs:vertex
-                surf_drop_fs:fragment)
+        ENTRIES surf_shade_fs:fragment surf_drop_vs:vertex surf_drop_fs:fragment)
     # Ray tracing (gpu::Caps::rayTracing): the rayquery entries need DXC (cmake/QuenchDxc.cmake); without it the sets
     # have the other entries only and the renderer uses the shadow maps and the sky's light.
     quench_add_shaders(quench_render NAME render_raytrace SOURCE src/render/shaders/raytrace.hlsl

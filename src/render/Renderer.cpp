@@ -6248,7 +6248,6 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
              .time = view.time,
              .wind = glm::vec3(wind.x, 0.0f, wind.y),
              .white = (foam.x + foam.y + foam.z) / 3.0f,
-             .absorption = scene.water->look.absorption,
              .quality = waterMode,
              .shadowMap = {shadow.count > 0 ? gpu::TextureRef(shadowMap) : gpu::TextureRef(dummyShadow), shadowSampler},
              .weatherMaps = weatherMapsBinding,

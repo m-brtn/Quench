@@ -24,25 +24,22 @@ constexpr std::uint32_t kNoiseSize = 64;
 constexpr gpu::TextureFormat kSumFormat = gpu::TextureFormat::Rgba16Float;
 // The drag of the sheet's water and of its mist (1/s), and how long the mist is seen (s). Estimates.
 constexpr float kSheetDrag = 0.42f;
-constexpr float kMistDrag = 2.4f;
-constexpr float kMistLife = 3.4f;
 // How far the sheet fans out at its ends, as a share of its speed.
 constexpr float kFan = 0.22f;
 
 struct Detail {
-    std::uint32_t bursts;    // drawn in a frame
-    float looks, into, mist; // of a line of sight for the sheet's front, from there into it and into the mist, at most
-    float most, drops;       // of one burst and of a frame
-    float puffs;             // of one burst
+    std::uint32_t bursts; // drawn in a frame
+    float most, drops; // of one burst and of a frame
+    float puffs;       // of one burst
 };
 
 constexpr float kDeep = 7.0f; // how deep the body of a burst is for the light, on the mean
 
 Detail detailOf(Water quality) {
     switch (quality) {
-    case Water::Low: return {16, 5.0f, 4.0f, 2.0f, 3000.0f, 20000.0f, 3000.0f};
-    case Water::High: return {48, 8.0f, 6.0f, 3.0f, 50000.0f, 300000.0f, 15000.0f};
-    default: return {32, 6.0f, 5.0f, 2.0f, 20000.0f, 120000.0f, 8000.0f};
+    case Water::Low: return {16, 3000.0f, 20000.0f, 3000.0f};
+    case Water::High: return {48, 50000.0f, 300000.0f, 15000.0f};
+    default: return {32, 20000.0f, 120000.0f, 8000.0f};
     }
 }
 
@@ -293,7 +290,7 @@ SurfRenderer::SurfRenderer(SurfRenderer&&) noexcept = default;
 SurfRenderer& SurfRenderer::operator=(SurfRenderer&&) noexcept = default;
 
 float SurfRenderer::lifeOf(const WaterBurst& burst) {
-    return std::max(2.5f * burst.speed / kGravity + 1.0f, burst.speed > 4.0f ? kMistLife : 0.0f);
+    return 2.5f * burst.speed / kGravity + 1.0f;
 }
 
 bool SurfRenderer::init(gpu::Device& device, gpu::TextureFormat hdrFormat, std::uint32_t& pipelines) {
@@ -309,9 +306,7 @@ bool SurfRenderer::init(gpu::Device& device, gpu::TextureFormat hdrFormat, std::
                               gpu::BlendFactor::One,
                               gpu::BlendFactor::One,
                               gpu::BlendOp::Add};
-    // The amount of water adds up, in all else a burst covers those behind it.
-    const gpu::BlendState cover = gpu::BlendState::premultiplied();
-    const gpu::ColorTargetDesc sums[] = {{kSumFormat, add}, {kSumFormat, cover}, {kSumFormat, cover}, {kSumFormat, cover}};
+    const gpu::ColorTargetDesc sum{kSumFormat, add};
     const auto make = [&](gpu::GraphicsPipeline& out, gpu::GraphicsPipelineDesc desc) {
         if (!desc.vertexShader || !desc.fragmentShader) {
             log::error("render", "pipeline '{}': the shader is not in this build", desc.name);
@@ -333,20 +328,15 @@ bool SurfRenderer::init(gpu::Device& device, gpu::TextureFormat hdrFormat, std::
                                                        .name = "render surf sums"});
     if (!sampler || !clamp ||
         !device.supportsFormat(gpu::TextureFormat::Rg8Unorm, gpu::TextureType::Texture3D, gpu::TextureUsage::Sampled) ||
-        !make(m_sumPipeline, {.vertexShader = set.find("surf_burst_vs"),
-                              .fragmentShader = set.find("surf_sum_fs"),
-                              .rasterizer = {.cull = gpu::CullMode::Front}, // its far faces
-                              .colorTargets = sums,
-                              .name = "render surf sums"}) ||
         !make(m_shadePipeline, {.vertexShader = shaders::render_frame.find("fullscreen_vs"),
                                 .fragmentShader = set.find("surf_shade_fs"),
                                 .colorTargets = {&target, 1},
                                 .name = "render surf shade"}) ||
         !make(m_dropPipeline, {.vertexShader = set.find("surf_drop_vs"),
                                .fragmentShader = set.find("surf_drop_fs"),
-                               .colorTargets = {sums, 1},
+                               .colorTargets = {&sum, 1},
                                .name = "render surf drops"})) {
-        m_sumPipeline = {};
+        m_shadePipeline = {};
         log::warning("render", "blows throw up no water (logged)");
         return false;
     }
@@ -483,11 +473,8 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
         const float half = std::max(burst.halfLength, 0.3f), fast = burst.speed;
         const float perMetre = std::clamp(burst.volume / (2.0f * half), 0.005f, 6.0f);
         const float rise = std::max(burst.way.y, 0.25f);
-        const float leanOut = std::clamp(glm::dot(glm::vec2(burst.way.x, burst.way.z), out) / rise, -1.2f, 1.2f);
         const float leanAlong = std::clamp(glm::dot(glm::vec2(burst.way.x, burst.way.z), along) / rise, -1.2f, 1.2f);
         const float number = float(burst.seed % 4096u) / 64.0f;
-        // A fast blow tears more of its water fine.
-        const float mist = glm::smoothstep(7.0f, 15.0f, fast);
         const float climbs = std::atan2(rise, glm::dot(glm::vec2(burst.way.x, burst.way.z), out));
         const float spread = std::clamp(burst.spread, 0.08f, 0.7f);
         // At the water it is as wide as the water that it takes along.
@@ -500,19 +487,14 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
         u.view = glm::vec4(frame.nearPlane, focal, 0.0f, 0.0f);
         u.place = glm::vec4(burst.position, age);
         u.out_ = glm::vec4(out, half, number);
-        u.launch = glm::vec4(fast, leanOut, leanAlong, perMetre);
-        u.air = glm::vec4(kSheetDrag, kMistDrag, mist, takes);
+        u.launch = glm::vec4(fast, kSheetDrag, leanAlong, takes);
         u.wind = glm::vec4(wind, kFan);
-
         u.sums = glm::vec4(float(half_.x), float(half_.y), 1.0f / float(half_.x), 1.0f / float(half_.y));
-        // The lobes are some a third of the sheet's height wide.
-        u.sea = glm::vec4(frame.absorption, std::clamp(0.71f * 2.0f * kGravity / (fast * fast), 0.045f, 0.75f));
-
         // It tears while it falls: its life is the time that the top of its lobes is in the air.
         const float life = std::clamp(2.0f * 0.85f * fast * std::max(std::sin(climbs), 0.3f) / kGravity, 0.45f, 4.5f);
         u.fan = glm::vec4(climbs, spread, life, under);
 
-        // The box: the fan that the sheet fills by now, and that of its mist.
+        // The box: the fan that the water fills by now.
         const glm::vec2 f = flightOf(kSheetDrag, age) + glm::vec2(under / fast, 0.0f);
         const glm::vec3 from = -under * glm::vec3(0.0f, std::sin(climbs), std::cos(climbs));
         glm::vec3 low(1e9f), high(-1e9f);
@@ -521,20 +503,16 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
                 const float at = climbs + 0.5f * float(i) * wide;
                 const glm::vec3 tip =
                     from + blown + glm::vec3(leanAlong * reach, std::sin(at) * reach - fallen, std::cos(at) * reach);
-                const glm::vec3 around(along_, 0.15f, 0.15f);
+                const glm::vec3 around(along_, 0.5f, 0.5f);
                 low = glm::min(low, tip - around);
                 high = glm::max(high, tip + around);
             }
-            low = glm::min(low, from + blown - glm::vec3(along_, 0.0f, 0.15f));
-            high = glm::max(high, from + blown + glm::vec3(along_, 0.1f, 0.15f));
+            low = glm::min(low, from + blown - glm::vec3(along_, 0.0f, 0.5f));
+            high = glm::max(high, from + blown + glm::vec3(along_, 0.5f, 0.5f));
         };
-        const float reach_ = 1.15f * fast * f.x, top = reach_ - f.y;
+        const float reach_ = 1.4f * fast * f.x, top = reach_ - f.y;
         if (top > -0.3f)
             add(wind * (0.35f * std::max(age - f.x, 0.0f)), reach_, f.y, 1.6f * spread, 1.1f * (half + kFan * reach_));
-        if (mist > 0.0f && age < kMistLife) {
-            const float flown = flightOf(kMistDrag, age).x + under / fast, far = 1.5f * fast * flown;
-            add(wind * (age - flown), far, 0.35f * age, 2.1f * spread, 1.3f * (half + kFan * far));
-        }
         if (low.x > high.x) continue;
         low.y = std::max(low.y, -0.5f);
 
@@ -570,16 +548,6 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
             d.from = glm::min(d.from, at);
             d.to = glm::max(d.to, at);
         }
-        // Fewer looks at what is only some pixels big, and no clumps that no texel shows.
-        const float much = glm::smoothstep(10.0f, 120.0f, d.big);
-        u.low = glm::vec4(low, std::round(glm::mix(5.0f, detail.looks, much)));
-        u.view.z = std::round(glm::mix(2.0f, detail.mist, much));
-        u.high = glm::vec4(high, std::round(glm::mix(4.0f, detail.into, much)));
-        // Clumps of a hand's width in a slop, of half a metre and more in a big sheet.
-        const float clump = std::clamp(0.21f * fast * fast / (2.0f * kGravity), 0.18f, 1.2f);
-        u.look = glm::vec4(frame.white, clump, 0.0f, 0.0f);
-        const float texel = 2.0f * std::max(d.away - radius, 1.0f) / focal;
-        u.view.w = texel < 0.4f * clump ? texel : 0.0f;
         // Its water, drop by drop: as many as pixels that it will cover need, and as wide as to cover them some times over.
         const float stood = fast * flightOf(kSheetDrag, 0.5f * life).x;
         const float covers = (2.0f * half + 2.0f * kFan * stood) * std::max(1.3f * stood * std::max(std::sin(climbs), 0.4f), 0.3f);
@@ -587,8 +555,9 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
         u.net.x = glm::clamp(0.20f * covers * metre * metre, 200.0f, detail.most);
         u.net.w = covers;
         u.field = u.target;
-        // The cells of its net: some to the height of the sheet.
-        u.look.w = std::clamp(0.30f * stood, 0.25f, 1.1f);
+        // The cells of its net are some to the height of the sheet, its lobes some a third of it wide.
+        u.look = glm::vec4(frame.white, std::clamp(0.30f * stood, 0.25f, 1.1f),
+                           std::clamp(0.71f * 2.0f * kGravity / (fast * fast), 0.045f, 0.75f), 0.0f);
         drawn.push_back(d);
     }
     if (drawn.empty() || !makeNoise(commands) || !makeClumps(commands)) return image;
@@ -605,7 +574,6 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
     for (Drawn& d : drawn) {
         // Too many for a frame: fewer of all.
         d.u.net.x = std::max(std::floor(d.u.net.x * share), 64.0f);
-        d.u.look.z = drawn.back().away;
     }
 
     if (frame.keepImage) {
@@ -629,37 +597,23 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
         copy.end();
         image = m_image;
     }
-    for (std::size_t i = 0; i < m_sums.size(); ++i) {
-        gpu::Texture& sum = m_sums[i];
-        if (sum && sum.desc().width == half_.x && sum.desc().height == half_.y) continue;
-        sum = {};
+    const auto target = [&](gpu::Texture& into, glm::uvec2 size, const char* name) {
+        if (into && into.desc().width == size.x && into.desc().height == size.y) return true;
+        into = {};
         Result<gpu::Texture> made =
             m_device->createTexture({.format = kSumFormat,
                                      .usage = gpu::TextureUsage::ColorTarget | gpu::TextureUsage::Sampled,
-                                     .width = half_.x,
-                                     .height = half_.y,
-                                     .name = "render surf sums"});
+                                     .width = size.x,
+                                     .height = size.y,
+                                     .name = name});
         if (!made) {
-            log::error("render", "surf sums {} x {}: {}; no bursts", half_.x, half_.y, made.error());
-            m_sums = {};
-            return image;
+            log::error("render", "{} {} x {}: {}; no bursts", name, size.x, size.y, made.error());
+            return false;
         }
-        sum = std::move(*made);
-    }
-    if (!m_field || m_field.desc().width != w || m_field.desc().height != h) {
-        m_field = {};
-        Result<gpu::Texture> made =
-            m_device->createTexture({.format = kSumFormat,
-                                     .usage = gpu::TextureUsage::ColorTarget | gpu::TextureUsage::Sampled,
-                                     .width = w,
-                                     .height = h,
-                                     .name = "render surf drops"});
-        if (!made) {
-            log::error("render", "surf drops {} x {}: {}; no bursts", w, h, made.error());
-            return image;
-        }
-        m_field = std::move(*made);
-    }
+        into = std::move(*made);
+        return true;
+    };
+    if (!target(m_puffs, half_, "render surf puffs") || !target(m_drops, {w, h}, "render surf drops")) return image;
     // Only what the bursts cover of the image, and a texel of the sums around it.
     glm::vec2 from(1e9f), to(-1e9f);
     for (const Drawn& d : drawn) {
@@ -673,8 +627,8 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
     const gpu::TextureSamplerBinding noise{m_noise, m_sampler}, depth{*frame.depth, *frame.pointClamp};
 
     const gpu::Color none{0.0f, 0.0f, 0.0f, 0.0f};
-    const gpu::ColorTarget sums{.texture = m_sums[0], .clear = none, .cycle = true};
-    if (gpu::RenderPass pass = commands.beginRenderPass(sums)) {
+    const gpu::ColorTarget puffs{.texture = m_puffs, .clear = none, .cycle = true};
+    if (gpu::RenderPass pass = commands.beginRenderPass(puffs)) {
         pass.pushUniforms(kVertex, 0, fu);
         pass.pushUniforms(kFragment, 0, fu);
         const gpu::TextureSamplerBinding read[] = {depth, {m_clumps, m_clamp}};
@@ -699,7 +653,7 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
         return image;
     }
     if (gpu::RenderPass pass =
-            commands.beginRenderPass(gpu::ColorTarget{.texture = m_field, .clear = none, .cycle = true})) {
+            commands.beginRenderPass(gpu::ColorTarget{.texture = m_drops, .clear = none, .cycle = true})) {
         pass.pushUniforms(kVertex, 0, fu);
         pass.pushUniforms(kFragment, 0, fu);
         pass.bindPipeline(m_dropPipeline);
@@ -724,14 +678,10 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
     pass.pushUniforms(kFragment, 0, fu);
     {
         const gpu::TextureSamplerBinding seen[] = {depth,
-                                                   noise,
-                                                   {m_sums[0], m_clamp},
-                                                   {m_sums[1], m_clamp},
-                                                   {m_sums[2], m_clamp},
-                                                   {m_sums[3], m_clamp},
+                                                   {m_puffs, m_clamp},
                                                    frame.shadowMap,
                                                    frame.weatherMaps,
-                                                   {m_field, m_clamp}};
+                                                   {m_drops, m_clamp}};
         pass.bindPipeline(m_shadePipeline);
         pass.pushUniforms(kFragment, 1, drawn.front().u); // what all of them share
         pass.bindSamplers(kFragment, 0, seen);

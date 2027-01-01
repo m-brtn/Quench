@@ -1,8 +1,8 @@
 #pragma once
 
 // The water that blows throw into the air (Scene::burstWater, Scene::setWaterSurf; docs/water.md, "Surf on rocks and
-// walls"): each burst is a march through a box around it, found from the burst's age alone. They are added up in
-// targets of half the image's size and shaded once. Drawn after TAA and upscaling, before the rain.
+// walls"): each burst is some ten thousand drops, whose places follow from its age alone. They are added up in two
+// targets and shaded once. Drawn after TAA and upscaling, before the rain.
 
 #include "shaders/SurfUniforms.h"
 
@@ -14,7 +14,6 @@
 
 #include <glm/glm.hpp>
 
-#include <array>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -29,12 +28,12 @@ public:
     SurfRenderer(SurfRenderer&&) noexcept;
     SurfRenderer& operator=(SurfRenderer&&) noexcept;
 
-    // How long a burst is in the air (s): up and down again, and its mist until the wind has taken it.
+    // How long a burst is in the air (s): up and down again.
     static float lifeOf(const WaterBurst& burst);
 
     // False when a pipeline could not be made (logged): no bursts.
     bool init(gpu::Device& device, gpu::TextureFormat hdrFormat, std::uint32_t& pipelines);
-    bool ready() const { return static_cast<bool>(m_sumPipeline); }
+    bool ready() const { return static_cast<bool>(m_shadePipeline); }
     // Every frame while a surf is in reach or water in the air, outside passes: a piece of the bursts' noise, about a
     // millisecond of work, until all of it is there. So it is as a rule ready before the first crest strikes.
     void prepare(gpu::CommandBuffer& commands);
@@ -48,9 +47,8 @@ public:
         float nearPlane = 0.1f;
         glm::vec3 camera{0.0f};
         double time = 0.0;
-        glm::vec3 wind{0.0f};                        // m/s, some metres over the water
-        float white = 0.9f;                          // of the foam on the sea
-        glm::vec3 absorption{0.42f, 0.063f, 0.019f}; // of the sea's water (1/m)
+        glm::vec3 wind{0.0f}; // m/s, some metres over the water
+        float white = 0.9f;   // of the foam on the sea
         float strength = 1.0f;
         Water quality = Water::Medium;
         gpu::TextureSamplerBinding shadowMap, weatherMaps;
@@ -63,8 +61,8 @@ public:
                          const shader::FrameUniforms& fu, RenderStats& stats);
     void release() {
         m_image = {};
-        m_sums = {};
-        m_field = {};
+        m_puffs = {};
+        m_drops = {};
     }
 
 private:
@@ -74,13 +72,12 @@ private:
     bool makeClumps(gpu::CommandBuffer& commands);
 
     gpu::Device* m_device = nullptr;
-    gpu::GraphicsPipeline m_sumPipeline, m_shadePipeline, m_dropPipeline;
+    gpu::GraphicsPipeline m_shadePipeline, m_dropPipeline;
     gpu::Sampler m_sampler, m_clamp; // trilinear, repeating and clamped
     gpu::Texture m_noise, m_clumps; // m_clumps: a dozen drops each, eight by four
-    gpu::Texture m_image;               // the frame, when TAA keeps its own
-    std::array<gpu::Texture, 4> m_sums; // the bursts added up, at half the image's size
-    gpu::Texture m_field;               // and their drops, at its full size
-    std::unique_ptr<Noise> m_making;    // until it is uploaded
+    gpu::Texture m_image;            // the frame, when TAA keeps its own
+    gpu::Texture m_puffs, m_drops;   // the water added up: the puffs at half the image's size, the drops at its full one
+    std::unique_ptr<Noise> m_making; // until it is uploaded
     bool m_noiseFailed = false;
 };
 
