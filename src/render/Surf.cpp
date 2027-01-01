@@ -52,9 +52,8 @@ glm::vec2 flightOf(float drag, float t) {
 }
 
 // The two fields of the noise, which repeat after kNoiseSize texels. Red: billows, cells with round tops and sharp seams
-// at three scales (4, 8 and 16 cells a side): the clumps of thrown water. They are spread as a normal distribution with a
-// deviation of a sixth around one half, so that the shade knows which share of them lies above any value. Green: a smooth
-// noise with a deviation of a quarter around one half.
+// at three scales (4, 8 and 16 cells a side): the clumps of thrown water. Green: a grain with no scale of its own, from 4
+// to 32 waves a side. Both are spread as a normal distribution with a deviation of a sixth around one half.
 std::vector<float> noiseFields() {
     constexpr int n = int(kNoiseSize);
     const auto hash = [](int x, int y, int z, int seed) {
@@ -82,7 +81,7 @@ std::vector<float> noiseFields() {
         return c;
     };
     const std::array<Cells, 3> points{cellsOf(4, 4), cellsOf(8, 8), cellsOf(16, 16)};
-    const std::array<Cells, 3> slopes{cellsOf(4, 105), cellsOf(5, 106), cellsOf(8, 109)};
+    const std::array<Cells, 5> slopes{cellsOf(5, 106), cellsOf(4, 105), cellsOf(8, 109), cellsOf(16, 117), cellsOf(32, 133)};
     const auto billow = [](const Cells& cells, glm::vec3 p) {
         p = (p + 2.0f) * float(cells.count); // positive, for the remainders
         const glm::ivec3 c(p);
@@ -110,39 +109,35 @@ std::vector<float> noiseFields() {
         return sum;
     };
     std::vector<float> fields(std::size_t(n) * n * n * 2);
-    double mean = 0.0, square = 0.0;
     std::size_t put = 0;
     for (int z = 0; z < n; ++z)
         for (int y = 0; y < n; ++y)
             for (int x = 0; x < n; ++x) {
                 const glm::vec3 at = (glm::vec3(x, y, z) + 0.5f) / float(n);
-                const glm::vec3 p = at + 0.16f * glm::vec3(smooth(slopes[1], at), smooth(slopes[1], at + 0.37f),
-                                                           smooth(slopes[1], at + 0.71f));
+                const glm::vec3 p = at + 0.16f * glm::vec3(smooth(slopes[0], at), smooth(slopes[0], at + 0.37f),
+                                                           smooth(slopes[0], at + 0.71f));
                 fields[put++] = 0.56f * billow(points[0], p) + 0.29f * billow(points[1], p) + 0.15f * billow(points[2], p);
-                const float soft = smooth(slopes[0], p) + 0.45f * smooth(slopes[2], p);
-                fields[put++] = soft;
-                mean += double(soft);
-                square += double(soft) * double(soft);
+                fields[put++] = smooth(slopes[1], p) + 0.75f * smooth(slopes[2], p) + 0.60f * smooth(slopes[3], at) +
+                                0.50f * smooth(slopes[4], at);
             }
+    // Each by its rank, so that both are spread alike.
     const std::size_t texels = fields.size() / 2;
-    mean /= double(texels);
-    const double spread = std::sqrt(square / double(texels) - mean * mean);
-    for (std::size_t i = 1; i < fields.size(); i += 2)
-        fields[i] = std::clamp(0.5f + 0.25f * float((double(fields[i]) - mean) / spread), 0.0f, 1.0f);
-    // The billows by their rank.
     std::vector<std::uint32_t> order(texels);
-    std::iota(order.begin(), order.end(), 0u);
-    std::sort(order.begin(), order.end(),
-              [&](std::uint32_t a, std::uint32_t b) { return fields[2 * std::size_t(a)] < fields[2 * std::size_t(b)]; });
-    std::vector<float> ranked(texels);
-    for (std::size_t i = 0; i < texels; ++i) {
-        // Deviations from the mean below which this share lies (Abramowitz and Stegun 26.2.22).
-        const float share = (float(i) + 0.5f) / float(texels), tail = std::min(share, 1.0f - share);
-        const float t = std::sqrt(-2.0f * std::log(tail));
-        const float away = t - (2.30753f + 0.27061f * t) / (1.0f + (0.99229f + 0.04481f * t) * t);
-        ranked[order[i]] = std::clamp(0.5f + (share < 0.5f ? -away : away) / 6.0f, 0.0f, 1.0f);
+    for (std::size_t field = 0; field < 2; ++field) {
+        std::iota(order.begin(), order.end(), 0u);
+        std::sort(order.begin(), order.end(), [&](std::uint32_t i, std::uint32_t j) {
+            return fields[2 * std::size_t(i) + field] < fields[2 * std::size_t(j) + field];
+        });
+        std::vector<float> ranked(texels);
+        for (std::size_t i = 0; i < texels; ++i) {
+            // Deviations from the mean below which this share lies (Abramowitz and Stegun 26.2.22).
+            const float share = (float(i) + 0.5f) / float(texels), tail = std::min(share, 1.0f - share);
+            const float t = std::sqrt(-2.0f * std::log(tail));
+            const float away = t - (2.30753f + 0.27061f * t) / (1.0f + (0.99229f + 0.04481f * t) * t);
+            ranked[order[i]] = std::clamp(0.5f + (share < 0.5f ? -away : away) / 6.0f, 0.0f, 1.0f);
+        }
+        for (std::size_t i = 0; i < texels; ++i) fields[2 * i + field] = ranked[i];
     }
-    for (std::size_t i = 0; i < texels; ++i) fields[2 * i] = ranked[i];
     return fields;
 }
 
@@ -245,8 +240,8 @@ bool SurfRenderer::makeNoise(gpu::CommandBuffer& commands) {
             m_noiseFailed = true;
             return false;
         }
-        // Each level holds the means of eight texels of the one before it: from afar the water is smooth, not torn by
-        // details finer than a pixel.
+        // Each level holds the means of eight texels of the one before it, spread again as widely as the first: from afar
+        // the water is as rough as close by, only the details finer than a pixel are gone from it.
         std::size_t put = 0;
         for (std::uint32_t level = 0, m = n; level < levels; ++level, m /= 2) {
             const std::size_t count = std::size_t(m) * m * m * 2;
@@ -260,6 +255,16 @@ bool SurfRenderer::makeNoise(gpu::CommandBuffer& commands) {
                         for (std::size_t c = 0; c < 2; ++c)
                             next[((std::size_t(z / 2) * half + y / 2) * half + x / 2) * 2 + c] +=
                                 0.125f * sum[((std::size_t(z) * m + y) * m + x) * 2 + c];
+            const std::size_t left = next.size() / 2;
+            for (std::size_t c = 0; c < 2 && left > 1; ++c) {
+                double mean = 0.0, square = 0.0;
+                for (std::size_t i = 0; i < left; ++i) mean += double(next[2 * i + c]);
+                mean /= double(left);
+                for (std::size_t i = 0; i < left; ++i) square += (double(next[2 * i + c]) - mean) * (double(next[2 * i + c]) - mean);
+                const float wider = float(1.0 / (6.0 * std::max(std::sqrt(square / double(left)), 1e-4)));
+                for (std::size_t i = 0; i < left; ++i)
+                    next[2 * i + c] = std::clamp(0.5f + (next[2 * i + c] - float(mean)) * wider, 0.0f, 1.0f);
+            }
             sum = std::move(next);
         }
         transfer->unmap();

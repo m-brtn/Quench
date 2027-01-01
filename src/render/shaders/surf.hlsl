@@ -60,27 +60,25 @@ float2 lobesAt(Texture3D<float4> noise, SamplerState s, float side, float climb,
     const float2 n =
         noise.SampleLevel(s, float3(burst.sea.w * side + 0.3 * number, 0.55 * climb + 0.11, 0.35 * u + number), 2.6).rg -
         0.5;
-    return float2(clamp(0.74 + 2.6 * n.x + 0.6 * n.y, 0.36, 1.0), n.y);
+    return float2(clamp(0.74 + 2.0 * n.x + 0.8 * n.y, 0.36, 1.0), 1.25 * n.y);
 }
 
 // The clumps of one size (m) at a place in the water, from its place on the line and the velocity it came with: a normal
 // distribution with a deviation of one. They fly with the water. Left alone they would grow longer in the air and not
 // along the line, and comb it: so each pattern is used while the flight doubles and hands over to one twice as fine.
-// `grain`: an even grain in place of the round clumps with seams between them.
-float clumpsAt(Texture3D<float4> noise, SamplerState s, float3 origin, float octave, float size, float pixel, bool grain,
+// `round_`: 1 round clumps with seams between them, 0 an even grain.
+float clumpsAt(Texture3D<float4> noise, SamplerState s, float3 origin, float octave, float size, float pixel, float round_,
                out float seen) {
     const float turns = 1.0 / (4.0 * size); // the noise has four cells a side
     const float first = floor(octave), share = octave - first, flown = kFirst * exp2(first);
     const float level = max(log2(pixel * turns * 64.0), 0.0);
-    seen = 1.0 - smoothstep(2.2, 3.6, level);
+    seen = 1.0 - smoothstep(3.2, 4.3, level);
     [branch] if (seen <= 0.0) return 0.0;
     const float3 one = float3(origin.x, origin.y * flown, origin.z * flown);
     const float3 two = float3(origin.x, 2.0 * one.y, 2.0 * one.z);
     const float2 a = noise.SampleLevel(s, one * turns + 0.19 * first, level).rg - 0.5;
     const float2 b = noise.SampleLevel(s, two * turns + 0.19 * (first + 1.0), level).rg - 0.5;
-    const float2 both = sqrt(1.0 - share) * a + sqrt(share) * b;
-    // What the coarser levels have lost of their deviation.
-    return (1.0 + 0.10 * level * level) * (grain ? 4.0 * both.y : 6.0 * both.x);
+    return dot(sqrt(1.0 - share) * a + sqrt(share) * b, 6.0 * sqrt(float2(round_, 1.0 - round_)));
 }
 
 #if defined(QUENCH_ENTRY_surf_burst_vs) || defined(QUENCH_ENTRY_surf_sum_fs)
@@ -160,7 +158,7 @@ float sheetAt(float3 q, bool clumps, out Sheet sheet) {
         // Clumps stand out of it and leave gaps between them, most of all toward the lip.
         const float3 origin = float3(w.x * half_, u * fast * cos(w.z), u * fast * sin(w.z));
         float seen;
-        const float n = clumpsAt(noiseTex, noiseSampler, origin, log2(f.x / kFirst), burst.drops.w, burst.view.w, false, seen);
+        const float n = clumpsAt(noiseTex, noiseSampler, origin, log2(f.x / kFirst), burst.drops.w, burst.view.w, 0.3, seen);
         g += seen * n * (0.12 + 0.14 * saturate(lip) + 0.10 * torn) * smoothstep(0.0, 0.2, sheet.age);
     }
     return g;
@@ -198,8 +196,8 @@ float mistAt(float3 q) {
     float g = 1.0 - off * off - lip * lip - smoothstep(0.35, 1.2, abs(w.x));
     [branch] if (g < -0.5) return 0.0;
     const float3 eddies = float3(0.16 * q.x, 0.13 * q.y - 0.03 * t, 0.16 * q.z) + burst.out_.w * 0.21;
-    const float2 n = noiseTex.SampleLevel(noiseSampler, eddies, 0.0).rg - 0.5;
-    g += 0.9 * n.y + 0.9 * n.x;
+    const float2 n = noiseTex.SampleLevel(noiseSampler, eddies, 1.5).rg - 0.5;
+    g += 1.2 * n.y + 0.9 * n.x;
     const float reach = fast * flown;
     return burst.air.z * smoothstep(0.0, 1.1, g) * smoothstep(0.30, 0.75, w.y) * smoothstep(0.15, 0.7, t) * exp(-t / 0.9) *
            9.0 * burst.launch.w * (half_ / w.w) / (reach * reach * wide + 0.3);
@@ -283,7 +281,7 @@ BurstSums surf_sum_fs(BurstVaryings i) {
     const uint2 corner = uint2(i.position.xy) & 1u;
     const float dither = 0.125 + 0.25 * float(corner.x ^ corner.y) + 0.5 * float(corner.y);
 
-    float X = 0.0, lit = 0.0, seen = 0.0, torn = 0.0, whole = 0.0, octave = 0.0, clumped = 0.0;
+    float X = 0.0, lit = 0.0, seen = 0.0, torn = 0.0, whole = 0.0, octave = 0.0;
     float2 far = 0.0; // its mean and its mean square
     float3 launch = 0.0;
     float open_ = 0.0; // how much of the sky it sees
@@ -294,6 +292,17 @@ BurstSums surf_sum_fs(BurstVaryings i) {
         cutToFan(eye, way, 0.5 * (f + f0), burst.wind.xyz * (0.35 * max(age - f.x, 0.0)), kOpen * burst.fan.y,
                  1.15 * fast * f.x, f.y - f0.y, s0, s1);
         Sheet sheet, other;
+        // The fine grain is laid out on a plane through the burst that faces the eye, by the velocity that brings water
+        // there. That changes smoothly and evenly over the image. Taken at the front of the water it would leap from
+        // clump to clump and leave rings around each of them.
+        {
+            const float3 middle = float3(0.0, 0.35 * burst.high.y, 0.0), facing = normalize(eye - middle);
+            const float at = dot(middle - eye, facing) / min(dot(way, facing), -0.05);
+            const float3 blown = burst.wind.xyz * (0.35 * max(age - f.x, 0.0));
+            const float4 w = thrownTo(eye + way * at, f, blown);
+            launch = float3(w.x * burst.out_.z, w.y * fast * cos(w.z), w.y * fast * sin(w.z));
+            octave = log2(f.x / kFirst);
+        }
         // Where it begins on this line of sight: in steps as long as it is away, then between the last two. Found well,
         // or the steps of the looks would show on its surface.
         float entry = -1.0;
@@ -302,7 +311,7 @@ BurstSums surf_sum_fs(BurstVaryings i) {
             const float thick = 0.40 * fast * f.x * burst.fan.y;
             // Next to it no longer than a clump, or it would step over those that stand out of it.
             const float least = max((s1 - s0) / float(tries), burst.view.w > 0.0 ? 0.28 * burst.drops.w : 0.15 * thick);
-            float before = s0, s = s0 + 0.1 * least;
+            float before = s0, s = s0 + 0.1 * least, next_ = -1.0, at = 0.0;
             for (int k = 0; k < tries && s < s1; ++k) {
                 const float g = sheetAt(eye + way * s, true, sheet);
                 [branch] if (g > 0.0) {
@@ -317,15 +326,35 @@ BurstSums surf_sum_fs(BurstVaryings i) {
                     entry = one;
                     break;
                 }
+                if (g > next_) {
+                    next_ = g;
+                    at = s;
+                }
                 before = s;
                 s += max((min(-g, 1.0) - 0.2) * thick, least);
+            }
+            // Around the body there are still the drops that have come off it.
+            const float spray = entry >= 0.0 ? 1.0 : smoothstep(-0.55, 0.0, next_);
+            [branch] if (spray > 0.01) {
+                const float s_ = entry >= 0.0 ? entry : at;
+                sheetAt(eye + way * s_, false, sheet);
+                const float t = sheet.age / burst.fan.z;
+                const float x = 0.36 * spray * spray * spray * smoothstep(0.05, 0.3, t) * smoothstep(1.25, 0.8, t) *
+                                smoothstep(0.25, 0.9, s_) * smoothstep(1.15, 0.9, abs(sheet.from.x));
+                const float z = s_ * ahead;
+                X = x;
+                lit = x * lerp(forward, spark, 0.5);
+                open_ = x * 0.8;
+                seen = x;
+                far = x * float2(z, z * z);
+                torn = x;
             }
         }
         [branch] if (entry >= 0.0) {
             // The amount: each look takes more of the way than the last.
             const int looks = int(burst.high.w);
             const float all = s1 - entry;
-            float done = 0.0, front = 0.0, fronts = 0.0;
+            float done = 0.0, front = 0.0, clumped = 0.0;
             for (int k = 0; k < looks; ++k) {
                 const float share1 = (float(k) + 1.0) / float(looks), upTo = all * share1 * share1 * sqrt(share1);
                 const float s = entry + 0.5 * (done + upTo), stride = upTo - done;
@@ -337,22 +366,18 @@ BurstSums surf_sum_fs(BurstVaryings i) {
                 X += x;
                 const float z = s * ahead;
                 far += x * float2(z, z * z);
-                // The eye sees the clumps of the front.
-                const float4 w = sheet.from;
-                launch += share * float3(w.x * burst.out_.z, w.y * fast * cos(w.z), w.y * fast * sin(w.z));
-                octave += share * log2(sheet.flown / kFirst);
                 clumped += share;
                 front += share * s;
                 const float t = sheet.age / burst.fan.z;
                 torn += x * (0.4 * smoothstep(0.03, 0.2, t) + 0.6 * smoothstep(0.2, 0.6, t)) *
                         (1.0 - smoothstep(0.95, 1.3, t));
-                whole += x * exp(-5.0 * t) * saturate(1.0 - 1.2 * w.y);
+                whole += x * exp(-5.0 * t) * saturate(1.0 - 1.2 * sheet.from.y);
             }
             [branch] if (clumped > 0.0) {
                 // Thrown water is as white as snow and as dense: the light goes some decimetres into it and comes back
                 // out. So it is lit like a body with a soft skin, by the slope of that skin.
                 const float3 q = eye + way * lerp(entry, front / clumped, 0.5);
-                const float h = max(0.30 * burst.drops.w, 1.5 * burst.view.w);
+                const float h = max(0.24 * burst.drops.w, 1.5 * burst.view.w);
                 const float g = sheetAt(q, true, sheet);
                 const float3 slope = float3(sheetAt(q + float3(h, 0.0, 0.0), true, other) - g,
                                             sheetAt(q + float3(0.0, h, 0.0), true, other) - g,
@@ -362,19 +387,19 @@ BurstSums surf_sum_fs(BurstVaryings i) {
                 float behind = 0.0, last = 0.0;
                 for (int k = 1; k <= 3; ++k) {
                     const float s = h * (float(k * k) + 0.6);
-                    const float gs = sheetAt(q + toSun * s + N * 0.5 * h, false, other);
+                    const float gs = sheetAt(q + toSun * s + N * 0.5 * h, k < 3, other);
                     behind += whiteOf(gs, other) * (s - last);
                     last = s;
                 }
-                const float fold = smoothstep(-0.05, 0.45, sheetAt(q + N * 2.2 * h, false, other));
-                const float turned = saturate((dot(N, toSun) + 0.30) / 1.30);
+                const float fold = smoothstep(-0.05, 0.45, sheetAt(q + N * 1.8 * h, true, other));
+                const float turned = saturate((dot(N, toSun) + 0.20) / 1.20);
                 // Light that has gone astray in it still comes out on the far side.
-                const float body = 0.30 + 0.70 * turned * (0.15 + 0.85 * exp(-0.14 * behind));
+                const float body = 0.22 + 0.78 * turned * (0.15 + 0.85 * exp(-0.14 * behind));
                 const float thin = lerp(forward, spark, exp(-2.0 * X)) * exp(-0.10 * behind);
                 const float much = 1.0 - exp(-0.5 * X);
-                lit = clumped * lerp(thin, body, much);
-                open_ = clumped * (0.55 + 0.45 * N.y) * (1.0 - 0.45 * fold);
-                seen = clumped;
+                lit += clumped * lerp(thin, body, much);
+                open_ += clumped * (0.55 + 0.45 * N.y) * (1.0 - 0.60 * fold);
+                seen += clumped;
             }
         }
     }
@@ -402,9 +427,8 @@ BurstSums surf_sum_fs(BurstVaryings i) {
     // Past this nothing shines through it. Any more would only make the steps between the texels hard.
     const float kept = min(X, kMost) / X;
     const float mean = far.x / X, spread = sqrt(max(far.y / X - mean * mean, 0.0)) + 0.03;
-    const float share_ = X / max(clumped, 1e-6);
-    o_.amount = kept * float4(X, far.x, X * spread, octave * share_);
-    o_.origin = kept * float4(launch * share_, X * lit / seen);
+    o_.amount = kept * float4(X, far.x, X * spread, X * octave);
+    o_.origin = kept * float4(X * launch, X * lit / seen);
     o_.state = kept * float4(torn, whole, X * o);
     o_.sky = kept * X * open_ / seen;
     return o_;
@@ -478,25 +502,22 @@ float4 surf_shade_fs(float4 position : SV_Position) : SV_Target0 {
     const float2 o = normalize(state.zw + 1e-6), a = float2(-o.y, o.x);
     const float3 L = quenchFrame.sunDir.xyz;
     const float3 toSun = float3(dot(L.xz, a), dot(L.xz, o) / flown, L.y / flown);
-    const float coarse = 0.34 * burst.drops.w, fine = 0.12 * burst.drops.w, across = max(pixel, 1.4 * jump);
+    const float coarse = 0.26 * burst.drops.w, fine = 0.06 * burst.drops.w, across = max(pixel, jump);
     float seen = 0.0, seen2 = 0.0, unused;
-    const float big = clumpsAt(noiseTex, noiseSampler, origin.xyz, amount.w, coarse, across, false, seen);
-    const float small_ = clumpsAt(noiseTex, noiseSampler, origin.xyz + 3.7, amount.w, fine, across, true, seen2);
-    const float n = sqrt(1.0 - 0.5 * seen2) * seen * big + sqrt(0.5) * seen2 * small_;
-    const float bigAhead =
-        clumpsAt(noiseTex, noiseSampler, origin.xyz + 0.25 * coarse * toSun, amount.w, coarse, across, false, unused);
-    const float smallAhead =
-        clumpsAt(noiseTex, noiseSampler, origin.xyz + 3.7 + 0.5 * fine * toSun, amount.w, fine, across, true, unused);
-    const float relief = clamp(1.0 + 0.16 * seen * (big - bigAhead) + 0.20 * seen2 * (small_ - smallAhead), 0.5, 1.5);
+    const float big = clumpsAt(noiseTex, noiseSampler, origin.xyz, amount.w, coarse, across, 0.3, seen);
+    const float small_ = clumpsAt(noiseTex, noiseSampler, origin.xyz + 3.7, amount.w, fine, across, 0.0, seen2);
+    const float ahead_ =
+        clumpsAt(noiseTex, noiseSampler, origin.xyz + 0.25 * coarse * toSun, amount.w, coarse, across, 0.3, unused);
+    // The thinner the water, the finer its pieces.
+    const float thin = 1.0 - smoothstep(0.3, 2.2, X), least = lerp(0.35, 0.75, thin) * seen2;
+    const float n = seen * sqrt(1.0 - least) * big + sqrt(least) * small_;
+    const float relief = clamp(1.0 + 0.14 * seen * (big - ahead_) + 0.06 * seen2 * small_, 0.5, 1.5);
     const float fold = clamp(1.0 + 0.08 * n, 0.8, 1.2);
 
-    // The water gathers in the clumps and leaves the room between them. The same share of the image stays white.
-    float cover = (1.0 - exp(-X)) / (1.0 - exp(-kMost));
-    cover = min(cover, 1.0);
-    const float smooth_ = 0.5 * pixel / max(fine, 1e-3); // no harder than a pixel
-    const float soft = max(min(max(0.10, smooth_), min(cover, 1.0 - cover)), 1e-3), high = normalBelow(n);
-    const float kept = smoothstep(high - soft, high + soft, cover);
-    cover = lerp(cover, kept, lerp(0.55, 1.0, state.x) * max(seen, seen2));
+    // The water gathers in clumps, threads and drops and leaves the room between them: where there is little of it, its
+    // amount along neighbouring lines of sight differs many times over.
+    const float rough = lerp(0.35, 1.8, max(thin, 0.45 * state.x)) * seen;
+    const float cover = min((1.0 - exp(-X * exp(rough * n - 0.25 * rough * rough))) / (1.0 - exp(-kMost)), 1.0);
     [branch] if (cover < 2e-3) return 0.0;
 
     const float3 P = camera + sight * (max(amount.y - 0.5 * spread, burst.view.x) / ahead);
