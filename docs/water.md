@@ -620,11 +620,21 @@ another in every frame, only a surface that jumps does that.
 | `runup`, `wet` | how high the water stands on the stone now, and up to where the stone is wet (m over the level at rest) |
 | `white` | how much white water lies in front of it (0 to 1), for the hiss of the surf |
 
-The speed grows with the square root of the wave's height, in units of `sqrt(g H)` from 0.85 for a long low swell to 2.9 for
-a steep front. It is somewhat higher at a wall and in a gully, lower where the sea runs along the shore, and ends at 21 m/s.
-These factors are **estimates from photographs**: a sea of 0.7 m that stood 4 to 5 m up
-[a quay](https://commons.wikimedia.org/wiki/File:Brandung_am_Strand_von_Malinska.JPG), one of 1 to 1.5 m as high
-[over rubble](https://commons.wikimedia.org/wiki/File:Break_a_wave_rompe_la_ola.JPG). Waves under 0.35 m only slop against the
+The speed grows with the square root of the wave's height, in units of `sqrt(g H)` from 0.8 for a long low swell to 1.55 for a
+steep front before deep water and 2.35 where the wave breaks on the stone. That begins with water at the foot five times as
+deep as the wave is high and is complete at two. The speed is a little higher at a wall and in a gully, lower where the sea
+runs along the shore, and ends at 21 m/s. The factors are fitted to the height of spray in the field, by the significant
+height of the sea:
+
+| The highest drops of two waves in a hundred, in heights of the sea | Here, seas of 1 to 5 m | Measured |
+|---|---|---|
+| a wall or a cliff in 10 m of water | 2.6 to 3.9 | 2.7 to 3.5 at 1 to 2 m, up to 5 at 3 m |
+| a wall in 4 m | 3.2 to 4.4 | 5 |
+| rubble in 3 m, in 6 m | 2.3 to 3.7, 2.3 to 3.5 | 5, 2.7 |
+
+"Measured" puts together [EurOtop 2018](https://overtopping-manual.com/assets/downloads/EurOtop_II_2018_Final_version.pdf)
+(run-up and the limit of impacts) with films of Japanese breakwaters (Kimura 1998 and 2002, Mori 2007, Yamashiro 2007), whose
+single bursts scatter by a factor of two. Waves under 0.35 m only slop against the
 stone, and up to 0.9 m they strike more softly. `blowsPerSecond` (14) is the budget, the near and the hard ones first. What
 strikes close beside another within 0.45 s belongs to it and adds half of its water.
 

@@ -37,6 +37,7 @@ struct Detail {
 };
 
 constexpr float kDeep = 7.0f; // how deep the body of a burst is for the light, on the mean
+constexpr float kLayers = 9.0f; // puffs over each other, on the mean
 
 Detail detailOf(Water quality) {
     switch (quality) {
@@ -645,7 +646,8 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
             shader::SurfUniforms u = d.u;
             const float metre = 0.5f * focal / std::max(d.away, 1.0f);
             u.net.x = std::floor(glm::clamp(0.5f * u.net.w * metre * metre, 200.0f, detail.puffs));
-            u.net.y = std::max(0.15f, 1.2f / metre);
+            // Wide enough to lie many over each other on a great burst too: a few apart would be seen as balls.
+            u.net.y = std::max({0.15f, 1.2f / metre, std::sqrt(kLayers * u.net.w / (u.net.x * 3.14159f))});
             u.net.z = kDeep * 3.0f * u.net.w / (u.net.x * 3.14159f);
             u.field = {1.0f, 0.0f, u.sums.z, u.sums.w};
             u.view.y = 0.5f * focal;

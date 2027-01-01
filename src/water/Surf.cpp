@@ -38,6 +38,8 @@ constexpr float kFastest = 21.0f;
 // How many times its own height, from the trough to the crest, a wave runs up over the water at rest: on rubble that
 // lets water in, on bare steep rock, at a wall and on ground that hardly counts as steep. The 2 % run-up of EurOtop
 // (2018, equations 6.1, 5.6 and 7.24) over the height that two waves in a hundred pass, 1.4 times the significant one.
+// How fast a steep front throws its water, in units of sqrt(g H): before deep water and where the wave breaks on the stone.
+constexpr float kRunsUp = 1.55f, kBursts = 2.35f;
 constexpr float kUpRubble = 1.25f, kUpRock = 1.7f, kUpWall = 1.3f, kUpShelf = 0.5f;
 // The surface of a sea of height H (m) rises no faster than about half of this times the root of H (m/s; the fastest in
 // hours of wind seas and swells of 0.7 to 2.8 m). What does is no wave: another sea, or another level of the water.
@@ -400,13 +402,15 @@ struct Surf::Impl {
                 const float head = std::clamp(-m.pushed / (0.5f * wave * chop), -1.0f, 1.0f);
                 const float toward = smooth(0.02f, 0.62f, head);
                 const float pace = std::sqrt(kGravity * wave);
-                // A long low swell lifts the water, a steep front breaks on the stone. Estimates from photographs: a
-                // sea of 0.7 m threw water 4 to 5 m up a quay, one of 1.5 m as high over rubble.
+                // A long low swell lifts the water, a steep front breaks on the stone. Before deep water even that only
+                // runs up it: a wave bursts where the water at the foot is no deeper than some two of its heights.
+                // The factors are fitted to the heights of spray in the field (docs/water.md, "Surf on rocks and walls").
                 // Waves of a hand or two slop up and down at it, however steep they are.
+                const float bursts = smooth(0.18f, 0.48f, wave / std::max(place.depth, 0.3f));
                 const float front = smooth(0.11f, 0.33f, m.steepest / std::max(pace, 1e-3f)) *
                                     glm::mix(0.3f, 1.0f, smooth(kLeastWave, 0.9f, wave));
-                const float speed = std::min(pace * glm::mix(0.85f, 2.9f, front) * (0.25f + 0.75f * toward) *
-                                                 glm::mix(0.9f, 1.26f, place.upright) * (1.0f + 0.22f * place.hollow) *
+                const float speed = std::min(pace * glm::mix(0.8f, glm::mix(kRunsUp, kBursts, bursts), front) * (0.25f + 0.75f * toward) *
+                                                 glm::mix(0.95f, 1.05f, place.upright) * (1.0f + 0.15f * place.hollow) *
                                                  glm::mix(0.6f, 1.0f, place.steep),
                                              kFastest);
                 if (wave > kLeastWave && toward > 0.05f && speed > kLeastSpeed) {

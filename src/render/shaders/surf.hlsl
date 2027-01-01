@@ -244,7 +244,7 @@ DropVaryings surf_drop_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     // the same height all along, the burst would end like a wall.
     const float end_ = smoothstep(0.35, 1.05, abs(line_));
     float speed = 1.10 * burst.launch.x * lobes.x * lip * (1.0 - 0.18 * across * across) * (1.0 - 0.80 * end_);
-    speed *= 1.0 + 1.1 * point_ * up * up;
+    speed *= 1.0 + 0.55 * point_ * up * up;
     const float angle = burst.fan.x + burst.fan.y * (lobes.y + across * (0.55 + 0.45 * up));
     const float3 way = float3(0.0, sin(angle), cos(angle));
     // It leaves the stone over a while, the fastest first.
@@ -328,8 +328,17 @@ SamplerState dropSampler : QUENCH_SAMPLER(1);
 float4 surf_drop_fs(DropVaryings v) : SV_Target0 {
     const float inside = 1.0 - dot(v.at, v.at);
     [branch] if (inside <= 0.0) discard;
-    const float scene =
-        burst.view.x / max(depthTex.SampleLevel(depthSampler, v.position.xy * burst.field.zw, 0.0), 1e-7);
+    const float2 uv = v.position.xy * burst.field.zw;
+    float hidden = depthTex.SampleLevel(depthSampler, uv, 0.0);
+    // A texel of the puffs covers four pixels: the farthest of them counts, and the shade pass cuts it to the pixel. By one
+    // of them alone, a gap one pixel wide stood open here and there over the edge of the sea.
+    [branch] if (v.tile.z < 0.0) {
+        const float2 q = 0.25 * burst.field.zw;
+        hidden = min(min(depthTex.SampleLevel(depthSampler, uv + q, 0.0), depthTex.SampleLevel(depthSampler, uv - q, 0.0)),
+                     min(depthTex.SampleLevel(depthSampler, uv + float2(q.x, -q.y), 0.0),
+                         depthTex.SampleLevel(depthSampler, uv + float2(-q.x, q.y), 0.0)));
+    }
+    const float scene = burst.view.x / max(hidden, 1e-7);
     float much = inside * inside, nearer = v.much.w;
     [branch] if (v.tile.z > 0.0) {
         const float deep = length(v.turn);
@@ -341,10 +350,11 @@ float4 surf_drop_fs(DropVaryings v) : SV_Target0 {
         much = max(drops.x - (v.tile.z - 1.0), 0.0) * 4.0;
         nearer += deep * (2.0 * drops.y - 1.0);
     }
-    const float white = v.much.x * much *
-                        (saturate((scene - v.much.z) / v.tile.w + 0.5) * smoothstep(0.4, 1.4, v.much.z));
-    // A puff has no face of its own: what is thin there must not stand for what lies behind it.
-    const float front = white * exp(clamp(kNear * (v.tile.z < 0.0 ? 0.3 : 1.0) * nearer - 1.5, -9.0, 5.5));
+    const float all = v.much.x * much * smoothstep(0.4, 1.4, v.much.z);
+    const float white = all * saturate((scene - v.much.z) / v.tile.w + 0.5);
+    // A puff has no face of its own: what is thin there must not stand for what lies behind it. The body goes on where the
+    // sea or a stone hides it, or the relief would take that edge for a step of its own.
+    const float front = (v.tile.z < 0.0 ? all : white) * exp(clamp(kNear * (v.tile.z < 0.0 ? 0.3 : 1.0) * nearer - 1.5, -9.0, 5.5));
     return float4(white, front * v.much.y, front, white * v.much.z);
 }
 #endif

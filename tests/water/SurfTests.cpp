@@ -145,6 +145,29 @@ QUENCH_TEST(water_surf_strikes_where_a_crest_comes) {
     CHECK(along.blows.size() < gale.blows.size(), "waves that run along it strike it less");
 }
 
+// Water is thrown as high as the field has it: some two of the wave's heights before deep water, where the wave runs up
+// and down, and up to four where it breaks on the stone. So a small sea throws no tall water.
+QUENCH_TEST(water_surf_throws_by_the_wave) {
+    const SeaState sea = seaToward(14.0f);
+    float means[2] = {};
+    for (const bool deep : {true, false}) {
+        SurfDesc desc = shore(3.0f);
+        desc.depth = [deep](glm::vec2 p) { return std::clamp(-3.0f * p.x, -6.0f, deep ? 14.0f : 2.0f); };
+        const Run r = run(desc, sea, 60.0);
+        REQUIRE(r.blows.size() > 30, "blows: %zu", r.blows.size());
+        float most = 0.0f;
+        for (const SurfBlow& b : r.blows) {
+            const float times = b.speed * b.speed / 19.62f / b.wave;
+            most = std::max(most, times);
+            means[deep ? 0 : 1] += times / float(r.blows.size());
+        }
+        std::printf("  before %s water: %.1f times the wave on the mean, %.1f at most\n", deep ? "deep" : "shallow",
+                    double(means[deep ? 0 : 1]), double(most));
+        CHECK(most < (deep ? 2.2f : 4.2f), "no higher than in the field: %.1f", double(most));
+    }
+    CHECK(means[1] > 1.2f * means[0], "a wave that breaks on the stone throws higher");
+}
+
 // It rises with the sea, and a lee takes it away.
 QUENCH_TEST(water_surf_follows_the_sea) {
     const SurfDesc desc = shore(3.0f);
