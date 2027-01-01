@@ -1,0 +1,29 @@
+#ifndef QUENCH_RENDER_SURF_UNIFORMS_H
+#define QUENCH_RENDER_SURF_UNIFORMS_H
+
+// Uniform block of the water that a blow throws up (src/render/shaders/surf.hlsl), filled by src/render/Surf.cpp.
+
+#include "quench/Shared.h"
+
+QUENCH_SHARED_BEGIN
+
+// Uniform slot 1 of both stages: one burst. Its own frame has x along the line it sprang from, y up and z out to the
+// sea; its origin is the middle of the line.
+struct QUENCH_ALIGN16 SurfUniforms {
+    float4x4 viewProjStable; // world -> clip without the TAA jitter: the bursts are drawn after TAA
+    float4 target;           // the image: width, height, 1 / width, 1 / height
+    float4 view;   // x: the near plane (m), y: a metre at one metre (pixels), z: the camera's time (s), w: unused
+    float4 place;  // xyz: the middle of the line (world, m), w: how long ago it sprang (s)
+    float4 out_;   // xy: the way out to the sea (world xz, unit), z: half the line (m), w: a number of its own (0..64)
+    float4 launch; // x: the fastest water (m/s), y: its lean out and z: along (tangents), w: water (m^3 per m of line)
+    float4 air;    // x: the sheet's drag (1/s), y: the mist's, z: how much mist (0..1), w: how long the line takes (s)
+    float4 wind;   // xyz: the wind in the burst's frame (m/s), w: how far the sheet fans out (a share of its speed)
+    float4 low;    // xyz: the box that holds it now, in its frame (m), w: steps of the march
+    float4 high;   // w: what the surf's strength leaves of it (0..1)
+    float4 drops;  // x: drops drawn, y: seconds a drop's streak takes, z: how white the foam on the sea is, w: drops
+                   // that one stands for
+};
+
+QUENCH_SHARED_END
+
+#endif

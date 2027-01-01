@@ -20,6 +20,16 @@
 #define QUENCH_WATER_BED_SHORES 2
 #define QUENCH_WATER_BED_ABOVE 256.0f
 #define QUENCH_WATER_BED_RANGE 512.0f
+// How far from a waterline the bed map measures the way to it (m), while the scene has surf (Scene::setWaterSurf).
+#define QUENCH_WATER_SHORE_FAR 24.0f
+// What the depth that the waves feel falls by away from deep water (1/m): a parabola, so that the slope of the shore
+// itself follows from it at the waterline.
+#define QUENCH_WATER_SHORE_FALL 0.06f
+// The tangents of a shore's slope from which it counts as steep, and as quite steep (water::SurfDesc::steep).
+#define QUENCH_WATER_SHORE_GENTLE 0.2f
+#define QUENCH_WATER_SHORE_STEEP 0.5f
+// Blows of the sea against the shore in one step of the surf map.
+#define QUENCH_WATER_BLOWS 24
 // The layer behind the four cascades in the derivatives' texture: the water close to the camera for the rays
 // (water_near_fs).
 #define QUENCH_WATER_NEAR_LAYER 4
@@ -143,6 +153,30 @@ struct QUENCH_ALIGN16 WaterDrawUniforms {
     // (1/m; 0: none), w: how much of the wake map is still drawn (1; falls to 0 before it is given up)
     float4 trail;
     WaterShelterUniforms shelter; // the open sea's
+    // Surf on steep shores (Scene::setWaterSurf). x: 1 when the bed map holds what a shore is like (waterShoreAt), y:
+    // the share of a wave that a steep shore sends back, z: how strong the surf is drawn, w: unused
+    float4 surf;
+    // The surf map (WaterSurfUniforms): xy: its centre (world xz, m), z: 1 / its side (1/m; 0: none), w: its texel (m)
+    float4 surfMap;
+};
+
+// Uniform slot 1 of the passes that measure a layer of the bed map's shore.
+struct QUENCH_ALIGN16 WaterShoreUniforms {
+    float4 step; // xy: a texel along the pass's way (uv), z: its size (m), w: unused
+};
+
+// Uniform slot 2 of the surf map's step. The map holds, at the water's places at rest: r: the foam (0..1), g: the air
+// under it (0..1), b: how high the sheet of water on the stone reaches over the level (m), a: how high the stone is wet
+// (m).
+struct QUENCH_ALIGN16 WaterSurfUniforms {
+    // xy: how far the map's centre moved since the last step (uv of the map, whole texels), z: the step (s), w: 1 when
+    // the map before is read (0: it starts as the sea would have left it)
+    float4 step;
+    float4 drift; // xy: the wind's pull on the foam (m/s), z: the time (s, wraps), w: blows
+    // What the step leaves of x: the foam and y: the air, z: 1 / the time in which wet stone dries (1/s), w: unused
+    float4 keep;
+    float4 blowAt[QUENCH_WATER_BLOWS];  // xy: its middle (world xz, m), z: half its length (m), w: its age (s)
+    float4 blowHow[QUENCH_WATER_BLOWS]; // xy: away from the shore (unit), z: its speed (m/s), w: its water (m^3 per m)
 };
 
 // Uniform slot 1 of both stages of the passes that throw the waves' light (water_light_vs, water_light_fs): a tile

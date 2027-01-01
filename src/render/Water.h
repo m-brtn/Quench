@@ -83,6 +83,8 @@ public:
         gpu::TextureSamplerBinding shadowMap;   // the sun's cascades (or the renderer's dummy)
         gpu::TextureSamplerBinding weatherMaps; // the clouds' shadow
         gpu::TextureSamplerBinding skyCube;
+        const gpu::Texture* normals =
+            nullptr; // of the surfaces in the depth (the prepass's G-buffer), where it has them
         // The frame's local lights and their tiles: the point and spot lights among them light the water.
         const shader::LightUniforms* lights = nullptr;
         const gpu::Sampler* linearClamp = nullptr;
@@ -194,6 +196,33 @@ public:
     }
     bool wakeMap() const { return m_trailHistory; }
 
+    // ---- surf on steep shores (docs/water.md, "Surf on rocks and walls")
+    // Before prepareBed: whether the bed map measures the shores (waterShoreAt in the shaders), for the open sea, and
+    // how strong the surf is drawn. Off, the bed map, the waves and the water are as without surf, to the bit.
+    void setSurf(bool on, float strength);
+    // A crest that struck the shore, or a burst that falls back into the water, for the surf map.
+    struct Blow {
+        glm::vec2 position{0.0f}; // world xz
+        glm::vec2 out{1.0f, 0.0f};
+        float halfLength = 1.0f, speed = 0.0f, volume = 0.0f; // m, m/s, m^3 per m
+        float age = 0.0f;                                     // s
+    };
+    struct SurfFrame {
+        Water quality = Water::Medium;
+        glm::vec3 camera{0.0f};
+        glm::vec2 ahead{0.0f}; // the way the camera looks (world xz, unit or zero)
+        double time = 0.0;     // View::time
+        glm::vec2 wind{0.0f};  // m/s
+    };
+    // Outside passes, after simulate: the surf map over the camera's surroundings, stepped to the frame's time. False
+    // without surf or a bed.
+    bool stepSurf(gpu::CommandBuffer& commands, const water::WaterDesc& desc, const SurfFrame& frame,
+                  std::span<const Blow> blows, const gpu::Sampler& pointClamp);
+    // Outside passes, with the frame uniforms in slot 0, before copyBehind: the stone that the surf wets, over the
+    // image.
+    bool wetStone(gpu::CommandBuffer& commands, const gpu::Texture& hdr, const gpu::Texture& depth,
+                  const water::WaterDesc& desc, const Draw& draw);
+
     // Frees the textures and buffers (the scene has no water, or the water is off).
     void release();
 
@@ -214,6 +243,7 @@ private:
                    const WakeStamp* followed);
     void releaseWakes();
     void releaseTrail();
+    void releaseSurf();
     void mapForRays(gpu::CommandBuffer& commands, const water::WaterDesc& desc, const Frame& frame,
                     const gpu::Sampler& pointClamp);
 
@@ -222,7 +252,9 @@ private:
     gpu::TextureFormat m_bedDepthFormat = gpu::TextureFormat::Invalid;
     gpu::GraphicsPipeline m_drawPipeline, m_resolvePipeline, m_copyPipeline, m_bedPipeline, m_wakePipeline;
     gpu::GraphicsPipeline m_trailPipeline;
-    gpu::GraphicsPipeline m_hullPipeline;    // open sea with a dry interior
+    gpu::GraphicsPipeline m_shoreRowsPipeline, m_shorePipeline, m_surfPipeline; // none: no surf
+    gpu::GraphicsPipeline m_stonePipeline;                                      // none: the stone stays dry
+    gpu::GraphicsPipeline m_hullPipeline;                                       // open sea with a dry interior
     gpu::GraphicsPipeline m_boundedPipeline; // m_drawPipeline for a water with an end
     gpu::GraphicsPipeline m_lightPipeline;   // none: the waves throw no light back
     gpu::GraphicsPipeline m_underPipeline;   // none: no view from under the water
@@ -312,6 +344,18 @@ private:
     double m_trailStepped = 0.0; // of its last step
     double m_trailQuiet = 0.0;   // time without a body on it
     bool m_trailHistory = false;
+
+    // Surf: what measures the shores on the way into the bed map, and the surf map (its two textures, where it lies and
+    // the time it holds).
+    bool m_surfOn = false;
+    float m_surfStrength = 1.0f;
+    gpu::Texture m_shoreRows;
+    gpu::Texture m_surf[2];
+    int m_surfIndex = 0;
+    glm::vec2 m_surfCentre{0.0f};
+    double m_surfTime = 0.0;
+    bool m_surfHistory = false;
+    bool m_surfFailed = false;
 
     // The grid of a ring: every cell (the innermost ring), the cells around the hole the finer ring fills, and the
     // skirt's eight cells.

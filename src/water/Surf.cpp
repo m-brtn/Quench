@@ -352,10 +352,11 @@ struct Surf::Impl {
                 const float head = std::clamp(-m.pushed / (0.5f * wave * chop), -1.0f, 1.0f);
                 const float toward = smooth(0.02f, 0.62f, head);
                 const float pace = std::sqrt(kGravity * wave);
-                // A long low swell lifts the water, a steep front breaks on the stone.
+                // A long low swell lifts the water, a steep front breaks on the stone. Estimates from photographs: a
+                // sea of 0.7 m threw water 4 to 5 m up a quay, one of 1.5 m as high over rubble.
                 const float front = smooth(0.11f, 0.33f, m.steepest / std::max(pace, 1e-3f));
-                const float speed = std::min(pace * glm::mix(0.75f, 2.6f, front) * (0.25f + 0.75f * toward) *
-                                                 glm::mix(0.9f, 1.08f, place.upright) * (1.0f + 0.22f * place.hollow) *
+                const float speed = std::min(pace * glm::mix(0.85f, 2.9f, front) * (0.25f + 0.75f * toward) *
+                                                 glm::mix(0.9f, 1.26f, place.upright) * (1.0f + 0.22f * place.hollow) *
                                                  glm::mix(0.6f, 1.0f, place.steep),
                                              kFastest);
                 if (wave > kLeastWave && toward > 0.05f && speed > kLeastSpeed) {

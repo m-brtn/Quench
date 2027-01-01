@@ -1041,6 +1041,7 @@ public:
         const float heading = m_boat.yaw;
         if (m_shelter) shelterSea(frameDt);
         floatThings();
+        breakSurf();
         updateBeacon();
 
         if (m_follow && m_helm)
@@ -1183,6 +1184,8 @@ public:
         if (ImGui::Checkbox("Steep coast", &steep)) setSteepCoast(steep); // rock, rubble and a quay, south of the cays
         bool shelter = m_shelter.has_value();
         if (ImGui::Checkbox("Shelter", &shelter)) setShelter(shelter); // calmer water behind the islands
+        bool surf = m_surf.has_value();
+        if (ImGui::Checkbox("Surf", &surf)) setSurf(surf); // on the rock, the rubble and the quay
         if (m_shelter) {
             ImGui::SameLine();
             ImGui::SetNextItemWidth(ImGui::GetFontSize() * 9.f);
@@ -1356,6 +1359,19 @@ public:
         if (name == "water_caustics") return m_stats.waterCaustics ? 1.0 : 0.0;
         if (name == "shores") return m_shores ? 1.0 : 0.0;
         if (name == "water_shelter") return double(m_stats.waterShelter);
+        if (name == "water_surf") return m_stats.waterSurf ? 1.0 : 0.0;
+        if (name == "water_bursts") return double(m_stats.waterBursts);
+        if (name == "water_burst_drops") return double(m_stats.waterBurstDrops);
+        if (name == "surf_places") return m_surf ? double(m_surf->places().size()) : 0.0;
+        if (name == "surf_blows") return m_surf ? double(m_surf->count()) : 0.0;
+        if (name == "surf_hardest") return double(m_hardest); // m/s, of the blows since the last reset
+        if (name == "surf_highest" || name == "surf_wet") {
+            float most = 0.f;
+            if (m_surf)
+                for (const water::SurfPlace& place : m_surf->places())
+                    most = std::max(most, name == "surf_wet" ? place.wet : place.runup);
+            return double(most);
+        }
         if (name == "shelter_changing") {
             const bool busy = m_shelter && (m_shelter->field().empty() || m_shelter->changing());
             return busy ? 1.0 : 0.0;
@@ -1491,6 +1507,21 @@ public:
             setShelter(*flag);
         } else if (name == "steep_coast" && flag) {
             return setSteepCoast(*flag);
+        } else if (name == "surf" && flag) {
+            setSurf(*flag);
+        } else if (name == "water_surf" && flag) {
+            settings.waterSurf = *flag;
+        } else if (name == "burst" && number && *number > 0.f) {
+            // One blow on the mound, as hard as it is told (m/s).
+            const float wave = *number * *number / 30.f;
+            if (m_scene)
+                m_scene->burstWater({.position = {SteepCoast::centre.x - 4.6f, 0.f, SteepCoast::centre.y + 22.f},
+                                     .out = {-1.f, 0.f},
+                                     .way = glm::normalize(glm::vec3(0.22f, 1.f, 0.05f)),
+                                     .halfLength = 1.2f + 0.9f * wave,
+                                     .speed = *number,
+                                     .volume = 0.22f * wave * wave * (1.2f + 0.9f * wave),
+                                     .seed = ++m_bursts});
         } else if (name == "shelter_paint" && number && *number >= 0.f && *number <= 5.f) {
             m_shelterPaint = int(*number);
             if (m_shelter) m_shelter->setPaint(m_shelterPaint);
@@ -3045,7 +3076,27 @@ private:
             m_scene->setWaterBed(part, on && m_shores);
         }
         if (m_shelter) setShelter(true);
+        if (m_surf) setSurf(true);
         return true;
+    }
+
+    // Surf on the steep shores around the camera (docs/water.md, "Surf on rocks and walls").
+    void setSurf(bool on) {
+        m_surf.reset();
+        if (on) {
+            water::SurfDesc desc;
+            desc.depth = [this](glm::vec2 p) { return -seaFloor(p); };
+            m_surf.emplace(std::move(desc));
+        } else if (m_scene) {
+            m_scene->clearWaterSurf();
+        }
+    }
+    // After the frame's surface.
+    void breakSurf() {
+        if (!m_surf || !m_scene) return;
+        m_surf->update(m_waves, m_surface, camera.eye());
+        for (const water::SurfBlow& blow : m_surf->blows()) m_hardest = std::max(m_hardest, blow.speed);
+        m_scene->setWaterSurf(*m_surf);
     }
 
     // What the two islands leave of the sea around them, over 1.2 km (docs/water.md, "Shelter"). The sea is theirs to
@@ -4228,6 +4279,9 @@ private:
     std::unique_ptr<SteepCoast> m_steep;
     std::vector<InstanceId> m_steepParts;
     bool m_steepOn = false;
+    std::optional<water::Surf> m_surf;
+    std::uint32_t m_bursts = 0;
+    float m_hardest = 0.f;
     int m_colonies = 0;
     std::vector<assets::AssetRef<TextureAsset>> m_coastMaps;
     bool m_shores = true;

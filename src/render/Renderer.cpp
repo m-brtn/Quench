@@ -13,6 +13,7 @@
 #include "SkyAir.h"
 #include "SkyCube.h"
 #include "SunGlare.h"
+#include "Surf.h"
 #include "WallDepth.h"
 #include "Water.h"
 #include "shaders/PostUniforms.h"
@@ -888,6 +889,9 @@ struct RendererImpl {
     bool particlesTried = false;
     // The scene's water (RenderSettings::water), made when a scene first has some.
     WaterRenderer water;
+    SurfRenderer surf; // what blows throw into the air
+    bool surfTried = false;
+    std::vector<WaterRenderer::Blow> surfBlows;
     bool waterTried = false;
     gpu::Texture weatherMaps;
     bool weatherMapsFailed = false;
@@ -4000,6 +4004,20 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         waterMode = water.ready() ? effects.water : Water::Off;
     }
     if (waterMode == Water::Off && (settings.water == Water::Off || !scene.water)) water.release();
+    // Surf on steep shores, and the water that blows throw up: a burst is in the air from the frame that first sees it.
+    const bool surfOn = waterMode != Water::Off && settings.waterSurf && scene.waterSurf && !scene.water->bounded();
+    water.setSurf(surfOn, 1.0f);
+    for (WaterBurst& burst : scene.bursts)
+        if (burst.time < 0.0) burst.time = view.time;
+    std::erase_if(scene.bursts, [&](const WaterBurst& burst) {
+        const double age = view.time - burst.time;
+        return age < -1.0 || age > double(SurfRenderer::lifeOf(burst));
+    });
+    const bool burstsOn = waterMode != Water::Off && settings.waterSurf && !scene.bursts.empty();
+    if (burstsOn && !surf.ready() && !surfTried) {
+        surf.init(*device, hdrFormat, pipelineCount); // logged
+        surfTried = true;
+    }
     if (waterMode == Water::Off || waterMode == Water::Low) rayWater = rayMirror = false;
     if ((rainMode != Rain::Off || snowMode != Snow::Off || (cloudMode != Clouds::Off && settings.cloudShadows)) &&
         !ensureWeatherMaps()) {
@@ -5577,6 +5595,30 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         water.dropWakes();
     }
     scene.strikes.clear();
+    if (waterDrawn && surfOn) {
+        surfBlows.clear();
+        for (auto burst = scene.bursts.rbegin(); burst != scene.bursts.rend(); ++burst) {
+            const float age = float(view.time - burst->time);
+            if (age < 0.0f || age > 0.28f * burst->speed + 0.6f) continue;
+            surfBlows.push_back({.position = {burst->position.x, burst->position.z},
+                                 .out = burst->out,
+                                 .halfLength = burst->halfLength,
+                                 .speed = burst->speed,
+                                 .volume = burst->volume / (2.0f * burst->halfLength),
+                                 .age = age});
+        }
+        const glm::vec2 forward(-view.view[0][2], -view.view[2][2]);
+        const float length = glm::length(forward);
+        commands.beginTiming("water_surf");
+        stats.waterSurf = water.stepSurf(commands, *scene.water,
+                                         {.quality = waterMode,
+                                          .camera = cameraPos,
+                                          .ahead = length > 1e-4f ? forward / length : glm::vec2(0.0f),
+                                          .time = view.time,
+                                          .wind = scene.water->sea.windSpeed * scene.water->sea.windDirection},
+                                         surfBlows, pointClamp);
+        commands.endTiming();
+    }
     const bool waterInPaths = waterDrawn && pathFrame; // the path tracer meets it, no pass draws it
     if (pathFrame) waterDrawn = false;
 
@@ -5598,7 +5640,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     const bool copiesDepth = wantsBehind && !pathFrame && depthCopyPipeline;
     const auto& detail = settings.distanceDetail;
     const bool farBlur = !pathFrame && detail.blur && detail.valid();
-    const bool keepDepth = farBlur || taa || hasLaterPasses || raining || particlesDrawn;
+    const bool keepDepth = farBlur || taa || hasLaterPasses || raining || particlesDrawn || burstsOn;
     const glm::vec3 clear = settings.sky ? glm::vec3(0.0f) : settings.clearColor;
     if (pathFrame) {
         // ---- 2. The path tracer's mean in place of the HDR pass (sky, lights and materials as the hits see them)
@@ -5913,6 +5955,23 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 // the depth, and the surface is drawn in a pass of its own (it writes depth: what comes later, the
                 // clouds over the scene, the transparent surfaces, TAA, the particles, sees the water).
                 if (pass) pass.end();
+                if (surfOn) {
+                    // The stone that the surf wets, before the sea takes its copies of the image.
+                    commands.beginTiming("water_stone");
+                    water.wetStone(commands, hdr, depth, *scene.water,
+                                   {.camera = cameraPos,
+                                    .proj = proj,
+                                    .nearPlane = view.nearPlane,
+                                    .shadowMap = shadowBinding,
+                                    .weatherMaps = weatherMapsBinding,
+                                    .skyCube = reflectedSky,
+                                    .normals = rayMask && gbuffer                   ? &rayTracing.gbufferNormal()
+                                               : screenPrepass && screenReflections ? &screenSpace.gbufferNormal()
+                                                                                    : nullptr,
+                                    .linearClamp = &linearClamp,
+                                    .pointClamp = &pointClamp});
+                    commands.endTiming();
+                }
                 commands.beginTiming("water");
                 const bool behindNear = nearApart && water.copyBehind(commands, hdr, depth, pointClamp, true);
                 if (nearApart && reopen(true)) {
@@ -6158,6 +6217,31 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         commands.endTiming();
         image = upscaled;
     }
+    // ---- 3a. The water that blows throw into the air, after TAA and upscaling (TAA's history is kept as it is)
+    if (burstsOn && stats.water != Water::Off && surf.ready() && !cameraInWater) {
+        commands.beginTiming("water_bursts");
+        const glm::vec3 foam = scene.water->look.foamColor;
+        const glm::vec2 wind = scene.water->sea.windSpeed * scene.water->sea.windDirection;
+        image = surf.draw(
+            commands,
+            {.image = image,
+             .keepImage = taaResolve && !upscaling,
+             .depth = &depth,
+             .viewProjStable = viewProjStable,
+             .proj = proj,
+             .nearPlane = view.nearPlane,
+             .camera = cameraPos,
+             .time = view.time,
+             .wind = glm::vec3(wind.x, 0.0f, wind.y),
+             .white = (foam.x + foam.y + foam.z) / 3.0f,
+             .quality = waterMode,
+             .shadowMap = {shadow.count > 0 ? gpu::TextureRef(shadowMap) : gpu::TextureRef(dummyShadow), shadowSampler},
+             .weatherMaps = weatherMapsBinding,
+             .pointClamp = &pointClamp,
+             .view = view.view},
+            scene.bursts, fu, stats);
+        commands.endTiming();
+    }
     // ---- 3b. The rain's streaks and splashes and the snow's flakes, after TAA and upscaling (TAA's history is kept
     // as it is)
     if (raining && (!pathFrame || livePath) && !cameraInWater) {
@@ -6169,13 +6253,14 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             sea = glm::vec4(glm::max(look.absorption, glm::vec3(0.0f)) + glm::max(look.scattering, glm::vec3(0.0f)),
                             scene.water->level);
         }
-        const RainRenderer::Drops drops{.image = image,
-                                        .keepImage = taaResolve && !upscaling,
-                                        .depth = &depth,
-                                        .viewProjStable = viewProjStable,
-                                        .proj = proj,
-                                        .lights = &lu,
-                                        .water = sea};
+        const RainRenderer::Drops drops{
+            .image = image,
+            .keepImage = taaResolve && image.native == gpu::TextureRef(history[std::size_t(historyIndex)]).native,
+            .depth = &depth,
+            .viewProjStable = viewProjStable,
+            .proj = proj,
+            .lights = &lu,
+            .water = sea};
         commands.beginTiming("rain");
         image = rain.drawDrops(commands, drops, weatherMaps, pointClamp, linearClamp, fu, stats);
         commands.endTiming();

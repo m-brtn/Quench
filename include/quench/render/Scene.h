@@ -16,6 +16,7 @@
 #include <quench/particles/Particles.h>
 #include <quench/particles/Trail.h>
 #include <quench/render/Handles.h>
+#include <quench/water/Surf.h>
 #include <quench/water/Water.h>
 #include <quench/weather/Weather.h>
 
@@ -267,6 +268,20 @@ struct WaterStrike {
     float foam = 0.6f;           // the share of the ellipse left white (0..1), torn towards its rim
 };
 
+// Water that a blow throws into the air (Scene::burstWater): a crest against a rock or a wall, a hull that lands beside
+// one. It springs from a line on the water as a sheet with threads and drops in it, rises and falls back, and the wind
+// takes its mist. Its looks follow from these numbers and its age alone.
+struct WaterBurst {
+    glm::vec3 position{0.0f};        // the middle of the line (world, m), on the water
+    glm::vec2 out{1.0f, 0.0f};       // world xz, across the line: away from what was struck
+    glm::vec3 way{0.0f, 1.0f, 0.0f}; // where the middle of the water flies
+    float halfLength = 2.0f;         // m of the line, to each side of its middle
+    float speed = 6.0f;              // m/s of the fastest water: it rises about speed² / 2 g
+    float volume = 1.0f;             // m³ in all
+    double time = -1.0;              // View::time of the blow. Negative: that of the next frame
+    std::uint32_t seed = 0;          // another number, another shape
+};
+
 // Rect, Disk and Tube are area lights: an emitting rectangle, disk or cylinder (a light strip, a neon tube).
 enum class LightType : std::uint8_t { Directional, Point, Spot, Rect, Disk, Tube };
 
@@ -444,6 +459,15 @@ public:
     // and does not read it.
     void setWaterShelter(const water::ShelterField& shelter);
     const water::ShelterField& waterShelter() const;
+    // Surf on steep shores (docs/water.md, "Surf on rocks and walls"; RenderSettings::waterSurf), from the first call
+    // with a steep shore in reach. The waves then come up to rock, rubble and walls among the water's bed instances,
+    // stand up at them and leave white water and wet stone. Every new blow of `surf` throws up its water (burstWater).
+    // Call it every frame after its update(). Without a steep shore nothing is drawn another way and nothing costs.
+    void setWaterSurf(const water::Surf& surf);
+    void clearWaterSurf();
+    bool waterSurf() const;
+    // One burst, whatever made it. Of more than 64 in the air the oldest are forgotten.
+    void burstWater(const WaterBurst& burst);
     // Bodies share a 128 m square of waves and foam centred 32 m ahead of the camera by default.
     // For one moving planing hull nearby, the centre shifts up to 32 m astern of the hull.
     // A square of 768 m around it keeps their tracks: the foam and the pale water, without waves.

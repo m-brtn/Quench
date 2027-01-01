@@ -30,6 +30,8 @@
 
 namespace quench::render::detail {
 
+inline constexpr std::size_t kMostBursts = 64; // Scene::burstWater
+
 struct MeshCluster {
     glm::vec3 center, halfExtent;
     std::uint32_t first, count;
@@ -302,6 +304,9 @@ struct SceneImpl {
     std::optional<weather::Weather> weather;
     std::optional<water::WaterDesc> water;
     water::ShelterField waterShelter;
+    bool waterSurf = false;
+    std::uint32_t surfSerial = 0;   // the last blow of the game's water::Surf that was taken
+    std::vector<WaterBurst> bursts; // in the air, or waiting for the next frame (time < 0)
     // The area lights' shapes (rect, disk, tube), made with the first light of each, and the scene's own entries
     // in the maps above.
     std::array<MeshId, 3> areaShapes{};

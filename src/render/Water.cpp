@@ -29,6 +29,7 @@ constexpr TextureFormat kFieldFormat = TextureFormat::Rgba16Float;
 constexpr TextureFormat kExtraFormat = TextureFormat::Rg16Float;
 constexpr TextureFormat kBehindDepthFormat = TextureFormat::R32Float;
 constexpr TextureFormat kBedFormat = TextureFormat::R16Float;
+constexpr TextureFormat kShoreFormat = TextureFormat::Rgba16Float; // the bed map's with surf
 constexpr TextureFormat kShelterFormat = TextureFormat::Rgba8Unorm;
 // The sides of the bed map's squares (m), finest first.
 constexpr float kBedSides[QUENCH_WATER_BED_LAYERS] = {256.0f, 2048.0f, 12288.0f};
@@ -55,6 +56,14 @@ constexpr double kWakeFades = 6.0;
 constexpr float kTrailSide = 768.0f;
 constexpr double kTrailStep = 0.1;
 constexpr double kTrailRunsOn = 150.0;
+// The surf map: its side (m), how often it is stepped (s), what a second leaves of its foam and of the air in the
+// water, how long wet stone takes to dry (s), and the share of a wave that a steep shore sends back (estimates).
+constexpr float kSurfSide = 192.0f;
+constexpr double kSurfStep = 1.0 / 30.0;
+constexpr float kSurfFoamKept = 0.88f;
+constexpr float kSurfAirKept = 0.60f;
+constexpr float kSurfDries = 150.0f;
+constexpr float kSurfSentBack = 0.45f;
 // The width of the map's rim, over which the surface lets go of it (m; wakeEnvelope in water.hlsl).
 constexpr float kWakeRim = 24.0f;
 // m/s: a body slower than this through the water leaves it alone unless it is pumping a jet.
@@ -95,13 +104,14 @@ struct Detail {
     int bed;    // texels per side of a layer of the bed map
     int wake;   // texels per side of the wake map
     int trail;  // and of the trail map
+    int surf;   // and of the surf map
 };
 
 Detail detailOf(Water quality) {
     switch (quality) {
-    case Water::Low: return {64, 64, 0.5f, 256, 256, 512};
-    case Water::High: return {QUENCH_WATER_FFT_LINE, 256, 0.125f, 1024, 1024, 1024};
-    default: return {128, 128, 0.25f, 512, 512, 768};
+    case Water::Low: return {64, 64, 0.5f, 256, 256, 512, 256};
+    case Water::High: return {QUENCH_WATER_FFT_LINE, 256, 0.125f, 1024, 1024, 1024, 768};
+    default: return {128, 128, 0.25f, 512, 512, 768, 512};
     }
 }
 
@@ -284,6 +294,38 @@ bool WaterRenderer::init(gpu::Device& device, TextureFormat hdrFormat, TextureFo
             m_bedPipeline = {};
         }
     }
+    // Surf on steep shores: what measures them, the surf map's step and the wet stone. Without them no surf.
+    if (m_bedPipeline && device.supportsFormat(kShoreFormat, gpu::TextureType::Texture2DArray,
+                                               TextureUsage::ColorTarget | TextureUsage::Sampled)) {
+        const gpu::ColorTargetDesc shoreTarget{kShoreFormat, {}};
+        // The stone's own light, less what the water in it keeps, and what the water adds.
+        const gpu::ColorTargetDesc stoneTarget{hdrFormat,
+                                               {.enabled = true,
+                                                .srcColor = gpu::BlendFactor::One,
+                                                .dstColor = gpu::BlendFactor::SrcAlpha,
+                                                .srcAlpha = gpu::BlendFactor::Zero,
+                                                .dstAlpha = gpu::BlendFactor::One}};
+        if (!make(m_shoreRowsPipeline, {.vertexShader = fullscreen,
+                                        .fragmentShader = set.find("water_shore_rows_fs"),
+                                        .colorTargets = {&shoreTarget, 1},
+                                        .name = "render water shore rows"}) ||
+            !make(m_shorePipeline, {.vertexShader = fullscreen,
+                                    .fragmentShader = set.find("water_shore_fs"),
+                                    .colorTargets = {&shoreTarget, 1},
+                                    .name = "render water shore"}) ||
+            !make(m_surfPipeline, {.vertexShader = fullscreen,
+                                   .fragmentShader = set.find("water_surf_fs"),
+                                   .colorTargets = {&shoreTarget, 1},
+                                   .name = "render water surf"})) {
+            log::warning("render", "no surf on steep shores (logged)");
+            m_surfPipeline = {};
+        } else if (!make(m_stonePipeline, {.vertexShader = fullscreen,
+                                           .fragmentShader = set.find("water_stone_fs"),
+                                           .colorTargets = {&stoneTarget, 1},
+                                           .name = "render water stone"})) {
+            log::warning("render", "the surf does not wet the stone (logged)");
+        }
+    }
     if (device.caps().computeShaders) {
         const auto compute = [&](gpu::ComputePipeline& out, const char* entry, const char* name) {
             const ShaderBlob* shader = set.find(entry);
@@ -331,6 +373,8 @@ void WaterRenderer::release() {
     m_bedLayers = {};
     m_bedWanted = {};
     takeShelter(nullptr);
+    releaseSurf();
+    m_shoreRows = {};
     releaseWakes();
     m_fullIndices = {};
     m_ringIndices = {};
@@ -809,6 +853,132 @@ void WaterRenderer::placeSurface(shader::WaterDrawUniforms& wd, const water::Wat
     if (m_trailHistory)
         wd.trail = glm::vec4(m_trailCentre, 1.0f / m_trailSide,
                              float(std::clamp((kWakeRunsOn - m_wakeQuiet) / kWakeFades, 0.0, 1.0)));
+    if (m_surfOn && wd.shore.w > 0.0f && m_bed.desc().format == kShoreFormat && !desc.bounded()) {
+        wd.surf = glm::vec4(1.0f, kSurfSentBack, m_surfStrength, float(m_bed.desc().width));
+        if (m_surfHistory)
+            wd.surfMap = glm::vec4(m_surfCentre, 1.0f / kSurfSide, kSurfSide / float(m_surf[0].desc().width));
+    }
+}
+
+void WaterRenderer::setSurf(bool on, float strength) {
+    m_surfOn = on && m_surfPipeline;
+    m_surfStrength = std::clamp(strength, 0.0f, 2.0f);
+    if (!m_surfOn && m_surf[0]) releaseSurf();
+}
+
+void WaterRenderer::releaseSurf() {
+    m_surf[0] = {};
+    m_surf[1] = {};
+    m_surfHistory = false;
+}
+
+bool WaterRenderer::stepSurf(gpu::CommandBuffer& commands, const water::WaterDesc& desc, const SurfFrame& frame,
+                             std::span<const Blow> blows, const gpu::Sampler& pointClamp) {
+    if (!m_surfOn || m_surfFailed || !m_displacement || bedLayers() == 0 || m_bed.desc().format != kShoreFormat ||
+        desc.bounded())
+        return false;
+    const auto n = std::uint32_t(detailOf(frame.quality).surf);
+    if (!m_surf[0] || m_surf[0].desc().width != n) {
+        releaseSurf();
+        for (int i = 0; i < 2; ++i) {
+            Result<gpu::Texture> t =
+                m_device->createTexture({.format = kShoreFormat,
+                                         .usage = TextureUsage::ColorTarget | TextureUsage::Sampled,
+                                         .width = n,
+                                         .height = n,
+                                         .name = i == 0 ? "render water surf 0" : "render water surf 1"});
+            if (!t) {
+                log::error("render", "water's surf map ({} x {}): {}; no surf", n, n, t.error());
+                releaseSurf();
+                m_surfFailed = true;
+                return false;
+            }
+            m_surf[i] = std::move(*t);
+        }
+    }
+    const float texel = kSurfSide / float(n);
+    const glm::vec2 wanted = glm::vec2(frame.camera.x, frame.camera.z) + frame.ahead * (0.25f * kSurfSide);
+    const glm::vec2 apart = glm::abs(wanted - m_surfCentre);
+    // After a pause or a jump of the clock, and far from where it was, the map starts as the sea would have left it.
+    if (m_surfHistory &&
+        (frame.time < m_surfTime || frame.time - m_surfTime > 2.0 || std::max(apart.x, apart.y) > 0.9f * kSurfSide))
+        m_surfHistory = false;
+    const double since = m_surfHistory ? frame.time - m_surfTime : 0.0;
+    // A clock that stands still does not step it, but a camera that goes on takes it along.
+    const bool leaves = std::max(apart.x, apart.y) > 0.08f * kSurfSide;
+    if (m_surfHistory && since < kSurfStep - 1e-6 && !(since == 0.0 && leaves)) return true;
+    const glm::vec2 scroll = m_surfHistory ? glm::round((wanted - m_surfCentre) / texel) : glm::vec2(0.0f);
+    m_surfCentre = m_surfHistory ? m_surfCentre + scroll * texel : glm::round(wanted / texel) * texel;
+
+    shader::WaterDrawUniforms wd{};
+    placeSurface(wd, desc);
+    wd.surfMap = glm::vec4(m_surfCentre, 1.0f / kSurfSide, texel);
+    wd.waves = glm::vec4(0.0f, m_waves.significantHeight(), 0.0f, washReach());
+    wd.shore.y = m_waves.spectrumHeight() + 0.25f;
+    const float length = glm::length(desc.sea.windDirection);
+    wd.basin = glm::vec4(-1.0f, length > 1e-4f ? desc.sea.windDirection / length : glm::vec2(1.0f, 0.0f), 0.0f);
+    shader::WaterSurfUniforms ws{};
+    const float dt = float(since);
+    ws.step = glm::vec4(scroll / float(n), dt, m_surfHistory ? 1.0f : 0.0f);
+    std::size_t count = 0;
+    for (const Blow& blow : blows) {
+        if (count == std::size_t(QUENCH_WATER_BLOWS)) break;
+        ws.blowAt[count] = glm::vec4(blow.position, blow.halfLength, blow.age);
+        ws.blowHow[count] = glm::vec4(blow.out, blow.speed, blow.volume);
+        ++count;
+    }
+    ws.drift = glm::vec4(0.012f * frame.wind, float(std::fmod(frame.time, 4096.0)), float(count));
+    ws.keep = glm::vec4(std::pow(kSurfFoamKept, dt), std::pow(kSurfAirKept, dt), 1.0f / kSurfDries, 0.0f);
+    const int write = m_surfIndex ^ 1;
+    const gpu::ColorTarget target{.texture = m_surf[write], .load = gpu::LoadOp::DontCare};
+    gpu::RenderPass pass = commands.beginRenderPass({&target, 1});
+    if (!pass) return false;
+    const gpu::TextureSamplerBinding sources[] = {{m_displacement, m_vertexSampler},
+                                                  {m_bed, m_bedSampler},
+                                                  shelterBinding(),
+                                                  {m_surf[m_surfIndex], m_floorSampler}};
+    (void)pointClamp;
+    pass.bindPipeline(m_surfPipeline);
+    pass.bindSamplers(kFragment, 0, sources);
+    pass.pushUniforms(kFragment, 1, wd);
+    pass.pushUniforms(kFragment, 2, ws);
+    pass.draw(3);
+    pass.end();
+    m_surfIndex = write;
+    m_surfTime = frame.time;
+    m_surfHistory = true;
+    return true;
+}
+
+bool WaterRenderer::wetStone(gpu::CommandBuffer& commands, const gpu::Texture& hdr, const gpu::Texture& depth,
+                             const water::WaterDesc& desc, const Draw& draw) {
+    if (!m_stonePipeline || !m_surfOn || !m_surfHistory || !draw.pointClamp) return false;
+    shader::WaterDrawUniforms wd{};
+    placeSurface(wd, desc);
+    if (wd.surf.x == 0.0f) return false;
+    wd.lens = glm::vec4(0.5f * draw.proj[0][0], 0.5f * draw.proj[1][1], draw.nearPlane, 0.0f);
+    wd.waves = glm::vec4(0.0f, m_waves.significantHeight(), 0.0f, washReach());
+    const bool faces = draw.normals && *draw.normals && draw.normals->desc().width == depth.desc().width &&
+                       draw.normals->desc().height == depth.desc().height;
+    if (faces) wd.surf.x = 2.0f;
+    const gpu::ColorTarget target{.texture = hdr, .load = gpu::LoadOp::Load};
+    gpu::RenderPass pass = commands.beginRenderPass({&target, 1});
+    if (!pass) return false;
+    const gpu::TextureSamplerBinding sources[] = {{depth, *draw.pointClamp},
+                                                  {m_bed, m_bedSampler},
+                                                  {m_surf[m_surfIndex], m_floorSampler},
+                                                  draw.shadowMap,
+                                                  draw.weatherMaps,
+                                                  draw.skyCube,
+                                                  shelterBinding(),
+                                                  faces ? gpu::TextureSamplerBinding{*draw.normals, *draw.pointClamp}
+                                                        : draw.weatherMaps};
+    pass.bindPipeline(m_stonePipeline);
+    pass.bindSamplers(kFragment, 0, sources);
+    pass.pushUniforms(kFragment, 1, wd);
+    pass.draw(3);
+    pass.end();
+    return true;
 }
 
 void WaterRenderer::mapForRays(gpu::CommandBuffer& commands, const water::WaterDesc& desc, const Frame& frame,
@@ -1191,10 +1361,12 @@ std::array<bool, WaterRenderer::kBedLayers> WaterRenderer::prepareBed(const wate
         return stale;
     }
     const auto n = std::uint32_t(detailOf(quality).bed);
-    if (!m_bed || m_bed.desc().width != n) {
+    const TextureFormat format = m_surfOn && !desc.bounded() ? kShoreFormat : kBedFormat;
+    if (!m_bed || m_bed.desc().width != n || m_bed.desc().format != format) {
         m_bedLayers = {};
+        m_bed = {};
         Result<gpu::Texture> map = m_device->createTexture({.type = gpu::TextureType::Texture2DArray,
-                                                            .format = kBedFormat,
+                                                            .format = format,
                                                             .usage = TextureUsage::ColorTarget | TextureUsage::Sampled,
                                                             .width = n,
                                                             .height = n,
@@ -1249,6 +1421,46 @@ glm::mat4 WaterRenderer::bedViewProj(int layer) const {
 bool WaterRenderer::resolveBed(gpu::CommandBuffer& commands, int layer, const gpu::Sampler& pointClamp) {
     if (!m_bed || !m_bedDepth) return false;
     const gpu::ColorTarget target{.texture = m_bed, .layer = std::uint32_t(layer), .load = gpu::LoadOp::DontCare};
+    if (m_bed.desc().format == kShoreFormat) {
+        // With surf the layer also knows its shores. They are measured on half the texels of a fine map.
+        const std::uint32_t n = std::min(m_bed.desc().width, 512u);
+        if (!m_shoreRows || m_shoreRows.desc().width != n) {
+            Result<gpu::Texture> rows =
+                m_device->createTexture({.format = kShoreFormat,
+                                         .usage = TextureUsage::ColorTarget | TextureUsage::Sampled,
+                                         .width = n,
+                                         .height = n,
+                                         .name = "render water shore rows"});
+            if (!rows) {
+                log::error("render", "water's shores ({} x {}): {}; no surf", n, n, rows.error());
+                m_surfPipeline = {};
+                return false;
+            }
+            m_shoreRows = std::move(*rows);
+        }
+        shader::WaterShoreUniforms shore{};
+        const float texel = m_bedWanted[std::size_t(layer)].square.side / float(n);
+        shore.step = glm::vec4(1.0f / float(n), 0.0f, texel, 0.0f);
+        const gpu::ColorTarget rowsTarget{.texture = m_shoreRows, .load = gpu::LoadOp::DontCare, .cycle = true};
+        gpu::RenderPass rows = commands.beginRenderPass({&rowsTarget, 1});
+        if (!rows) return false;
+        rows.bindPipeline(m_shoreRowsPipeline);
+        rows.bindSampler(kFragment, 0, {m_bedDepth, pointClamp});
+        rows.pushUniforms(kFragment, 1, shore);
+        rows.draw(3);
+        rows.end();
+        gpu::RenderPass pass = commands.beginRenderPass({&target, 1});
+        if (!pass) return false;
+        shore.step = glm::vec4(0.0f, 1.0f / float(n), texel, 0.0f);
+        const gpu::TextureSamplerBinding sources[] = {{m_shoreRows, pointClamp}, {m_bedDepth, pointClamp}};
+        pass.bindPipeline(m_shorePipeline);
+        pass.bindSamplers(kFragment, 0, sources);
+        pass.pushUniforms(kFragment, 1, shore);
+        pass.draw(3);
+        pass.end();
+        m_bedLayers[std::size_t(layer)] = m_bedWanted[std::size_t(layer)];
+        return true;
+    }
     gpu::RenderPass pass = commands.beginRenderPass({&target, 1});
     if (!pass) return false;
     pass.bindPipeline(m_bedPipeline);
@@ -1492,13 +1704,14 @@ bool WaterRenderer::draw(gpu::CommandBuffer& commands, const gpu::Texture& hdr, 
                                              {draw.behindNear ? m_far : m_behind, *draw.linearClamp},
                                              {draw.behindNear ? m_farDepth : m_behindDepth, *draw.pointClamp},
                                              {m_trailHistory ? m_trail[m_trailIndex] : m_behind, *draw.linearClamp},
-                                             shelterBinding()};
+                                             shelterBinding(),
+                                             {m_surfHistory ? m_surf[m_surfIndex] : m_behind, *draw.linearClamp}};
     if (desc.bounded()) textures[11] = {tracedFloor ? draw.tracedFloor : gpu::TextureRef(m_behind), m_floorSampler};
     const auto bindSurface = [&](gpu::RenderPass& surface) {
         surface.bindPipeline(desc.bounded()        ? m_boundedPipeline
                              : wd.hullCentre.w > 0 ? m_hullPipeline
                                                    : m_drawPipeline);
-        surface.bindSamplers(kFragment, 0, std::span(textures).first(desc.bounded() ? 12 : 15));
+        surface.bindSamplers(kFragment, 0, std::span(textures).first(desc.bounded() ? 12 : 16));
         surface.pushUniforms(kFragment, 2, *draw.lights);
     };
     // Use the surface shader itself so the rays see the same FFT, rain and wake slopes as the colour pass.

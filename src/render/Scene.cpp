@@ -739,6 +739,41 @@ void Scene::setWater(const water::WaterDesc& water) { m_impl->water = water; }
 void Scene::clearWater() { m_impl->water.reset(); }
 void Scene::setWaterShelter(const water::ShelterField& shelter) { m_impl->waterShelter = shelter; }
 const water::ShelterField& Scene::waterShelter() const { return m_impl->waterShelter; }
+void Scene::setWaterSurf(const water::Surf& surf) {
+    if (!surf.places().empty()) m_impl->waterSurf = true;
+    if (surf.count() < m_impl->surfSerial) m_impl->surfSerial = 0; // another water::Surf
+    for (const water::SurfBlow& blow : surf.blows()) {
+        if (blow.serial <= m_impl->surfSerial) continue;
+        m_impl->surfSerial = blow.serial;
+        burstWater({.position = blow.position,
+                    .out = blow.out,
+                    .way = blow.way,
+                    .halfLength = blow.halfLength,
+                    .speed = blow.speed,
+                    .volume = blow.volume,
+                    .time = blow.time,
+                    .seed = blow.serial});
+    }
+}
+void Scene::clearWaterSurf() {
+    m_impl->waterSurf = false;
+    m_impl->surfSerial = 0;
+    m_impl->bursts.clear();
+}
+bool Scene::waterSurf() const { return m_impl->waterSurf; }
+
+void Scene::burstWater(const WaterBurst& burst) {
+    if (!(burst.speed > 0.0f && burst.halfLength > 0.0f && burst.volume > 0.0f)) return;
+    auto& bursts = m_impl->bursts;
+    if (bursts.size() >= detail::kMostBursts) bursts.erase(bursts.begin());
+    bursts.push_back(burst);
+    WaterBurst& added = bursts.back();
+    const float length = glm::length(burst.out);
+    added.out = length > 1e-6f ? burst.out / length : glm::vec2(1.0f, 0.0f);
+    const float way = glm::length(burst.way);
+    added.way = way > 1e-6f ? burst.way / way : glm::vec3(0.0f, 1.0f, 0.0f);
+}
+
 const water::WaterDesc* Scene::water() const { return m_impl->water ? &*m_impl->water : nullptr; }
 
 WakeId Scene::addWake(const WakeDesc& desc) { return m_impl->wakes.add({desc}); }
