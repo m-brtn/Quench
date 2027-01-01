@@ -412,7 +412,8 @@ QUENCH_TEST(renderer_water_burst_rises_and_falls) {
                 double(kFast), double(heights[0]), double(heights[1]), double(heights[2]), double(heights[3]),
                 double(heights[4]), double(heights[5]), double(heights[6]));
     CHECK(heights[0] < heights[1] && heights[1] < heights[2], "it rises");
-    CHECK(highest > 2.0f && highest < kFast * kFast / 19.62f + 0.6f, "no higher than its speed: %.1f m",
+    // The finest of it leaves a fifth faster than the sheet.
+    CHECK(highest > 2.0f && highest < 1.44f * kFast * kFast / 19.62f + 0.6f, "no higher than its speed: %.1f m",
           double(highest));
     CHECK(heights[6] < 0.6f * highest, "it falls back: %.1f m of %.1f", double(heights[6]), double(highest));
     pair(kAway, 0.6, with, without);

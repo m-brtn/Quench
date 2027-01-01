@@ -21,11 +21,15 @@ struct QUENCH_ALIGN16 SurfUniforms {
     float4 wind;   // xyz: the wind in the burst's frame (m/s), w: how far the sheet fans out (a share of its speed)
     float4 low;    // xyz: the box that holds it now, in its frame (m), w: looks for the sheet's front
     float4 high;   // w: looks into the sheet from there
-    float4 look;   // x: how white the foam on the sea is, y: how wide the clumps of the sheet are (m)
+    float4 look;   // x: how white the foam on the sea is, y: how wide the clumps of the sheet are (m), z: how far away the
+                   // places are that the sums count from (m, the same for all bursts of a frame), w: how wide a hole of its
+                   // net is (m)
     float4 fan;    // x: the middle of the directions that the water flies in (rad, 0 out to sea, a quarter turn up),
                    // y: how far they go to each side (rad), z: how long the top of the sheet is in the air (s), w: how
                    // far under the sea the line lies that it seems to come from (m)
     float4 sums;   // the targets that the bursts are added up in: width, height, 1 / width, 1 / height
+    float4 net;    // the net of threads: knots along the line, up the sheet and from sheet to sheet
+    float4 field;  // the target that the drops are added up in: width, height, 1 / width, 1 / height
     float4 sea;    // rgb: what the sea takes of the light (1/m), w: turns of the noise that lays the sheet's lobes (1/m)
 };
 

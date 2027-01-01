@@ -3629,9 +3629,14 @@ float4 water_surf_fs(FullscreenOut i) : SV_Target0 {
     }
     // The foam comes with the crest, and the more the faster it climbs over what still runs down.
     const float risen = max(high - sheet, 0.0) / max(dt, 1e-3);
-    const float comes = lies * clamp(lerp(0.42, 0.95, big) + lerp(1.0, 0.45, big) * high / (0.5 * tall + 0.08) +
+    float comes = lies * clamp(lerp(0.42, 0.95, big) + lerp(1.0, 0.45, big) * high / (0.5 * tall + 0.08) +
                                          0.40 * risen / (0.4 + 1.6 * root),
                                      0.0, 1.15);
+    // What runs down bared stone has no depth to keep its bubbles: it is clear within half a second, and white only
+    // where a blow lands on it.
+    const float bared = near ? smoothstep(0.02, 0.30, -shore.x - high) : 0.0;
+    foam.x *= 1.0 - saturate(dt * 4.5) * bared;
+    comes *= 1.0 - bared;
     foam.x = max(foam.x, max(comes, white));
     foam.y = max(foam.y, max(0.42 * comes * smoothstep(0.20, 1.5, tall), 0.50 * white));
     // What was thrown far up comes down faster than what the wave has carried there, and a steep face drains in falls for
@@ -3803,8 +3808,10 @@ float4 water_stone_fs(FullscreenOut i) : SV_Target0 {
                                       float2(1.7, 1.7),  float2(-1.7, 1.7), float2(1.7, -1.7), float2(-1.7, -1.7)};
     float2 falls = float2(0.0, 0.0); // how the ground falls away there, over the facets of its stones
     float around = 0.0;              // and how high it stands there on average
+    float ring[8];
     [unroll] for (int k = 0; k < 8; ++k) {
         const float h = -waterBedDepth(stoneBedTex, stoneBedSampler, P.xz + span * kAround[k]);
+        ring[k] = h;
         low = min(low, h);
         top = max(top, h);
         around += 0.125 * h;
@@ -3871,11 +3878,11 @@ float4 water_stone_fs(FullscreenOut i) : SV_Target0 {
     [branch] if (bare > 0.01 && left.r > 0.02) {
         const float3 down = normalize(float3(falls.x, -dot(falls, falls) - 0.05, falls.y));
         const float turn = 0.55 * quenchFrame.cameraPos.w, seen = 1.0 - smoothstep(0.05, 0.16, pixel);
-        // On a steep face it climbs as one torn body and comes down in falls. They keep to their places on the stone, side by
-        // side, and grow thin as the sheet drains, while their lumps run down in them.
+        // On a steep face it climbs as one torn body. As soon as the wave drops away from under it, the white breaks into a
+        // few threads and is gone: what still runs down is clear.
         const float steep = smoothstep(0.30, 0.72, 1.0 - rsqrt(1.0 + dot(falls, falls)));
-        const float falling = steep * smoothstep(0.10, 0.70, hangs / (0.35 + 0.15 * waterTall));
-        const float3 drawn = float3(1.0, lerp(1.0, lerp(0.75, 0.24, falling), steep), 1.0);
+        const float left_ = smoothstep(0.0, 0.22, hangs / (0.35 + 0.30 * waterTall)), clears = steep * left_;
+        const float3 drawn = float3(1.0, lerp(1.0, lerp(0.75, 0.30, clears), steep), 1.0);
         // What is finer than the pixel stands for its mean.
         const float3 shown = 1.0 - smoothstep(0.25, 0.60, pixel * float3(2.3, 6.1, 16.0));
         float torn = 0.0, web = 0.0, even = 0.0;
@@ -3892,30 +3899,73 @@ float4 water_stone_fs(FullscreenOut i) : SV_Target0 {
                        (0.45 + 0.55 * stoneNoise(p * 12.0 + 3.0));
         }
         torn *= rsqrt(even); // as rough halfway between two turns as in the middle of one
-        [branch] if (falling > 0.0) {
-            const float3 bent = 0.5 * float3(stoneNoise(P * 0.9 + 21.0) - 0.5, 0.0, stoneNoise(P * 0.9 + 47.0) - 0.5);
-            const float3 p = (P + bent) * float3(1.0, 0.15, 1.0);
-            const float2 told = 1.0 - smoothstep(0.25, 0.60, pixel * float2(3.4, 9.5));
-            const float bed = 0.55 * told.x * (stoneNoise(p * 3.4 + 5.0) - 0.5) + 0.45 * told.y * (stoneNoise(p * 9.5 + 29.0) - 0.5);
-            torn = lerp(torn, 0.55 * torn + 0.85 * bed, falling);
-        }
         torn += 0.5;
         web = lerp(0.22, web, seen) * (1.0 - steep);
         // Lower than the stones around it: a joint.
         const float joint = smoothstep(0.03, 0.40, around - high);
         const float under = saturate((left.b - high) / (0.25 + 0.6 * max(left.b, 0.0)));
         const float body = saturate(left.r) * (0.45 + 0.55 * under) *
-                               lerp(0.60 + 0.40 * saturate(N.y), lerp(1.15, 0.72, falling), steep) +
-                           0.30 * joint * (1.0 - steep);
-        // The water gathers where the rock leads it: here a broad fall, there a few threads, and between them none.
-        const float leads = 0.24 * (stoneNoise(float3(P.x * 0.42, P.y * 0.06, P.z * 0.42) + 61.0) - 0.5) +
-                            0.20 * (stoneNoise(float3(P.x * 1.1, P.y * 0.12, P.z * 1.1) + 83.0) - 0.5);
-        const float from = lerp(0.98 - 0.95 * body, 0.73 - 0.60 * body - leads * (0.3 + 0.7 * falling), steep);
+                               lerp(0.60 + 0.40 * saturate(N.y), 1.15 * (1.0 - clears), steep) +
+                           0.30 * joint * (1.0 - steep) * (1.0 - left_);
+        const float from = lerp(0.98 - 0.95 * body, 0.73 - 0.60 * body + 0.30 * clears, steep);
         const float over = lerp(1.30 - 0.90 * body, from + 0.20 + 0.15 * smoothstep(0.03, 0.20, pixel), steep);
         const float thrown = smoothstep(from, over, torn + 0.30 * web);
-        const float drains = joint * (1.0 - steep) * smoothstep(0.30, 0.75, left.r + 0.9 * (torn - 0.5)) * (0.35 + 0.65 * web);
-        white = saturate(max(sheet * max(thrown, 0.55 * web * saturate(1.6 * left.r)), shore.w * bare * wet * drains)) * 0.95;
+        // On an upright face it is white only where the sea still beats against it.
+        const float beats = 1.0 - steep * smoothstep(0.10, 0.40, high - sea);
+        white = saturate(sheet * max(thrown, 0.55 * web * saturate(1.6 * left.r))) * lerp(0.90, 0.45, left_) * beats;
         thick = lerp(lerp(0.62, 1.10, smoothstep(0.30, 0.66, torn)), lerp(0.50, 1.06, smoothstep(from, from + 0.38, torn)), steep);
+    }
+    // The clear water on it runs down in folds of its own, drawn out along its way, and gathers where the rock leads it. They
+    // mirror the sky and the sun in short strokes that move. The stone shows through.
+    const float leaves = sheet * smoothstep(0.02, 0.25, hangs);
+    const float runs = leaves * (1.0 - white) * (1.0 - smoothstep(0.03, 0.10, pixel));
+    const float3 down = normalize(float3(falls.x, -dot(falls, falls) - 0.05, falls.y));
+    // Only where much of it meets it stays deep and fast enough to be white: in the clefts between stones, as thin cords
+    // that one can see through, until the sheet has run out. An even cliff has none: painted on it they look like strokes.
+    [branch] if (leaves > 0.01 && white < 0.9 && pixel < 0.16) {
+        const float2 side = normalize(float2(-falls.y, falls.x) + 1e-4);
+        float beside = 0.0, counted = 0.0;
+        [unroll] for (int k = 0; k < 8; ++k) {
+            const float aside = dot(normalize(kAround[k]), side);
+            beside += aside * aside * ring[k];
+            counted += aside * aside;
+        }
+        const float upright = smoothstep(0.30, 0.72, 1.0 - rsqrt(1.0 + dot(falls, falls)));
+        // How deep it lies between the stones to both sides, and not merely under the edge of one.
+        const float cleft = smoothstep(0.16, 0.60, beside / counted - max(high, -shore.x)) * (1.0 - upright);
+        const float drawn = cleft * smoothstep(0.0, 0.5, hangs) * saturate(0.4 + 0.3 * waterTall);
+        [branch] if (drawn > 0.02) {
+            const float turn = 0.8 * quenchFrame.cameraPos.w;
+            float rope = 0.0, even = 0.0;
+            [unroll] for (int j = 0; j < 2; ++j) {
+                const float phase = frac(turn + 0.5 * float(j)), part = 1.0 - abs(2.0 * phase - 1.0);
+                const float3 q = (P - down * (2.6 * (phase - 0.5))) * float3(15.0, 2.2, 15.0) +
+                                 float3(0.0, 0.0, 7.3 * float(j) + 3.9 * fmod(floor(turn + 0.5 * float(j)), 16.0));
+                rope += part * (0.62 * (stoneNoise(q) - 0.5) + 0.38 * (stoneNoise(q * 2.3 + 9.0) - 0.5));
+                even += part * part;
+            }
+            rope = 0.5 + rope * rsqrt(even) * (1.0 - smoothstep(0.03, 0.09, pixel));
+            // Strands a few centimetres thick with the stone between them, the fewer the less still comes.
+            const float seen = smoothstep(0.80 - 0.26 * drawn, 1.02 - 0.26 * drawn, rope + 0.10);
+            const float strands = 0.50 * seen * leaves;
+            thick = lerp(thick, lerp(0.70, 0.95, smoothstep(0.45, 0.80, rope)), saturate(strands / max(strands + white, 1e-3)));
+            white = max(white, strands);
+        }
+    }
+    [branch] if (runs > 0.01) {
+        const float turn = 0.62 * quenchFrame.cameraPos.w;
+        const float leads = stoneNoise(P * float3(2.6, 0.35, 2.6) + 61.0);
+        float3 folds = float3(0.0, 0.0, 0.0);
+        [unroll] for (int j = 0; j < 2; ++j) {
+            const float phase = frac(turn + 0.5 * float(j)), part = 1.0 - abs(2.0 * phase - 1.0);
+            const float3 q = (P - down * (3.0 * (phase - 0.5))) * float3(8.5, 0.95, 8.5) +
+                             float3(0.0, 0.0, 9.1 * float(j) + 3.7 * fmod(floor(turn + 0.5 * float(j)), 16.0));
+            const float here = stoneNoise(q);
+            folds += part * float3(stoneNoise(q + float3(0.4, 0, 0)) - here, 0.4 * (stoneNoise(q + float3(0, 0.4, 0)) - here),
+                                   stoneNoise(q + float3(0, 0, 0.4)) - here);
+        }
+        folds *= 2.6 * runs * smoothstep(0.30, 0.70, leads);
+        N = normalize(N - (folds - N * dot(N, folds)));
     }
     // White water has folds of its own. The stone's do not show through it.
     const float3 face = normalize(lerp(N, normalize(float3(falls.x, 1.0, falls.y)), 0.75));
@@ -3934,19 +3984,19 @@ float4 water_stone_fs(FullscreenOut i) : SV_Target0 {
     const float keeps = lerp(1.0, 0.44, wet);
     const float3 R = reflect(-V, N);
     // Full shine only under the sheet: what has run off leaves damp stone. The grain that is not seen makes it duller.
-    const float rough = lerp(0.68, lerp(0.50, 0.22, sheet), grain);
+    const float rough = lerp(lerp(0.68, lerp(0.50, 0.22, sheet), grain), 0.30, runs);
     film *= lerp(0.55, 1.0, sheet);
     const float fresnel = 0.02 + 0.98 * pow(1.0 - saturate(dot(N, V)), 5.0);
     // What lies flat mirrors the sky. A face or an edge that looks along the ground mirrors stone and water, and its rim
     // must not shine like a drawn line. The bed map says how flat: the normals of a coarse mesh are bent round its
     // corners, and its faces would each have a shine of their own.
     const float lies = min(N.y, rsqrt(1.0 + dot(falls, falls)));
-    const float open = lerp(0.10, 1.0, smoothstep(0.0, 0.7, R.y) * smoothstep(0.15, 0.7, lies));
+    const float open = lerp(lerp(0.10, 0.45, runs), 1.0, smoothstep(0.0, 0.7, R.y) * smoothstep(0.15, 0.7, lies));
     const float3 up = normalize(float3(R.x, abs(R.y) + 0.05, R.z));
     float3 shine = quenchSkyReflection(stoneSkyCube, stoneSkySampler, up, rough) * (min(fresnel, 0.34) * open * film);
     const float3 H = normalize(L + V);
     const float a2 = rough * rough * rough * rough, nh = saturate(dot(N, H)), q = nh * nh * (a2 - 1.0) + 1.0;
-    shine += sun * (NdotL * min(a2 / (QUENCH_PI * q * q), 12.0) * 0.02 * film * film);
+    shine += sun * (NdotL * min(a2 / (QUENCH_PI * q * q), lerp(12.0, 2.5, runs)) * 0.02 * film * film);
     const float3 froth =
         wd.foam.rgb * ((sun * ((0.28 + 0.74 * saturate(dot(face, L))) / QUENCH_PI) + ambient) * thick);
     const float cover = saturate(white * min(wd.foam.w, 1.2));

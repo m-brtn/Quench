@@ -56,17 +56,20 @@ public:
     void release() {
         m_image = {};
         m_sums = {};
+        m_field = {};
     }
 
 private:
     bool makeNoise(gpu::CommandBuffer& commands);
+    bool makePieces(gpu::CommandBuffer& commands);
 
     gpu::Device* m_device = nullptr;
-    gpu::GraphicsPipeline m_sumPipeline, m_shadePipeline;
+    gpu::GraphicsPipeline m_sumPipeline, m_shadePipeline, m_dropPipeline;
     gpu::Sampler m_sampler, m_clamp; // trilinear, repeating and clamped
-    gpu::Texture m_noise;
+    gpu::Texture m_noise, m_pieces; // m_pieces: torn water, eight pieces by four
     gpu::Texture m_image; // the frame, when TAA keeps its own
     std::array<gpu::Texture, 4> m_sums; // the bursts added up, at half the image's size
+    gpu::Texture m_field;               // and their drops, at its full size
     std::future<std::vector<float>> m_fields; // of the noise, before it is uploaded
     bool m_noiseFailed = false;
 };
