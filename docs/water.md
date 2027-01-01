@@ -601,7 +601,8 @@ Nothing runs on a timer. Each piece follows the game's `water::Surface` in front
 ground leaves of the waves. A crest strikes where the surface has come up fast from a trough, its water runs at the stone
 and its rise slows down. So a sea that leaves the shore gives no blow, a lee gives none, a clock that stands still gives
 none, and the same steps of time give the same blows. A sea that is swapped for another between two frames, or a lee that
-comes or goes at once, moves the whole surface. That is no wave, and the look at the crest starts anew.
+comes or goes at once, moves the whole surface. That is no wave, and the look at the crest starts anew. Where the sea is
+another in every frame, only a surface that jumps does that.
 
 | `water::SurfBlow` | |
 |---|---|
@@ -629,7 +630,8 @@ strikes close beside another within 0.45 s belongs to it and adds half of its wa
 
 The **run-up** is the height of the wave times `climbs`: 1.25 on rubble that lets water in, 1.7 on bare steep rock, 1.3 at a
 wall and less on ground that hardly counts as steep. `SurfDesc::reflects` and `ShelterBarrier::reflects` tell rubble (0.35 and
-less) from rock (0.5 and more). The water then drains more slowly than the wave falls. The numbers come from
+less) from rock (0.5 and more). What a [shelter](#shelter)'s field adds before a wall that sends waves back does not count.
+The water then drains more slowly than the wave falls. The numbers come from
 [EurOtop 2018](https://overtopping-manual.com/assets/downloads/EurOtop_II_2018_Final_version.pdf) (equations 6.1, 5.6 and
 7.24), which has the run-up that two waves in a hundred pass. For the run-up of a single wave it is divided here by the height
 that two waves in a hundred pass, 1.4 times the significant one.
@@ -2084,8 +2086,8 @@ Tests:
   `renderer_path_tracer_water_in_a_lee`: the drawn surface stands where `water::Surface` has it, and a field of whole shares
   and no field give the same picture.
 - `water.water_surf_*` (`tests/water/SurfTests.cpp`, headless): blows where a crest comes and nowhere else, the run-up against
-  EurOtop, other seas and lees from one frame to the next, `SurfDesc::lets`, faces inside other walls, the same blows at
-  three frame rates and the costs. `render.renderer_water_surf_*`, `renderer_water_burst_*`,
+  EurOtop, other seas and lees from one frame to the next, a wind that freshens in every frame, `SurfDesc::lets`, faces
+  inside other walls, the same blows at three frame rates and the costs. `render.renderer_water_surf_*`, `renderer_water_burst_*`,
   `renderer_path_tracer_water_bursts` and `renderer_water_motion_follows_the_waves` (`tests/render/SurfRenderTests.cpp`): what
   switches the surf on and off, the foam at a wall, the wet stone, the thrown water, the frame of the first burst, the bed map that
   an instance leaves, a wake beside a quay, and the surface's motion vectors against the waves on the processor.

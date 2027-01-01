@@ -806,10 +806,11 @@ QUENCH_TEST(renderer_water_surf_keeps_a_wake_at_a_quay) {
     Result<gpu::Texture> target = makeTarget(device);
     REQUIRE(target, "%s", target.error().c_str());
     const Coast coast;
-    const float kEye = 1.5f, kAway = 9.0f, kCourse = -1.5f;
-    // The water from 5 m before the quay up to it fills the picture.
+    // Far enough off that a pixel is long on the water: an edge that grows with it would take the wake. From 9 m it
+    // would not show.
+    const float kEye = 1.5f, kAway = 20.0f, kCourse = -1.2f;
     View view{.view = glm::lookAt(glm::vec3(0.0f, kEye, -kAway), glm::vec3(0.0f, 0.0f, -1.5f), glm::vec3(0, 1, 0)),
-              .fovY = 0.22f,
+              .fovY = 0.12f,
               .nearPlane = 0.1f};
     std::vector<Rgba8> pictures[2][2]; // without and with surf: still water, the wake
     for (const bool surfs : {false, true}) {
@@ -839,8 +840,8 @@ QUENCH_TEST(renderer_water_surf_keeps_a_wake_at_a_quay) {
         for (int y = 0; y < int(kSize); ++y)
             for (int x = 0; x < int(kSize); ++x)
                 white[k] += light(at(pictures[k][1], x, y)) > light(at(pictures[k][0], x, y)) + 25 ? 1 : 0;
-    std::printf("  the foam of a boat 1.5 m from a quay, from an eye at 1.5 m: %d pixels, %d with surf\n", white[0],
-                white[1]);
+    std::printf("  the foam of a boat 1.2 m from a quay, from an eye 20 m off and 1.5 m up: %d pixels, %d with surf\n",
+                white[0], white[1]);
     CHECK(white[0] > kPixels / 20, "a wake of foam: %d pixels", white[0]);
     CHECK(float(white[1]) > 0.85f * float(white[0]), "the surf leaves it: %d of %d pixels", white[1], white[0]);
 }

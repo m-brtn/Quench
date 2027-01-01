@@ -269,8 +269,8 @@ struct WaterStrike {
 };
 
 // Water that a blow throws into the air (Scene::burstWater): a crest against a rock or a wall, a hull that lands beside
-// one. It springs from a line on the water as a sheet with threads and drops in it, rises and falls back, and the wind
-// takes its mist. Its looks follow from these numbers and its age alone.
+// one. It springs from a line on the water as a sheet of clumps, rises, tears and falls back, and the wind takes its
+// mist. Its looks follow from these numbers and its age alone.
 struct WaterBurst {
     glm::vec3 position{0.0f};        // the middle of the line (world, m), on the water
     glm::vec2 out{1.0f, 0.0f};       // world xz, across the line: away from what was struck
