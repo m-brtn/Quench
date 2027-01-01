@@ -271,9 +271,9 @@ QUENCH_TEST(renderer_water_surf_breaks_at_a_wall) {
     const int near = whiter(open.picture, plain, -5.0f, 0.0f), far = whiter(open.picture, plain, -31.0f, -24.0f);
     const int nearLee = whiter(lee.picture, still, -5.0f, 0.0f), repeated = changed(open.picture, again.picture, 0);
     const int darkened = changed(lee.picture, still, 12, 0, rowOf(-1.0f));
-    std::printf("  %d blows in %.0f s, %u bursts and %u drops at the end; whiter pixels within 5 m of the wall %d, out "
+    std::printf("  %d blows in %.0f s, %u bursts at the end; whiter pixels within 5 m of the wall %d, out "
                 "at sea %d, in a lee of 3 %% %d with %d blows; run again %d pixels differ\n",
-                open.blows, kSeconds, open.stats.waterBursts, open.stats.waterBurstDrops, near, far, nearLee, lee.blows,
+                open.blows, kSeconds, open.stats.waterBursts, near, far, nearLee, lee.blows,
                 repeated);
     CHECK(open.stats.waterSurf, "drawn with surf");
     CHECK(open.blows > 0, "crests strike the wall: %d blows", open.blows);
@@ -352,7 +352,7 @@ QUENCH_TEST(renderer_water_surf_wets_the_stone) {
 }
 
 // What a blow throws up (Scene::burstWater) rises, falls back and is gone, with the same picture for the same age. What
-// stands before it hides it, and from afar the blow is there without its drops.
+// stands before it hides it, and from afar it is as big and as white.
 QUENCH_TEST(renderer_water_burst_rises_and_falls) {
     QUENCH_GPU_DEVICE(device);
     Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::High));
@@ -405,8 +405,7 @@ QUENCH_TEST(renderer_water_burst_rises_and_falls) {
         heights[i] = heightOf(with, without);
         if (i == 2) atTop = with;
         if (i == 1)
-            CHECK(renderer->stats().waterBursts == 1 && renderer->stats().waterBurstDrops > 1000,
-                  "one burst with its drops: %u, %u", renderer->stats().waterBursts, renderer->stats().waterBurstDrops);
+            CHECK(renderer->stats().waterBursts == 1, "one burst: %u", renderer->stats().waterBursts);
     }
     const float highest = *std::max_element(heights, heights + 7);
     std::printf("  thrown with %.0f m/s: %.1f, %.1f, %.1f, %.1f, %.1f, %.1f, %.1f m after 0.1 to 2.3 s\n",
@@ -422,13 +421,11 @@ QUENCH_TEST(renderer_water_burst_rises_and_falls) {
     CHECK(changed(with, without, 0) == 0 && renderer->stats().waterBursts == 0, "gone: %d pixels",
           changed(with, without, 0));
 
-    // From 15 times as far, in a picture of the same size: as much white water, and no drops.
+    // From 15 times as far, in a picture of the same size: as much white water.
     pair(kAway, 0.5, with, without);
     const int near = changed(with, without, 12);
     pair(kAway * 15.0f, 0.5, with, without);
     const int far = changed(with, without, 12);
-    CHECK(renderer->stats().waterBursts == 1 && renderer->stats().waterBurstDrops == 0, "no drops from afar: %u, %u",
-          renderer->stats().waterBursts, renderer->stats().waterBurstDrops);
     CHECK(far > near / 2 && far < near * 2, "the same blow from %.0f m: %d pixels, from %.0f m %d",
           double(kAway * 15.0f), far, double(kAway), near);
 
@@ -482,9 +479,8 @@ QUENCH_TEST(renderer_water_burst_budget) {
                           .seed = std::uint32_t(i)});
     const std::vector<Rgba8> full = renderOnce(device, *renderer, scene, view, *target);
     const RenderStats stats = renderer->stats();
-    std::printf("  200 blows at Medium: %u drawn with %u drops\n", stats.waterBursts, stats.waterBurstDrops);
-    CHECK(stats.waterBursts > 10 && stats.waterBursts <= 24, "%u bursts drawn of 200", stats.waterBursts);
-    CHECK(stats.waterBurstDrops > 1000 && stats.waterBurstDrops <= 32000, "%u drops", stats.waterBurstDrops);
+    std::printf("  200 blows at Medium: %u drawn\n", stats.waterBursts);
+    CHECK(stats.waterBursts > 10 && stats.waterBursts <= 32, "%u bursts drawn of 200", stats.waterBursts);
     CHECK(changed(full, calm, 12) > kPixels / 20, "in the picture: %d pixels", changed(full, calm, 12));
     scene.clearWaterSurf();
     const std::vector<Rgba8> after = renderOnce(device, *renderer, scene, view, *target);

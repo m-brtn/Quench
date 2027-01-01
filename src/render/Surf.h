@@ -1,9 +1,8 @@
 #pragma once
 
 // The water that blows throw into the air (Scene::burstWater, Scene::setWaterSurf; docs/water.md, "Surf on rocks and
-// walls"): each burst is a march through a box around it and a number of drops, both found from the burst's age alone.
-// The marches are added up in targets of half the image's size and shaded once. Drawn after TAA and upscaling, before
-// the rain.
+// walls"): each burst is a march through a box around it, found from the burst's age alone. They are added up in targets
+// of half the image's size and shaded once. Drawn after TAA and upscaling, before the rain.
 
 #include "shaders/SurfUniforms.h"
 
@@ -63,7 +62,7 @@ private:
     bool makeNoise(gpu::CommandBuffer& commands);
 
     gpu::Device* m_device = nullptr;
-    gpu::GraphicsPipeline m_sumPipeline, m_shadePipeline, m_dropPipeline;
+    gpu::GraphicsPipeline m_sumPipeline, m_shadePipeline;
     gpu::Sampler m_sampler, m_clamp; // trilinear, repeating and clamped
     gpu::Texture m_noise;
     gpu::Texture m_image; // the frame, when TAA keeps its own

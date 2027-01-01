@@ -1361,7 +1361,6 @@ public:
         if (name == "water_shelter") return double(m_stats.waterShelter);
         if (name == "water_surf") return m_stats.waterSurf ? 1.0 : 0.0;
         if (name == "water_bursts") return double(m_stats.waterBursts);
-        if (name == "water_burst_drops") return double(m_stats.waterBurstDrops);
         if (name == "surf_places") return m_surf ? double(m_surf->places().size()) : 0.0;
         if (name == "surf_blows") return m_surf ? double(m_surf->count()) : 0.0;
         if (name == "surf_hardest") return double(m_hardest); // m/s, of the blows since the surf was switched on

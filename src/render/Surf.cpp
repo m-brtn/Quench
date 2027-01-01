@@ -33,15 +33,13 @@ constexpr float kFan = 0.22f;
 struct Detail {
     std::uint32_t bursts; // drawn in a frame
     float looks, into, mist; // of a line of sight for the sheet's front, from there into it and into the mist, at most
-    float drops;          // of a burst close by
-    float allDrops;       // of all bursts in a frame
 };
 
 Detail detailOf(Water quality) {
     switch (quality) {
-    case Water::Low: return {16, 5.0f, 4.0f, 2.0f, 0.0f, 0.0f};
-    case Water::High: return {48, 8.0f, 6.0f, 3.0f, 0.0f, 0.0f};
-    default: return {32, 6.0f, 5.0f, 2.0f, 0.0f, 0.0f};
+    case Water::Low: return {16, 5.0f, 4.0f, 2.0f};
+    case Water::High: return {48, 8.0f, 6.0f, 3.0f};
+    default: return {32, 6.0f, 5.0f, 2.0f};
     }
 }
 
@@ -190,13 +188,7 @@ bool SurfRenderer::init(gpu::Device& device, gpu::TextureFormat hdrFormat, std::
         !make(m_shadePipeline, {.vertexShader = shaders::render_frame.find("fullscreen_vs"),
                                 .fragmentShader = set.find("surf_shade_fs"),
                                 .colorTargets = {&target, 1},
-                                .name = "render surf shade"}) ||
-        !make(m_dropPipeline, {.vertexShader = set.find("surf_drop_vs"),
-                               .fragmentShader = set.find("surf_drop_fs"),
-                               .primitive = gpu::PrimitiveType::TriangleStrip,
-                               .rasterizer = {.cull = gpu::CullMode::None},
-                               .colorTargets = {&target, 1},
-                               .name = "render surf drops"})) {
+                                .name = "render surf shade"})) {
         m_sumPipeline = {};
         log::warning("render", "blows throw up no water (logged)");
         return false;
@@ -292,7 +284,6 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
 
     struct Drawn {
         shader::SurfUniforms u;
-        std::uint32_t drops;
         float away, big;    // m, pixels
         glm::vec2 from, to; // what it covers of the image (pixels)
     };
@@ -399,13 +390,9 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
         u.low = glm::vec4(low, std::round(glm::mix(5.0f, detail.looks, much)));
         u.view.z = std::round(glm::mix(2.0f, detail.mist, much));
         u.high = glm::vec4(high, std::round(glm::mix(4.0f, detail.into, much)));
-        // Drops only where one of them is about as wide as a pixel, as many as the water makes.
-        const float close = glm::smoothstep(24.0f, 7.0f, d.away - radius);
-        const float wet = std::clamp(0.25f + perMetre * half * 0.35f, 0.25f, 1.0f);
-        d.drops = top > -0.3f ? std::uint32_t(detail.drops * close * wet) : 0u;
         // Clumps of a hand's width in a slop, of half a metre and more in a big sheet.
         const float clump = std::clamp(0.21f * fast * fast / (2.0f * kGravity), 0.18f, 1.2f);
-        u.drops = glm::vec4(0.0f, 1.0f / 120.0f, frame.white, clump);
+        u.look = glm::vec4(frame.white, clump, 0.0f, 0.0f);
         const float texel = 2.0f * std::max(d.away - radius, 1.0f) / focal;
         u.view.w = texel < 0.4f * clump ? texel : 0.0f;
         drawn.push_back(d);
@@ -418,13 +405,6 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
         drawn.resize(detail.bursts);
     }
     std::sort(drawn.begin(), drawn.end(), [](const Drawn& a, const Drawn& b) { return a.away > b.away; });
-    float wanted = 0.0f;
-    for (const Drawn& d : drawn) wanted += float(d.drops);
-    const float share = std::min(detail.allDrops / std::max(wanted, 1.0f), 1.0f);
-    for (Drawn& d : drawn) {
-        d.drops = std::uint32_t(float(d.drops) * share);
-        d.u.drops.x = float(d.drops);
-    }
 
     if (frame.keepImage) {
         if (!m_image || m_image.desc().width != w || m_image.desc().height != h ||
@@ -516,17 +496,6 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
         const glm::ivec2 corner = low * 2, rest = glm::ivec2(int(w), int(h)) - corner;
         pass.setScissor({corner.x, corner.y, std::min(size.x * 2, rest.x), std::min(size.y * 2, rest.y)});
         pass.draw(3);
-        pass.setScissor({0, 0, int(w), int(h)});
-    }
-    for (const Drawn& d : drawn) {
-        if (d.drops == 0) continue;
-        pass.bindPipeline(m_dropPipeline);
-        pass.pushUniforms(kVertex, 1, d.u);
-        pass.pushUniforms(kFragment, 1, d.u);
-        pass.bindSampler(kVertex, 0, noise);
-        pass.bindSampler(kFragment, 0, depth);
-        pass.draw(4, d.drops);
-        stats.waterBurstDrops += d.drops;
     }
     pass.end();
     return image;

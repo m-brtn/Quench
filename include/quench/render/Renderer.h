@@ -436,7 +436,7 @@ struct RenderSettings {
     // The wakes of the bodies a game adds (Scene::addWake): their waves and foam in a shared local map.
     bool waterWakes = true;
     // Surf on steep shores, where the scene has it (Scene::setWaterSurf), and the water of its blows and of
-    // Scene::burstWater. Its maps, its march and its drops follow `water`.
+    // Scene::burstWater. Its maps and its marches follow `water`.
     bool waterSurf = true;
     ToneCurve toneCurve = ToneCurve::Aces;
     float vignette = 0.28f;
@@ -796,7 +796,6 @@ struct RenderStats {
     bool waterWakeMap = false;
     bool waterSurf = false;            // the sea was drawn with surf on steep shores (Scene::setWaterSurf)
     std::uint32_t waterBursts = 0;     // blows whose water was in view (Scene::burstWater)
-    std::uint32_t waterBurstDrops = 0; // and the drops drawn of them
     std::uint32_t waterShelter = 0;    // squares of the sea's shelter that it was drawn with (Scene::setWaterShelter)
     // What the sea sees behind (RenderSettings::waterNearReach; 0: one image).
     std::uint32_t waterNearInstances = 0;

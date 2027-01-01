@@ -19,11 +19,9 @@
 //
 //   surf_burst_vs/surf_sum_fs: one burst, marched within its box
 //   surf_shade_fs (a fullscreen triangle): all of them, shaded
-//   surf_drop_vs/fs: the drops that have come off the water, close by, each found from its number
 //
 // Bindings: vertex and fragment uniform slot 0 FrameUniforms, 1 SurfUniforms. Fragment of the sums 0: the depth, 1: the
 // noise. Of the shade 0: the depth, 1: the noise, 2..5: the sums, 6: the sun's shadow maps, 7: the weather's maps.
-// Vertex of the drops 0: the noise.
 
 #include "quench/Common.hlsli"
 #include "quench/Frame.hlsli"
@@ -76,8 +74,9 @@ float clumpsAt(Texture3D<float4> noise, SamplerState s, float3 origin, float oct
                out float seen) {
     const float turns = 1.0 / (4.0 * size); // the noise has four cells a side
     const float first = floor(octave), share = octave - first, flown = kFirst * exp2(first);
-    const float level = max(log2(pixel * turns * 64.0), 0.0);
-    seen = 1.0 - smoothstep(2.6, 4.6, level);
+    // Its finest grain is two pixels wide: dots of single pixels would glitter.
+    const float level = max(log2(pixel * turns * 64.0) + 0.5, 0.0);
+    seen = 1.0 - smoothstep(3.1, 5.1, level);
     [branch] if (seen <= 0.0) return 0.0;
     const float3 one = mul(kAskew, float3(origin.x, origin.y * flown, origin.z * flown));
     const float3 two = mul(kAskew, float3(origin.x, 2.0 * origin.y * flown, 2.0 * origin.z * flown));
@@ -163,7 +162,7 @@ float sheetAt(float3 q, bool clumps, out Sheet sheet) {
         // Clumps stand out of it and leave gaps between them, most of all toward the lip.
         const float3 origin = float3(w.x * half_, u * fast * cos(w.z), u * fast * sin(w.z));
         float seen;
-        const float n = clumpsAt(noiseTex, noiseSampler, origin, log2(f.x / kFirst), burst.drops.w, burst.view.w, 0.3, seen);
+        const float n = clumpsAt(noiseTex, noiseSampler, origin, log2(f.x / kFirst), burst.look.y, burst.view.w, 0.3, seen);
         g += seen * n * (0.12 + 0.14 * saturate(lip) + 0.10 * torn) * smoothstep(0.0, 0.2, sheet.age);
     }
     return g;
@@ -316,7 +315,7 @@ BurstSums surf_sum_fs(BurstVaryings i) {
             const int tries = 4 * int(burst.low.w);
             const float thick = 0.40 * fast * f.x * burst.fan.y;
             // Next to it no longer than a clump, or it would step over those that stand out of it.
-            const float least = max((s1 - s0) / float(tries), burst.view.w > 0.0 ? 0.28 * burst.drops.w : 0.15 * thick);
+            const float least = max((s1 - s0) / float(tries), burst.view.w > 0.0 ? 0.28 * burst.look.y : 0.15 * thick);
             float before = s0, s = s0 + 0.1 * least, next_ = -1.0, at = 0.0;
             for (int k = 0; k < tries && s < s1; ++k) {
                 const float g = sheetAt(eye + way * s, true, sheet);
@@ -382,7 +381,7 @@ BurstSums surf_sum_fs(BurstVaryings i) {
                 // Thrown water is as white as snow and as dense: the light goes some decimetres into it and comes back
                 // out. So it is lit like a body with a soft skin, by the slope of that skin.
                 const float3 q = eye + way * lerp(entry, front / clumped, 0.5);
-                const float h = max(0.24 * burst.drops.w, 1.5 * burst.view.w);
+                const float h = max(0.24 * burst.look.y, 1.5 * burst.view.w);
                 const float g = sheetAt(q, true, sheet);
                 const float3 slope = float3(sheetAt(q + float3(h, 0.0, 0.0), true, other) - g,
                                             sheetAt(q + float3(0.0, h, 0.0), true, other) - g,
@@ -507,7 +506,14 @@ float4 surf_shade_fs(float4 position : SV_Position) : SV_Target0 {
     const float3 sight = quenchViewRay(uv);
     const float ahead = max(dot(sight, quenchFrame.cameraFwd.xyz), 1e-3);
     const float pixel = amount.y / burst.view.y; // m
-    const float scene = burst.view.x / max(depthTex.SampleLevel(depthSampler, uv, 0.0), 1e-7);
+    // The farthest of the pixels around: the image below has passed its temporal filter, whose soft rims reach a pixel
+    // beyond the depth. Cut at that, the water would leave a dark line along the crest before its foot.
+    const float2 rim = 0.85 * burst.target.zw;
+    const float away = min(min(depthTex.SampleLevel(depthSampler, uv + float2(0.0, rim.y), 0.0),
+                               depthTex.SampleLevel(depthSampler, uv - float2(0.0, rim.y), 0.0)),
+                           min(depthTex.SampleLevel(depthSampler, uv + float2(rim.x, 0.0), 0.0),
+                               depthTex.SampleLevel(depthSampler, uv - float2(rim.x, 0.0), 0.0)));
+    const float scene = burst.view.x / max(away, 1e-7);
     const float spread = max(amount.z, 1.5 * pixel);
     X *= normalBelow((scene - amount.y) / spread);
 
@@ -515,7 +521,7 @@ float4 surf_shade_fs(float4 position : SV_Position) : SV_Target0 {
     const float2 o = normalize(state.zw + 1e-6), a = float2(-o.y, o.x);
     const float3 L = quenchFrame.sunDir.xyz;
     const float3 toSun = float3(dot(L.xz, a), dot(L.xz, o) / flown, L.y / flown);
-    const float across = max(pixel, jump), size = burst.drops.w;
+    const float across = max(pixel, jump), size = burst.look.y;
     float seen0 = 0.0, seen1 = 0.0, seen2 = 0.0, unused;
     const float tongue = clumpsAt(noiseTex, noiseSampler, origin.xyz + 1.9, amount.w, 0.8 * size, across, 0.45, seen0);
     const float clump = clumpsAt(noiseTex, noiseSampler, origin.xyz, amount.w, 0.24 * size, across, 0.3, seen1);
@@ -546,118 +552,12 @@ float4 surf_shade_fs(float4 position : SV_Position) : SV_Target0 {
                    shadowFactor(sunMap, sunMapSampler, P - 0.5 * aside + up, float3(0, 1, 0), 1) +
                    shadowFactor(sunMap, sunMapSampler, P + 0.5 * aside - up, float3(0, 1, 0), 1));
     [branch] if (quenchFrame.cloudShadow.w > 0.0) shown *= quenchCloudShadow(weatherMaps, weatherSampler, P);
-    float3 color = burst.drops.z * float3(0.985, 1.0, 1.01) *
+    float3 color = burst.look.x * float3(0.985, 1.0, 1.01) *
                    (quenchFrame.sunColor.rgb * (shown * origin.w * relief / QUENCH_PI) +
                     quenchFrame.skyAmbient.rgb * (sky * fold * fold));
     // At the foot it is still one mass with the sea: the farther the light goes through it, the less red comes back.
     color *= exp(-burst.sea.rgb * (1.6 * state.y * (1.0 - exp(-X))));
     const float4 fog = fogAt(P, camera);
     return float4((color * (1.0 - fog.a) + fog.rgb * fog.a) * cover, cover);
-}
-#endif
-
-#if defined(QUENCH_ENTRY_surf_drop_vs) || defined(QUENCH_ENTRY_surf_drop_fs)
-struct DropVaryings {
-    float4 position : SV_Position;
-    float2 at : TEXCOORD0;    // -1..1 across and along the streak
-    float4 color : TEXCOORD1; // the light of it, a: how much of the image it hides
-};
-#endif
-
-#if defined(QUENCH_ENTRY_surf_drop_vs)
-#include "quench/Fog.hlsli"
-
-Texture3D<float4> dropNoiseTex : QUENCH_TEXTURE(0);
-SamplerState dropNoiseSampler : QUENCH_SAMPLER(0);
-
-uint3 dropHash(uint3 v) {
-    v = v * 1664525u + 1013904223u;
-    v.x += v.y * v.z;
-    v.y += v.z * v.x;
-    v.z += v.x * v.y;
-    v ^= v >> 16u;
-    v.x += v.y * v.z;
-    v.y += v.z * v.x;
-    v.z += v.x * v.y;
-    return v;
-}
-
-DropVaryings surf_drop_vs(uint vid : SV_VertexID, uint drop : SV_InstanceID) {
-    DropVaryings v;
-    v.position = float4(2.0, 2.0, 2.0, 1.0);
-    v.at = float2(0.0, 0.0);
-    v.color = float4(0.0, 0.0, 0.0, 0.0);
-    const uint seed = uint(burst.out_.w * 1024.0);
-    // A string of the sheet, whose drops flew off with nearly one velocity: it grows longer and tears.
-    const uint string_ = drop / 18u;
-    const float3 F = float3(dropHash(uint3(string_, seed, 17u)) >> 8u) * (1.0 / 16777216.0);
-    const float3 G = float3(dropHash(uint3(string_, seed, 53u)) >> 8u) * (1.0 / 16777216.0);
-    const float3 h = float3(dropHash(uint3(drop, seed, 91u)) >> 8u) * (1.0 / 16777216.0);
-    const float half_ = burst.out_.z, fast = burst.launch.x;
-    const float x = clamp(1.7 * F.x - 0.85 + 0.04 * (h.y - 0.5) / half_, -1.0, 1.0);
-    const float t = burst.place.w - startOf(x) - 0.03 * h.x;
-    if (t < 0.03) return v;
-    // They leave the sheet at its lip and its edges, and fly on a little ahead of it.
-    const float lane = (G.x + G.y - 1.0) * 0.9, climb = burst.fan.x + burst.fan.y * lane;
-    const float top = lobesAt(dropNoiseTex, dropNoiseSampler, x * half_, climb, 0.7).x * (1.0 - 0.45 * lane * lane);
-    const float speed = fast * top * (0.55 + 0.60 * sqrt(F.y)) * (1.0 - 0.16 * h.x * h.x);
-    const float thrown = climb + 0.05 * (h.y - 0.5), aside = burst.launch.z + burst.wind.w * x + 0.05 * (h.z - 0.5);
-    // Small ones are held back by the air and go with the wind. Those of one string are much alike, or the air would
-    // sort them apart.
-    const float size = 0.0011 * exp(1.7 * pow(lerp(F.z, h.z, 0.35), 3.0)); // radius (m), 1.1 to 6 mm
-    const float drag = clamp(0.0021 / size, 0.35, 1.9);
-    const float down = burst.fan.w / fast;
-    const float2 f = flightOf(drag, t) + float2(down, 0.0);
-    const float3 go = float3(aside, sin(thrown), cos(thrown)) * speed, wind = burst.wind.xyz;
-    const float3 q = float3(x * half_, -burst.fan.w * sin(burst.fan.x), -burst.fan.w * cos(burst.fan.x)) + go * f.x +
-                     wind * (t + down - f.x) - float3(0.0, f.y, 0.0);
-    if (q.y < -0.2) return v;
-    const float kept = exp(-drag * t);
-    const float3 now_ = go * kept + wind * (1.0 - kept) - float3(0.0, kGravity / drag * (1.0 - kept), 0.0);
-    const float2 o = burst.out_.xy, b = float2(-o.y, o.x);
-    const float3 P = burst.place.xyz + float3(b.x * q.x + o.x * q.z, q.y, b.y * q.x + o.y * q.z);
-    const float3 V = float3(b.x * now_.x + o.x * now_.z, now_.y, b.y * now_.x + o.y * now_.z);
-    const float4 head = mul(burst.viewProjStable, float4(P, 1.0));
-    const float4 tail = mul(burst.viewProjStable, float4(P - V * burst.drops.y, 1.0));
-    if (head.w < 0.3 || tail.w < 0.3) return v;
-    const float2 pixels = 0.5 * burst.target.xy;
-    const float2 h2 = head.xy / head.w, t2 = tail.xy / tail.w;
-    float2 run = (h2 - t2) * pixels;
-    const float length_ = length(run);
-    run = length_ > 1e-3 ? run / length_ : float2(0.0, 1.0);
-    const float radius = size * burst.view.y / head.w; // pixels
-    const float shown = max(radius, 0.5);
-    // Thinner than a pixel it is fainter, by the area that it covers: from afar no dot is left of it, the sheet stands
-    // for it. A streak spreads what the drop hides over its way.
-    const float thin = min(radius / shown, 1.0);
-    const float faint = thin * thin * (2.0 * shown / (2.0 * shown + length_) * 0.6 + 0.4);
-    const float2 c = float2(vid & 1u ? 1.0 : -1.0, vid & 2u ? 1.0 : -1.0);
-    const float2 side = float2(-run.y, run.x);
-    const float2 offset = side * (c.x * (shown + 0.5)) + run * (c.y * (0.5 * length_ + shown + 0.5));
-    const float2 middle = 0.5 * (h2 + t2);
-    v.position = float4(middle + offset / pixels, head.z / head.w, 1.0);
-    v.at = c;
-    // A drop is clear: most of what it shows stands behind it. It adds some of the sky and, against the sun, a spark.
-    const float3 sight = normalize(P - quenchFrame.cameraPos.xyz);
-    const float forward = min(phaseHG(dot(sight, quenchFrame.sunDir.xyz), 0.80), 9.0);
-    const float3 sun = quenchFrame.sunColor.rgb * (quenchFrame.sunDir.w / QUENCH_PI);
-    const float young = 1.0 - smoothstep(0.1, 0.45, t); // it still is a part of the white lip
-    const float3 light = burst.drops.z * (sun * (0.45 + 0.45 * forward) + quenchFrame.skyAmbient.rgb * 0.9);
-    const float4 fog = fogAt(P, quenchFrame.cameraPos.xyz);
-    const float cover = saturate(faint) * lerp(0.34, 0.85, young) * smoothstep(-0.2, 0.1, q.y);
-    v.color = float4(light * (1.0 - fog.a) + fog.rgb * fog.a, cover);
-    return v;
-}
-#endif
-
-#if defined(QUENCH_ENTRY_surf_drop_fs)
-Texture2D<float> dropDepthTex : QUENCH_TEXTURE(0);
-SamplerState dropDepthSampler : QUENCH_SAMPLER(0);
-
-float4 surf_drop_fs(DropVaryings i) : SV_Target0 {
-    if (dropDepthTex.SampleLevel(dropDepthSampler, i.position.xy * burst.target.zw, 0.0) > i.position.z) discard;
-    const float2 d = i.at;
-    const float cover = i.color.a * smoothstep(1.0, 0.35, dot(d, d));
-    return float4(i.color.rgb * cover, cover);
 }
 #endif

@@ -44,7 +44,6 @@ expect water_bursts == 0
 set burst 11
 wait 0.3
 expect water_bursts == 1
-expect water_burst_drops > 1000
 capture surf_blow_rising.png
 wait 0.4
 capture surf_blow_high.png
@@ -76,7 +75,7 @@ wait 0.2
 expect water_surf == 0
 expect water_bursts == 0
 set water_surf 1
-# From the air and from half a kilometre out, where a blow is a white flash without drops.
+# From the air and from half a kilometre out, where a blow is a white flash.
 set sea fresh
 camera -70 24 130 -60 0 330
 wait 4
@@ -84,7 +83,6 @@ capture surf_air.png
 camera -80 3 520 -60 2 330
 wait 2
 expect water_surf == 1
-expect water_burst_drops == 0
 capture surf_far.png
 # What the other levels draw.
 camera -60 8 30 -65 2 348
@@ -92,12 +90,12 @@ set sea gale
 set quality low
 wait 3
 expect water_surf == 1
-expect water_burst_drops <= 6000
+expect water_bursts <= 16
 capture surf_low.png
 set quality medium
 wait 3
 expect water_surf == 1
-expect water_burst_drops <= 30000
+expect water_bursts <= 32
 capture surf_medium.png
 set surf 0
 wait 0.2
