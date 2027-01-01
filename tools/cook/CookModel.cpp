@@ -13,11 +13,14 @@
 #include <meshoptimizer.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <format>
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <random>
+#include <system_error>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
@@ -631,19 +634,51 @@ private:
             if (!bytes) return Error{bytes.error()};
             std::vector<std::string> notes;
             const auto cutoff = m_cutoffs.find(path);
-            Result<std::vector<std::uint8_t>> file =
-                cookTextureFile(*bytes,
-                                {.format = m_options.textureFormat,
-                                 .srgb = srgb,
-                                 .maxSize = m_options.textureMaxSize,
-                                 .basis = m_options.textureBasis,
-                                 .alphaCutoff = cutoff == m_cutoffs.end() ? 0.0f : cutoff->second},
-                                m_jobs, &notes);
+            const TextureOptions options{.format = m_options.textureFormat,
+                                         .srgb = srgb,
+                                         .maxSize = m_options.textureMaxSize,
+                                         .basis = m_options.textureBasis,
+                                         .alphaCutoff = cutoff == m_cutoffs.end() ? 0.0f : cutoff->second};
+            std::filesystem::path cached;
+            if (!m_options.textureCache.empty()) {
+                cached = m_options.textureCache / textureCacheName(*bytes, options);
+                if (Result<std::vector<std::uint8_t>> file = readFile(cached); file && !file->empty()) {
+                    m_out.textures.push_back({path, std::move(*file), cached});
+                    continue;
+                }
+            }
+            Result<std::vector<std::uint8_t>> file = cookTextureFile(*bytes, options, m_jobs, &notes);
             if (!file) return Error{std::format("image {}: {}", imageIndex, file.error())};
             for (std::string& n : notes) note(std::format("{}: {}", path, n));
-            m_out.textures.push_back({path, std::move(*file)});
+            // A texture with something to say about it is cooked again for each model, so that each gets the note.
+            if (!notes.empty() || (!cached.empty() && !storeInCache(cached, *file))) cached.clear();
+            m_out.textures.push_back({path, std::move(*file), cached});
         }
         return {};
+    }
+
+    // Written under a name of its own and renamed, as other models may be cooking the same image. False: no entry.
+    static bool storeInCache(const std::filesystem::path& entry, std::span<const std::uint8_t> bytes) {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        fs::create_directories(entry.parent_path(), ec);
+        // What nothing is linked to belongs to an image that has changed or is being written at the moment.
+        const auto old = fs::file_time_type::clock::now() - std::chrono::days(1);
+        for (fs::directory_iterator it(entry.parent_path(), ec), end; !ec && it != end; it.increment(ec)) {
+            std::error_code gone; // another cook may be faster
+            if (it->hard_link_count(gone) == 1 && !gone && it->last_write_time(gone) < old && !gone)
+                fs::remove(it->path(), gone);
+        }
+        std::random_device random;
+        const fs::path temporary = fs::path(entry).concat(std::format(".{:08x}{:08x}.tmp", random(), random()));
+        {
+            std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+            out.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+            if (!out) return false;
+        }
+        fs::rename(temporary, entry, ec);
+        if (ec) fs::remove(temporary, ec);
+        return fs::exists(entry, ec);
     }
 
     fastgltf::Asset& m_asset;

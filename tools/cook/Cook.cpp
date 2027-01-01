@@ -54,6 +54,8 @@ constexpr const char* kUsage =
     "  --lod-ratio R        model: index count of each level relative to the one before (default 0.5)\n"
     "  --lod-error E        model: largest simplification error relative to the mesh extent (default 0.05)\n"
     "  --scale S            model: scales the positions (default 1)\n"
+    "  --texture-cache DIR  model: cooked textures that several models share; an image in there is linked, not\n"
+    "                       encoded again\n"
     "  --skeleton FILE      animation: the glTF or GLB whose skeleton the clips are for (default: the input)\n"
     "  --clips FILE         animation: the clip settings (default: <input stem>.anim.json)\n"
     "  --retarget FILE      animation: a bone map (JSON) from --skeleton's joints to the input's; the clips are\n"
@@ -107,6 +109,21 @@ Result<void> writeFile(const fs::path& path, std::span<const std::uint8_t> bytes
     }
     fs::rename(temporary, path, ec);
     if (ec) return Error{std::format("cannot rename {} to {}: {}", temporary.string(), path.string(), ec.message())};
+    return {};
+}
+
+// The same file under a second name, so that a texture of many models lies on the disk once. A file system without
+// hard links gets a copy.
+Result<void> linkFile(const fs::path& from, const fs::path& to) {
+    std::error_code ec;
+    if (fs::equivalent(from, to, ec)) return {};
+    if (to.has_parent_path()) fs::create_directories(to.parent_path(), ec);
+    const fs::path temporary = fs::path(to).concat(".tmp");
+    fs::remove(temporary, ec);
+    fs::create_hard_link(from, temporary, ec);
+    if (ec) fs::copy_file(from, temporary, fs::copy_options::overwrite_existing, ec);
+    if (!ec) fs::rename(temporary, to, ec);
+    if (ec) return Error{std::format("cannot link {} to {}: {}", to.string(), from.string(), ec.message())};
     return {};
 }
 
@@ -191,7 +208,7 @@ std::optional<Options> parseArgs(int argc, char** argv, std::string& error) {
              : arg == "--lod-error" ? o.model.lodError
                                     : o.model.scale) = float(*v);
         } else if (arg == "--asset-root" || arg == "--depfile" || arg == "--skeleton" || arg == "--clips" ||
-                   arg == "--retarget" || arg == "--settings") {
+                   arg == "--retarget" || arg == "--settings" || arg == "--texture-cache") {
             const std::optional<std::string_view> v = value();
             if (!v) return bad(std::format("{}: a path", arg));
             (arg == "--asset-root" ? o.assetRoot
@@ -199,7 +216,8 @@ std::optional<Options> parseArgs(int argc, char** argv, std::string& error) {
              : arg == "--skeleton" ? o.animation.skeleton
              : arg == "--clips"    ? o.animation.clips
              : arg == "--settings" ? o.navmesh.settings
-                                   : o.animation.retarget) = fs::path(*v);
+             : arg == "--retarget" ? o.animation.retarget
+                                   : o.model.textureCache) = fs::path(*v);
         } else if (arg.starts_with("--")) {
             return bad(std::format("unknown option {}", arg));
         } else {
@@ -248,7 +266,10 @@ int cookModel(const Options& o, JobSystem& jobs) {
     if (!cooked) return fail(cooked.error());
     printNotes(o, cooked->notes);
     for (const cook::CookedTexture& texture : cooked->textures) {
-        if (Result<void> r = writeFile(root / texture.assetPath, texture.file, true); !r) return fail(r.error());
+        Result<void> r = Error{"not in the cache"};
+        if (!texture.cached.empty()) r = linkFile(texture.cached, root / texture.assetPath);
+        if (!r) r = writeFile(root / texture.assetPath, texture.file, true); // another cook may have tidied it away
+        if (!r) return fail(r.error());
         if (o.verbose)
             std::fprintf(stderr, "quench_cook: %s: %s, %zu bytes\n", texture.assetPath.c_str(),
                          cook::describeTexture(texture.file).c_str(), texture.file.size());

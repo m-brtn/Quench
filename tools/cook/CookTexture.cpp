@@ -4,6 +4,9 @@
 #include <bc7enc.h>
 #include <stb_image.h>
 
+#define XXH_INLINE_ALL
+#include <xxhash.h>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -440,6 +443,14 @@ Result<std::vector<std::uint8_t>> cookTextureFile(std::span<const std::uint8_t> 
     const std::span<const std::uint8_t> level0 = file->level(0);
     const Image image{file->width, file->height, std::vector<std::uint8_t>(level0.begin(), level0.end())};
     return cookImageFile(image, fileOptions, jobs, notes);
+}
+
+std::string textureCacheName(std::span<const std::uint8_t> source, const TextureOptions& options) {
+    const std::string settings = std::format("{} {} {} {} {} {}", int(options.format), options.srgb, options.mips,
+                                             options.maxSize, int(basisCodec(options)), options.alphaCutoff);
+    const XXH128_hash_t bytes = XXH3_128bits(source.data(), source.size());
+    const XXH128_hash_t key = XXH3_128bits_withSeed(settings.data(), settings.size(), bytes.low64);
+    return std::format("{:016x}{:016x}.ktx2", key.high64 ^ bytes.high64, key.low64);
 }
 
 std::string describeTexture(std::span<const std::uint8_t> file) {

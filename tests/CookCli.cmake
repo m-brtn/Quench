@@ -52,6 +52,22 @@ foreach(input crate.gltf crate.bin crate_planks.png)
     endif()
 endforeach()
 
+# Two models with the same image share one file, and a third run changes nothing.
+set(shared "${OUT}/shared textures")
+foreach(run one two one)
+    execute_process(COMMAND "${COOK}" model "${SOURCES}/models/crate.gltf" "${OUT}/shared/${run}.qmodel"
+                            --asset-root "${OUT}/shared" --texture-cache "${shared}"
+                    COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND ${CMAKE_COMMAND} -E compare_files "${OUT}/a/models/crate_0.ktx2" "${OUT}/shared/${run}_0.ktx2"
+                    COMMAND_ERROR_IS_FATAL ANY)
+endforeach()
+file(GLOB entries "${shared}/*")
+file(GLOB left "${OUT}/shared/*.tmp")
+list(LENGTH entries count)
+if(NOT count EQUAL 1 OR left)
+    message(FATAL_ERROR "One texture should be in the cache and no temporary file beside the models: ${entries} ${left}")
+endif()
+
 # A cache hit must work even with an unavailable converter. Use a private copy
 # to exercise an external glTF dependency without touching the demo sources.
 set(cache "${OUT}/cache with spaces")

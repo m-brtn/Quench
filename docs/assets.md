@@ -371,6 +371,12 @@ alone leaves the recipes intact. When a rule runs, `CookAsset.cmake` compares SH
 inputs and outputs with the last successful conversion. A timestamp change with identical bytes leaves the cooked
 file untouched. Receipts stay in the build tree under `quench_cook/<target>`. The first run creates them.
 
+Models of one build share their textures: an image that fifty models carry is encoded once, kept in
+`quench_cook_textures` in the build tree and linked to each `<model>_<image>.ktx2`, so it also takes its space on the
+disk once. The name of an entry comes from the bytes of the image and the options. An entry that no model is linked to
+any more goes a day later, when the next new one is written. `quench_cook model --texture-cache DIR` does the same by
+hand. A file system without hard links gets copies.
+
 When changing a converter, its validation rules, a codec or a file format, bump the corresponding
 `revision_*` in `cmake/QuenchCook.cmake`. Texture revisions also affect models and skeleton revisions affect
 animations. Rebuild external host tools before using a new converter in a cross build. To force a fresh cook,

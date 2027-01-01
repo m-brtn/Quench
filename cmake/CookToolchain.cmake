@@ -111,7 +111,7 @@ target_include_directories(quench_cook_lib SYSTEM PRIVATE ${stb_SOURCE_DIR} ${bc
                                                           ${astcenc_SOURCE_DIR}/Source)
 target_link_libraries(quench_cook_lib PUBLIC quench_assets quench_animation quench_navigation quench_core
                                       PRIVATE fastgltf::fastgltf fastgltf_simdjson quench_meshoptimizer quench_glm
-                                              quench_basisu_encoder)
+                                              quench_basisu_encoder quench_xxhash)
 
 add_executable(quench_cook EXCLUDE_FROM_ALL ${Quench_SOURCE_DIR}/tools/cook/Cook.cpp)
 quench_configure_target(quench_cook)
