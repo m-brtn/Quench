@@ -321,6 +321,59 @@ QUENCH_TEST(cook_models) {
     CHECK(!cookModel(kDemoSources / "models/missing.gltf", "models/missing", {}, jobs), "a missing file is an error");
 }
 
+QUENCH_TEST(cook_models_share_a_texture_cache) {
+    namespace fs = std::filesystem;
+    JobSystem jobs;
+    const fs::path cache = fs::temp_directory_path() / "quench-cook-texture-cache";
+    fs::remove_all(cache);
+    const fs::path crate = kDemoSources / "models/crate.gltf";
+    const auto entries = [&] { return std::distance(fs::directory_iterator(cache), fs::directory_iterator()); };
+    Result<CookedModel> plain = cookModel(crate, "a", {}, jobs);
+    Result<CookedModel> first = cookModel(crate, "a", {.textureCache = cache}, jobs);
+    REQUIRE(plain && first, "cook failed");
+    REQUIRE(plain->textures.size() == 1 && first->textures.size() == 1, "one texture each");
+    CHECK(plain->textures[0].cached.empty() && first->textures[0].file == plain->textures[0].file,
+          "the cache changes no byte");
+    CHECK(readFile(first->textures[0].cached) == plain->textures[0].file, "the entry holds the cooked file");
+
+    // Another model with the same image takes the entry, also when it has another name there.
+    Result<CookedModel> second = cookModel(crate, "b", {.textureCache = cache}, jobs);
+    REQUIRE(second && second->textures.size() == 1, "cook failed");
+    CHECK(second->textures[0].assetPath == "b_0.ktx2" && second->textures[0].cached == first->textures[0].cached &&
+              second->textures[0].file == plain->textures[0].file && entries() == 1,
+          "%d entries", int(entries()));
+
+    // Every option that changes the file makes an entry of its own, and so do other bytes.
+    Result<CookedModel> small = cookModel(crate, "a", {.textureMaxSize = 64, .textureCache = cache}, jobs);
+    REQUIRE(small && small->textures.size() == 1, "cook failed");
+    CHECK(small->textures[0].cached != first->textures[0].cached && entries() == 2, "%d entries", int(entries()));
+    const std::vector<std::uint8_t> bytes = readFile(kDemoSources / "models/crate_planks.png");
+    std::vector<std::uint8_t> other = bytes;
+    other.back() ^= 1;
+    const std::string name = textureCacheName(bytes, {});
+    CHECK(name == textureCacheName(bytes, {}) && name != textureCacheName(other, {}) &&
+              name != textureCacheName(bytes, {.srgb = false}) && name != textureCacheName(bytes, {.mips = false}) &&
+              name != textureCacheName(bytes, {.alphaCutoff = 0.5f}) &&
+              name != textureCacheName(bytes, {.format = TextureFormat::Astc4x4}) &&
+              textureCacheName(bytes, {.format = TextureFormat::Basis, .basis = BasisMode::Uastc}) !=
+                  textureCacheName(bytes, {.format = TextureFormat::Basis, .basis = BasisMode::Etc1s}),
+          "a name of its own for each result");
+
+    // What no model is linked to goes after a day, as soon as something new comes in. A linked entry stays.
+    const fs::path linked = cache.parent_path() / "quench-cook-texture-cache-link";
+    fs::remove(linked);
+    fs::create_hard_link(first->textures[0].cached, linked);
+    const auto past = fs::file_time_type::clock::now() - std::chrono::hours(48);
+    fs::last_write_time(first->textures[0].cached, past);
+    fs::last_write_time(small->textures[0].cached, past);
+    Result<CookedModel> third = cookModel(crate, "a", {.textureMaxSize = 32, .textureCache = cache}, jobs);
+    REQUIRE(third, "cook failed");
+    CHECK(fs::exists(first->textures[0].cached) && !fs::exists(small->textures[0].cached) && entries() == 2,
+          "%d entries", int(entries()));
+    fs::remove(linked);
+    fs::remove_all(cache);
+}
+
 QUENCH_TEST(cook_output_independent_of_threads) {
     JobSystem one(JobSystemDesc{.workerThreads = 0});
     JobSystem many(JobSystemDesc{.workerThreads = 3});

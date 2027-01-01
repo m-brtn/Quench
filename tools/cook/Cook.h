@@ -75,6 +75,9 @@ Result<std::vector<std::uint8_t>> cookImageFile(const Image& image, const Textur
                                                 std::vector<std::string>* notes = nullptr);
 Result<std::vector<std::uint8_t>> cookTextureFile(std::span<const std::uint8_t> source, const TextureOptions& options,
                                                   JobSystem& jobs, std::vector<std::string>* notes = nullptr);
+// The name of a source's cooked file in a texture cache (ModelOptions::textureCache): 128 bits of XXH3 over the bytes
+// and every option that changes the result. A new converter needs a new cache directory (cmake/QuenchCook.cmake).
+std::string textureCacheName(std::span<const std::uint8_t> source, const TextureOptions& options);
 // "128 x 64, 8 levels, bc7_srgb" or "128 x 64, 8 levels, basis uastc (zstd), srgb" for a KTX2 file.
 std::string describeTexture(std::span<const std::uint8_t> file);
 // BC7 blocks of one RGBA8 image (bc7enc), block rows spread over the job system. Sides need not be multiples of 4:
@@ -101,11 +104,15 @@ struct ModelOptions {
     float lodRatio = 0.5f;  // target index count of each level relative to the one before
     float lodError = 0.05f; // largest simplification error, relative to the mesh extent
     float scale = 1.0f;     // applied to the positions
+    // A directory of cooked textures that all models of a build share: an image that many of them carry is encoded
+    // once. Empty: none. Entries that no cooked model is linked to any more go after a day.
+    std::filesystem::path textureCache;
 };
 
 struct CookedTexture {
     std::string assetPath;          // as the materials name it
     std::vector<std::uint8_t> file; // KTX2 (cookTextureFile)
+    std::filesystem::path cached;   // the same bytes in ModelOptions::textureCache, to be linked; empty: not there
 };
 
 struct CookedModel {
