@@ -55,7 +55,8 @@ float waterExposed(float2 away) { return lerp(0.34, 1.0, smoothstep(-0.55, 0.45,
 float waterCollar(float4 shore, float tall, float2 xz, float time) {
     const float uneven = 0.62 * valueNoise(xz * 0.13 + float2(0.023 * time, 3.1)) +
                          0.38 * valueNoise(xz * 0.41 + float2(7.7, -0.041 * time));
-    const float wide = 0.20 + tall * (0.45 + 6.5 * uneven * uneven * uneven + 0.8 * uneven);
+    const float wide =
+        0.20 + tall * (0.45 + 6.5 * uneven * uneven * uneven + 0.8 * uneven) * (1.0 + 0.6 * smoothstep(2.0, 5.0, tall));
     const float off = max(shore.z, 0.0) / wide;
     const float strong = smoothstep(0.05, 1.5, tall);
     return shore.w * sqrt(strong) * exp(-off * sqrt(off)) * (0.62 + 0.48 * strong);

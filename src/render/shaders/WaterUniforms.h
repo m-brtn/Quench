@@ -21,7 +21,7 @@
 #define QUENCH_WATER_BED_ABOVE 256.0f
 #define QUENCH_WATER_BED_RANGE 512.0f
 // How far from a waterline the bed map measures the way to it (m), while the scene has surf (Scene::setWaterSurf).
-#define QUENCH_WATER_SHORE_FAR 24.0f
+#define QUENCH_WATER_SHORE_FAR 36.0f
 // What the depth that the waves feel falls by away from deep water (1/m): a parabola, so that the slope of the shore
 // itself follows from it at the waterline.
 #define QUENCH_WATER_SHORE_FALL 0.06f
@@ -153,8 +153,9 @@ struct QUENCH_ALIGN16 WaterDrawUniforms {
     // (1/m; 0: none), w: how much of the wake map is still drawn (1; falls to 0 before it is given up)
     float4 trail;
     WaterShelterUniforms shelter; // the open sea's
-    // Surf on steep shores (Scene::setWaterSurf). x: 1 when the bed map holds what a shore is like (waterShoreAt), y:
-    // the share of a wave that a steep shore sends back, z: how strong the surf is drawn, w: unused
+    // Surf on steep shores (Scene::setWaterSurf). x: 1 when the bed map holds what a shore is like (waterShoreAt), and
+    // 2 for the wet stone when the prepass's normals are bound too, y: the share of a wave that a steep shore sends
+    // back, z: how strong the surf is drawn, w: the texels on a side of the bed map
     float4 surf;
     // The surf map (WaterSurfUniforms): xy: its centre (world xz, m), z: 1 / its side (1/m; 0: none), w: its texel (m)
     float4 surfMap;

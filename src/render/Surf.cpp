@@ -21,6 +21,7 @@ constexpr float kGravity = 9.81f;
 constexpr std::uint32_t kNoiseSize = 64;
 // The drag of the sheet's water and of its mist (1/s), and how long the mist is seen (s). Estimates.
 constexpr float kSheetDrag = 0.38f;
+constexpr float kLip = 0.04f; // s: how long the sheet has flown when it is first seen (surf.hlsl)
 constexpr float kMistDrag = 2.1f;
 constexpr float kMistLife = 4.2f;
 // How far the sheet fans out at its ends, as a share of its speed upward.
@@ -28,15 +29,16 @@ constexpr float kFan = 0.20f;
 
 struct Detail {
     std::uint32_t bursts; // drawn in a frame
-    float steps;          // of the march, at most
+    float steps, mist;    // of the march across the sheet and through the mist, at most
     float drops;          // of a burst close by
+    float allDrops;       // of all bursts in a frame
 };
 
 Detail detailOf(Water quality) {
     switch (quality) {
-    case Water::Low: return {10, 9.0f, 2000.0f};
-    case Water::High: return {40, 30.0f, 26000.0f};
-    default: return {22, 18.0f, 9000.0f};
+    case Water::Low: return {10, 5.0f, 5.0f, 2000.0f, 6000.0f};
+    case Water::High: return {40, 11.0f, 14.0f, 26000.0f, 90000.0f};
+    default: return {22, 7.0f, 9.0f, 9000.0f, 30000.0f};
     }
 }
 
@@ -116,17 +118,21 @@ bool SurfRenderer::init(gpu::Device& device, gpu::TextureFormat hdrFormat, std::
 bool SurfRenderer::makeNoise(gpu::CommandBuffer& commands) {
     if (m_noise) return true;
     if (m_noiseFailed) return false;
-    constexpr std::uint32_t n = kNoiseSize;
+    constexpr std::uint32_t n = kNoiseSize, levels = 7;
+    static_assert(n >> (levels - 1) == 1);
     constexpr std::size_t texels = std::size_t(n) * n * n;
+    std::size_t bytes = 0;
+    for (std::uint32_t level = 0; level < levels; ++level) bytes += 2 * (texels >> (3 * level));
     Result<gpu::Texture> noise = m_device->createTexture({.type = gpu::TextureType::Texture3D,
                                                           .format = gpu::TextureFormat::Rg8Unorm,
                                                           .usage = gpu::TextureUsage::Sampled,
                                                           .width = n,
                                                           .height = n,
                                                           .layers = n,
+                                                          .mipLevels = levels,
                                                           .name = "render surf noise"});
     Result<gpu::TransferBuffer> transfer =
-        m_device->createTransferBuffer({.size = std::uint32_t(texels * 2), .name = "render surf noise"});
+        m_device->createTransferBuffer({.size = std::uint32_t(bytes), .name = "render surf noise"});
     if (!noise || !transfer) {
         log::error("render", "the surf's noise: {}; blows throw up no water", noise ? transfer.error() : noise.error());
         m_noiseFailed = true;
@@ -164,19 +170,37 @@ bool SurfRenderer::makeNoise(gpu::CommandBuffer& commands) {
     }
     {
         const std::span<std::byte> mapped = transfer->map();
-        if (mapped.size() < texels * 2) {
+        if (mapped.size() < bytes) {
             m_noiseFailed = true;
             return false;
         }
         // Drawn out to most of the range: a sum of noises stays close to its mean.
-        for (std::size_t i = 0; i < sum.size(); ++i)
-            mapped[i] = std::byte(std::uint8_t(std::clamp(0.5f + 1.75f * (sum[i] - 0.5f), 0.0f, 1.0f) * 255.0f + 0.5f));
+        for (float& v : sum) v = std::clamp(0.5f + 1.75f * (v - 0.5f), 0.0f, 1.0f);
+        // Each level holds the means of eight texels of the one before it: from afar the water is smooth, not torn by
+        // details finer than a pixel.
+        std::size_t put = 0;
+        for (std::uint32_t level = 0, m = n; level < levels; ++level, m /= 2) {
+            const std::size_t count = std::size_t(m) * m * m * 2;
+            for (std::size_t i = 0; i < count; ++i) mapped[put + i] = std::byte(std::uint8_t(sum[i] * 255.0f + 0.5f));
+            put += count;
+            const std::uint32_t half = m / 2;
+            std::vector<float> next(std::size_t(half) * half * half * 2, 0.0f);
+            for (std::uint32_t z = 0; z < 2 * half; ++z)
+                for (std::uint32_t y = 0; y < 2 * half; ++y)
+                    for (std::uint32_t x = 0; x < 2 * half; ++x)
+                        for (std::size_t c = 0; c < 2; ++c)
+                            next[((std::size_t(z / 2) * half + y / 2) * half + x / 2) * 2 + c] +=
+                                0.125f * sum[((std::size_t(z) * m + y) * m + x) * 2 + c];
+            sum = std::move(next);
+        }
         transfer->unmap();
     }
     gpu::CopyPass copy = commands.beginCopyPass();
     if (!copy) return false;
-    for (std::uint32_t z = 0; z < n; ++z)
-        copy.upload(*transfer, z * n * n * 2, {.texture = *noise, .z = z, .width = n, .height = n});
+    std::uint32_t from = 0;
+    for (std::uint32_t level = 0, m = n; level < levels; ++level, m /= 2)
+        for (std::uint32_t z = 0; z < m; ++z, from += m * m * 2)
+            copy.upload(*transfer, from, {.texture = *noise, .mipLevel = level, .z = z, .width = m, .height = m});
     copy.end();
     m_noise = std::move(*noise);
     return true;
@@ -225,7 +249,7 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
         u.wind = glm::vec4(wind, kFan);
 
         // The box: the sheet between its slowest and its fastest water, and the mist.
-        const glm::vec2 f = flightOf(kSheetDrag, age);
+        const glm::vec2 f = flightOf(kSheetDrag, age) + glm::vec2(kLip, 0.0f);
         glm::vec3 low(1e9f), high(-1e9f);
         const auto add = [&](glm::vec3 at, glm::vec3 around) {
             low = glm::min(low, at - around);
@@ -233,7 +257,7 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
         };
         const float top = fast * f.x - f.y;
         const float width = 2.4f * (0.10f + 0.05f * perMetre + fast * 0.13f * f.x);
-        const glm::vec3 blown = wind * (0.35f * (age - f.x));
+        const glm::vec3 blown = wind * (0.35f * std::max(age - f.x, 0.0f));
         if (top > -0.5f) {
             const float wide = half + kFan * fast * f.x;
             add({0.0f, 0.0f, 0.0f}, {half, 0.35f, width});
@@ -267,16 +291,17 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
         d.away = glm::distance(frame.camera, middle);
         d.big = radius * focal / std::max(d.away - radius, 1.0f);
         if (d.big < 0.7f) continue;
-        const float steps = std::clamp(5.0f + 0.10f * d.big, 6.0f, detail.steps);
-        u.low = glm::vec4(low, std::round(steps));
+        // Fewer steps for what is only some pixels big.
+        const float much = glm::smoothstep(10.0f, 120.0f, d.big);
+        u.low = glm::vec4(low, std::round(glm::mix(4.0f, detail.steps, much)));
+        u.view.z = std::round(glm::mix(4.0f, detail.mist, much));
         u.high = glm::vec4(high, std::min(frame.strength, 1.0f));
         // Drops while they are some pixels of their own, as many as the water makes.
         const float close = glm::smoothstep(150.0f, 25.0f, d.away - radius);
         const float wet = std::clamp(0.25f + perMetre * half * 0.35f, 0.25f, 1.0f);
+        u.view.w = 1.0f - close;
         d.drops = top > -0.5f ? std::uint32_t(detail.drops * close * wet) : 0u;
-        // With fewer of them each stands for more.
-        const float stands = std::clamp(150000.0f * wet / std::max(float(d.drops), 1.0f), 4.0f, 16.0f);
-        u.drops = glm::vec4(float(d.drops), 1.0f / 160.0f, frame.white, stands);
+        u.drops = glm::vec4(0.0f, 1.0f / 160.0f, frame.white, wet);
         drawn.push_back(d);
     }
     if (drawn.empty() || !makeNoise(commands)) return image;
@@ -287,6 +312,15 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
         drawn.resize(detail.bursts);
     }
     std::sort(drawn.begin(), drawn.end(), [](const Drawn& a, const Drawn& b) { return a.away > b.away; });
+    // With fewer drops each stands for more of the spray.
+    float wanted = 0.0f;
+    for (const Drawn& d : drawn) wanted += float(d.drops);
+    const float share = std::min(detail.allDrops / std::max(wanted, 1.0f), 1.0f);
+    for (Drawn& d : drawn) {
+        d.drops = std::uint32_t(float(d.drops) * share);
+        d.u.drops.x = float(d.drops);
+        d.u.drops.w = std::clamp(150000.0f * d.u.drops.w / std::max(float(d.drops), 1.0f), 4.0f, 24.0f);
+    }
 
     if (frame.keepImage) {
         if (!m_image || m_image.desc().width != w || m_image.desc().height != h ||

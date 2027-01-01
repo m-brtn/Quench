@@ -217,7 +217,7 @@ public:
     // Outside passes, after simulate: the surf map over the camera's surroundings, stepped to the frame's time. False
     // without surf or a bed.
     bool stepSurf(gpu::CommandBuffer& commands, const water::WaterDesc& desc, const SurfFrame& frame,
-                  std::span<const Blow> blows, const gpu::Sampler& pointClamp);
+                  std::span<const Blow> blows);
     // Outside passes, with the frame uniforms in slot 0, before copyBehind: the stone that the surf wets, over the
     // image.
     bool wetStone(gpu::CommandBuffer& commands, const gpu::Texture& hdr, const gpu::Texture& depth,

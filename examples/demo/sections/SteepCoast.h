@@ -35,9 +35,11 @@ struct SteepCoast {
                    0.07f * noise(p * 8.3f + 71.f);
         };
         const auto relief = [&](V2 p) {
-            const float out = std::max(std::abs(p.x) / 55.f, std::abs(p.y) / 115.f);
-            float h =
-                (p.x < 0.f ? -6.2f : -4.6f) - 10.f * glm::smoothstep(0.72f, 1.f, out) + 0.7f * (fbm(p * 0.11f) - 0.5f);
+            // Some metres of water at the foot of the stone, and a slope that falls out of sight all around.
+            const float out =
+                glm::length(glm::max(glm::abs(p) - V2(14.f, 82.f), V2(0.f))) + 16.f * (fbm(p * 0.05f) - 0.5f);
+            float h = glm::mix(-6.2f, -4.6f, glm::smoothstep(-9.f, 16.f, p.x)) + 1.1f * (fbm(p * 0.11f) - 0.5f) -
+                      34.f * std::pow(glm::smoothstep(3.f, 38.f, out), 1.3f);
             // The headland: a line of cliffs that the sea has cut into.
             const float land = glm::smoothstep(-8.f, -19.f, p.y) * glm::smoothstep(-114.f, -101.f, p.y);
             if (land > 0.f) {
@@ -47,14 +49,17 @@ struct SteepCoast {
                     line += gully.y * std::exp(-w * w * w * w);
                 }
                 const float d = p.x - line + 2.6f * (fbm(p * 0.23f + 9.f) - 0.5f) + 20.f * (1.f - land);
-                float cliff = glm::mix(-6.2f, 0.25f, glm::smoothstep(-7.5f, 0.6f, d)) +
-                              (7.5f + 4.5f * fbm(p * 0.05f + 31.f)) * std::pow(glm::smoothstep(-0.4f, 7.f, d), 0.8f);
-                // Ledges along the rock's layers, and broken ground.
-                const float layer = cliff * 0.62f + 0.11f * p.y * 0.3f + 0.7f * noise(p * 0.3f);
-                const float face = glm::smoothstep(-6.f, -2.f, d) * (1.f - glm::smoothstep(8.f, 14.f, d));
-                cliff += face * (0.62f * (glm::smoothstep(0.25f, 0.8f, layer - std::floor(layer)) - 0.5f) +
-                                 1.5f * (fbm(p * 0.52f + 3.f) - 0.5f) + 0.5f * (noise(p * 1.7f) - 0.5f));
-                cliff += glm::smoothstep(8.f, 16.f, d) * 1.6f * (fbm(p * 0.14f) - 0.5f);
+                float cliff = glm::mix(h, 0.1f, glm::smoothstep(-7.5f, 0.6f, d));
+                // It broke away in steps along its beds, each at its own distance from the sea.
+                for (int step = 0; step < 5; ++step) {
+                    const auto s = float(step);
+                    const float from = 0.1f + 1.7f * s + 2.6f * (noise(p * 0.16f + 13.f * s) - 0.5f) +
+                                       1.3f * (noise(p * 0.57f + 5.f * s) - 0.5f);
+                    cliff += (1.5f + 1.9f * noise(p * 0.06f + 7.f * s)) * glm::smoothstep(from, from + 0.55f, d);
+                }
+                cliff += glm::smoothstep(-6.f, -2.f, d) *
+                         (1.1f * (fbm(p * 0.47f + 3.f) - 0.5f) + 0.35f * (noise(p * 1.7f) - 0.5f));
+                cliff += glm::smoothstep(6.f, 22.f, d) * (5.5f * (fbm(p * 0.07f + 31.f) - 0.35f));
                 h = std::max(h, glm::mix(-12.f, cliff, land));
             }
             // Stacks before it, one that stands out of every sea and one awash.
@@ -83,11 +88,17 @@ struct SteepCoast {
                 const auto at = [&](int x, int z) {
                     return heights[std::size_t(std::clamp(z, 0, rows - 1) * cols + std::clamp(x, 0, cols - 1))];
                 };
-                const V3 n = glm::normalize(V3(at(i - 1, k) - at(i + 1, k), 2.f * cell, at(i, k - 1) - at(i, k + 1)));
+                // Over two cells to each side: a step in the rock is no wider than one.
+                const auto slopes = [&](int dx, int dz) {
+                    return at(i + dx, k + dz) - at(i - dx, k - dz) +
+                           0.5f * (at(i + 2 * dx, k + 2 * dz) - at(i - 2 * dx, k - 2 * dz));
+                };
+                const V3 n = glm::normalize(V3(-slopes(1, 0), 4.f * cell, -slopes(0, 1)));
                 const float h = at(i, k);
                 // The rock's material takes the light that a hollow gets, a shift of its scan and the stone's tint.
                 const float around = 0.25f * (at(i - 2, k) + at(i + 2, k) + at(i, k - 2) + at(i, k + 2));
-                const float open = glm::clamp(0.84f + 0.24f * (h - around), 0.25f, 1.f);
+                const float open =
+                    glm::clamp(0.84f + 0.24f * (h - around), 0.25f, 1.f) * (0.66f + 0.5f * fbm(p * 0.13f + 40.f));
                 ground.vertices.push_back(
                     {{p.x, h, p.y}, n, p, {open, 1.f, 0.35f + 0.5f * noise(p * 0.09f), 1.f}, {1, 0, 0, 1}});
             }

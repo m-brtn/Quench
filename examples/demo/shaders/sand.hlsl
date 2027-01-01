@@ -434,6 +434,16 @@ QuenchSurface tidalRock(QuenchSurface s, QuenchSurfaceInput i) {
     float2 arm = weight.x*x.aoRough + weight.y*y.aoRough + weight.z*z.aoRough;
     float3 bump = weight.x*float3(0,x.slope.yx) + weight.y*float3(y.slope.x,0,y.slope.y)
                 + weight.z*float3(z.slope,0);
+    // A whole cliff in one scan would show its repeats. There a second look at it, many times as large, takes turns.
+    [branch] if (quenchMaterial.params[1].y > 0.5) {
+        const float3 q = i.world*0.071 + 0.41;
+        const RockSample bx = rockPlane(q.zy), by = rockPlane(q.xz), bz = rockPlane(q.xy);
+        const float turn = 0.45 + 0.50*smoothstep(0.30,0.70,stoneNoise(i.world*0.23+7.0));
+        rock = lerp(rock, weight.x*bx.colour + weight.y*by.colour + weight.z*bz.colour, turn);
+        arm = lerp(arm, weight.x*bx.aoRough + weight.y*by.aoRough + weight.z*bz.aoRough, turn);
+        bump = lerp(bump, 1.4*(weight.x*float3(0,bx.slope.yx) + weight.y*float3(by.slope.x,0,by.slope.y)
+                               + weight.z*float3(bz.slope,0)), 0.75*turn);
+    }
     s.normal = normalize(n + 1.12*(bump-n*dot(n,bump)));
 
     // Bleached ledges above the spray line, olive staining in damp hollows.

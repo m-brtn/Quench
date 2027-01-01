@@ -873,7 +873,7 @@ void WaterRenderer::releaseSurf() {
 }
 
 bool WaterRenderer::stepSurf(gpu::CommandBuffer& commands, const water::WaterDesc& desc, const SurfFrame& frame,
-                             std::span<const Blow> blows, const gpu::Sampler& pointClamp) {
+                             std::span<const Blow> blows) {
     if (!m_surfOn || m_surfFailed || !m_displacement || bedLayers() == 0 || m_bed.desc().format != kShoreFormat ||
         desc.bounded())
         return false;
@@ -937,7 +937,6 @@ bool WaterRenderer::stepSurf(gpu::CommandBuffer& commands, const water::WaterDes
                                                   {m_bed, m_bedSampler},
                                                   shelterBinding(),
                                                   {m_surf[m_surfIndex], m_floorSampler}};
-    (void)pointClamp;
     pass.bindPipeline(m_surfPipeline);
     pass.bindSamplers(kFragment, 0, sources);
     pass.pushUniforms(kFragment, 1, wd);
@@ -972,7 +971,8 @@ bool WaterRenderer::wetStone(gpu::CommandBuffer& commands, const gpu::Texture& h
                                                   draw.skyCube,
                                                   shelterBinding(),
                                                   faces ? gpu::TextureSamplerBinding{*draw.normals, *draw.pointClamp}
-                                                        : draw.weatherMaps};
+                                                        : draw.weatherMaps,
+                                                  {m_displacement, m_vertexSampler}};
     pass.bindPipeline(m_stonePipeline);
     pass.bindSamplers(kFragment, 0, sources);
     pass.pushUniforms(kFragment, 1, wd);

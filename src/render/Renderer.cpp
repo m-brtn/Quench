@@ -5616,7 +5616,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                                           .ahead = length > 1e-4f ? forward / length : glm::vec2(0.0f),
                                           .time = view.time,
                                           .wind = scene.water->sea.windSpeed * scene.water->sea.windDirection},
-                                         surfBlows, pointClamp);
+                                         surfBlows);
         commands.endTiming();
     }
     const bool waterInPaths = waterDrawn && pathFrame; // the path tracer meets it, no pass draws it

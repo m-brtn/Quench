@@ -1364,7 +1364,7 @@ public:
         if (name == "water_burst_drops") return double(m_stats.waterBurstDrops);
         if (name == "surf_places") return m_surf ? double(m_surf->places().size()) : 0.0;
         if (name == "surf_blows") return m_surf ? double(m_surf->count()) : 0.0;
-        if (name == "surf_hardest") return double(m_hardest); // m/s, of the blows since the last reset
+        if (name == "surf_hardest") return double(m_hardest); // m/s, of the blows since the surf was switched on
         if (name == "surf_highest" || name == "surf_wet") {
             float most = 0.f;
             if (m_surf)
@@ -1979,13 +1979,17 @@ private:
         }
         auto id = addMesh(scene, rocks);
         if (!id) return Error{id.error()};
-        const auto limestone = m_limestone = scene.addMaterial(
-            {.surface = shore,
-             .roughness = .79f,
-             .textures = {coastMap("cay/rock_face_03_diff_4k.ktx2"), coastMap("cay/rock_face_03_arm_2k.ktx2"),
-                          coastMap("cay/rock_face_03_nor_gl_4k.ktx2")},
-             .params = {glm::vec4(0), glm::vec4(1, 0, 0, 0)},
-             .name = "tidal rock"});
+        MaterialDesc tidal{.surface = shore,
+                           .roughness = .79f,
+                           .textures = {coastMap("cay/rock_face_03_diff_4k.ktx2"),
+                                        coastMap("cay/rock_face_03_arm_2k.ktx2"),
+                                        coastMap("cay/rock_face_03_nor_gl_4k.ktx2")},
+                           .params = {glm::vec4(0), glm::vec4(1, 0, 0, 0)},
+                           .name = "tidal rock"};
+        const auto limestone = m_limestone = scene.addMaterial(tidal);
+        tidal.params[1].y = 1.f; // for whole cliffs
+        tidal.name = "cliff";
+        m_cliff = scene.addMaterial(tidal);
         m_rocks = scene.addInstance(
             {.mesh = *id, .material = limestone, .transform = placed({kCay.x, 0, kCay.y}), .waterBed = true});
         // Broken limestone ledges concentrated at the exposed ends of the sand spits.
@@ -3065,7 +3069,7 @@ private:
                 if (!mesh) return false;
                 m_steepParts.push_back(
                     m_scene->addInstance({.mesh = *mesh,
-                                          .material = m_limestone,
+                                          .material = part == &m_steep->stones ? m_limestone : m_cliff,
                                           .transform = placed({SteepCoast::centre.x, 0.f, SteepCoast::centre.y}),
                                           .waterBed = m_shores}));
             }
@@ -3083,6 +3087,7 @@ private:
     // Surf on the steep shores around the camera (docs/water.md, "Surf on rocks and walls").
     void setSurf(bool on) {
         m_surf.reset();
+        m_hardest = 0.f;
         if (on) {
             water::SurfDesc desc;
             desc.depth = [this](glm::vec2 p) { return -seaFloor(p); };
@@ -4275,7 +4280,7 @@ private:
     bool m_follow = false;
     std::vector<Lamp> m_lamps;
     InstanceId m_bed, m_rocks, m_eastBed, m_eastRocks;
-    MaterialId m_limestone;
+    MaterialId m_limestone, m_cliff;
     std::unique_ptr<SteepCoast> m_steep;
     std::vector<InstanceId> m_steepParts;
     bool m_steepOn = false;

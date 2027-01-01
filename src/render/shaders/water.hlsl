@@ -226,9 +226,10 @@ cbuffer WaterShoreBlock : QUENCH_UNIFORM(1) {
     WaterShoreUniforms shoreStep;
 };
 
-static const int kShoreTaps = 14;
-static const float kShoreTap[kShoreTaps] = {1.0,  2.0,  3.0,  4.0,  6.0,  8.0,  11.0,
-                                            15.0, 20.0, 27.0, 36.0, 48.0, 64.0, 96.0};
+// Close enough together that a rock of four metres is never stepped over: it would show in some rows and not in others.
+static const int kShoreTaps = 22;
+static const float kShoreTap[kShoreTaps] = {1.0,  2.0,  3.0,  4.0,  6.0,  8.0,  10.0, 13.0, 16.0, 20.0, 24.0,
+                                            28.0, 32.0, 36.0, 40.0, 44.0, 48.0, 54.0, 60.0, 66.0, 72.0, 80.0};
 static const float kShoreFar2 = QUENCH_WATER_SHORE_FAR * QUENCH_WATER_SHORE_FAR;
 #endif
 
@@ -252,8 +253,17 @@ float4 water_shore_rows_fs(FullscreenOut i) : SV_Target0 {
             if (x > QUENCH_WATER_SHORE_FAR) break;
             const float d = shoreDepth(i.uv + shoreStep.step.xy * (float(side) * kShoreTap[k]));
             feels = max(feels, d - QUENCH_WATER_SHORE_FALL * x * x);
-            if ((d > 0.0) != (last > 0.0)) {
-                const float line_ = lerp(at, x, last / (last - d));
+            [branch] if ((d > 0.0) != (last > 0.0)) {
+                // Between two taps the ground may fall from a cliff: the line is found by halving.
+                float2 from = float2(at, last), to = float2(x, d);
+                for (int h = 0; h < 4 && to.x - from.x > 0.3 * shoreStep.step.z; ++h) {
+                    const float middle = 0.5 * (from.x + to.x);
+                    const float2 halfway = i.uv + shoreStep.step.xy * (float(side) * middle / shoreStep.step.z);
+                    const float there = shoreDepth(halfway);
+                    if ((there > 0.0) == (last > 0.0)) from = float2(middle, there);
+                    else to = float2(middle, there);
+                }
+                const float line_ = lerp(from.x, to.x, from.y / (from.y - to.y));
                 if (d > 0.0) way.y = min(way.y, line_ * line_);
                 else way.x = min(way.x, line_ * line_);
             }
@@ -285,8 +295,16 @@ float4 water_shore_fs(FullscreenOut i) : SV_Target0 {
                 shoreRowsSampler, i.uv + shoreStep.step.xy * (float(side) * kShoreTap[k]), 0.0);
             feels = max(feels, row.y - QUENCH_WATER_SHORE_FALL * y2);
             // Straight up the column the line is found between two taps; beside it a row's own way counts.
-            if ((row.x > 0.0) != (last > 0.0)) {
-                const float line_ = lerp(at, y, last / (last - row.x));
+            [branch] if ((row.x > 0.0) != (last > 0.0)) {
+                float2 from = float2(at, last), to = float2(y, row.x);
+                for (int h = 0; h < 4 && to.x - from.x > 0.3 * shoreStep.step.z; ++h) {
+                    const float middle = 0.5 * (from.x + to.x);
+                    const float2 halfway = i.uv + shoreStep.step.xy * (float(side) * middle / shoreStep.step.z);
+                    const float there = shoreRowsTex.SampleLevel(shoreRowsSampler, halfway, 0.0).x;
+                    if ((there > 0.0) == (last > 0.0)) from = float2(middle, there);
+                    else to = float2(middle, there);
+                }
+                const float line_ = lerp(from.x, to.x, from.y / (from.y - to.y));
                 if (row.x > 0.0) way.y = min(way.y, line_ * line_);
                 else way.x = min(way.x, line_ * line_);
             }
@@ -302,8 +320,9 @@ float4 water_shore_fs(FullscreenOut i) : SV_Target0 {
     // The slope: at the waterline from the depth felt there, farther out from the way to it.
     const float bend = 2.0 * sqrt(QUENCH_WATER_SHORE_FALL * max(feels - max(here.x, 0.0), 0.0));
     const float slope = max(bend, here.x > 0.0 ? here.x / max(away, 1.5) : 0.0);
+    // It fades out with the way to the line, before the walks begin to miss small rocks.
     const float steep = smoothstep(QUENCH_WATER_SHORE_GENTLE, QUENCH_WATER_SHORE_STEEP, slope) *
-                        step(abs(away), 0.999 * QUENCH_WATER_SHORE_FAR);
+                        (1.0 - smoothstep(0.5, 0.92, abs(away) / QUENCH_WATER_SHORE_FAR));
     return float4(depth, feels, away, steep);
 }
 #endif
@@ -2705,6 +2724,7 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
         }
     }
 #if !defined(QUENCH_WATER_BOUNDED)
+    float surfCover = 0.0;
     // Surf on a steep shore: what the surf map holds of it, and beyond the map what lies there on average.
     [branch] if (wd.surf.x > 0.5) {
         const float3 at = waterSurfPlace(i.rest.xy);
@@ -2718,16 +2738,24 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
                                    saturate(0.62 + 0.6 * i.open.x / (0.5 * waterTall + 0.1));
                 surf += (1.0 - at.z) * lies * float2(0.85, 0.25);
             }
-            // The run of the water draws it out into threads, off the stone and back.
-            const float drawn = saturate(1.4 - 3.2 * longSide) * stone.w *
+            // The run of the water draws it out into threads, off the stone and back. From farther off the broad ones
+            // are left to see.
+            const float drawn = saturate(1.6 - 2.9 * longSide) * stone.w *
                                 exp(-max(stone.z, 0.0) / (2.5 + 3.0 * tall));
             [branch] if (drawn > 0.01 && surf.x > 0.01 && dot(away, away) > 0.01) {
-                const float threads = waterThreads(i.rest.xy, normalize(away), 0.35 + 0.5 * sqrt(tall), 3.4,
-                                                   quenchFrame.cameraPos.w);
+                const float2 flow = normalize(away);
+                const float speed = 0.35 + 0.5 * sqrt(tall), broad = smoothstep(0.12, 0.34, longSide);
+                float threads = 0.0;
+                [branch] if (broad < 1.0)
+                    threads += (1.0 - broad) * waterThreads(i.rest.xy, flow, speed, 3.4, quenchFrame.cameraPos.w);
+                [branch] if (broad > 0.0)
+                    threads += broad * waterThreads(i.rest.xy, flow, speed, 0.95, quenchFrame.cameraPos.w);
                 surf.x *= lerp(1.0, 0.30 + 1.35 * smoothstep(0.30, 0.78, threads), drawn);
             }
         }
         wakeFoam += min(surf.x, 1.0) * wd.surf.z;
+        // Where its pattern is finer than the pixel, what it covers on average.
+        surfCover = smoothstep(0.10, 0.95, surf.x) * 0.86 * wd.surf.z * smoothstep(0.25, 0.9, longSide);
         wakeCrest = max(wakeCrest, smoothstep(0.42, 0.86, surf.x)); // what has just broken closes up
         wakeAir = max(wakeAir, saturate(surf.y * wd.surf.z));
         variance *= 1.0 - 0.5 * saturate(surf.x);
@@ -3389,6 +3417,14 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
             const float breaking = wakeCrest * smoothstep(0.38, 0.91, body) * smoothstep(0.46, 0.85, strewn);
             froth.x = max(silk, lerp(net, 0.98, breaking * (0.32 + 0.68 * froth.x)));
             froth.y = saturate(froth.y + breaking * (wisps - 0.46) * 0.38);
+#if !defined(QUENCH_WATER_BOUNDED)
+            // A thin sheet over the stone is clear, and where it ends its foam ends in shreds, not at a cut.
+            froth.x = max(froth.x, surfCover * min(amount, 1.1));
+            [branch] if (stone.w > 0.0) {
+                const float deep_ = straight * max(abs(V.y), 0.12);
+                froth.x *= lerp(1.0, smoothstep(0.0, 0.03 + 0.20 * strewn + 2.0 * longSide, deep_), stone.w);
+            }
+#endif
             const float3 out_ = normalize(float3(N.x - froth.z, N.y, N.z - froth.w));
             const float toSun = dot(out_, quenchFrame.sunDir.xyz);
             // Out of the sun the sky alone gives it its shape: the side of a heap that faces the glow over the
@@ -3522,7 +3558,10 @@ float4 water_surf_fs(FullscreenOut i) : SV_Target0 {
             [branch] if (c < int(wd.place.y)) {
                 const float lod = log2(max(wd.surfMap.w * wd.patches[c] * wd.place.z, 1.0));
                 if (lod < wd.place.w)
-                    high += surfWavesTex.SampleLevel(surfWavesSampler, float3(xz * wd.patches[c] + 0.5 / wd.place.z, float(c)), lod).y *
+                    high += surfWavesTex
+                                .SampleLevel(surfWavesSampler, float3(xz * wd.patches[c] + 0.5 / wd.place.z, float(c)),
+                                             lod)
+                                .y *
                             shares[c];
             }
         }
@@ -3530,6 +3569,7 @@ float4 water_surf_fs(FullscreenOut i) : SV_Target0 {
         lies = waterCollar(shore, tall, xz, time);
     }
     const float root = sqrt(max(tall, 0.0));
+    const float big = smoothstep(1.2, 4.2, tall); // a sea whose foam does not get the time to go
 
     // The blows: the water they throw at the stone, what they whiten at once, and what falls back.
     float thrown = -1e3, white = 0.0;
@@ -3553,7 +3593,8 @@ float4 water_surf_fs(FullscreenOut i) : SV_Target0 {
             const float fell = age / max(flight, 0.1), far = 0.6 + 0.16 * speed * min(age, flight);
             const float off = (across - 0.07 * speed * age) / far;
             const float sides = 1.0 - smoothstep(half_, half_ + far, along);
-            white = max(white, sides * exp(-off * off) * smoothstep(0.55, 0.8, fell) * (1.0 - smoothstep(1.2, 1.5, fell)) *
+            white = max(white, sides * exp(-off * off) * smoothstep(0.55, 0.8, fell) *
+                                   (1.0 - smoothstep(1.2, 1.5, fell)) *
                                    smoothstep(0.30, 0.75, clumps) * saturate(0.35 + 0.3 * ws.blowHow[b].w));
         }
     }
@@ -3584,15 +3625,18 @@ float4 water_surf_fs(FullscreenOut i) : SV_Target0 {
     float2 foam = float2(0.8, 0.22) * lies;
     float sheet = high, wet = near ? 0.75 * tall + 0.1 : 0.0;
     [branch] if (known) {
-        foam = surfLastTex.SampleLevel(surfLastSampler, from, 0.0).rg * ws.keep.xy;
+        foam = surfLastTex.SampleLevel(surfLastSampler, from, 0.0).rg *
+               float2(pow(ws.keep.x, 1.0 - 0.55 * big), ws.keep.y);
         // A thick head of it falls together at once, the last lace lies for long.
-        foam.x -= 0.7 * dt * max(foam.x - 0.28, 0.0);
+        foam.x -= lerp(0.7, 0.35, big) * dt * max(foam.x - lerp(0.28, 0.55, big), 0.0);
         sheet = was.b;
         wet = was.a;
     }
     // The foam comes with the crest, and the more the faster it climbs over what still runs down.
     const float risen = max(high - sheet, 0.0) / max(dt, 1e-3);
-    const float comes = lies * clamp(0.42 + 1.0 * high / (0.5 * tall + 0.08) + 0.40 * risen / (0.4 + 1.6 * root), 0.0, 1.15);
+    const float comes = lies * clamp(lerp(0.42, 0.95, big) + lerp(1.0, 0.45, big) * high / (0.5 * tall + 0.08) +
+                                         0.40 * risen / (0.4 + 1.6 * root),
+                                     0.0, 1.15);
     foam.x = max(foam.x, max(comes, white));
     foam.y = max(foam.y, max(0.17 * comes * smoothstep(0.25, 1.6, tall), 0.26 * white));
     sheet = max(max(high, thrown), sheet - dt * (0.9 + 0.55 * root));
@@ -3630,6 +3674,8 @@ Texture2DArray<float4> stoneShelterTex : QUENCH_TEXTURE(6);
 SamplerState stoneShelterSampler : QUENCH_SAMPLER(6);
 Texture2D<float4> stoneNormalTex : QUENCH_TEXTURE(7); // the prepass's, where wd.surf.x is 2
 SamplerState stoneNormalSampler : QUENCH_SAMPLER(7);
+Texture2DArray<float4> stoneWavesTex : QUENCH_TEXTURE(8);
+SamplerState stoneWavesSampler : QUENCH_SAMPLER(8);
 
 float3 stoneAt(float2 uv) {
     const float away = wd.lens.z / max(stoneDepthTex.SampleLevel(stoneDepthSampler, uv, 0.0), 1e-7);
@@ -3647,6 +3693,24 @@ float stoneNoise(float3 p) {
     return lerp(low, top, w.z);
 }
 
+// The grain that a film of water follows, as a slope. What is finer than the pixel is left out, grain: what is left.
+float3 stoneGrain(float3 p, float pixel, out float grain) {
+    float3 slope = float3(0.0, 0.0, 0.0);
+    grain = 0.0;
+    [unroll] for (int k = 0; k < 2; ++k) {
+        const float turns = k == 0 ? 7.0 : 23.0;
+        const float seen = 1.0 - smoothstep(0.15, 0.5, pixel * turns);
+        [branch] if (seen > 0.0) {
+            const float3 q = p * turns + 19.0 * float(k);
+            const float here = stoneNoise(q);
+            slope += seen * float3(stoneNoise(q + float3(0.4, 0, 0)) - here, stoneNoise(q + float3(0, 0.4, 0)) - here,
+                                   stoneNoise(q + float3(0, 0, 0.4)) - here) * (k == 0 ? 1.5 : 1.1);
+            grain += 0.5 * seen;
+        }
+    }
+    return slope;
+}
+
 // The stone of the sea's bed over the water, as the surf leaves it: dark and shining as high as it was wet, and under the
 // sheet that runs down it white water in threads. Over the image of what has been drawn so far, whatever shader drew it:
 // rgb is added, a is what stays of the image.
@@ -3654,34 +3718,39 @@ float4 water_stone_fs(FullscreenOut i) : SV_Target0 {
     const float2 texel = quenchFrame.screen.zw;
     const float3 P = stoneAt(i.uv);
     const float3 camera = quenchFrame.cameraPos.xyz;
-    const float high = P.y - wd.place.x, most = 1.0 + 3.0 * wd.waves.y;
-    if (high > min(most, 16.0) || high < -most) discard;
+    // A blow wets it higher than the waves stand, also one that the game makes in a calm.
+    const float high = P.y - wd.place.x;
+    if (high > 24.0 || high < -1.0 - 3.0 * wd.waves.y) discard;
     const float4 shore = waterShoreAt(stoneBedTex, stoneBedSampler, P.xz);
     if (shore.w < 0.01 || shore.z > 2.0) discard;
     // Is it the bed at all, and not a hull beside it or someone on the quay? The bed map knows how high it stands here.
     const float span = wd.bed[0].z > 0.0 ? max(0.25, 1.2 / (wd.bed[0].z * wd.surf.w)) : 2.0;
     float low = -shore.x, top = low;
-    [unroll] for (int k = 0; k < 4; ++k) {
-        const float2 o = k == 0 ? float2(span, 0) : k == 1 ? float2(-span, 0) : k == 2 ? float2(0, span) : float2(0, -span);
-        const float h = -waterBedDepth(stoneBedTex, stoneBedSampler, P.xz + o);
+    // Around it in two rings: a joint in a quay is no wider than a texel.
+    static const float2 kAround[8] = {float2(1, 0),      float2(-1, 0),    float2(0, 1),       float2(0, -1),
+                                      float2(1.7, 1.7),  float2(-1.7, 1.7), float2(1.7, -1.7), float2(-1.7, -1.7)};
+    float2 falls = float2(0.0, 0.0); // how the ground falls away there, over the facets of its stones
+    [unroll] for (int k = 0; k < 8; ++k) {
+        const float h = -waterBedDepth(stoneBedTex, stoneBedSampler, P.xz + span * kAround[k]);
         low = min(low, h);
         top = max(top, h);
+        if (k < 4) falls -= kAround[k] * (h * 0.5 / span);
     }
     const float off = distance(P, camera);
     const float slack = 0.15 + 0.3 * span + 0.004 * off;
     if (high > top + slack || high < low - slack) discard;
 
-    // Its normal from the depths around, on each axis from the side that lies nearer in depth.
+    // What a pixel covers of it, from the depths around, on each axis from the side that lies nearer in depth.
     const float3 r = stoneAt(i.uv + float2(texel.x, 0)) - P, l = P - stoneAt(i.uv - float2(texel.x, 0));
     const float3 u = stoneAt(i.uv - float2(0, texel.y)) - P, d = P - stoneAt(i.uv + float2(0, texel.y));
     const float3 x = dot(r, r) < dot(l, l) ? r : l, y = dot(u, u) < dot(d, d) ? u : d;
     const float3 V = (camera - P) / max(off, 1e-3);
-    float3 N = cross(x, y);
-    N = dot(N, N) > 1e-16 ? normalize(N) : float3(0, 1, 0);
-    if (dot(N, V) < 0.0) N = -N;
     const float pixel = sqrt(max(dot(x, x), dot(y, y)));
-    // Flat faces from the depth would flash like mirrors: without the surface's own normals the film shines less.
-    float film = 0.35;
+    // Its normal is the prepass's, or else the slope of the bed map: one from the depths is the same over a whole
+    // triangle, and then single triangles flash like mirrors. That one knows less of the stone, and the film shines less.
+    float3 N = normalize(float3(falls.x, 1.0, falls.y));
+    N = normalize(N + V * max(0.05 - dot(N, V), 0.0));
+    float film = 0.5;
     [branch] if (wd.surf.x > 1.5) {
         const float3 own = stoneNormalTex.SampleLevel(stoneNormalSampler, i.uv, 0.0).xyz;
         if (dot(own, own) > 0.25) {
@@ -3689,6 +3758,11 @@ float4 water_stone_fs(FullscreenOut i) : SV_Target0 {
             film = 1.0;
         }
     }
+
+    // The film lies over the grain of the stone, and its mirror breaks into many small ones.
+    float grain;
+    const float3 slope = stoneGrain(P, pixel, grain);
+    N = normalize(N - (slope - N * dot(N, slope)));
 
     waterShoreOpen();
     [branch] if (wd.shelter.state.x > 0.0)
@@ -3702,14 +3776,16 @@ float4 water_stone_fs(FullscreenOut i) : SV_Target0 {
     const float soft = 0.06 + 0.10 * max(left.a, 0.0) + pixel;
     const float wet = (1.0 - smoothstep(-soft, soft, high + ragged - left.a)) * shore.w;
     if (wet <= 0.003) discard;
-    const float sheet = (1.0 - smoothstep(-0.05 - pixel, 0.16 + pixel, high + 0.7 * ragged - left.b)) * shore.w;
+    // Under the sea there is no film on it, nor foam that runs down.
+    const float sea = waterHeightOver(stoneWavesTex, stoneWavesSampler, stoneBedTex, stoneBedSampler, stoneShelterTex,
+                                      stoneShelterSampler, P.xz);
+    const float bare = smoothstep(-0.06, 0.04 + pixel, high - sea);
+    const float sheet = (1.0 - smoothstep(-0.05 - pixel, 0.16 + pixel, high + 0.7 * ragged - left.b)) * shore.w * bare;
 
     // White water on it, in threads down the slope.
     float white = 0.0;
     [branch] if (sheet > 0.01 && left.r > 0.02) {
-        float3 down = float3(0, -1, 0) - N * dot(float3(0, -1, 0), N);
-        down = dot(down, down) > 1e-4 ? normalize(down) : float3(0, 0, 0);
-        const float runs = 1.6 * quenchFrame.cameraPos.w;
+        const float3 down = normalize(float3(falls.x, -dot(falls, falls) - 0.05, falls.y));
         const float turn = frac(0.45 * quenchFrame.cameraPos.w);
         float threads = 0.0;
         [unroll] for (int j = 0; j < 2; ++j) {
@@ -3719,11 +3795,17 @@ float4 water_stone_fs(FullscreenOut i) : SV_Target0 {
             [unroll] for (int m = -2; m <= 2; ++m) v += stoneNoise(p + down * (1.05 * float(m)));
             threads += 0.2 * v * (1.0 - abs(2.0 * phase - 1.0));
         }
-        threads = lerp(saturate(0.5 + 2.4 * (threads - 0.5)), 0.5, smoothstep(0.03, 0.12, pixel));
+        // From afar the strands of a whole face, a metre wide and some long, are what is left of them to see.
+        const float strand = stoneNoise(float3(P.x * 8.3, P.y * 0.9 + 1.9 * quenchFrame.cameraPos.w, P.z * 8.3));
+        const float face = stoneNoise(float3(P.x * 1.3, P.y * 0.24 + 0.5 * quenchFrame.cameraPos.w, P.z * 1.3)) * 0.42 +
+                           stoneNoise(float3(P.x * 3.1, P.y * 0.55 + 1.1 * quenchFrame.cameraPos.w, P.z * 3.1)) * 0.30 +
+                           lerp(strand, 0.5, smoothstep(0.05, 0.11, pixel)) * 0.28;
+        threads = lerp(saturate(0.5 + 2.4 * (threads - 0.5)), saturate(0.40 + 2.3 * (face - 0.5)),
+                       smoothstep(0.012, 0.05, pixel));
         // Dense where the sheet is thick, strands higher up, and steep faces shed it at once.
         const float under = saturate((left.b - high) / (0.25 + 0.6 * max(left.b, 0.0)));
         const float body = saturate(left.r) * (0.30 + 0.70 * under) * (0.55 + 0.45 * saturate(N.y));
-        white = sheet * smoothstep(1.02 - 0.95 * body, 1.50 - 0.80 * body, threads + 0.5 * (broad - 0.5));
+        white = sheet * smoothstep(1.00 - 0.95 * body, 1.62 - 0.80 * body, threads + 0.7 * (broad - 0.5)) * 0.92;
     }
 
     const float4 fog = fogAt(P, camera);
@@ -3732,23 +3814,31 @@ float4 water_stone_fs(FullscreenOut i) : SV_Target0 {
     float3 sun = quenchFrame.sunColor.rgb * quenchFrame.sunDir.w;
     [branch] if (NdotL > 0.0 || white > 0.0) {
         sun *= shadowFactor(stoneShadowMap, stoneShadowSampler, P, N, 2.0);
-        [branch] if (quenchFrame.cloudShadow.w > 0.0) sun *= quenchCloudShadow(stoneWeatherMaps, stoneWeatherSampler, P);
+        [branch] if (quenchFrame.cloudShadow.w > 0.0)
+            sun *= quenchCloudShadow(stoneWeatherMaps, stoneWeatherSampler, P);
     }
     const float3 ambient = quenchFrame.skyAmbient.rgb;
     // Water in the grain keeps the light in, a film on it mirrors the sky and the sun.
     const float keeps = lerp(1.0, 0.44, wet);
     const float3 R = reflect(-V, N);
-    const float rough = lerp(0.42, 0.20, sheet);
+    // Full shine only under the sheet: what has run off leaves damp stone. The grain that is not seen makes it duller.
+    const float rough = lerp(0.68, lerp(0.50, 0.22, sheet), grain);
+    film *= lerp(0.55, 1.0, sheet);
     const float fresnel = 0.02 + 0.98 * pow(1.0 - saturate(dot(N, V)), 5.0);
-    float3 shine = quenchSkyReflection(stoneSkyCube, stoneSkySampler, normalize(float3(R.x, abs(R.y) + 0.05, R.z)), rough) *
-                   (min(fresnel, 0.5) * saturate(0.5 + 0.5 * R.y) * film);
+    // What lies flat mirrors the sky. A face or an edge that looks along the ground mirrors stone and water, and its rim
+    // must not shine like a drawn line. The bed map says how flat: the normals of a coarse mesh are bent round its
+    // corners, and its faces would each have a shine of their own.
+    const float lies = min(N.y, rsqrt(1.0 + dot(falls, falls)));
+    const float open = lerp(0.10, 1.0, smoothstep(0.0, 0.7, R.y) * smoothstep(0.15, 0.7, lies));
+    const float3 up = normalize(float3(R.x, abs(R.y) + 0.05, R.z));
+    float3 shine = quenchSkyReflection(stoneSkyCube, stoneSkySampler, up, rough) * (min(fresnel, 0.34) * open * film);
     const float3 H = normalize(L + V);
     const float a2 = rough * rough * rough * rough, nh = saturate(dot(N, H)), q = nh * nh * (a2 - 1.0) + 1.0;
     shine += sun * (NdotL * min(a2 / (QUENCH_PI * q * q), 12.0) * 0.02 * film * film);
     const float3 froth = wd.foam.rgb * (sun * ((0.25 + 0.75 * NdotL) / QUENCH_PI) + ambient);
     const float cover = saturate(white * min(wd.foam.w, 1.2));
     const float stays = keeps * (1.0 - cover);
-    float3 added = shine * (wet * (1.0 - cover)) + froth * cover;
+    float3 added = shine * (wet * bare * (1.0 - cover)) + froth * cover;
     // The image already has the air between: only the light of the stone itself is taken.
     added = added * (1.0 - fog.a) + fog.rgb * fog.a * (1.0 - stays);
     return float4(added, stays);
