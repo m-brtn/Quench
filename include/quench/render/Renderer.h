@@ -295,6 +295,13 @@ struct RenderSettings {
     // of MiB in a large scene). The next frame that traces builds everything again at once, a hitch of its own. A
     // frame with RenderStats::raysIdle still wants rays. 0: keep the data.
     std::uint32_t rayHoldFrames = 600;
+    // The most material textures that ray hits can read, in each of two arrays: colors and glow, and roughness, metal
+    // and relief (1..2048). Each is a copy of 256 x 256 texels with its mip levels, 0.33 MiB. The arrays grow with what
+    // the scene uses and never beyond this. When more are wanted (RenderStats::hitColorTexturesWanted and
+    // hitDataTexturesWanted), the masks of cut-outs come first, then what is largest from the eye, and the other hits
+    // have their material's values only. A change makes an array that is too large again, in one longer frame: set it
+    // when a scene is loaded.
+    std::uint32_t rayHitTextures = 64;
     IndirectLight indirectLight = IndirectLight::Sky;
     // Radius of the diffuse screen gather in meters (0.1..10). Off-screen and distant light comes from
     // the sky or probes. Smaller radii emphasize contact rather than color bleeding across a room.
@@ -703,6 +710,10 @@ struct RenderStats {
     // arrays and the probe atlases (not the targets). Also in a frame that traces nothing: what is still held.
     std::uint64_t rayMemoryBytes = 0;
     std::uint32_t hitTextures = 0; // material textures in the hit texture arrays
+    // What this frame's hits wanted in the array of colors and in that of roughness, metal and relief: above
+    // RenderSettings::rayHitTextures some have their material's values only.
+    std::uint32_t hitColorTexturesWanted = 0;
+    std::uint32_t hitDataTexturesWanted = 0;
     // Instances in the top level whose hits run their surface's function (SurfaceDesc::rayHit) this frame.
     std::uint32_t rayHitSurfaces = 0;
     std::uint32_t probes =

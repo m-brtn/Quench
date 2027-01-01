@@ -6739,6 +6739,88 @@ QUENCH_TEST(renderer_ray_tracing_refit_and_compaction) {
           sum(at(after, shadow)), sum(at(settled, shadow)));
 }
 
+// RenderSettings::rayHitTextures: how many material textures the hits can read. With too few the largest from the eye
+// keeps its own, more make room for all, fewer give the memory back. A texture that joins later looks as one that was
+// there from the start, in its lower mip levels too.
+QUENCH_TEST(renderer_ray_hit_texture_limit) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings();
+    settings.reflections = Reflections::RayTraced;
+    settings.rayHitTextures = 4;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    if (!lightingActive(device, *renderer, "ray-traced reflections: ")) QUENCH_SKIP("no ray tracing: sky reflections");
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    scene.addInstance(
+        {.mesh = addMesh(scene, planeMesh(glm::vec2(10.0f))),
+         .material = scene.addMaterial({.baseColor = glm::vec4(1.0f), .roughness = 0.0f, .metallic = 1.0f})});
+    const MeshId box = addMesh(scene, boxMesh(glm::vec3(0.5f)));
+    // A box that glows in the colors of its texture, and white without one.
+    const auto add = [&](std::uint32_t side, glm::vec3 place, float scale, auto&& texel) {
+        std::vector<Rgba8> pixels(side * side);
+        for (std::uint32_t i = 0; i < pixels.size(); ++i) pixels[i] = texel(i % side, i / side);
+        const Result<TextureId> t = scene.addTexture(
+            {.width = side, .height = side, .pixels = std::as_bytes(std::span(pixels)), .mipmaps = false});
+        CHECK(t, "%s", t.error().c_str());
+        MaterialDesc glow{.baseColor = glm::vec4(0.0f, 0.0f, 0.0f, 1.0f), .emissive = glm::vec3(1.0f)};
+        if (t) glow.textures[3] = *t;
+        scene.addInstance({.mesh = box,
+                           .material = scene.addMaterial(glow),
+                           .transform = glm::scale(glm::translate(glm::mat4(1.0f), place), glm::vec3(scale))});
+    };
+    for (int i = 0; i < 200; ++i)
+        add(4, {0.5f * float(i % 20) - 4.75f, 3.0f + 0.5f * float(i / 20), -8.0f}, 0.4f,
+            [](std::uint32_t, std::uint32_t) { return Rgba8{0, 0, 255, 255}; });
+    add(4, {-0.8f, 1.0f, -2.0f}, 1.0f, [](std::uint32_t, std::uint32_t) { return Rgba8{255, 0, 0, 255}; });
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const View view = lookAt(glm::vec3(0, 1.0f, 3.0f), glm::vec3(0, 0, -1.0f));
+    const glm::ivec2 red = pixelOf(view, {-0.8f, -1.0f, -2.0f}), fine = pixelOf(view, {0.8f, -1.0f, -2.0f});
+    std::uint64_t small = 0;
+    for (const std::uint32_t most : {4u, 256u, 4u}) {
+        settings.rayHitTextures = most;
+        renderer->setSettings(settings);
+        const std::vector<Rgba8> pixels = settle(device, *renderer, scene, view, *target, 8);
+        REQUIRE(pixels.size() == kSize * kSize, "%zu pixels", pixels.size());
+        const RenderStats& s = renderer->stats();
+        const Rgba8 p = at(pixels, red);
+        std::printf("  room for %u: %u of %u textures, %llu KiB, the near box %d %d %d\n", most, s.hitTextures,
+                    s.hitColorTexturesWanted, static_cast<unsigned long long>(s.rayMemoryBytes >> 10), p.r, p.g, p.b);
+        CHECK(s.hitColorTexturesWanted == 201 && s.hitDataTexturesWanted == 0, "%u and %u wanted",
+              s.hitColorTexturesWanted, s.hitDataTexturesWanted);
+        CHECK(s.hitTextures == std::min(most, 201u), "%u textures with room for %u", s.hitTextures, most);
+        CHECK(p.r > 100 && p.r > p.b * 2, "the near box keeps its red: %d %d %d", p.r, p.g, p.b);
+        if (most == 256) {
+            CHECK(s.rayMemoryBytes > small + (80u << 20), "more room takes more memory");
+        } else if (small == 0) {
+            small = s.rayMemoryBytes;
+        } else {
+            CHECK(s.rayMemoryBytes == small, "%llu bytes again (%llu)",
+                  static_cast<unsigned long long>(s.rayMemoryBytes), static_cast<unsigned long long>(small));
+        }
+    }
+
+    // One more beside 201 others: its mip levels are made apart from theirs.
+    settings.rayHitTextures = 256;
+    renderer->setSettings(settings);
+    settle(device, *renderer, scene, view, *target, 2);
+    add(256, {0.8f, 1.0f, -2.0f}, 1.0f,
+        [](std::uint32_t x, std::uint32_t y) { return (x + y) % 2 ? Rgba8{255, 255, 0, 255} : Rgba8{0, 0, 0, 255}; });
+    const std::vector<Rgba8> joined = settle(device, *renderer, scene, view, *target, 32);
+    CHECK(renderer->stats().hitTextures == 202, "%u textures", renderer->stats().hitTextures);
+    Result<Renderer> other = Renderer::create(device, settings);
+    REQUIRE(other, "%s", other.error().c_str());
+    const std::vector<Rgba8> together = settle(device, *other, scene, view, *target, 32);
+    REQUIRE(joined.size() == kSize * kSize && together.size() == joined.size(), "%zu pixels", joined.size());
+    const Rgba8 a = at(joined, fine), b = at(together, fine);
+    const ImageDiff d = compare(joined, together);
+    std::printf("  a fine checker that joined %d %d %d, from the start %d %d %d; image mean %.3f, %.2f%% over 16\n",
+                a.r, a.g, a.b, b.r, b.g, b.b, d.mean, d.over16 * 100.0);
+    CHECK(a.r > 60 && a.g > 60 && a.b * 3 < a.r, "the mean of its texels in the mirror: %d %d %d", a.r, a.g, a.b);
+    CHECK(d.mean < 0.1 && d.over16 == 0.0, "the same picture: mean %.3f, %.2f%% over 16", d.mean, d.over16 * 100.0);
+}
+
 // The rays' data is freed when no frame wants rays for RenderSettings::rayHoldFrames, and made again by the next one.
 QUENCH_TEST(renderer_ray_data_is_freed) {
     QUENCH_GPU_DEVICE(device);

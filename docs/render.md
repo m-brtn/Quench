@@ -288,6 +288,13 @@ intended view. Extra draws, buffer traffic and CPU tests can cost more than the 
   switch the rays off and on by themselves. A frame with `raysIdle` counts as one that wants rays. The bottom levels
   belong to the scene and go only when no renderer that draws the scene traces it. The copies of the meshes grow in
   steps of 16 MiB (64 MiB on SDL GPU) with up to an eighth to spare. They do not shrink while rays are in use.
+- **The textures of ray hits.** A hit cannot bind the textures of its material, so the renderer keeps copies of 256 x
+  256 texels with their mip levels in two arrays: base colors and glow, and roughness, metal and relief. The game says
+  how many each may hold, `RenderSettings::rayHitTextures` (default 64, at most 2048, 0.33 MiB each). The arrays grow
+  by doubling with what the scene uses, so a high number costs nothing in a small scene. Beyond it the masks of
+  cut-outs come first, then the textures of what is largest from the eye, and the other hits have their material's
+  plain values. `RenderStats::hitColorTexturesWanted` and `hitDataTexturesWanted` say what a scene asks for: take the
+  number from them. Set it when a scene is loaded, since a smaller one makes the array again in one longer frame.
 - **A range for the rays.** Set both `indirectRange` and `reflectionRange` and the prepass draws only what lies
   within the longer one, the tracing passes cover only that part of the screen, and a frame without a surface in
   reach traces nothing (`RenderStats::raysIdle`): a map seen from high above pays for no ray. Beyond the reach of its
@@ -1278,10 +1285,10 @@ by default until measured on the iPhone, and each runs from the prepass at the r
   the surface's `surface_gbuffer_fs` (`SurfaceDesc::gbufferShader`; without it the standard surface's material values
   and maps). A ray that hits reads the instance's triangle and material from the tables (`RayHit.hlsli`): the
   interpolated normal and uv, the base color, metallic-roughness, normal and emissive textures as layers of two
-  256 x 256 texture arrays (every material texture once, scaled down, at most 64 layers; with mip levels since
-  2026-12-11, which the rays to a water's floor and those of mirrors read: every other ray reads level 0), and shades
-  it with the standard surface's BRDF: the emissive light, the sun with a shadow ray, the local lights without shadow
-  rays, and the probe grid or the sky's ambient light. Its albedo, roughness, metallic, normal, emissive and
+  256 x 256 texture arrays (every material texture once, scaled down, at most `rayHitTextures` layers; with mip levels
+  since 2026-12-11, which the rays to a water's floor and those of mirrors read: every other ray reads level 0), and
+  shades it with the standard surface's BRDF: the emissive light, the sun with a shadow ray, the local lights without
+  shadow rays, and the probe grid or the sky's ambient light. Its albedo, roughness, metallic, normal, emissive and
   anisotropy are the standard surface's from the material's values, or, for a surface whose hits are in the game's
   `quench_add_ray_hits()` set (since 2026-11-07, 0.11.0; "Surface shaders" below), its own function's. The
   normal map (texture 2) is read in the raster's frame (`quenchNormalFromMap`: the vertex tangent made perpendicular
@@ -2201,7 +2208,8 @@ pipelines created, and (stage 8) skinned instances and vertices posed this frame
 level's instances and the bottom levels built and refitted this frame (`rayInstances`, `rayBuilds`, `rayRefits`),
 and (stage 11) the bottom levels compacted this frame (`rayCompactions`), whether the top level was refitted
 (`rayTopRefit`), the GPU memory of the acceleration structures, tables, hit texture arrays and probe atlases
-(`rayMemoryBytes`), the material textures in the hit arrays (`hitTextures`), the probes traced (`probes`) and the
+(`rayMemoryBytes`), the material textures in the hit arrays (`hitTextures`) and what the hits wanted of each array
+(`hitColorTexturesWanted`, `hitDataTexturesWanted`), the probes traced (`probes`) and the
 path tracer's samples (`pathSamples`), and (stage 12) the area lights among the frame's lights (`areaLights`) and
 the lights that took another light's shadow channel (`localShadowChanges`), and (2026-11-07, 0.10.0) the
 lights with shadow maps, their maps, the instances and draws in them (`localShadowLights`, `localShadowMaps`,
@@ -2325,9 +2333,9 @@ through MoltenVK and the native Metal backend, and `scene_assets_blend_shapes`.
 
 - Ray tracing: the shadow and occlusion rays start from a normal made from the depth, not the shading normal, offset
   by 0.2 % of the view distance. Rays read the standard surface's opacity (base color, texture 0 and vertex alpha)
-  and hits the standard surface's shading from the material's values and textures (256 x 256 copies, at most 64;
-  normal maps without a strength, as in the raster), or a surface's own function where its hits are in a
-  `quench_add_ray_hits()` set (no derivatives), never `surface_shadow_fs`; `QUENCH_SURFACE_VERTEX`
+  and hits the standard surface's shading from the material's values and textures (256 x 256 copies, at most
+  `rayHitTextures`; normal maps without a strength, as in the raster), or a surface's own function where its hits are in
+  a `quench_add_ray_hits()` set (no derivatives), never `surface_shadow_fs`; `QUENCH_SURFACE_VERTEX`
   deformations are not in the acceleration structures. Skinned casters further than `shadowDistance` are not in
   them. Hits are lit by local lights without shadow rays. Reflections are one bounce (a mirror in a mirror shows the
   second one lit, not reflecting); rough surfaces above `reflectionRoughness` keep the sky's reflection (SSR has the same cut-off). The probe grid's cascades are around one point (the finest one does not follow

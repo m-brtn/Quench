@@ -4498,7 +4498,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 const bool translucent =
                     caster ? shadowMode == ShadowMode::Translucent : m.blend == BlendMode::AlphaBlend;
                 const glm::vec3 range = center - cameraPos;
-                const bool prominent = hitData && inFrustum && glm::dot(range, range) < 144.f * radius * radius;
+                const float size = radius / std::max(glm::length(range), 0.1f) * (inFrustum ? 1.0f : 0.25f);
                 rayCasters.push_back({i,
                                       inst,
                                       mesh,
@@ -4509,7 +4509,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                                       m.doubleSided,
                                       surface->rayHit,
                                       surface->shadowVertex != nullptr,
-                                      prominent,
+                                      size,
                                       surface->rayHit > 0 && !surface->gbufferFragment});
             }
         }
@@ -4819,7 +4819,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                                           rayWater || rayMirror,
                                  .light = probes && !pathTracing};
             rayMask = rayTracing.build(commands, scene, rayCasters, hitData, shadowQueries || waterSky, kinds,
-                                       skinJobs.empty() || !posed ? gpu::BufferRef{} : gpu::BufferRef(posed), rs);
+                                       skinJobs.empty() || !posed ? gpu::BufferRef{} : gpu::BufferRef(posed),
+                                       settings.rayHitTextures, rs);
         }
         commands.endTiming();
         stats.rayInstances = rs.instances;
@@ -4829,6 +4830,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         stats.rayTopRefit = rs.topRefit;
         stats.rayMemoryBytes = rayTracing.memoryBytes();
         stats.hitTextures = rs.hitTextures;
+        stats.hitColorTexturesWanted = rs.hitColorWanted;
+        stats.hitDataTexturesWanted = rs.hitDataWanted;
         stats.rayHitSurfaces = rs.surfaceHits;
     }
     const bool pathFrame = pathTracing && rayMask && (livePath || pathTracer.ensureTargets(rw, rh));
