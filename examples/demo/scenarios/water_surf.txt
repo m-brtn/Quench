@@ -1,0 +1,105 @@
+# Surf on a steep coast (docs/water.md, "Surf on rocks and walls"): a headland of limestone, a mound of blocks and a
+# quay that face the waves, which run east, along +x. First the sea as it is without surf. Then a fresh wind, a calm
+# with one blow by itself, a breeze and a storm, the coast from the air and from half a kilometre out, and the quality
+# levels.
+section water
+reset_section
+windows off
+set dither 0
+set quality high
+set clouds 0
+set sail 0
+set steep_coast 1
+set wind_from 270
+set swell_from 270
+set sun_elevation 42
+set sun_azimuth 250
+until coast_maps == 5 12
+set sea fresh
+set clock 30
+camera -62 9 44 -66 3 285
+wait 1
+expect water_surf == 0
+expect water_bursts == 0
+capture surf_without.png
+# The waves come up to the stone, strike it and leave it wet.
+set surf 1
+wait 1
+mark surf_blows
+wait 9
+expect water_surf == 1
+expect surf_places > 200
+expect d_surf_blows > 3
+expect surf_wet > 0.8
+capture surf_cliff.png
+# In a calm the water only slops against the stone. One blow that the game makes rises, falls back and is gone. The
+# hardest blow is counted from the moment the surf is switched on.
+set sea calm
+set surf 0
+set surf 1
+camera -50 6 17 -64 2.5 352
+wait 8
+expect surf_hardest < 3.5
+expect water_bursts == 0
+set burst 11
+wait 0.3
+expect water_bursts == 1
+expect water_burst_drops > 1000
+capture surf_blow_rising.png
+wait 0.4
+capture surf_blow_high.png
+wait 0.7
+capture surf_blow_falling.png
+wait 3
+expect water_bursts == 0
+# A breeze: a lace at the quay.
+set sea breeze
+set surf 0
+set surf 1
+camera -35 6 15 -63 1.5 410
+wait 8
+expect water_surf == 1
+expect surf_hardest > 3
+expect surf_hardest < 14
+capture surf_quay.png
+# A storm against the stack before the headland.
+set sea storm
+camera -75 7 45 -86 4 259
+wait 6
+until surf_hardest > 14 20
+expect surf_highest > 2
+until water_bursts > 2 20
+capture surf_storm.png
+# The setting, as a player switches it.
+set water_surf 0
+wait 0.2
+expect water_surf == 0
+expect water_bursts == 0
+set water_surf 1
+# From the air and from half a kilometre out, where a blow is a white flash without drops.
+set sea fresh
+camera -70 24 130 -60 0 330
+wait 4
+capture surf_air.png
+camera -80 3 520 -60 2 330
+wait 2
+expect water_surf == 1
+expect water_burst_drops == 0
+capture surf_far.png
+# What the other levels draw.
+camera -60 8 30 -65 2 348
+set sea gale
+set quality low
+wait 3
+expect water_surf == 1
+expect water_burst_drops <= 6000
+capture surf_low.png
+set quality medium
+wait 3
+expect water_surf == 1
+expect water_burst_drops <= 30000
+capture surf_medium.png
+set surf 0
+wait 0.2
+expect water_surf == 0
+expect water_bursts == 0

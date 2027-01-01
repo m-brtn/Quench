@@ -37,6 +37,12 @@ float2 waterFaceAt(float4 shore) {
     return float2(inland * (1.0 + wd.surf.y * near), inland * (1.0 - 0.7 * near));
 }
 
+// What water that runs inland over stone has lost of its height there (m): on a flat quay this ends its way, a cliff
+// hardly knows of it. Uneven, so that it ends in tongues.
+float waterInlandLoss(float4 shore, float2 xz) {
+    return max(-shore.z, 0.0) * (0.06 + 0.20 * valueNoise(xz * 0.47) + 0.10 * valueNoise(xz * 1.9));
+}
+
 // The way from the shore to the open water at a place (world xz, unit; 0 far from any shore).
 float2 waterSeaward(Texture2DArray<float4> map, SamplerState mapSampler, float2 xz, float span) {
     const float2 e = float2(span, 0.0);

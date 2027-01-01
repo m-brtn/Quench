@@ -100,6 +100,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT CMAKE_CROSSCOMPILING_EMULATOR)
             render/RenderMathTests.cpp
             render/RendererTests.cpp
             render/SceneAssetsTests.cpp
+            render/SurfRenderTests.cpp
             render/WaterRenderTests.cpp)
     quench_configure_target(quench_device_tests)
     target_include_directories(quench_device_tests PRIVATE harness gpu)
@@ -443,6 +444,7 @@ if(NOT QUENCH_HEADLESS)
             render/RenderMathTests.cpp
             render/RendererTests.cpp
             render/SceneAssetsTests.cpp
+            render/SurfRenderTests.cpp
             render/WaterRenderTests.cpp
             ${basis_test_data}
         LIBS quench_render quench_gpu SDL3::SDL3-static

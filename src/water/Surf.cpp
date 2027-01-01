@@ -32,7 +32,7 @@ constexpr double kShareEvery = 0.7;
 // A jump of the surface's time by more than this (s), or back, starts the waves anew.
 constexpr double kJump = 0.6;
 // Waves lower than this (m), and water thrown slower than this (m/s), only slop against the stone.
-constexpr float kLeastWave = 0.22f;
+constexpr float kLeastWave = 0.35f;
 constexpr float kLeastSpeed = 2.3f;
 constexpr float kFastest = 21.0f;
 
@@ -354,7 +354,9 @@ struct Surf::Impl {
                 const float pace = std::sqrt(kGravity * wave);
                 // A long low swell lifts the water, a steep front breaks on the stone. Estimates from photographs: a
                 // sea of 0.7 m threw water 4 to 5 m up a quay, one of 1.5 m as high over rubble.
-                const float front = smooth(0.11f, 0.33f, m.steepest / std::max(pace, 1e-3f));
+                // Waves of a hand or two slop up and down at it, however steep they are.
+                const float front = smooth(0.11f, 0.33f, m.steepest / std::max(pace, 1e-3f)) *
+                                    glm::mix(0.3f, 1.0f, smooth(kLeastWave, 0.9f, wave));
                 const float speed = std::min(pace * glm::mix(0.85f, 2.9f, front) * (0.25f + 0.75f * toward) *
                                                  glm::mix(0.9f, 1.26f, place.upright) * (1.0f + 0.22f * place.hollow) *
                                                  glm::mix(0.6f, 1.0f, place.steep),

@@ -3565,7 +3565,7 @@ float4 water_surf_fs(FullscreenOut i) : SV_Target0 {
                             shares[c];
             }
         }
-        high *= 1.0 + wd.surf.y * shore.w;
+        high = high * (1.0 + wd.surf.y * shore.w) - waterInlandLoss(shore, xz);
         lies = waterCollar(shore, tall, xz, time);
     }
     const float root = sqrt(max(tall, 0.0));
@@ -3583,8 +3583,10 @@ float4 water_surf_fs(FullscreenOut i) : SV_Target0 {
             const float torn = valueNoise(xz * 1.3 + float(b) * 7.3), clumps = valueNoise(xz * 2.9 + float(b) * 3.1);
             const float beside = 1.0 - smoothstep(0.55 * half_, half_ + 0.8, along + 1.1 * (torn - 0.5));
             const float rise = 0.5 * speed * (0.7 + 0.6 * torn);
-            if (beside > 0.02 && across < 1.5)
-                thrown = max(thrown, rise * age - 2.6 * age * age - 2.0 * (1.0 - beside));
+            // It thins out towards the ends and behind the edge of a quay, in tongues.
+            const float lands = beside * (1.0 - smoothstep(0.7, 1.5, across)) *
+                                (1.0 - smoothstep(0.1, 1.0, (1.6 * (clumps - 0.5) - across) / (1.0 + reach)));
+            thrown = max(thrown, (rise * age - 2.6 * age * age) * lands - 0.8 * (1.0 - lands));
             // What the blow beats white in front of the stone.
             const float wide = 0.5 + 0.10 * speed + 0.9 * min(age, 0.6) * sqrt(speed);
             white = max(white, beside * exp(-across * across / (wide * wide)) * saturate(1.25 - age / 0.55) *
@@ -3598,12 +3600,11 @@ float4 water_surf_fs(FullscreenOut i) : SV_Target0 {
                                    smoothstep(0.30, 0.75, clumps) * saturate(0.35 + 0.3 * ws.blowHow[b].w));
         }
     }
-    white *= shore.z > -4.0 ? 1.0 : 0.0;
     // It breaks up in clumps, which the water then draws out.
     const float clumped = 0.60 * valueNoise(xz * 0.72 + float2(0.19 * time, 0.31 * time)) +
                           0.40 * valueNoise(xz * 1.9 - float2(0.43 * time, 0.27 * time));
     lies *= smoothstep(0.16, 0.66, clumped);
-    white *= smoothstep(0.05, 0.55, clumped);
+    white *= smoothstep(0.05, 0.55, clumped) * smoothstep(-6.5, -2.0, shore.z + 3.0 * (clumped - 0.5));
 
     // How the foam goes: with the wind, back off the stone while the sheet on it runs down, along the shore where the sea
     // runs aslant to it, and round in eddies.
@@ -3623,7 +3624,7 @@ float4 water_surf_fs(FullscreenOut i) : SV_Target0 {
     const float2 from = uv + ws.step.xy - flow * (dt * wd.surfMap.z);
     const bool known = ws.step.w > 0.5 && all(from > 0.0) && all(from < 1.0);
     float2 foam = float2(0.8, 0.22) * lies;
-    float sheet = high, wet = near ? 0.75 * tall + 0.1 : 0.0;
+    float sheet = high, wet = near ? 0.75 * tall + 0.1 - waterInlandLoss(shore, xz) : 0.0;
     [branch] if (known) {
         foam = surfLastTex.SampleLevel(surfLastSampler, from, 0.0).rg *
                float2(pow(ws.keep.x, 1.0 - 0.55 * big), ws.keep.y);
@@ -3768,13 +3769,16 @@ float4 water_stone_fs(FullscreenOut i) : SV_Target0 {
     [branch] if (wd.shelter.state.x > 0.0)
         waterShoreIn(waterShelterHeight(waterShelterAt(stoneShelterTex, stoneShelterSampler, P.xz)));
     const float3 at = waterSurfPlace(P.xz);
-    float4 left = float4(0.0, 0.0, 0.0, 0.75 * waterTall + 0.1);
+    float4 left = float4(0.0, 0.0, 0.0, 0.75 * waterTall + 0.1 - waterInlandLoss(shore, P.xz));
     [branch] if (at.z > 0.0) left = lerp(left, stoneSurfTex.SampleLevel(stoneSurfSampler, at.xy, 0.0), at.z);
     // The line the water reached is as uneven as the stone.
     const float broad = stoneNoise(P * 0.55 + 3.0), fine = stoneNoise(P * 2.7 + 11.0);
     const float ragged = (0.6 * broad + 0.4 * fine - 0.5) * (0.20 + 0.75 * max(left.a, 0.0));
     const float soft = 0.06 + 0.10 * max(left.a, 0.0) + pixel;
-    const float wet = (1.0 - smoothstep(-soft, soft, high + ragged - left.a)) * shore.w;
+    // Below the troughs the stone keeps the look that its material has under water.
+    const float bared = (1.0 - smoothstep(0.3 + 0.6 * waterTall, 1.5 + 1.5 * waterTall, -high)) *
+                        (1.0 - smoothstep(0.8, 2.0, shore.z));
+    const float wet = (1.0 - smoothstep(-soft, soft, high + ragged - left.a)) * shore.w * bared;
     if (wet <= 0.003) discard;
     // Under the sea there is no film on it, nor foam that runs down.
     const float sea = waterHeightOver(stoneWavesTex, stoneWavesSampler, stoneBedTex, stoneBedSampler, stoneShelterTex,
