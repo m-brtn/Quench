@@ -1114,8 +1114,9 @@ void RayTracing::bindHits(gpu::RenderPass& pass, bool probes, gpu::TextureRef di
         {*m_samplers.areaTable, point},
         orElse(m_surroundings.sky, *m_samplers.cube),
         orElse(m_surroundings.waves, *m_samplers.array),
-        orElse(m_surroundings.bed, *m_samplers.array)};
-    pass.bindSamplers(kFragment, 0, std::span(samplers).first(surroundings ? 10 : 7));
+        orElse(m_surroundings.bed, *m_samplers.array),
+        orElse(m_surroundings.shelter, *m_samplers.array)};
+    pass.bindSamplers(kFragment, 0, std::span(samplers).first(surroundings ? 11 : 7));
     const std::array<gpu::BufferRef, 4> buffers{m_instanceTable, m_vertices,
                                                 m_skinned ? m_skinned : gpu::BufferRef(m_vertices), m_indices};
     pass.bindStorageBuffers(kFragment, 0, buffers);
@@ -1527,7 +1528,7 @@ std::uint32_t RayTracing::gatherLight(gpu::CommandBuffer& commands, shader::RayH
                 {inputs.image ? inputs.image : gpu::TextureRef(*m_samplers.white), *m_samplers.linear},
                 {inputs.velocity, point},
                 {m_gatherPlace, point}};
-            pass.bindSamplers(kFragment, 10, own);
+            pass.bindSamplers(kFragment, 11, own);
             pass.pushUniforms(kFragment, 1, uniforms);
             pass.pushUniforms(kFragment, 2, lights);
             pass.draw(3);

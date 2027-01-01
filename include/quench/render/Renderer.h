@@ -791,6 +791,7 @@ struct RenderStats {
     std::uint32_t waterWakeSteps = 0;
     std::uint32_t waterStrikes = 0; // blows that went into the map this frame (Scene::strikeWater)
     bool waterWakeMap = false;
+    std::uint32_t waterShelter = 0; // squares of the sea's shelter that it was drawn with (Scene::setWaterShelter)
     // What the sea sees behind (RenderSettings::waterNearReach; 0: one image).
     std::uint32_t waterNearInstances = 0;
     bool waterUnder = false; // the lens could reach the water, so the underwater pass ran

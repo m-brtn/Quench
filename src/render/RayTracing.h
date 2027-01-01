@@ -108,10 +108,10 @@ struct RaySamplers {
     const gpu::Texture* cube = nullptr;      // a cube texture, bound in place of the sky's
 };
 
-// What the rays meet besides the triangles of the scene (RaySea.hlsli): the sky's cube, the water's waves and its bed.
-// Those without a texture take a placeholder; RayHitUniforms and FrameUniforms say what there is.
+// What the rays meet besides the triangles of the scene (RaySea.hlsli): the sky's cube, the water's waves, its bed and
+// its shelter. Those without a texture take a placeholder; RayHitUniforms and FrameUniforms say what there is.
 struct RaySurroundings {
-    gpu::TextureSamplerBinding sky, waves, bed, displacement;
+    gpu::TextureSamplerBinding sky, waves, bed, displacement, shelter;
 };
 
 // How the traced signals are filtered before the surfaces read them.
@@ -255,7 +255,7 @@ public:
     // prepass ran): the sky's values everywhere, the G-buffer normal cleared. False without the targets.
     bool writeDenoiseInputs(gpu::CommandBuffer& commands, bool prepass);
     // Binds what RayHit.hlsli reads (samplers 0..6, the tables and the top level); probes: the grid's atlases
-    // (else placeholders); surroundings: also samplers 7..9 (RaySea.hlsli), for the entries that read them.
+    // (else placeholders); surroundings: also samplers 7..10 (RaySea.hlsli), for the entries that read them.
     // `sceneDepth`: in place of depth().
     void bindHits(gpu::RenderPass& pass, bool probes, gpu::TextureRef directions = {}, bool surroundings = false,
                   gpu::TextureRef sceneDepth = {});

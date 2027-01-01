@@ -13,8 +13,8 @@
 // Bindings (fragment): uniform 0 FrameUniforms, uniform 1 RayHitUniforms, uniform 2 LightUniforms; samplers 0 the
 // prepass depth, 1 the G-buffer normal and roughness, 2 the color array (sRGB: base color, emissive), 3 the linear
 // array (metallic-roughness, normal maps), 4 and 5 the probe grid's irradiance and distance atlases, 6 the area lights' table
-// (quench/AreaLights.hlsli), then the entry's own (QUENCH_RT_SAMPLERS in all; from 10 those of RaySea.hlsli: the sky
-// cube, the water's waves and its bed); storage buffers after them:
+// (quench/AreaLights.hlsli), then the entry's own (QUENCH_RT_SAMPLERS in all; from 11 those of RaySea.hlsli: the sky
+// cube, the water's waves, its bed and its shelter); storage buffers after them:
 // RayInstanceData[], the packed vertex table and the frame's skinned vertices, the index table;
 // then the acceleration structure.
 
@@ -70,20 +70,20 @@ StructuredBuffer<uint> rtVertices : QUENCH_STORAGE(8);
 StructuredBuffer<float4> rtSkinned : QUENCH_STORAGE(9);
 StructuredBuffer<uint> rtIndices : QUENCH_STORAGE(10);
 RaytracingAccelerationStructure rtScene : QUENCH_STORAGE(11);
-#elif QUENCH_RT_SAMPLERS == 10
-StructuredBuffer<RayInstanceData> rtInstances : QUENCH_STORAGE(10);
-StructuredBuffer<uint> rtVertices : QUENCH_STORAGE(11);
-StructuredBuffer<float4> rtSkinned : QUENCH_STORAGE(12);
-StructuredBuffer<uint> rtIndices : QUENCH_STORAGE(13);
-RaytracingAccelerationStructure rtScene : QUENCH_STORAGE(14);
-#elif QUENCH_RT_SAMPLERS == 13
-StructuredBuffer<RayInstanceData> rtInstances : QUENCH_STORAGE(13);
-StructuredBuffer<uint> rtVertices : QUENCH_STORAGE(14);
-StructuredBuffer<float4> rtSkinned : QUENCH_STORAGE(15);
-StructuredBuffer<uint> rtIndices : QUENCH_STORAGE(16);
-RaytracingAccelerationStructure rtScene : QUENCH_STORAGE(17);
+#elif QUENCH_RT_SAMPLERS == 11
+StructuredBuffer<RayInstanceData> rtInstances : QUENCH_STORAGE(11);
+StructuredBuffer<uint> rtVertices : QUENCH_STORAGE(12);
+StructuredBuffer<float4> rtSkinned : QUENCH_STORAGE(13);
+StructuredBuffer<uint> rtIndices : QUENCH_STORAGE(14);
+RaytracingAccelerationStructure rtScene : QUENCH_STORAGE(15);
+#elif QUENCH_RT_SAMPLERS == 14
+StructuredBuffer<RayInstanceData> rtInstances : QUENCH_STORAGE(14);
+StructuredBuffer<uint> rtVertices : QUENCH_STORAGE(15);
+StructuredBuffer<float4> rtSkinned : QUENCH_STORAGE(16);
+StructuredBuffer<uint> rtIndices : QUENCH_STORAGE(17);
+RaytracingAccelerationStructure rtScene : QUENCH_STORAGE(18);
 #else
-#error "QUENCH_RT_SAMPLERS: 7, 10 or 13"
+#error "QUENCH_RT_SAMPLERS: 7, 11 or 14"
 #endif
 
 #ifndef QUENCH_RT_SURFACES
@@ -610,7 +610,7 @@ float3 rtShadeIndirect(RtSurface s, float3 V) {
     return rtShadeLit(s, V, true, 1.0, int(rtLights.count.z));
 }
 
-#if QUENCH_RT_SAMPLERS >= 10
+#if QUENCH_RT_SAMPLERS >= 11
 #include "RaySea.hlsli"
 
 // Radiance along a ray of the indirect light: the hit's (rtShadeIndirect), the water's, or the sky's with its clouds and

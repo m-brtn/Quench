@@ -5156,7 +5156,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     if (rayMask && !pathFrame) {
         WaterRenderer::RayView sea;
         if (scene.water && effects.water != Water::Off) sea = water.describeToRays(*scene.water, hu);
-        rayTracing.setSurroundings({reflectedSky, sea.waves, sea.bed, sea.displacement});
+        rayTracing.setSurroundings({reflectedSky, sea.waves, sea.bed, sea.displacement, sea.shelter});
     }
     const gpu::Texture* sceneZ = nullptr;
     bool denoiseInputs = false; // the denoising upscaler's G-buffer inputs are written
@@ -5511,7 +5511,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                                      .time = view.time,
                                      .camera = cameraPos,
                                      .rays = hitData,
-                                     .blank = white},
+                                     .blank = white,
+                                     .shelter = &scene.waterShelter},
                                     pointClamp, stats);
         if (waterDrawn && !pathFrame && wantsSlopes && waterCaustics && !scene.water->bounded())
             slopes = water.copySlopes(commands, scene.water->level);
@@ -5695,6 +5696,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             h.add(hu.seaSlopes);
             h.add(hu.seaBounds);
             h.add(hu.seaFoam);
+            h.add(hu.seaShelter);
             h.add(hu.seaOptics);
             h.add(fu.skyAmbient);
             h.add(pw);
@@ -5704,7 +5706,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         }
         h.add(fu.fogParams);
         h.add(fu.fogColor);
-        rayTracing.setSurroundings({reflectedSky, sea.waves, sea.bed, sea.displacement});
+        rayTracing.setSurroundings({reflectedSky, sea.waves, sea.bed, sea.displacement, sea.shelter});
         if (livePath)
             denoiseInputs = pathTracer.renderLive(commands, rayTracing, hu, lu, pw, settings.pathBounces, sequenceIndex,
                                                   hdr, hdrFormat, depth, depthFormat, pointClamp, starMap);

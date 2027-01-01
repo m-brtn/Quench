@@ -24,6 +24,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -54,6 +55,7 @@ public:
         // texture) is bound there while no wake is on the water.
         bool rays = false;
         gpu::TextureRef blank{};
+        const water::ShelterField* shelter = nullptr; // Scene::setWaterShelter (null: none; a basin has its own)
     };
     // Outside passes: the waves at the frame's time into the cascades' textures. False when something could not be
     // made (logged): no water this frame.
@@ -111,7 +113,7 @@ public:
     // The water as the rays meet it (RaySea.hlsli): the waves of the last simulate() and the bed map as it stands,
     // their numbers in `uniforms` (sea*). Before the first simulate() a flat water.
     struct RayView {
-        gpu::TextureSamplerBinding waves, bed, displacement;
+        gpu::TextureSamplerBinding waves, bed, displacement, shelter;
     };
     RayView describeToRays(const water::WaterDesc& desc, shader::RayHitUniforms& uniforms) const;
     // What the path tracer needs besides that: the dry inside of a hull, the angle of a pixel (radians), the caustics.
@@ -202,6 +204,9 @@ private:
     bool ensureMesh(int cells);
     bool evaluateOnGpu(gpu::CommandBuffer& commands, float turn);
     bool evaluateOnCpu(gpu::CommandBuffer& commands, double time);
+    // The shelter's maps into their texture, where they are new, and the numbers of the frame's field.
+    void takeShelter(const water::ShelterField* field);
+    gpu::TextureSamplerBinding shelterBinding() const;
     // What the shaders need to know to find the surface over a place: the waves, the bed under them and the wakes.
     void placeSurface(shader::WaterDrawUniforms& wd, const water::WaterDesc& desc) const;
     // Outside passes: the trail map moved after the bodies and, every kTrailStep, stepped to the frame's time.
@@ -253,6 +258,13 @@ private:
     bool m_history = false;
     double m_lastTime = 0.0;
     int m_modes = 0;
+
+    // The shelter's maps (docs/water.md, "Shelter"): in one half of the layers those that show, in the other those they
+    // come from, and what the halves hold.
+    gpu::Texture m_shelter;
+    std::array<std::shared_ptr<const water::ShelterMaps>, 2> m_shelterMaps{};
+    shader::WaterShelterUniforms m_shelterField{}; // the last simulate()'s
+    bool m_shelterFailed = false;
 
     gpu::Texture m_behind, m_behindDepth;
     gpu::Texture m_far, m_farDepth; // without what is near the camera (RenderSettings::waterNearReach)

@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -1053,6 +1054,191 @@ QUENCH_TEST(renderer_water_fades_its_waves_at_a_shore) {
     const water::Waves waves(desc.sea, {.cascades = 4, .resolution = 64});
     CHECK(waves.shoal(0.1f) < 0.1f && waves.shoal(40.0f) == 1.0f, "shoal %.3f at 0.1 m, %.3f at 40 m",
           double(waves.shoal(0.1f)), double(waves.shoal(40.0f)));
+}
+
+namespace {
+
+// A field of one square, 192 m wide around the origin: `west` of the waves' height for x < 0, `east` of it for x > 0.
+std::shared_ptr<const water::ShelterMaps> halvedSea(float west, float east) {
+    auto maps = std::make_shared<water::ShelterMaps>();
+    maps->resolution = 64;
+    maps->count = 1;
+    maps->places[0] = glm::vec4(0.0f, 0.0f, 1.0f / 192.0f, 0.0f);
+    for (int z = 0; z < 64; ++z)
+        for (int x = 0; x < 64; ++x)
+            for (int c = 0; c < 4; ++c)
+                maps->texels.push_back(
+                    std::uint8_t(std::lround((x < 32 ? west : east) / QUENCH_WATER_SHELTER_TOP * 255.0f)));
+    return maps;
+}
+
+} // namespace
+
+// The sea behind a headland or a wall (docs/water.md, "Shelter"): a field leaves a quarter of the waves over one half
+// of the picture. The water stands where water::Surface says it does, measured at a plate that the crests come over;
+// a field of whole shares and an empty one change nothing; a field that comes in starts from the one before.
+QUENCH_TEST(renderer_water_is_low_in_a_lee) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::Low));
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    scene.addLight({.type = LightType::Directional,
+                    .color = glm::vec3(2.4f),
+                    .direction = glm::normalize(glm::vec3(0.05f, -1.0f, 0.05f))});
+    Result<MeshId> plane = scene.addMesh(planeMesh(glm::vec2(60.0f)).desc());
+    REQUIRE(plane, "%s", plane.error().c_str());
+    constexpr float kPlate = 0.12f;
+    scene.addInstance({.mesh = *plane,
+                       .material = scene.addMaterial({.baseColor = glm::vec4(0.8f, 0.8f, 0.8f, 1.0f), .roughness = 1}),
+                       .transform = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, kPlate, 0.0f))});
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 6.0f;
+    desc.look.foam = 0.0f;
+    scene.setWater(desc);
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const View view{.view = glm::lookAt(glm::vec3(0.0f, 40.0f, 0.0f), glm::vec3(0.0f), glm::vec3(0, 0, -1)),
+                    .fovY = 0.9f,
+                    .nearPlane = 0.1f,
+                    .time = 12.5};
+    const std::vector<Rgba8> open = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(renderer->stats().waterShelter == 0, "no field: %u squares", renderer->stats().waterShelter);
+
+    water::ShelterField field{.maps = halvedSea(1.0f, 1.0f)};
+    scene.setWaterShelter(field);
+    const std::vector<Rgba8> whole = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(renderer->stats().waterShelter == 1, "a field of one square: %u", renderer->stats().waterShelter);
+    const int moved = changedPixels(open, whole, 2);
+
+    field.maps = halvedSea(1.0f, 0.25f);
+    scene.setWaterShelter(field);
+    const std::vector<Rgba8> lee = renderOnce(device, *renderer, scene, view, *target);
+
+    // A field that comes in: none of it at first, all of it at the end, and the old one's water until then.
+    field.before = halvedSea(0.25f, 1.0f);
+    field.shown = 0.0f;
+    scene.setWaterShelter(field);
+    const std::vector<Rgba8> start = renderOnce(device, *renderer, scene, view, *target);
+    field.shown = 1.0f;
+    scene.setWaterShelter(field);
+    const std::vector<Rgba8> end = renderOnce(device, *renderer, scene, view, *target);
+    field = {.maps = halvedSea(0.25f, 1.0f)};
+    scene.setWaterShelter(field);
+    const std::vector<Rgba8> other = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(changedPixels(start, other, 1) == 0, "the field before, at first: %d pixels differ",
+          changedPixels(start, other, 1));
+    CHECK(changedPixels(end, lee, 1) == 0, "the new field at the end: %d pixels differ", changedPixels(end, lee, 1));
+
+    scene.setWaterShelter({});
+    const std::vector<Rgba8> again = renderOnce(device, *renderer, scene, view, *target);
+    CHECK(changedPixels(again, open, 0) == 0, "without a field the sea as it was, to the bit: %d pixels differ",
+          changedPixels(again, open, 0));
+    renderer->setSettings(plainSettings(Water::Off));
+    const std::vector<Rgba8> dry = renderOnce(device, *renderer, scene, view, *target);
+
+    // Where the water stands over the plate, in the picture and by the surface a game asks.
+    const water::Waves waves(desc.sea, {.cascades = 4, .resolution = 64});
+    water::Surface surface;
+    surface.evaluate(waves, view.time, 4, 64);
+    const auto agreement = [&](const std::vector<Rgba8>& picture, const water::ShelterField& with, int& wetWest,
+                               int& wetEast) {
+        surface.setShelter(with);
+        int same = 0;
+        wetWest = wetEast = 0;
+        const float reach = (40.0f - kPlate) * std::tan(0.45f);
+        for (int y = 0; y < int(kSize); ++y)
+            for (int x = 0; x < int(kSize); ++x) {
+                const Rgba8 a = at(picture, x, y), b = at(dry, x, y);
+                const bool wet = a.r != b.r || a.g != b.g || a.b != b.b;
+                const glm::vec2 xz = ((glm::vec2(float(x), float(y)) + 0.5f) / float(kSize) * 2.0f - 1.0f) * reach;
+                same += wet == (surface.height(xz) > kPlate) ? 1 : 0;
+                if (wet) ++(x < int(kSize) / 2 ? wetWest : wetEast);
+            }
+        return double(same) / double(kSize * kSize);
+    };
+    int west, east, leeWest, leeEast;
+    const double openSame = agreement(open, {}, west, east);
+    const double leeSame = agreement(lee, {.maps = halvedSea(1.0f, 0.25f)}, leeWest, leeEast);
+    const double wrong = agreement(lee, {}, leeWest, leeEast);
+    std::printf(
+        "  over a plate %.2f m high: %d and %d pixels of water, in the lee %d and %d; with the CPU's surface "
+        "%.1f %% alike in the open, %.1f %% in the lee, %.1f %% without its field; whole shares move %d pixels\n",
+        double(kPlate), west, east, leeWest, leeEast, openSame * 100.0, leeSame * 100.0, wrong * 100.0, moved);
+    CHECK(west > 300 && east > 300, "the crests come over the plate: %d and %d pixels", west, east);
+    CHECK(moved < int(kSize * kSize) / 100, "whole shares leave the sea as it is: %d pixels moved", moved);
+    CHECK(leeEast < east / 10 && leeWest > west * 9 / 10, "low waves on the lee's side only: %d of %d, %d of %d",
+          leeEast, east, leeWest, west);
+    // What is left are the pixels that the edge of a crest crosses.
+    CHECK(openSame > 0.94 && leeSame > 0.96 && wrong < leeSame - 0.08,
+          "the picture's water stands where the game's does: %.3f, %.3f, without the field %.3f", openSame, leeSame,
+          wrong);
+}
+
+// The field paints the water for who looks at it (ShelterField::paint): red for the open sea, blue for none of it.
+QUENCH_TEST(renderer_water_paints_its_shelter) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::Medium));
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    scene.addLight({.type = LightType::Directional,
+                    .color = glm::vec3(3.0f),
+                    .direction = glm::normalize(glm::vec3(0.05f, -1.0f, 0.05f))});
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 5.0f;
+    scene.setWater(desc);
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const View view{.view = glm::lookAt(glm::vec3(0.0f, 60.0f, 0.0f), glm::vec3(0.0f), glm::vec3(0, 0, -1)),
+                    .fovY = 0.9f,
+                    .nearPlane = 0.1f,
+                    .time = 3.0};
+    scene.setWaterShelter({.maps = halvedSea(1.0f, 0.0f), .paint = 1});
+    const std::vector<Rgba8> painted = renderOnce(device, *renderer, scene, view, *target);
+    const glm::vec3 west = meanAround(painted, 16, 48), east = meanAround(painted, 80, 48);
+    CHECK(west.r > 2.0f * west.b && east.b > 2.0f * east.r, "open %.0f %.0f %.0f, still %.0f %.0f %.0f", double(west.r),
+          double(west.g), double(west.b), double(east.r), double(east.g), double(east.b));
+}
+
+// The rays meet the same lee: the path tracer's sea is calm where the field says so.
+QUENCH_TEST(renderer_path_tracer_water_in_a_lee) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings(Water::Medium);
+    settings.pathTracer = true;
+    Result<Renderer> renderer = Renderer::create(device, settings);
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    if (!renderer->effects().pathTracer) QUENCH_SKIP("no ray tracing: no path tracer");
+    Scene scene(device);
+    scene.addLight({.type = LightType::Directional,
+                    .color = glm::vec3(3.0f),
+                    .direction = glm::normalize(glm::vec3(0.4f, -0.8f, 0.2f))});
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 9.0f;
+    desc.look.foam = 0.0f;
+    scene.setWater(desc);
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const View view{.view = glm::lookAt(glm::vec3(0.0f, 9.0f, 30.0f), glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0, 1, 0)),
+                    .fovY = 0.8f,
+                    .nearPlane = 0.1f,
+                    .time = 5.0};
+    // How much the water's brightness changes from pixel to pixel: columns near the middle mix both halves.
+    const auto rough = [&](const std::vector<Rgba8>& picture, int from, int to) {
+        double sum = 0.0, squares = 0.0;
+        int count = 0;
+        for (int y = int(kSize) / 2; y < int(kSize); ++y)
+            for (int x = from; x < to; ++x) {
+                const double d = double(at(picture, x, y).g) - double(at(picture, x - 1, y).g);
+                sum += d, squares += d * d, ++count;
+            }
+        return std::sqrt(squares / count - sum * sum / (double(count) * count));
+    };
+    scene.setWaterShelter({.maps = halvedSea(1.0f, 0.05f)});
+    std::vector<Rgba8> picture;
+    for (int i = 0; i < 96; ++i) picture = renderOnce(device, *renderer, scene, view, *target);
+    const double open = rough(picture, 2, 40), lee = rough(picture, 56, 94);
+    std::printf("  by paths: %.2f levels from pixel to pixel in the open, %.2f in the lee\n", open, lee);
+    CHECK(lee < 0.5 * open, "calm in the lee: %.2f against %.2f", lee, open);
 }
 
 // A shelf 2 m under the level of a storm's sea (28 m/s, a swell of 4.5 m): the bed takes the long waves, which so

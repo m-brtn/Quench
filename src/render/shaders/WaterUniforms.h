@@ -6,6 +6,8 @@
 #include "quench/Shared.h"
 #include "quench/WaterOptics.h"
 
+#include "ShelterUniforms.h"
+
 // Mip levels in WaterDrawUniforms::slopes (a cascade of 512 modes has 10).
 #define QUENCH_WATER_SLOPE_LEVELS 10
 // Largest row held in workgroup memory by the GPU inverse transform.
@@ -140,6 +142,7 @@ struct QUENCH_ALIGN16 WaterDrawUniforms {
     // The trail map (what the wakes leave behind beyond the wake map): xy: its centre (world xz, m), z: 1 / its side
     // (1/m; 0: none), w: how much of the wake map is still drawn (1; falls to 0 before it is given up)
     float4 trail;
+    WaterShelterUniforms shelter; // the open sea's
 };
 
 // Uniform slot 1 of both stages of the passes that throw the waves' light (water_light_vs, water_light_fs): a tile

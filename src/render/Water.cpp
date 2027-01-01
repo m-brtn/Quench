@@ -29,6 +29,7 @@ constexpr TextureFormat kFieldFormat = TextureFormat::Rgba16Float;
 constexpr TextureFormat kExtraFormat = TextureFormat::Rg16Float;
 constexpr TextureFormat kBehindDepthFormat = TextureFormat::R32Float;
 constexpr TextureFormat kBedFormat = TextureFormat::R16Float;
+constexpr TextureFormat kShelterFormat = TextureFormat::Rgba8Unorm;
 // The sides of the bed map's squares (m), finest first.
 constexpr float kBedSides[QUENCH_WATER_BED_LAYERS] = {256.0f, 2048.0f, 12288.0f};
 static_assert(WaterRenderer::kBedLayers == QUENCH_WATER_BED_LAYERS);
@@ -329,6 +330,7 @@ void WaterRenderer::release() {
     m_bedDepth = {};
     m_bedLayers = {};
     m_bedWanted = {};
+    takeShelter(nullptr);
     releaseWakes();
     m_fullIndices = {};
     m_ringIndices = {};
@@ -693,6 +695,8 @@ bool WaterRenderer::simulate(gpu::CommandBuffer& commands, const water::WaterDes
         pass.end();
     }
     commands.generateMipmaps(m_displacement);
+    takeShelter(desc.bounded() ? nullptr : frame.shelter);
+    stats.waterShelter = std::uint32_t(m_shelterField.state.x);
     m_near = glm::vec4(0.0f);
     if (frame.rays && m_nearPipeline && !m_waves.basin().active) mapForRays(commands, desc, frame, pointClamp);
     commands.generateMipmaps(m_derivatives);
@@ -703,6 +707,87 @@ bool WaterRenderer::simulate(gpu::CommandBuffer& commands, const water::WaterDes
     stats.waterModes = std::uint32_t(modes);
     stats.waterHeight = m_waves.significantHeight();
     return true;
+}
+
+void WaterRenderer::takeShelter(const water::ShelterField* field) {
+    m_shelterField = {};
+    if (!field || field->empty() || field->maps->count <= 0) {
+        m_shelter = {};
+        m_shelterMaps = {};
+        m_shelterFailed = false;
+        return;
+    }
+    if (m_shelterFailed) return;
+    const std::shared_ptr<const water::ShelterMaps>& maps = field->maps;
+    // Maps of another resolution do not lie in the same texture: the new ones show at once.
+    const bool same = !field->before || field->before->resolution == maps->resolution;
+    const std::shared_ptr<const water::ShelterMaps> before = field->shown < 1.0f && same ? field->before : nullptr;
+    const auto side = std::uint32_t(maps->resolution);
+    const int wanted = std::max(maps->count, before ? before->count : 0);
+    if (!m_shelter || m_shelter.desc().width != side || int(m_shelter.desc().layers) < 2 * wanted) {
+        m_shelterMaps = {};
+        Result<gpu::Texture> made = m_device->createTexture({.type = gpu::TextureType::Texture2DArray,
+                                                             .format = kShelterFormat,
+                                                             .usage = TextureUsage::Sampled,
+                                                             .width = side,
+                                                             .height = side,
+                                                             .layers = std::uint32_t(2 * wanted),
+                                                             .name = "render water shelter"});
+        if (!made) {
+            log::error("render", "water's shelter ({} x {} x {}): {}; the sea is open everywhere", side, side,
+                       2 * wanted, made.error());
+            m_shelter = {};
+            m_shelterFailed = true;
+            return;
+        }
+        m_shelter = std::move(*made);
+    }
+    const int half = int(m_shelter.desc().layers) / 2;
+    const auto upload = [&](const std::shared_ptr<const water::ShelterMaps>& from, int to) {
+        for (int i = 0; i < from->count; ++i) {
+            const std::span<const std::byte> texels =
+                std::as_bytes(std::span(from->texels))
+                    .subspan(from->squareBytes() * std::size_t(i), from->squareBytes());
+            if (Result<void> r =
+                    m_device->upload({.texture = m_shelter, .layer = std::uint32_t(to * half + i)}, texels);
+                !r) {
+                log::error("render", "water's shelter: {}; the sea is open everywhere", r.error());
+                m_shelter = {};
+                m_shelterMaps = {};
+                m_shelterFailed = true;
+                return false;
+            }
+        }
+        m_shelterMaps[std::size_t(to)] = from;
+        return true;
+    };
+    int now = m_shelterMaps[0] == maps ? 0 : m_shelterMaps[1] == maps ? 1 : -1;
+    if (now < 0) {
+        now = before && m_shelterMaps[0] == before ? 1 : 0;
+        if (!upload(maps, now)) return;
+    }
+    if (before && m_shelterMaps[std::size_t(now ^ 1)] != before && !upload(before, now ^ 1)) return;
+
+    shader::WaterShelterUniforms& ws = m_shelterField;
+    ws.state = glm::vec4(float(maps->count), before ? float(before->count) : 0.0f,
+                         same ? std::clamp(field->shown, 0.0f, 1.0f) : 1.0f, float(field->paint));
+    ws.layers = glm::vec4(float(now * half), float((now ^ 1) * half), 0.0f, 0.0f);
+    const float whole = m_waves.heightFrom(0);
+    for (int c = 0; c < kCascades; ++c) {
+        water::BandShares own{};
+        own[std::size_t(c)] = 1.0f;
+        const float height = whole > 0.0f ? m_waves.heightFrom(0, own) / whole : 0.0f;
+        ws.bands[c] = height * height;
+    }
+    for (int i = 0; i < maps->count; ++i) ws.places[now * half + i] = maps->places[std::size_t(i)];
+    if (before)
+        for (int i = 0; i < before->count; ++i) ws.places[(now ^ 1) * half + i] = before->places[std::size_t(i)];
+}
+
+gpu::TextureSamplerBinding WaterRenderer::shelterBinding() const {
+    // Without a field its samplers read a texture of the right kind that the shader never looks at.
+    return m_shelterField.state.x > 0.0f ? gpu::TextureSamplerBinding{m_shelter, m_floorSampler}
+                                         : gpu::TextureSamplerBinding{m_extra[0], m_vertexSampler};
 }
 
 void WaterRenderer::placeSurface(shader::WaterDrawUniforms& wd, const water::WaterDesc& desc) const {
@@ -719,6 +804,7 @@ void WaterRenderer::placeSurface(shader::WaterDrawUniforms& wd, const water::Wat
             if (has.valid) wd.bed[layer] = glm::vec4(has.square.centre, 1.0f / has.square.side, 0.0f);
         }
     wd.foam = glm::vec4(desc.look.foamColor, std::max(desc.look.foam, 0.0f));
+    wd.shelter = m_shelterField;
     if (m_wakeLive && m_wake[m_wakeIndex]) wd.wake = glm::vec4(m_wakeCentre, 1.0f / kWakeSide, m_wakeTexel);
     if (m_trailHistory)
         wd.trail = glm::vec4(m_trailCentre, 1.0f / m_trailSide,
@@ -745,7 +831,8 @@ void WaterRenderer::mapForRays(gpu::CommandBuffer& commands, const water::WaterD
         wd.wake.z > 0.0f ? gpu::TextureSamplerBinding{m_wake[m_wakeIndex], m_floorSampler}
                          : gpu::TextureSamplerBinding{frame.blank, pointClamp},
         wd.trail.z > 0.0f ? gpu::TextureSamplerBinding{m_trail[m_trailIndex], m_floorSampler}
-                          : gpu::TextureSamplerBinding{frame.blank, pointClamp}};
+                          : gpu::TextureSamplerBinding{frame.blank, pointClamp},
+        shelterBinding()};
     pass.bindPipeline(m_nearPipeline);
     pass.bindSamplers(kFragment, 0, textures);
     pass.pushUniforms(kFragment, 1, wd);
@@ -1222,6 +1309,10 @@ WaterRenderer::RayView WaterRenderer::describeToRays(const water::WaterDesc& des
         }
         view.bed = {m_bed, m_bedSampler};
     }
+    if (waves && !desc.bounded() && m_shelterField.state.x > 0.0f) {
+        uniforms.seaShelter = m_shelterField;
+        view.shelter = {m_shelter, m_floorSampler};
+    }
     uniforms.seaNear = waves ? m_near : glm::vec4(0.0f);
     uniforms.seaFoam = glm::vec4(desc.look.foamColor, 0.0f);
     return view;
@@ -1334,7 +1425,8 @@ bool WaterRenderer::draw(gpu::CommandBuffer& commands, const gpu::Texture& hdr, 
     const gpu::TextureSamplerBinding wakeBinding =
         wakes ? gpu::TextureSamplerBinding{m_wake[m_wakeIndex], *draw.linearClamp}
               : gpu::TextureSamplerBinding{m_behind, *draw.linearClamp};
-    const gpu::TextureSamplerBinding vertexTextures[] = {{m_displacement, m_vertexSampler}, bedBinding, wakeBinding};
+    const gpu::TextureSamplerBinding vertexTextures[] = {
+        {m_displacement, m_vertexSampler}, bedBinding, wakeBinding, shelterBinding()};
     const auto drawGrid = [&](gpu::RenderPass& pass, bool shadow, bool measure = true) {
         pass.bindSamplers(kVertex, 0, vertexTextures);
         // The rings from the first whose vertices are not all on the next one's grid already (the camera's height).
@@ -1399,13 +1491,14 @@ bool WaterRenderer::draw(gpu::CommandBuffer& commands, const gpu::Texture& hdr, 
                                              // A sea's images without what is near the camera.
                                              {draw.behindNear ? m_far : m_behind, *draw.linearClamp},
                                              {draw.behindNear ? m_farDepth : m_behindDepth, *draw.pointClamp},
-                                             {m_trailHistory ? m_trail[m_trailIndex] : m_behind, *draw.linearClamp}};
+                                             {m_trailHistory ? m_trail[m_trailIndex] : m_behind, *draw.linearClamp},
+                                             shelterBinding()};
     if (desc.bounded()) textures[11] = {tracedFloor ? draw.tracedFloor : gpu::TextureRef(m_behind), m_floorSampler};
     const auto bindSurface = [&](gpu::RenderPass& surface) {
         surface.bindPipeline(desc.bounded()        ? m_boundedPipeline
                              : wd.hullCentre.w > 0 ? m_hullPipeline
                                                    : m_drawPipeline);
-        surface.bindSamplers(kFragment, 0, std::span(textures).first(desc.bounded() ? 12 : 14));
+        surface.bindSamplers(kFragment, 0, std::span(textures).first(desc.bounded() ? 12 : 15));
         surface.pushUniforms(kFragment, 2, *draw.lights);
     };
     // Use the surface shader itself so the rays see the same FFT, rain and wake slopes as the colour pass.
@@ -1447,7 +1540,8 @@ bool WaterRenderer::draw(gpu::CommandBuffer& commands, const gpu::Texture& hdr, 
                                                       {m_displacement, m_vertexSampler},
                                                       {m_derivatives, m_wavesSampler},
                                                       bedBinding,
-                                                      draw.weatherMaps};
+                                                      draw.weatherMaps,
+                                                      shelterBinding()};
         pass.bindPipeline(m_underPipeline);
         pass.bindSamplers(kFragment, 0, sources);
         pass.pushUniforms(kFragment, 1, wd);

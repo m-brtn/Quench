@@ -1,7 +1,7 @@
 #ifndef QUENCH_RAY_SEA_HLSLI
 #define QUENCH_RAY_SEA_HLSLI
 
-// What a ray meets besides the triangles of the scene (RayHit.hlsli with QUENCH_RT_SAMPLERS 10): the scene's water
+// What a ray meets besides the triangles of the scene (RayHit.hlsli with QUENCH_RT_SAMPLERS 11): the scene's water
 // and the sky with its clouds.
 //
 // The water's surface is a grid that its vertex shader moves and is not in the top level. A ray that comes down to the
@@ -23,6 +23,18 @@ Texture2DArray<float4> rtWaves : QUENCH_TEXTURE(8); // the water's cascades: xy 
 SamplerState rtWavesSampler : QUENCH_SAMPLER(8);
 Texture2DArray<float4> rtBed : QUENCH_TEXTURE(9); // the water's depth over its bed
 SamplerState rtBedSampler : QUENCH_SAMPLER(9);
+Texture2DArray<float4> rtShelter : QUENCH_TEXTURE(10); // what headlands and walls leave of the waves
+SamplerState rtShelterSampler : QUENCH_SAMPLER(10);
+
+#define WATER_SHELTER rtHit.seaShelter
+#include "WaterShelter.hlsli"
+
+// The share of each cascade's waves at a place behind headlands and walls.
+float4 rtSeaLee(float2 xz) {
+    float4 lee = float4(1.0, 1.0, 1.0, 1.0);
+    [branch] if (rtHit.seaShelter.state.x > 0.0) lee = waterShelterAt(rtShelter, rtShelterSampler, xz);
+    return lee;
+}
 
 // The water close to the camera (water_near_fs) over a width (m): x: how high it stands over its level (m), y: the share
 // of it that foam covers, z: the air that a hull has beaten into it. All 0 beyond that square.
@@ -132,6 +144,7 @@ float ptFarWater(float3 origin, float3 direction, float way, float angle, int2 p
     const float texel = 1.0 / max(rtHit.seaNear.z * modes, 1.0);
     const float footprint = max(texel, 0.5 * width / down);
     const float scale = outside * (1.0 - smoothstep(4.0 * height, 10.0 * height, width)) / down;
+    const float4 lee = rtSeaLee(hit);
 
     // Two evaluations: first at the level, then where that wave meets the ray, taking
     // out its horizontal displacement to find the rest position. Dampen the second
@@ -144,7 +157,7 @@ float ptFarWater(float3 origin, float3 direction, float way, float angle, int2 p
             const float frequency = rtHit.seaPatches[c];
             [branch] if (footprint * frequency >= 1.0) break;
             [branch] if (rtHit.seaSlopes[c] <= 0.0) continue;
-            const float share = quenchWaterShoal(depth, rtHit.seaShoal[c]);
+            const float share = quenchWaterShoal(depth, rtHit.seaShoal[c]) * lee[c];
             const float lod = log2(max(footprint * frequency * modes, 1.0));
             const float3 uv = float3(rest * frequency + 0.5 / modes, float(c));
             moved += ptDisplacement.SampleLevel(ptDisplacementSampler, uv, lod).xyz * share;
@@ -178,10 +191,11 @@ float2 rtSeaSlope(float2 xz, float depth, float4 spread, float squall, float ima
     const float shorter = max(min(edges.x, edges.y), longer / kRtSeaAnisotropy);
     float2 slope = float2(0.0, 0.0);
     rough = rtHit.sea.z;
+    const float4 lee = rtSeaLee(xz);
     for (int c = 0; c < 4; ++c) {
         const float scale = rtHit.seaPatches[c];
         if (scale <= 0.0) continue;
-        const float share = rtHit.seaGrid.y > 0.5 ? quenchWaterShoal(depth, rtHit.seaShoal[c]) : 1.0;
+        const float share = (rtHit.seaGrid.y > 0.5 ? quenchWaterShoal(depth, rtHit.seaShoal[c]) : 1.0) * lee[c];
         // The waves along the piece's length are lost sooner than those across it.
         const float2 lod = log2(max(float2(shorter, longer) * (scale * modes), 1.0));
         const float2 seen = c < held ? saturate(1.0 - lod / log2(modes)) : float2(0.0, 0.0);

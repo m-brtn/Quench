@@ -94,9 +94,9 @@ const gpu::Texture& PathTracer::render(gpu::CommandBuffer& commands, RayTracing&
         pass.bindPipeline(m_pipelines[surfaces ? 1 : 0][rays.normalMaps() ? 1 : 0]);
         rays.bindPathHits(pass);
         if (uniforms.path.w > 0.0f) pass.bindSampler(ShaderStage::Fragment, 4, {rays.mask(), point});
-        pass.bindSampler(ShaderStage::Fragment, 10, {m_accumulation[std::size_t(m_index)], point});
-        pass.bindSampler(ShaderStage::Fragment, 12, {rays.gbufferAlbedo(), point});
-        pass.bindSampler(ShaderStage::Fragment, 11, {stars, point});
+        pass.bindSampler(ShaderStage::Fragment, 11, {m_accumulation[std::size_t(m_index)], point});
+        pass.bindSampler(ShaderStage::Fragment, 13, {rays.gbufferAlbedo(), point});
+        pass.bindSampler(ShaderStage::Fragment, 12, {stars, point});
         pass.pushUniforms(ShaderStage::Fragment, 1, uniforms);
         pass.pushUniforms(ShaderStage::Fragment, 2, lights);
         pass.pushUniforms(ShaderStage::Fragment, 3, water);
@@ -148,9 +148,9 @@ bool PathTracer::renderLive(gpu::CommandBuffer& commands, RayTracing& rays, shad
         pass.bindPipeline(m_live[set][rays.normalMaps() ? 1 : 0]);
         rays.bindPathHits(pass);
         if (uniforms.path.w > 0.0f) pass.bindSampler(ShaderStage::Fragment, 4, {rays.mask(), point});
-        pass.bindSampler(ShaderStage::Fragment, 10, {stars, point}); // the mean's place
-        pass.bindSampler(ShaderStage::Fragment, 12, {rays.gbufferAlbedo(), point});
-        pass.bindSampler(ShaderStage::Fragment, 11, {stars, point});
+        pass.bindSampler(ShaderStage::Fragment, 11, {stars, point}); // the mean's place
+        pass.bindSampler(ShaderStage::Fragment, 13, {rays.gbufferAlbedo(), point});
+        pass.bindSampler(ShaderStage::Fragment, 12, {stars, point});
         pass.pushUniforms(ShaderStage::Fragment, 1, uniforms);
         pass.pushUniforms(ShaderStage::Fragment, 2, lights);
         pass.pushUniforms(ShaderStage::Fragment, 3, water);

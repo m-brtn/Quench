@@ -130,11 +130,11 @@ int3 rtProbeSlotOfRow(uint row, uint turns) {
 
 #if defined(QUENCH_ENTRY_rt_reflect_fs) || defined(QUENCH_ENTRY_rt_indirect_fs) ||                                   \
     defined(QUENCH_ENTRY_rt_probe_trace_fs)
-#define QUENCH_RT_SAMPLERS 10
+#define QUENCH_RT_SAMPLERS 11
 #include "RayHit.hlsli"
 #endif
 #if defined(QUENCH_ENTRY_rt_gather_fs)
-#define QUENCH_RT_SAMPLERS 13
+#define QUENCH_RT_SAMPLERS 14
 #include "RayHit.hlsli"
 
 #include "GatherRays.hlsli"
@@ -145,7 +145,7 @@ int3 rtProbeSlotOfRow(uint row, uint turns) {
 #endif
 
 #if defined(QUENCH_ENTRY_pt_fs)
-#define QUENCH_RT_SAMPLERS 13
+#define QUENCH_RT_SAMPLERS 14
 #include "PathTrace.hlsli"
 #endif
 
@@ -470,12 +470,12 @@ float4 rt_indirect_fs(FullscreenOut vin) : SV_Target0 {
 #endif
 
 #if defined(QUENCH_ENTRY_rt_gather_fs)
-Texture2D<float4> rtImage : QUENCH_TEXTURE(10); // the last frame's image, before its tone curve
-SamplerState rtImageSampler : QUENCH_SAMPLER(10);
-Texture2D<float4> rtMotion : QUENCH_TEXTURE(11);
-SamplerState rtMotionSampler : QUENCH_SAMPLER(11);
-Texture2D<float4> rtPlaces : QUENCH_TEXTURE(12);
-SamplerState rtPlacesSampler : QUENCH_SAMPLER(12);
+Texture2D<float4> rtImage : QUENCH_TEXTURE(11); // the last frame's image, before its tone curve
+SamplerState rtImageSampler : QUENCH_SAMPLER(11);
+Texture2D<float4> rtMotion : QUENCH_TEXTURE(12);
+SamplerState rtMotionSampler : QUENCH_SAMPLER(12);
+Texture2D<float4> rtPlaces : QUENCH_TEXTURE(13);
+SamplerState rtPlacesSampler : QUENCH_SAMPLER(13);
 
 // The light of a place that the screen shows, from the side the ray comes from: what the last frame drew there, with
 // every light on it and all the bounces before.

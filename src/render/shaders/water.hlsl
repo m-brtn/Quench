@@ -810,6 +810,27 @@ cbuffer WaterDrawBlock : QUENCH_UNIFORM(1) {
     WaterDrawUniforms wd;
 };
 
+#define WATER_SHELTER wd.shelter
+#include "WaterShelter.hlsli"
+
+// The shore's measures at this place: WaterDrawUniforms::waves.w and y and shore.y, and in a lee (waterShoreIn) what
+// is left of them: how high the washes run up, how high the sea is, how deep its surf zone.
+static float waterReach = 0.0;
+static float waterTall = 0.0;
+static float waterZone = 0.0;
+void waterShoreOpen() {
+    waterReach = wd.waves.w;
+    waterTall = wd.waves.y;
+    waterZone = wd.shore.y;
+}
+// `left`: what a lee leaves of the sea's height here (waterShelterHeight). A wash is never lower than a few
+// centimetres, as on a calm sea (WaterRenderer::washReach).
+void waterShoreIn(float left) {
+    waterReach = wd.waves.w * clamp(left, min(0.06 / max(wd.waves.w, 0.01), 1.0), 1.0);
+    waterTall = wd.waves.y * left;
+    waterZone = 0.25 + (wd.shore.y - 0.25) * left;
+}
+
 // Ease out the entire wake over the last 24 m, including the longer-lived aerated water.
 float wakeEnvelope(float2 uv) {
     const float2 rim = min(uv, 1.0 - uv);
@@ -991,11 +1012,12 @@ float3 waterBasinDisplacement(Texture2DArray<float4> tex, SamplerState texSample
 // displacement at the rest place whose water stands there now (found in three steps), less the shore's share.
 // WaterDrawUniforms::ring.z: the width it is asked for (m); shorter waves are left out.
 float waterHeightOver(Texture2DArray<float4> waves, SamplerState wavesSampler, Texture2DArray<float4> bed,
-                      SamplerState bedSampler, float2 xz) {
+                      SamplerState bedSampler, Texture2DArray<float4> shelter, SamplerState shelterSampler, float2 xz) {
     const int count = int(wd.place.y);
     const float n = wd.place.z;
     float4 shares = float4(1.0, 1.0, 1.0, 1.0);
     [branch] if (wd.shore.w > 0.5) shares = waterShoals(waterBedDepth(bed, bedSampler, xz));
+    [branch] if (wd.shelter.state.x > 0.0) shares *= waterShelterAt(shelter, shelterSampler, xz);
     float2 rest = xz;
     float height = 0.0;
     for (int step = 0; step < 3; ++step) {
@@ -1014,11 +1036,11 @@ float waterHeightOver(Texture2DArray<float4> waves, SamplerState wavesSampler, T
 
 // The wash up a shore (docs/water.md, "Shores"): the sea's waves end at the waterline, where one after the other
 // runs up the shore as a thin sheet of water and drains back. The mesh stands at the height the washes can reach
-// (WaterDrawUniforms::waves.w over the level) wherever the bed is shallower than they are high, and the fragment
+// (waterReach over the level) wherever the bed is shallower than they are high, and the fragment
 // shader takes from it the water that is there at the moment. How far the mesh is lifted over a bed `depth` m
 // under the level (negative: land):
 float waterWashLift(float depth) {
-    const float reach = wd.waves.w;
+    const float reach = waterReach;
     return reach * (1.0 - smoothstep(0.5 * reach, 2.5 * reach + 0.05, depth));
 }
 
@@ -1074,9 +1096,9 @@ WaterWash waterWash(float2 xz, float t) {
     const float2 lobes = 0.74 +
                          0.18 * float2(valueNoise(xz * 0.45 + seeds.x), valueNoise(xz * 0.45 + seeds.y)) +
                          0.08 * float2(valueNoise(xz * 1.3 + seeds.x + 31.0), valueNoise(xz * 1.3 + seeds.y + 31.0));
-    w.height = wd.waves.w * w.top * lobes * float2(waterWashOwn(w.turn.x), waterWashOwn(w.turn.y));
+    w.height = waterReach * w.top * lobes * float2(waterWashOwn(w.turn.x), waterWashOwn(w.turn.y));
     w.edge = w.height * float2(waterWashEdge(w.phase.x), waterWashEdge(w.phase.y));
-    w.level = saturate(max(w.edge.x, w.edge.y) / max(wd.waves.w, 1e-4));
+    w.level = saturate(max(w.edge.x, w.edge.y) / max(waterReach, 1e-4));
     return w;
 }
 
@@ -1089,7 +1111,7 @@ WaterWash waterWash(float2 xz, float t) {
 // foam slides back with the water and thins out, and what the edge leaves behind on its way down dries at once.
 // Nothing comes at once: a wash's foam starts at the waterline with its front.
 float2 waterWashFoam(float over, float edge, float phase, float height, float2 xz, float turn) {
-    const float reach = wd.waves.w;
+    const float reach = waterReach;
     const float ragged = valueNoise(xz * 1.3 + frac(turn * 0.618) * 71.0);
     float behind = edge - over; // under this wash's water, by the height of the ground (m)
     float when = phase;         // the phase at which the foam here was last on the wash's water
@@ -1132,7 +1154,7 @@ float waterWashLeft(float over, float phase, float height) {
 // small relief, which the water's edge follows in bends of a hand to an arm's length.
 float waterShoreRelief(float2 xz) {
     return (0.014 * (valueNoise(xz * 1.6 + 8.0) - 0.5) + 0.007 * (valueNoise(xz * 5.1 + 3.0) - 0.5)) *
-           min(wd.waves.w / 0.2, 1.0);
+           min(waterReach / 0.2, 1.0);
 }
 
 // How much longer the sun's light travels in the water than straight down (it enters bent toward the normal).
@@ -1271,6 +1293,8 @@ Texture2DArray<float4> vertexBedTex : QUENCH_TEXTURE(1);
 SamplerState vertexBedSampler : QUENCH_SAMPLER(1);
 Texture2D<float4> vertexWakeTex : QUENCH_TEXTURE(2);
 SamplerState vertexWakeSampler : QUENCH_SAMPLER(2);
+Texture2DArray<float4> vertexShelterTex : QUENCH_TEXTURE(3);
+SamplerState vertexShelterSampler : QUENCH_SAMPLER(3);
 
 WaterVaryings water_vs(uint vid : SV_VertexID) {
     const float cells = wd.ring.w;
@@ -1304,6 +1328,13 @@ WaterVaryings water_vs(uint vid : SV_VertexID) {
         }
         // What a shore's bed leaves of each cascade's waves here.
         float4 shares = float4(1.0, 1.0, 1.0, 1.0);
+        // And what a headland or a breakwater lets through to here (`open` without the bed's share).
+        float4 lee = float4(1.0, 1.0, 1.0, 1.0);
+        waterShoreOpen();
+        [branch] if (wd.shelter.state.x > 0.0) {
+            lee = waterShelterAt(vertexShelterTex, vertexShelterSampler, xz);
+            waterShoreIn(waterShelterHeight(lee));
+        }
         [branch] if (wd.shore.w > 0.5) {
             const float depth = waterBedDepth(vertexBedTex, vertexBedSampler, xz);
             shares = waterShoals(depth);
@@ -1320,7 +1351,7 @@ WaterVaryings water_vs(uint vid : SV_VertexID) {
             const float lod = log2(max(spacing * wd.patches[c] * n, 1.0));
             if (lod < wd.place.w) {
                 const float3 wave =
-                    waterBasinDisplacement(displacementTex, displacementSampler, basin, xz, c, lod) * follow[c];
+                    waterBasinDisplacement(displacementTex, displacementSampler, basin, xz, c, lod) * follow[c] * lee[c];
                 open += wave.y;
                 moved += wave * shares[c];
             }
@@ -1454,6 +1485,8 @@ Texture2D<float> farDepthTex : QUENCH_TEXTURE(12);
 SamplerState farDepthSampler : QUENCH_SAMPLER(12);
 Texture2D<float4> trailTex : QUENCH_TEXTURE(13);
 SamplerState trailSampler : QUENCH_SAMPLER(13);
+Texture2DArray<float4> shelterTex : QUENCH_TEXTURE(14);
+SamplerState shelterSampler : QUENCH_SAMPLER(14);
 #endif
 
 // The frame's local lights and the screen tiles they reach, as the surfaces have them (quench/Surface.hlsli). Of
@@ -1755,13 +1788,13 @@ float waterBehindDepth(float2 uv) {
 // The foam of the surf over a bed `depth` m under the water's level, at a world xz and a time, where the open sea's
 // waves stand `crest` m over the level. A crest breaks where it is higher than about 0.4 of the depth (it cannot
 // stand in less water), so the sea's own crests carry foam across a reef and up a beach; in the shallower half of the
-// surf zone (WaterDrawUniforms::shore.y) lines of foam travel toward the shore one after the other, not along the
+// surf zone (waterZone) lines of foam travel toward the shore one after the other, not along the
 // depth's contours (the depth they follow is bent from place to place) and in pieces, their foam thickest right
 // behind each front; and patches of old foam drift between them. A line is a wash on its way in: it reaches the
 // waterline as its wash starts up the shore (waterWashTurns), and from there on the foam is the wash's
 // (waterWashFoam). 0 in deeper water and over the waterline.
 float waterSurf(float depth, float2 xz, float t, float crest) {
-    const float zone = wd.shore.y;
+    const float zone = waterZone;
     [branch] if (depth >= 3.0 * zone || depth < -0.3) return 0.0;
     // A crest breaks or it does not: the foam is dense where it does, and patchy (the breaking is not the same all
     // along a crest).
@@ -1772,7 +1805,7 @@ float waterSurf(float depth, float2 xz, float t, float crest) {
     const float breaking = smoothstep(0.36, 0.95, crest / max(depth, 0.05)) * saturate(3.0 - depth / zone) * patchy *
                            smoothstep(0.03, 0.4, depth / zone);
     // Dense along the top of a crest that breaks, flakes of what it has left over the rest of it.
-    const float ridge = smoothstep(0.45, 0.9, crest / max(0.55 * wd.waves.y, 0.05));
+    const float ridge = smoothstep(0.45, 0.9, crest / max(0.55 * waterTall, 0.05));
     const float into = saturate(1.0 - depth / zone);
     // Bent and out of step out in the surf; at the waterline every line arrives with its wash.
     const float out_ = smoothstep(0.0, 0.5 * zone, depth);
@@ -1785,7 +1818,7 @@ float waterSurf(float depth, float2 xz, float t, float crest) {
     const float old = smoothstep(0.58, 0.86, valueNoise(xz * 0.29 + float2(0.04, -0.07) * t + 9.0)) * into;
     // Seldom closed: the water shows through the surf's foam except right behind a front.
     return min(breaking * (0.2 + 0.24 * ridge) + into * (0.04 * into + 0.8 * wash) + 0.16 * old, 0.9) *
-           smoothstep(-0.1 * wd.waves.w, 0.1 * wd.waves.w, depth);
+           smoothstep(-0.1 * waterReach, 0.1 * waterReach, depth);
 }
 
 // Where a pixel's march starts within its first step (0..1). The steps are far apart, so something thin (a pier's
@@ -2256,6 +2289,18 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
         bedUnder = waterBedDepth(bedTex, bedSampler, i.world.xz);
         shares = waterShoals(bedUnder);
     }
+    waterShoreOpen();
+#if !defined(QUENCH_WATER_BOUNDED)
+    // What a headland or a breakwater lets through to here (docs/water.md, "Shelter"), and of the sea's height.
+    float4 lee = float4(1.0, 1.0, 1.0, 1.0);
+    float leeHeight = 1.0;
+    [branch] if (wd.shelter.state.x > 0.0) {
+        lee = waterShelterAt(shelterTex, shelterSampler, i.rest.xy);
+        leeHeight = waterShelterHeight(lee);
+        shares *= lee;
+        waterShoreIn(leeHeight);
+    }
+#endif
     // In a basin: what the wind's run to here leaves of each cascade, and what the nearest walls send back.
     const WaterBasinAt basin = waterBasinAt(i.rest.xy);
     const float4 follow = waterBasinFollow(i.rest.w, i.open.z);
@@ -3152,7 +3197,12 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
 #endif
         aerated *= 1.0 - smoothstep(0.35, 0.9, hiddenShare);
         color = lerp(color, (0.55 * tint + 0.25) * wd.foam.rgb * lit, 0.45 * aerated);
-        cover = lerp(cover, wd.waves.z * min(caps, 2.0), smoothstep(0.35, 0.9, hiddenShare));
+        float whitens = wd.waves.z * min(caps, 2.0);
+#if !defined(QUENCH_WATER_BOUNDED)
+        // Lower waves of the same length are less steep: few of them break in a lee.
+        whitens *= leeHeight * leeHeight * leeHeight;
+#endif
+        cover = lerp(cover, whitens, smoothstep(0.35, 0.9, hiddenShare));
         // The surf's foam lies on water that the waves hardly move: its bubbles are the world's.
         [branch] if (surf > 0.0) cover = max(cover, waterFoamLace(i.world.xz * 1.4 + 3.7, surf, longSide));
         color = lerp(color, wd.foam.rgb * lit * relief, saturate(max(cover, grains * min(amount, 1.2))));
@@ -3201,6 +3251,11 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
     }
     // The splashes of the rain's drops (quenchRipplesAt), whatever the foam's amount.
     color = lerp(color, wd.foam.rgb * lit, saturate(splashes));
+#if !defined(QUENCH_WATER_BOUNDED)
+    // A look at the field itself: over the water's own light and shade, so that the waves still show.
+    [branch] if (wd.shelter.state.x > 0.0 && wd.shelter.state.w > 0.5)
+        color = waterShelterPaint(lee) * (sun * ((0.1 + 0.9 * NdotL) / QUENCH_PI) + ambient);
+#endif
 
     const float4 fog = fogAt(i.world, camera);
     color = lerp(color, fog.rgb, fog.a);
@@ -3280,11 +3335,14 @@ Texture2D<float4> nearWakeTex : QUENCH_TEXTURE(2);
 SamplerState nearWakeSampler : QUENCH_SAMPLER(2);
 Texture2D<float4> nearTrailTex : QUENCH_TEXTURE(3);
 SamplerState nearTrailSampler : QUENCH_SAMPLER(3);
+Texture2DArray<float4> nearShelterTex : QUENCH_TEXTURE(4);
+SamplerState nearShelterSampler : QUENCH_SAMPLER(4);
 
 float4 water_near_fs(FullscreenOut i) : SV_Target0 {
     // ring: xy: the square's centre, z: its texel (m).
     const float2 xz = wd.ring.xy + (i.position.xy - 0.5 * wd.place.z) * wd.ring.z;
-    float height = waterHeightOver(nearWavesTex, nearWavesSampler, nearBedTex, nearBedSampler, xz);
+    float height = waterHeightOver(nearWavesTex, nearWavesSampler, nearBedTex, nearBedSampler, nearShelterTex,
+                                   nearShelterSampler, xz);
     float2 churned = float2(0.0, 0.0);
     [branch] if (wd.trail.z > 0.0) {
         const float2 at = (xz - wd.wake.xy) * wd.wake.z + 0.5;
@@ -3331,11 +3389,14 @@ Texture2DArray<float4> underBedTex : QUENCH_TEXTURE(4);
 SamplerState underBedSampler : QUENCH_SAMPLER(4);
 Texture2D<float4> underWeatherMaps : QUENCH_TEXTURE(5);
 SamplerState underWeatherSampler : QUENCH_SAMPLER(5);
+Texture2DArray<float4> underShelterTex : QUENCH_TEXTURE(6);
+SamplerState underShelterSampler : QUENCH_SAMPLER(6);
 
 // The surface's height (world y) over a world xz.
 float waterSurfaceOver(float2 xz) {
     return wd.place.x +
-           waterHeightOver(underDisplacementTex, underDisplacementSampler, underBedTex, underBedSampler, xz);
+           waterHeightOver(underDisplacementTex, underDisplacementSampler, underBedTex, underBedSampler, underShelterTex,
+                           underShelterSampler, xz);
 }
 
 float4 water_under_fs(FullscreenOut i) : SV_Target0 {
@@ -3368,6 +3429,7 @@ float4 water_under_fs(FullscreenOut i) : SV_Target0 {
         [branch] if (wd.effects.y > 0.0 && below > 0.03 && quenchFrame.sunDir.w > 0.0 && L.y > 0.05) {
             float4 shares = float4(1.0, 1.0, 1.0, 1.0);
             [branch] if (wd.shore.w > 0.5) shares = waterShoals(waterBedDepth(underBedTex, underBedSampler, P.xz));
+            [branch] if (wd.shelter.state.x > 0.0) shares *= waterShelterAt(underShelterTex, underShelterSampler, P.xz);
             // The pixel's size at the place it shows.
             const float footprint = distance * quenchFrame.screen.w / max(wd.lens.y, 1e-6);
             const float gathered = waterCaustics(underDerivativesTex, underDerivativesSampler, P, below, footprint,

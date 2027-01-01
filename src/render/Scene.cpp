@@ -737,6 +737,8 @@ const weather::Weather* Scene::weather() const { return m_impl->weather ? &*m_im
 
 void Scene::setWater(const water::WaterDesc& water) { m_impl->water = water; }
 void Scene::clearWater() { m_impl->water.reset(); }
+void Scene::setWaterShelter(const water::ShelterField& shelter) { m_impl->waterShelter = shelter; }
+const water::ShelterField& Scene::waterShelter() const { return m_impl->waterShelter; }
 const water::WaterDesc* Scene::water() const { return m_impl->water ? &*m_impl->water : nullptr; }
 
 WakeId Scene::addWake(const WakeDesc& desc) { return m_impl->wakes.add({desc}); }

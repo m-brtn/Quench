@@ -12,8 +12,8 @@ SamplerState starsSampler : QUENCH_SAMPLER(2);
 Texture2D<float4> starsTex : QUENCH_TEXTURE(3);
 SamplerState starsSampler : QUENCH_SAMPLER(3);
 #elif defined(QUENCH_ENTRY_pt_fs)
-Texture2D<float4> starsTex : QUENCH_TEXTURE(11);
-SamplerState starsSampler : QUENCH_SAMPLER(11);
+Texture2D<float4> starsTex : QUENCH_TEXTURE(12);
+SamplerState starsSampler : QUENCH_SAMPLER(12);
 #endif
 
 #if defined(QUENCH_ENTRY_sky_fs) || defined(QUENCH_ENTRY_sky_layer_fs) || defined(QUENCH_ENTRY_sky_clouds_fs) || defined(QUENCH_ENTRY_pt_fs)

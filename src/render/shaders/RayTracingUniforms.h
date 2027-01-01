@@ -8,6 +8,8 @@
 #include "quench/Shared.h"
 #include "quench/WaterOptics.h"
 
+#include "ShelterUniforms.h"
+
 #define QUENCH_RT_ALPHA_TEXTURES 8
 #define QUENCH_RT_LOCAL_SHADOWS 4
 
@@ -118,6 +120,7 @@ struct QUENCH_ALIGN16 RayHitUniforms {
     float4 seaNear;   // the water close to the camera (water_near_fs): xy: the centre, z: 1 / the side (0: none),
                       // w: how high its crests stand over the level (m)
     float4 seaFoam;   // rgb: the foam's colour
+    WaterShelterUniforms seaShelter;
     // The rays of the screen's probes (rt_gather_fs): x: 1 when the last frame's image is there: a hit that the screen
     // shows takes its light from it, y: how long the rays are (m), zw: unused
     float4 gather;

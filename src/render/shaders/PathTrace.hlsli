@@ -16,8 +16,8 @@
 // what lies there gets the sun bent at the surface and gathered by the waves (caustics). A wake's foam is a white,
 // diffuse surface. Between two places over the water lies the frame's fog and haze.
 //
-// Bindings: RayHit.hlsli with QUENCH_RT_SAMPLERS 13. Slots 4 and 5 hold marks and displacement instead of probes, 7 to 9
-// those of RaySea.hlsli, 10 the accumulation so far, 11 the star catalogue, 12 the albedo of the prepass, which has the first surface; uniform 3 PathWaterUniforms.
+// Bindings: RayHit.hlsli with QUENCH_RT_SAMPLERS 14. Slots 4 and 5 hold marks and displacement instead of probes, 7 to 10
+// those of RaySea.hlsli, 11 the accumulation so far, 12 the star catalogue, 13 the albedo of the prepass, which has the first surface; uniform 3 PathWaterUniforms.
 
 #ifndef QUENCH_PATH_TRACE_HLSLI
 #define QUENCH_PATH_TRACE_HLSLI
@@ -28,8 +28,8 @@
 #include "NightSky.hlsli"
 
 #if !defined(PT_LIVE)
-Texture2D<float4> accumulationTex : QUENCH_TEXTURE(10);
-SamplerState accumulationSampler : QUENCH_SAMPLER(10);
+Texture2D<float4> accumulationTex : QUENCH_TEXTURE(11);
+SamplerState accumulationSampler : QUENCH_SAMPLER(11);
 #endif
 cbuffer PathWaterBlock : QUENCH_UNIFORM(3) {
     PathWaterUniforms wd;
@@ -250,6 +250,7 @@ float ptCaustics(float3 bed, float below, float slant) {
     const float2 at = bed.xz + quenchFrame.sunDir.xz * (below * slant / kPtWaterIndex);
     const float depth = rtSeaDepth(at), modes = rtHit.seaGrid.x;
     float hxx = 0.0, hzz = 0.0, hxz = 0.0;
+    const float4 lee = rtSeaLee(at);
     for (int c = rtHit.seaBounds.z > 0.0 ? 0 : 1; c < int(rtHit.sea.y); ++c) {
         const float texels = rtHit.seaPatches[c] * modes;
         const float lod = log2(max(0.05 * below * texels, 1.0));
@@ -260,7 +261,8 @@ float ptCaustics(float3 bed, float below, float slant) {
             const float2 x0 = rtWaves.SampleLevel(rtWavesSampler, float3(uv - o.xy, float(c)), lod).xy;
             const float2 z1 = rtWaves.SampleLevel(rtWavesSampler, float3(uv + o.yx, float(c)), lod).xy;
             const float2 z0 = rtWaves.SampleLevel(rtWavesSampler, float3(uv - o.yx, float(c)), lod).xy;
-            const float share = rtHit.seaGrid.y > 0.5 ? quenchWaterShoal(depth, rtHit.seaShoal[c]) : 1.0;
+            const float share =
+                (rtHit.seaGrid.y > 0.5 ? quenchWaterShoal(depth, rtHit.seaShoal[c]) : 1.0) * lee[c];
             const float scale = 0.5 / step * share;
             hxx += (x1.x - x0.x) * scale;
             hzz += (z1.y - z0.y) * scale;
@@ -293,8 +295,8 @@ float3 ptSunUnderWater(float3 P, out float3 L) {
 }
 
 // The albedo and metallic of the prepass, whose depth, normal and roughness RayHit.hlsli has.
-Texture2D<float4> firstAlbedoTex : QUENCH_TEXTURE(12);
-SamplerState firstAlbedoSampler : QUENCH_SAMPLER(12);
+Texture2D<float4> firstAlbedoTex : QUENCH_TEXTURE(13);
+SamplerState firstAlbedoSampler : QUENCH_SAMPLER(13);
 
 // G-buffer tags in SurfaceEntries.hlsli: plain, backlit, or backlit with a crown filter.
 float ptRoughness(float tagged) { return saturate(tagged - (tagged > 3.5 ? 4.0 : tagged > 1.5 ? 2.0 : 0.0)); }

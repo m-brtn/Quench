@@ -438,6 +438,12 @@ public:
     void setWater(const water::WaterDesc& water);
     void clearWater();
     const water::WaterDesc* water() const; // null: none
+    // What headlands, islands, breakwaters and quays leave of the sea around them (docs/water.md, "Shelter"): the
+    // field of a water::Shelter, set again every frame after its update(), as the game's water::Surface takes it.
+    // An empty one (the default) leaves the sea as it is and costs nothing. A water with an end has a lee of its own
+    // and does not read it.
+    void setWaterShelter(const water::ShelterField& shelter);
+    const water::ShelterField& waterShelter() const;
     // Bodies share a 128 m square of waves and foam centred 32 m ahead of the camera by default.
     // For one moving planing hull nearby, the centre shifts up to 32 m astern of the hull.
     // A square of 768 m around it keeps their tracks: the foam and the pale water, without waves.
