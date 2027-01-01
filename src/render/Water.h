@@ -260,6 +260,10 @@ private:
     gpu::GraphicsPipeline m_trailPipeline;
     gpu::GraphicsPipeline m_shoreRowsPipeline, m_shorePipeline, m_surfPipeline; // none: no surf
     gpu::GraphicsPipeline m_stonePipeline;                                      // none: the stone stays dry
+    gpu::Texture m_stoneNoise; // what the stone pass draws its foam and its film from
+    gpu::Sampler m_stoneNoiseSampler;
+    bool m_stoneNoiseFailed = false;
+    bool makeStoneNoise(gpu::CommandBuffer& commands);
     gpu::GraphicsPipeline m_motionPipeline; // none: the temporal filter takes the sea for still
     gpu::GraphicsPipeline m_hullPipeline;                                       // open sea with a dry interior
     gpu::GraphicsPipeline m_boundedPipeline; // m_drawPipeline for a water with an end

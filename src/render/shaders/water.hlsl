@@ -3757,6 +3757,8 @@ Texture2D<float4> stoneNormalTex : QUENCH_TEXTURE(7); // the prepass's, where wd
 SamplerState stoneNormalSampler : QUENCH_SAMPLER(7);
 Texture2DArray<float4> stoneWavesTex : QUENCH_TEXTURE(8);
 SamplerState stoneWavesSampler : QUENCH_SAMPLER(8);
+Texture3D<float> stoneNoiseTex : QUENCH_TEXTURE(9); // a number in every texel, 64 a side
+SamplerState stoneNoiseSampler : QUENCH_SAMPLER(9);
 
 float3 stoneAt(float2 uv) {
     const float away = wd.lens.z / max(stoneDepthTex.SampleLevel(stoneDepthSampler, uv, 0.0), 1e-7);
@@ -3764,14 +3766,11 @@ float3 stoneAt(float2 uv) {
     return quenchFrame.cameraPos.xyz + sight * (min(away, 1e5) / max(dot(sight, quenchFrame.cameraFwd.xyz), 1e-3));
 }
 
+// Smooth noise with a cell of one. A look each: of thirty of them a pixel, out of eight hashes each, the whole pass was
+// made.
 float stoneNoise(float3 p) {
-    const float3 i = floor(p), f = frac(p), w = f * f * (3.0 - 2.0 * f);
-    const float2 a = i.xy + 37.0 * i.z, b = a + 37.0;
-    const float low = lerp(lerp(hash12(a), hash12(a + float2(1, 0)), w.x),
-                           lerp(hash12(a + float2(0, 1)), hash12(a + float2(1, 1)), w.x), w.y);
-    const float top = lerp(lerp(hash12(b), hash12(b + float2(1, 0)), w.x),
-                           lerp(hash12(b + float2(0, 1)), hash12(b + float2(1, 1)), w.x), w.y);
-    return lerp(low, top, w.z);
+    const float3 i = floor(p), f = p - i;
+    return stoneNoiseTex.SampleLevel(stoneNoiseSampler, (i + f * f * (3.0 - 2.0 * f) + 0.5) * (1.0 / 64.0), 0.0);
 }
 
 // The grain that a film of water follows, as a slope. What is finer than the pixel is left out, grain: what is left.
@@ -3804,6 +3803,15 @@ float4 water_stone_fs(FullscreenOut i) : SV_Target0 {
     if (high > 24.0 || high < -1.0 - 3.0 * wd.waves.y) discard;
     const float4 shore = waterShoreAt(stoneBedTex, stoneBedSampler, P.xz);
     if (shore.w < 0.01 || shore.z > 2.0) discard;
+    waterShoreOpen();
+    [branch] if (wd.shelter.state.x > 0.0)
+        waterShoreIn(waterShelterHeight(waterShelterAt(stoneShelterTex, stoneShelterSampler, P.xz)));
+    const float3 at = waterSurfPlace(P.xz);
+    float4 left = float4(0.0, 0.0, 0.0, 0.75 * waterTall + 0.1 - waterInlandLoss(shore, P.xz));
+    [branch] if (at.z > 0.0) left = lerp(left, stoneSurfTex.SampleLevel(stoneSurfSampler, at.xy, 0.0), at.z);
+    // Most of a mound is dry, and here it can be left alone for three looks.
+    const float off = distance(P, camera);
+    if (high > left.a + 0.5 * (0.20 + 0.75 * max(left.a, 0.0)) + 0.06 + 0.10 * max(left.a, 0.0) + 0.01 * off) discard;
     // Is it the bed at all, and not a hull beside it or someone on the quay? The bed map knows how high it stands here.
     const float span = wd.bed[0].z > 0.0 ? max(0.25, 1.2 / (wd.bed[0].z * wd.surf.w)) : 2.0;
     float low = -shore.x, top = low;
@@ -3821,7 +3829,6 @@ float4 water_stone_fs(FullscreenOut i) : SV_Target0 {
         around += 0.125 * h;
         if (k < 4) falls -= kAround[k] * (h * 0.5 / span);
     }
-    const float off = distance(P, camera);
     const float slack = 0.15 + 0.3 * span + 0.004 * off;
     if (high > top + slack || high < low - slack) discard;
 
@@ -3849,12 +3856,6 @@ float4 water_stone_fs(FullscreenOut i) : SV_Target0 {
     const float3 slope = stoneGrain(P, pixel, grain);
     N = normalize(N - (slope - N * dot(N, slope)));
 
-    waterShoreOpen();
-    [branch] if (wd.shelter.state.x > 0.0)
-        waterShoreIn(waterShelterHeight(waterShelterAt(stoneShelterTex, stoneShelterSampler, P.xz)));
-    const float3 at = waterSurfPlace(P.xz);
-    float4 left = float4(0.0, 0.0, 0.0, 0.75 * waterTall + 0.1 - waterInlandLoss(shore, P.xz));
-    [branch] if (at.z > 0.0) left = lerp(left, stoneSurfTex.SampleLevel(stoneSurfSampler, at.xy, 0.0), at.z);
     // The line the water reached is as uneven as the stone.
     const float broad = stoneNoise(P * 0.55 + 3.0), fine = stoneNoise(P * 2.7 + 11.0);
     const float ragged = (0.6 * broad + 0.4 * fine - 0.5) * (0.20 + 0.75 * max(left.a, 0.0));

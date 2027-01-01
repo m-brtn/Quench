@@ -978,9 +978,49 @@ bool WaterRenderer::stepSurf(gpu::CommandBuffer& commands, const water::WaterDes
     return true;
 }
 
+bool WaterRenderer::makeStoneNoise(gpu::CommandBuffer& commands) {
+    if (m_stoneNoise) return true;
+    if (m_stoneNoiseFailed) return false;
+    m_stoneNoiseFailed = true; // until all of it stands
+    constexpr std::uint32_t n = 64, bytes = n * n * n;
+    Result<gpu::Sampler> sampler = m_device->createSampler({.name = "render water stone noise"}); // linear, repeating
+    Result<gpu::Texture> noise = m_device->createTexture({.type = gpu::TextureType::Texture3D,
+                                                          .format = gpu::TextureFormat::R8Unorm,
+                                                          .usage = gpu::TextureUsage::Sampled,
+                                                          .width = n,
+                                                          .height = n,
+                                                          .layers = n,
+                                                          .name = "render water stone noise"});
+    Result<gpu::TransferBuffer> transfer = m_device->createTransferBuffer({.size = bytes, .name = "render water stone noise"});
+    if (!sampler || !noise || !transfer) {
+        log::error("render", "the noise of wet stone: {}; the surf does not wet the stone",
+                   !sampler ? sampler.error() : !noise ? noise.error() : transfer.error());
+        return false;
+    }
+    const std::span<std::byte> mapped = transfer->map();
+    if (mapped.size() < bytes) return false;
+    std::uint32_t state = 0x9e3779b9u;
+    for (std::uint32_t i = 0; i < bytes; ++i) {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        mapped[i] = std::byte(state >> 24);
+    }
+    transfer->unmap();
+    gpu::CopyPass copy = commands.beginCopyPass();
+    if (!copy) return false;
+    for (std::uint32_t z = 0; z < n; ++z)
+        copy.upload(*transfer, z * n * n, {.texture = *noise, .z = z, .width = n, .height = n});
+    copy.end();
+    m_stoneNoise = std::move(*noise);
+    m_stoneNoiseSampler = std::move(*sampler);
+    m_stoneNoiseFailed = false;
+    return true;
+}
+
 bool WaterRenderer::wetStone(gpu::CommandBuffer& commands, const gpu::Texture& hdr, const gpu::Texture& depth,
                              const water::WaterDesc& desc, const Draw& draw) {
-    if (!m_stonePipeline || !m_surfOn || !m_surfHistory || !draw.pointClamp) return false;
+    if (!m_stonePipeline || !m_surfOn || !m_surfHistory || !draw.pointClamp || !makeStoneNoise(commands)) return false;
     shader::WaterDrawUniforms wd{};
     placeSurface(wd, desc);
     if (wd.surf.x == 0.0f) return false;
@@ -1001,7 +1041,8 @@ bool WaterRenderer::wetStone(gpu::CommandBuffer& commands, const gpu::Texture& h
                                                   shelterBinding(),
                                                   faces ? gpu::TextureSamplerBinding{*draw.normals, *draw.pointClamp}
                                                         : draw.weatherMaps,
-                                                  {m_displacement, m_vertexSampler}};
+                                                  {m_displacement, m_vertexSampler},
+                                                  {m_stoneNoise, m_stoneNoiseSampler}};
     pass.bindPipeline(m_stonePipeline);
     pass.bindSamplers(kFragment, 0, sources);
     pass.pushUniforms(kFragment, 1, wd);
