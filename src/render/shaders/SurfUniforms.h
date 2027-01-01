@@ -19,7 +19,7 @@ struct QUENCH_ALIGN16 SurfUniforms {
                    // line takes to spring (s)
     float4 wind;   // xyz: the wind in the burst's frame (m/s), w: how far the sheet fans out (a share of its speed)
     float4 look;   // x: how white the foam on the sea is, y: how wide a hole of its net is (m), z: turns of the noise that
-                   // lays its lobes (1/m)
+                   // lays its lobes (1/m), w: where a drop ends, under the trough that follows the wave (m, from the line)
     float4 fan;    // x: the middle of the directions that the water flies in (rad, 0 out to sea, a quarter turn up),
                    // y: how far they go to each side (rad), z: how long the top of the sheet is in the air (s), w: how
                    // far under the sea the line lies that it seems to come from (m)
