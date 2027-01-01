@@ -63,6 +63,7 @@ struct SurfPlace {
     float steep = 0.0f;        // 0..1 over SurfDesc::steep
     float upright = 0.0f;      // 0 a slope of rubble or ledges .. 1 a wall
     float hollow = 0.0f;       // -1 a head that stands out .. 1 a gully that gathers the water
+    float climbs = 1.3f;       // how many times its own height (trough to crest) a wave runs up the stone
     float wave = 0.0f;         // m, the significant height of the sea that gets here
     float runup = 0.0f;        // m over the water at rest: how high the water stands on the stone now
     float wet = 0.0f;          // m over the water at rest: up to where the stone is wet
@@ -107,6 +108,8 @@ public:
     std::span<const SurfBlow> blows() const;
     // How many struck since the start.
     std::uint32_t count() const;
+    // Surface::time of the last update.
+    double time() const;
 
     // How high the stone is wet, and how high the water stands on it now, at a world xz (m over the water at rest),
     // from the pieces of steep shore within `within` m of it. 0 where there is none.
