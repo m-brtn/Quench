@@ -190,6 +190,9 @@ std::vector<Line> linesOf(const ShelterDesc& desc) {
     return lines;
 }
 
+constexpr double kNowhere = 1e30;
+constexpr double kMound = 0.5; // a barrier that lets more through is a screen of piles
+
 // Where a march meets the barriers: the share of the height that gets on from a cell on the way out of a step.
 struct Cut {
     int step = 0, cell = 0;
@@ -461,26 +464,44 @@ void Solution::march(int square, int index, std::vector<float>& sums) {
             const double along = back ? double(n - 1) - k : k;
             return glm::dvec2(along, ((alongX ? p.y : p.x) - firstV) / cell - slant * along);
         };
-        // Lines that meet go on a little into each other.
+        // A free end is half its width broad on both sides. Lines that meet go on a little into each other. Where the
+        // other one carries on, it has the waves from there, or a mound in many pieces would cut them twice: two that
+        // share an end meet at the border of a cell. At a bend that is the outermost place of both for this beam, the
+        // first of them is broad.
         glm::dvec2 ends[2] = {line.from, line.to};
+        double broad[2] = {1.0, 1.0}, border[2] = {kNowhere, kNowhere};
         const glm::dvec2 way = glm::normalize(line.to - line.from);
-        for (int e = 0; e < 2; ++e)
+        for (int e = 0; e < 2; ++e) {
+            const glm::dvec2 p = e == 0 ? line.from : line.to;
+            const double here = place(p).y, mine = place(e == 0 ? line.to : line.from).y - here;
+            bool meets = false;
             for (const Line& other : lines) {
                 if (&other == &line) continue;
-                const glm::dvec2 p = e == 0 ? line.from : line.to, d = other.to - other.from;
-                const double t = std::clamp(glm::dot(p - other.from, d) / glm::dot(d, d), 0.0, 1.0);
-                if (glm::length(p - (other.from + d * t)) > std::max(0.5 * (other.width + line.width), 0.25 * cell))
-                    continue;
-                ends[e] += way * ((e == 0 ? -0.75 : 0.75) * cell);
-                break;
+                const glm::dvec2 d = other.to - other.from;
+                const glm::dvec2 q =
+                    other.from + d * std::clamp(glm::dot(p - other.from, d) / glm::dot(d, d), 0.0, 1.0);
+                const double apart = glm::length(p - q);
+                if (apart > std::max(0.5 * (other.width + line.width), 0.25 * cell)) continue;
+                meets = true;
+                const double one = place(other.from).y - here, two = place(other.to).y - here;
+                const double beyond = mine > 0.0 ? -std::min(one, two) : std::max(one, two);
+                if (beyond > 0.5 || &other < &line) broad[e] = 0.0;
+                if (beyond > 0.5 && apart < 0.1 * cell) border[e] = std::floor(0.5 * (here + place(q).y)) + 0.5;
             }
+            if (meets) ends[e] += way * ((e == 0 ? -0.75 : 0.75) * cell);
+        }
         const glm::dvec2 a = place(ends[0]), b = place(ends[1]);
         const glm::dvec2 normal = place(line.from + glm::dvec2(-way.y, way.x)) - place(line.from);
         const double half = 0.5 * line.width * std::abs(normal.y);
-        const double from = std::min(a.y, b.y) - half, to = std::max(a.y, b.y) + half;
-        // A screen takes more from waves that run through it at a slant.
+        const double low0 = border[0] == kNowhere ? a.y - half * broad[0] : border[0];
+        const double low1 = border[1] == kNowhere ? b.y - half * broad[1] : border[1];
+        const double high0 = border[0] == kNowhere ? a.y + half * broad[0] : border[0];
+        const double high1 = border[1] == kNowhere ? b.y + half * broad[1] : border[1];
+        const double from = std::min(low0, low1), to = std::max(high0, high1);
+        // Rows of piles take more from waves that run through them at a slant. What gets over and through a mound hardly
+        // depends on it (measured up to 60 degrees: van der Meer et al. 2005, doi.org/10.1016/j.coastaleng.2005.09.005).
         const double facing = std::abs(glm::dot(glm::dvec2(-way.y, way.x), beam.way));
-        const double lets = line.lets > 0.0 ? std::pow(line.lets, 1.0 / std::max(facing, 0.3)) : 0.0;
+        const double lets = line.lets > kMound ? std::pow(line.lets, 1.0 / std::max(facing, 0.3)) : line.lets;
         for (int i = std::max(int(std::floor(from)), -low); i <= std::min(int(std::ceil(to)), cells - 1 - low); ++i) {
             const double covered = std::min(double(i) + 0.5, to) - std::max(double(i) - 0.5, from);
             if (covered <= 0.0) continue;
@@ -492,7 +513,7 @@ void Solution::march(int square, int index, std::vector<float>& sums) {
         // Beside a slanting line lie cells that the march has already taken over it and cells still in front of it. What
         // spreads sideways between them would run through the line uncut, so a mole keeps them apart as a closed wall
         // does. Between piles the waves spread as in open water.
-        if (line.lets > 0.5) continue;
+        if (line.lets > kMound) continue;
         // On every step the cells in which it lies, from where it enters the step to where it leaves it.
         const glm::dvec2 &p = a.x <= b.x ? a : b, &q = a.x <= b.x ? b : a;
         const auto acrossAt = [&](double step) {

@@ -259,6 +259,26 @@ QUENCH_TEST(water_shelter_walls_do_not_leak) {
         const BandShares behind = solved(pier, waves).at(on * 25.0f);
         CHECK(behind[0] > 0.75f && behind[0] < 0.86f, "a pier on piles lets 0.8 of a sea through: %.2f",
               double(behind[0]));
+        // A mound in twenty pieces takes from a wave what it takes in one.
+        for (const float turn : {0.0f, 30.0f, 50.0f}) {
+            if (!kEveryField && turn != 30.0f) continue;
+            const float c = std::cos(glm::radians(turn)), s = std::sin(glm::radians(turn));
+            const glm::vec2 along = aside * c + on * s, across = on * c - aside * s;
+            ShelterDesc whole = deep(1000.0f, 256), pieces = whole;
+            whole.barriers.push_back({along * -700.0f, along * 700.0f, 20.0f, 0.4f});
+            for (int i = 0; i < 20; ++i)
+                pieces.barriers.push_back({along * (-700.0f + 70.0f * float(i)), along * (-630.0f + 70.0f * float(i)), 20.0f, 0.4f});
+            const ShelterField one = solved(whole, waves), many = solved(pieces, waves);
+            float least = 1.0f, most = 0.0f, off = 0.0f;
+            for (const float a : {-100.0f, -73.0f, -41.0f, 0.0f, 22.0f, 58.0f, 90.0f}) {
+                const glm::vec2 p = along * a + across * 30.0f;
+                least = std::min(least, many.at(p)[0]), most = std::max(most, many.at(p)[0]);
+                off = std::max(off, std::abs(many.at(p)[0] - one.at(p)[0]));
+            }
+            CHECK(off < 0.02f && least > 0.37f && most < 0.43f,
+                  "sea at %g, a mound of 0.4 turned by %g: %.3f to %.3f in pieces, %.3f off the one in one piece",
+                  double(way), double(turn), double(least), double(most), double(off));
+        }
     }
 }
 

@@ -445,10 +445,13 @@ on a loading screen or in a test.
   entrance are some cells wide.
 - **Barriers** are for what is too narrow for the grid, or is not in the ground that the depth function knows. They are
   lines with a width, and a line closes also when it runs aslant through the cells or is narrower than one. `lets` is the
-  share of the height that gets through: 0 for a wall, 0.7 to 0.95 for a pier on piles. Up to 0.5 the waves spread to the
-  side on each side of the line by themselves, as at a mole, and above it through the line. `moundTransmission` gives it for a
-  mound of rubble from its crest, by the formula of
-  [d'Angremond, van der Meer and de Jong (1996)](https://doi.org/10.1061/9780784402429.187).
+  share of the height that gets through: 0 for a wall, 0.7 to 0.95 for a pier on piles. `moundTransmission` gives it for
+  a mound of rubble from its crest, by the formula of
+  [d'Angremond, van der Meer and de Jong (1996)](https://doi.org/10.1061/9780784402429.187). Up to 0.5 a barrier is such
+  a mound: the same share gets through at every angle
+  ([van der Meer et al. 2005](https://doi.org/10.1016/j.coastaleng.2005.09.005)), and the waves on its two sides spread
+  by themselves. Above it is a screen of piles, which takes more from waves that run through it at a slant. Give a bent
+  mole as pieces that share their ends. It takes from a wave what one in a single piece takes.
 - **Walls that send waves back.** `reflects` raises the chop in front of a face, by up to `sqrt(1 + R^2)` right at it, and
   lets it ease out within a few wavelengths. This adds energy and no second set of crests, so no standing pattern shows.
 - **Dry ground.** Water no deeper than `dryDepth` (0.3 m) stops the waves. What the shallows take on top is the
@@ -531,6 +534,8 @@ in `JobSystem::runFor` and take their time from the frames, so prefer 256 cells 
 
 - The shares change the height alone. Waves in a lee keep the direction of the open sea, where real ones fan out from
   the breakwater's head, and they do not bend toward a coast over shoals.
+- Each wave is marched ahead. Up to 60 degrees off its way into the shadow of a breakwater the field is good, at 75 degrees
+  it has 0.02 to 0.07 of a swell where the theory has 0.10 to 0.13 (one and two wavelengths from the head).
 - A bar or a reef that lies deeper than `dryDepth` stops nothing. Put a barrier on it with its `lets`.
 - A wall narrower than a cell of the wide square closes there, but the calm water behind it starts up to a cell late.
   Put harbours in a fine square.
