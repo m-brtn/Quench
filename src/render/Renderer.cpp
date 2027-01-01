@@ -6115,7 +6115,11 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             }
         }
         // And the waves carry the water's surface, its foam and its glints with them.
-        if (waterDrawn && !cut) water.drawMotion(commands, velocity, depth, *scene.water, proj, pointClamp);
+        if (waterDrawn && !cut) {
+            commands.beginTiming("water_motion");
+            water.drawMotion(commands, velocity, depth, *scene.water, proj, pointClamp);
+            commands.endTiming();
+        }
         if (cut) historyFrames = 0;
         // The path tracer's frame and its denoiser's input swing by their own noise.
         if (targetSteady && steadyImage && !pathFrame) {
