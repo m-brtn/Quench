@@ -3388,6 +3388,7 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
             const float body = saturate(wakeFoam * min(amount, 1.5));
             const float t = quenchFrame.cameraPos.w;
             float4 froth = waterFroth(p, body, N.y, longSide, t);
+            const float net_ = froth.x;
             // Thin foam lies as silk: soft strands that the water shines through.
             const float2 curl = float2(valueNoise(p * 1.8 + t * 0.53), valueNoise(p * 2.1 - t * 0.46)) - 0.5;
             const float2 q = p + 0.39 * curl;
@@ -3405,6 +3406,9 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
             froth.x = max(silk, lerp(net, 0.98, breaking * (0.32 + 0.68 * froth.x)));
             froth.y = saturate(froth.y + breaking * (wisps - 0.46) * 0.38);
 #if !defined(QUENCH_WATER_BOUNDED)
+            // What the surf beats up is thick: a closed sheet with a hard rim to every window in it, and threads between
+            // the windows, no silk.
+            froth.x = lerp(froth.x, saturate(net_ * 0.97 + 0.16 * body * (1.0 - net_)), stone.w);
             // A thin sheet over the stone is clear, and where it ends its foam ends in shreds, not at a cut.
             froth.x = max(froth.x, surfCover * min(amount, 1.1));
             [branch] if (stone.w > 0.0) {
@@ -3911,7 +3915,7 @@ float4 water_stone_fs(FullscreenOut i) : SV_Target0 {
         const float over = lerp(1.30 - 0.90 * body, from + 0.20 + 0.15 * smoothstep(0.03, 0.20, pixel), steep);
         const float thrown = smoothstep(from, over, torn + 0.30 * web);
         // On an upright face it is white only where the sea still beats against it.
-        const float beats = 1.0 - steep * smoothstep(0.10, 0.40, high - sea);
+        const float beats = 1.0 - lerp(0.55, 1.0, steep) * smoothstep(0.02, 0.22, high - sea);
         white = saturate(sheet * max(thrown, 0.55 * web * saturate(1.6 * left.r))) * lerp(0.90, 0.45, left_) * beats;
         thick = lerp(lerp(0.62, 1.10, smoothstep(0.30, 0.66, torn)), lerp(0.50, 1.06, smoothstep(from, from + 0.38, torn)), steep);
     }

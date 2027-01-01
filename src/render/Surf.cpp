@@ -11,8 +11,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
-#include <future>
-#include <numeric>
+#include <utility>
 #include <vector>
 
 namespace quench::render::detail {
@@ -31,17 +30,19 @@ constexpr float kMistLife = 3.4f;
 constexpr float kFan = 0.22f;
 
 struct Detail {
-    std::uint32_t bursts; // drawn in a frame
+    std::uint32_t bursts;    // drawn in a frame
     float looks, into, mist; // of a line of sight for the sheet's front, from there into it and into the mist, at most
-    float sheets, drops;     // nets behind one another at most, drops to a knot
-    float knots;             // of all nets in a frame
+    float most, drops;       // of one burst and of a frame
+    float puffs;             // of one burst
 };
+
+constexpr float kDeep = 7.0f; // how deep the body of a burst is for the light, on the mean
 
 Detail detailOf(Water quality) {
     switch (quality) {
-    case Water::Low: return {16, 5.0f, 4.0f, 2.0f, 3.0f, 4.0f, 5000.0f};
-    case Water::High: return {48, 8.0f, 6.0f, 3.0f, 5.0f, 8.0f, 24000.0f};
-    default: return {32, 6.0f, 5.0f, 2.0f, 4.0f, 6.0f, 12000.0f};
+    case Water::Low: return {16, 5.0f, 4.0f, 2.0f, 3000.0f, 20000.0f, 3000.0f};
+    case Water::High: return {48, 8.0f, 6.0f, 3.0f, 50000.0f, 300000.0f, 15000.0f};
+    default: return {32, 6.0f, 5.0f, 2.0f, 20000.0f, 120000.0f, 8000.0f};
     }
 }
 
@@ -51,186 +52,129 @@ glm::vec2 flightOf(float drag, float t) {
     return {flown, kGravity / drag * std::max(t - flown, 0.0f)};
 }
 
-// The two fields of the noise, which repeat after kNoiseSize texels. Red: billows, cells with round tops and sharp seams
-// at three scales (4, 8 and 16 cells a side): the clumps of thrown water. Green: a grain with no scale of its own, from 4
-// to 32 waves a side. Both are spread as a normal distribution with a deviation of a sixth around one half.
-std::vector<float> noiseFields() {
-    constexpr int n = int(kNoiseSize);
-    const auto hash = [](int x, int y, int z, int seed) {
-        std::uint32_t h = std::uint32_t(x) * 0x8da6b343u ^ std::uint32_t(y) * 0xd8163841u ^
-                          std::uint32_t(z) * 0xcb1ab31fu ^ std::uint32_t(seed) * 0x9e3779b9u;
-        h = (h ^ (h >> 15)) * 0x2c1b3c6du;
-        h = (h ^ (h >> 12)) * 0x297a2d39u;
-        return float((h ^ (h >> 15)) & 0xffffffu) / float(0x1000000);
-    };
-    // What a cell holds, made once: a point in it, or a slope.
-    struct Cells {
-        int count;
-        std::vector<glm::vec3> held;
-        const glm::vec3& at(int x, int y, int z) const {
-            return held[std::size_t((z % count) * count + y % count) * std::size_t(count) + std::size_t(x % count)];
-        }
-    };
-    const auto cellsOf = [&](int count, int seed) {
-        Cells c{count, {}};
-        c.held.reserve(std::size_t(count) * std::size_t(count) * std::size_t(count));
+// A number in 0..1 for each place of a grid.
+float hash(int x, int y, int z, int seed) {
+    std::uint32_t h = std::uint32_t(x) * 0x8da6b343u ^ std::uint32_t(y) * 0xd8163841u ^ std::uint32_t(z) * 0xcb1ab31fu ^
+                      std::uint32_t(seed) * 0x9e3779b9u;
+    h = (h ^ (h >> 15)) * 0x2c1b3c6du;
+    h = (h ^ (h >> 12)) * 0x297a2d39u;
+    return float((h ^ (h >> 15)) & 0xffffffu) / float(0x1000000);
+}
+
+float squared(glm::vec3 v) { return glm::dot(v, v); }
+
+// What the cells of a field hold, `count` a side: a point in each of them, or a slope.
+struct Cells {
+    int count;
+    std::vector<glm::vec3> held;
+
+    Cells(int count_, int seed) : count(count_) {
+        held.reserve(std::size_t(count) * std::size_t(count) * std::size_t(count));
         for (int z = 0; z < count; ++z)
             for (int y = 0; y < count; ++y)
                 for (int x = 0; x < count; ++x)
-                    c.held.emplace_back(hash(x, y, z, seed), hash(y, z, x, seed + 7), hash(z, x, y, seed + 13));
-        return c;
-    };
-    const std::array<Cells, 3> points{cellsOf(4, 4), cellsOf(8, 8), cellsOf(16, 16)};
-    const std::array<Cells, 5> slopes{cellsOf(5, 106), cellsOf(4, 105), cellsOf(8, 109), cellsOf(16, 117), cellsOf(32, 133)};
-    const auto billow = [](const Cells& cells, glm::vec3 p) {
-        p = (p + 2.0f) * float(cells.count); // positive, for the remainders
-        const glm::ivec3 c(p);
-        float best = 1.0f;
-        for (int k = -1; k <= 1; ++k)
-            for (int j = -1; j <= 1; ++j)
+                    held.emplace_back(hash(x, y, z, seed), hash(y, z, x, seed + 7), hash(z, x, y, seed + 13));
+    }
+    // The cell `by` (each -1, 0 or 1) beside `cell`. The last ones lie beside the first.
+    const glm::vec3& beside(glm::ivec3 cell, glm::ivec3 by) const {
+        const auto wrap = [&](int i) { return i < 0 ? i + count : i >= count ? i - count : i; };
+        return held[std::size_t((wrap(cell.z + by.z) * count + wrap(cell.y + by.y)) * count + wrap(cell.x + by.x))];
+    }
+
+    // 1 at the points, 0 a cell away from the nearest: round tops with sharp seams between them.
+    float billow(glm::vec3 p) const {
+        p = (p + 2.0f) * float(count); // positive, for the remainders
+        const glm::ivec3 whole(p), c = whole % count;
+        const glm::vec3 f = p - glm::vec3(whole), low = f * f, high = (1.0f - f) * (1.0f - f);
+        float best = squared(held[std::size_t((c.z * count + c.y) * count + c.x)] - f);
+        // A neighbour that begins farther off than the nearest point so far has none that is nearer.
+        for (int k = -1; k <= 1; ++k) {
+            const float z = k < 0 ? low.z : k > 0 ? high.z : 0.0f;
+            if (z >= best) continue;
+            for (int j = -1; j <= 1; ++j) {
+                const float y = z + (j < 0 ? low.y : j > 0 ? high.y : 0.0f);
+                if (y >= best) continue;
                 for (int i = -1; i <= 1; ++i) {
-                    const glm::ivec3 q = c + glm::ivec3(i, j, k);
-                    const glm::vec3 d = glm::vec3(q) + cells.at(q.x, q.y, q.z) - p;
-                    best = std::min(best, glm::dot(d, d));
+                    if (y + (i < 0 ? low.x : i > 0 ? high.x : 0.0f) >= best) continue;
+                    best = std::min(best, squared(glm::vec3(i, j, k) + beside(c, {i, j, k}) - f));
                 }
-        return 1.0f - best;
-    };
-    const auto smooth = [](const Cells& cells, glm::vec3 p) {
-        p = (p + 2.0f) * float(cells.count);
-        const glm::ivec3 c(p);
-        const glm::vec3 f = p - glm::vec3(c), u = f * f * f * (f * (f * 6.0f - 15.0f) + 10.0f);
+            }
+        }
+        return 1.0f - std::min(best, 1.0f);
+    }
+
+    // Smooth waves of about a cell, between -0.5 and 0.5.
+    float waves(glm::vec3 p) const {
+        p = (p + 2.0f) * float(count);
+        const glm::ivec3 whole(p), c = whole % count;
+        const glm::vec3 f = p - glm::vec3(whole), u = f * f * f * (f * (f * 6.0f - 15.0f) + 10.0f);
         float sum = 0.0f;
         for (int k = 0; k < 8; ++k) {
             const glm::ivec3 o(k & 1, (k >> 1) & 1, k >> 2);
-            const glm::vec3 g = cells.at(c.x + o.x, c.y + o.y, c.z + o.z) - 0.5f;
+            const glm::vec3 g = beside(c, o) - 0.5f;
             const glm::vec3 s = glm::mix(1.0f - u, u, glm::vec3(o));
             sum += s.x * s.y * s.z * glm::dot(g, f - glm::vec3(o));
         }
         return sum;
-    };
-    std::vector<float> fields(std::size_t(n) * n * n * 2);
-    std::size_t put = 0;
-    for (int z = 0; z < n; ++z)
-        for (int y = 0; y < n; ++y)
-            for (int x = 0; x < n; ++x) {
-                const glm::vec3 at = (glm::vec3(x, y, z) + 0.5f) / float(n);
-                const glm::vec3 p = at + 0.16f * glm::vec3(smooth(slopes[0], at), smooth(slopes[0], at + 0.37f),
-                                                           smooth(slopes[0], at + 0.71f));
-                fields[put++] = 0.56f * billow(points[0], p) + 0.29f * billow(points[1], p) + 0.15f * billow(points[2], p);
-                fields[put++] = smooth(slopes[1], p) + 0.75f * smooth(slopes[2], p) + 0.60f * smooth(slopes[3], at) +
-                                0.50f * smooth(slopes[4], at);
-            }
-    // Each by its rank, so that both are spread alike.
-    const std::size_t texels = fields.size() / 2;
-    std::vector<std::uint32_t> order(texels);
-    for (std::size_t field = 0; field < 2; ++field) {
-        std::iota(order.begin(), order.end(), 0u);
-        std::sort(order.begin(), order.end(), [&](std::uint32_t i, std::uint32_t j) {
-            return fields[2 * std::size_t(i) + field] < fields[2 * std::size_t(j) + field];
-        });
-        std::vector<float> ranked(texels);
-        for (std::size_t i = 0; i < texels; ++i) {
-            // Deviations from the mean below which this share lies (Abramowitz and Stegun 26.2.22).
-            const float share = (float(i) + 0.5f) / float(texels), tail = std::min(share, 1.0f - share);
-            const float t = std::sqrt(-2.0f * std::log(tail));
-            const float away = t - (2.30753f + 0.27061f * t) / (1.0f + (0.99229f + 0.04481f * t) * t);
-            ranked[order[i]] = std::clamp(0.5f + (share < 0.5f ? -away : away) / 6.0f, 0.0f, 1.0f);
-        }
-        for (std::size_t i = 0; i < texels; ++i) fields[2 * i + field] = ranked[i];
     }
-    return fields;
-}
+};
 
-// A sheet of torn water, kAcross by kDown pieces of kPiece texels a side: fingers that hang together with drops about
-// them, and in the last row loose drops. Red: the field of their water, whose level line at 0.42 / 2.5 is its skin. Green:
-// how far it stands towards the eye, from -1 to 1 of the piece's radius. Blue: whether there is any.
-constexpr std::uint32_t kPiece = 128, kAcross = 8, kDown = 4, kPieceLevels = 5;
+// Clumps of drops, eight by four of kClump texels a side. Red: how much white water stands there, a quarter of it, 1/3 on
+// the mean of a clump's circle. Green: how far that stands towards the eye, from -1 to 1 of the clump's radius.
+constexpr std::uint32_t kClump = 128, kAcross = 8, kDown = 4, kClumpLevels = 6;
 
-std::vector<std::uint8_t> tornPieces() {
-    constexpr int n = int(kPiece), wide = int(kPiece * kAcross);
-    std::uint32_t state = 0x2545f491u;
-    const auto any = [&] { // 0..1
-        state = state * 1664525u + 1013904223u;
-        const std::uint32_t v = (state ^ (state >> 16)) * 0x45d9f3bu;
-        return float((v ^ (v >> 16)) & 0xffffffu) / float(0x1000000);
-    };
-    const auto normal = [&] {
-        const float r = std::sqrt(-2.0f * std::log(std::max(1.0f - any(), 1e-6f)));
-        return r * std::cos(6.2831853f * any());
-    };
-    const auto about = [&](float far) {
-        const float x = normal(), y = normal(), z = normal();
-        return far * glm::vec3(x, y, z);
-    };
-    std::vector<std::uint8_t> sheet(std::size_t(wide) * n * kDown * 4);
-    std::vector<glm::vec4> drops;
-    std::vector<glm::vec3> along;
+std::vector<std::uint8_t> clumpsOfDrops() {
+    constexpr int n = int(kClump), wide = int(kClump * kAcross);
+    int count = 0;
+    const auto any = [&] { return hash(count++, 3, 5, 77); }; // 0..1
+    std::vector<std::uint8_t> sheet(std::size_t(wide) * n * kDown * 2);
     std::vector<float> water(std::size_t(n) * n), nearer(std::size_t(n) * n);
-    for (int piece = 0; piece < int(kAcross * kDown); ++piece) {
-        const bool loose = piece >= int(kAcross * (kDown - 1));
-        drops.clear();
-        along.clear();
-        const int fingers = loose ? 5 : 3 + int(3.0f * any());
-        for (int f = 0; f < fingers; ++f) {
-            glm::vec3 at = about(loose ? 0.22f : 0.10f);
-            const float length = glm::mix(0.25f, 0.75f, any()), thick = glm::mix(0.040f, 0.080f, any()), lean = 0.5f * normal();
-            const float bends = 1.2f * normal();
-            float heading = 6.2831853f * any();
-            for (float gone = 0.0f; gone < length;) {
-                const float t = gone / length;
-                const float r = std::max(thick * (1.0f - 0.65f * t) * (1.0f + 0.35f * std::sin(1.1f * gone / thick + 2.1f * float(f))), 0.016f);
-                along.push_back(at);
-                if (!loose) drops.emplace_back(at, r);
-                const float step = 0.55f * r;
-                heading += bends * 2.0f * step + 0.10f * normal();
-                at += step * glm::vec3(std::cos(heading), std::sin(heading), lean);
-                gone += step;
-            }
-            if (!loose && any() < 0.6f) drops.emplace_back(at + about(0.03f), thick * glm::mix(0.6f, 1.0f, any()));
-        }
-        const int lumps = loose ? 0 : 2 + int(3.0f * any());
-        for (int l = 0; l < lumps; ++l) {
-            const glm::vec3 middle = about(0.16f);
-            const int parts = 3 + int(5.0f * any());
-            for (int k = 0; k < parts; ++k) {
-                const glm::vec3 at = middle + about(0.06f);
-                drops.emplace_back(at, glm::mix(0.03f, 0.085f, any()));
-            }
-        }
-        for (int d = 0; d < (loose ? 620 : 230); ++d) {
-            const glm::vec3 from = along[std::min(std::size_t(any() * float(along.size())), along.size() - 1)];
-            const float far = any();
-            const glm::vec3 at = from + about(loose ? 0.04f + 0.26f * far * far : 0.05f + 0.30f * far * far);
-            const float r = (loose ? 0.0085f : 0.0090f) * std::pow(std::max(1.0f - any(), 1e-4f), -1.0f / 1.5f);
-            drops.emplace_back(at, std::min(r, loose ? 0.036f : 0.050f));
-        }
+    for (int clump = 0; clump < int(kAcross * kDown); ++clump) {
         std::fill(water.begin(), water.end(), 0.0f);
         std::fill(nearer.begin(), nearer.end(), 0.0f);
-        for (const glm::vec4& d : drops) {
-            const float rim = std::max(1.75f * d.w, 2.6f / float(n)), much = std::min((1.75f * d.w / rim) * (1.75f * d.w / rim), 1.0f);
-            if (glm::length(glm::vec2(d)) + rim > 0.97f) continue;
-            const auto texel = [&](float v) { return std::clamp(int((v * 0.5f + 0.5f) * float(n)), 0, n - 1); };
-            for (int y = texel(d.y - rim); y <= texel(d.y + rim); ++y)
-                for (int x = texel(d.x - rim); x <= texel(d.x + rim); ++x) {
-                    const glm::vec2 p = (glm::vec2(x, y) + 0.5f) * (2.0f / float(n)) - 1.0f - glm::vec2(d);
-                    const float inside = 1.0f - glm::dot(p, p) / (rim * rim);
+        // Most of them hang along a strand, a short bent one, as water tears. The rest lie strewn about it.
+        const float heads = 6.2831853f * any(), bends = 2.6f * (any() - 0.5f), reach = glm::mix(0.45f, 0.85f, any());
+        const glm::vec2 middle = 0.35f * glm::vec2(any() - 0.5f, any() - 0.5f);
+        const auto strand = [&](float t) { // t from -1 to 1
+            const float turn = heads + bends * t;
+            return glm::vec3(middle + reach * t * glm::vec2(std::cos(turn), std::sin(turn)), 0.35f * std::sin(3.0f * t + heads));
+        };
+        const int drops = 44 + int(40.0f * any());
+        for (int d = 0; d < drops; ++d) {
+            // The finer they are the more there are of them. Some are drawn out, as they come off a thread.
+            const float r = std::min(0.022f * std::pow(std::max(any(), 1e-3f), -0.66f), 0.12f);
+            const float off = d % 4 == 0 ? 0.95f : 0.20f;
+            glm::vec3 at = (d % 4 == 0 ? glm::vec3(0.0f) : strand(2.0f * any() - 1.0f)) +
+                           off * glm::vec3(any() + any() - 1.0f, any() + any() - 1.0f, any() + any() - 1.0f);
+            const float out = glm::length(glm::vec2(at)), most = 0.96f - 1.3f * r;
+            if (out > most) at *= most / out;
+            const float lies = 6.2831853f * any(), slim = glm::mix(0.55f, 1.0f, any());
+            const glm::vec2 along(std::cos(lies), std::sin(lies));
+            const float wide_ = 1.3f * r / slim;
+            const auto first = [&](float v) { return std::clamp(int((v - wide_ + 1.0f) * 0.5f * float(n)), 0, n); };
+            const auto last = [&](float v) { return std::clamp(int((v + wide_ + 1.0f) * 0.5f * float(n)) + 1, 0, n); };
+            for (int y = first(at.y); y < last(at.y); ++y)
+                for (int x = first(at.x); x < last(at.x); ++x) {
+                    const glm::vec2 p = (glm::vec2(x, y) + 0.5f) * (2.0f / float(n)) - 1.0f - glm::vec2(at);
+                    const glm::vec2 q(glm::dot(p, along) * slim, (p.y * along.x - p.x * along.y) / slim);
+                    const float inside = 1.0f - glm::dot(q, q) / (1.69f * r * r);
                     if (inside <= 0.0f) continue;
-                    const float w = much * inside * inside;
+                    const float w = inside * inside * (0.5f + 2.5f * r);
                     water[std::size_t(y) * n + x] += w;
-                    nearer[std::size_t(y) * n + x] += w * std::exp(6.0f * (d.z + d.w * std::sqrt(inside)));
+                    nearer[std::size_t(y) * n + x] += w * (at.z + 0.8f * r * std::sqrt(inside));
                 }
         }
-        const int left = piece % int(kAcross) * n, top = piece / int(kAcross) * n;
+        float all = 0.0f;
+        for (const float w : water) all += w;
+        const float per = float(n) * float(n) * 0.7854f / 3.0f / std::max(all, 1.0f);
+        const int left = clump % int(kAcross) * n, top = clump / int(kAcross) * n;
         const auto byte = [](float v) { return std::uint8_t(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
         for (int y = 0; y < n; ++y)
             for (int x = 0; x < n; ++x) {
                 const float w = water[std::size_t(y) * n + x];
-                const float stands = w > 1e-3f ? std::log(nearer[std::size_t(y) * n + x] / w) / 6.0f : 0.0f;
-                std::uint8_t* out = &sheet[(std::size_t(top + y) * wide + left + x) * 4];
-                out[0] = byte(w / 2.5f);
-                out[1] = byte(0.5f + 0.5f * stands);
-                out[2] = byte((w - 0.42f) / 0.2f + 0.5f);
-                out[3] = 255;
+                std::uint8_t* out = &sheet[(std::size_t(top + y) * wide + left + x) * 2];
+                out[0] = byte(0.25f * w * per);
+                out[1] = byte(0.5f + 0.5f * (w > 1e-3f ? nearer[std::size_t(y) * n + x] / w : 0.0f));
             }
     }
     return sheet;
@@ -238,8 +182,118 @@ std::vector<std::uint8_t> tornPieces() {
 
 } // namespace
 
+// The two fields of the noise, which repeat after kNoiseSize texels. Red: billows, cells with round tops and sharp
+// seams at three scales (4, 8 and 16 cells a side): the clumps of thrown water. Green: a grain with no scale of its
+// own, from 4 to 32 waves a side. Both are spread as a normal distribution with a deviation of a sixth around one half.
+// All of it takes a tenth of a second of one thread, so it is made in steps of about a millisecond
+// (SurfRenderer::prepare).
+struct SurfRenderer::Noise {
+    static constexpr int kSide = int(kNoiseSize), kRowsPerStep = 48, kBins = 1 << 14;
+    static constexpr std::size_t kTexels = std::size_t(kSide) * std::size_t(kSide) * std::size_t(kSide);
+    // Every value of the fields lies between these.
+    static constexpr glm::vec2 kLeast{0.0f, -1.5f}, kMost{1.0f, 1.5f};
+
+    const std::array<Cells, 3> points{Cells(4, 4), Cells(8, 8), Cells(16, 16)};
+    const std::array<Cells, 5> slopes{Cells(5, 106), Cells(4, 105), Cells(8, 109), Cells(16, 117), Cells(32, 133)};
+    std::vector<float> level = std::vector<float>(2 * kTexels); // of the mip level that is made next
+    std::array<std::vector<std::uint32_t>, 2> bins{std::vector<std::uint32_t>(kBins),
+                                                   std::vector<std::uint32_t>(kBins)};
+    std::vector<std::uint8_t> texels; // the levels that are finished, one behind the other
+    int row = 0;                      // of the first level
+    std::uint32_t side = kNoiseSize;  // of `level`; 0: all levels are finished
+    bool ranked = false;
+
+    // One more piece of the work. False when there is none left.
+    bool step() {
+        if (side == 0) return false;
+        if (row < kSide * kSide) {
+            for (const int end = std::min(row + kRowsPerStep, kSide * kSide); row < end; ++row)
+                fill(row % kSide, row / kSide);
+        } else if (!ranked) {
+            rank();
+            ranked = true;
+        } else {
+            finishLevel();
+        }
+        return true;
+    }
+
+private:
+    static float binOf(float value, std::size_t field) {
+        return std::clamp((value - kLeast[int(field)]) / (kMost[int(field)] - kLeast[int(field)]), 0.0f, 0.999999f) *
+               float(kBins);
+    }
+
+    void fill(int y, int z) {
+        float* put = level.data() + 2 * (std::size_t(z) * kSide + std::size_t(y)) * kSide;
+        for (int x = 0; x < kSide; ++x) {
+            const glm::vec3 at = (glm::vec3(x, y, z) + 0.5f) / float(kSide);
+            const glm::vec3 p =
+                at + 0.16f * glm::vec3(slopes[0].waves(at), slopes[0].waves(at + 0.37f), slopes[0].waves(at + 0.71f));
+            put[0] = 0.56f * points[0].billow(p) + 0.29f * points[1].billow(p) + 0.15f * points[2].billow(p);
+            put[1] = slopes[1].waves(p) + 0.75f * slopes[2].waves(p) + 0.60f * slopes[3].waves(at) +
+                     0.50f * slopes[4].waves(at);
+            for (std::size_t field = 0; field < 2; ++field) ++bins[field][std::size_t(binOf(*put++, field))];
+        }
+    }
+
+    // Each value by the share of all that lies below it, so that both fields are spread alike.
+    void rank() {
+        for (std::size_t field = 0; field < 2; ++field) {
+            std::vector<float> spread(std::size_t(kBins) + 1);
+            std::size_t below = 0;
+            for (int i = 0; i <= kBins; ++i) {
+                // Deviations from the mean below which this share lies (Abramowitz and Stegun 26.2.22).
+                const float share =
+                    std::clamp(float(below) / float(kTexels), 0.5f / float(kTexels), 1.0f - 0.5f / float(kTexels));
+                const float t = std::sqrt(-2.0f * std::log(std::min(share, 1.0f - share)));
+                const float away = t - (2.30753f + 0.27061f * t) / (1.0f + (0.99229f + 0.04481f * t) * t);
+                spread[std::size_t(i)] = std::clamp(0.5f + (share < 0.5f ? -away : away) / 6.0f, 0.0f, 1.0f);
+                if (i < kBins) below += bins[field][std::size_t(i)];
+            }
+            for (std::size_t i = field; i < level.size(); i += 2) {
+                const float bin = binOf(level[i], field);
+                const auto k = std::size_t(bin);
+                level[i] = glm::mix(spread[k], spread[k + 1], bin - float(k));
+            }
+        }
+    }
+
+    // Puts the level away and makes the next one: the means of eight texels, spread again as widely as the first. So
+    // from afar the water is as rough as close by, only the details finer than a pixel are gone from it.
+    void finishLevel() {
+        for (const float value : level) texels.push_back(std::uint8_t(value * 255.0f + 0.5f));
+        const std::uint32_t half = side / 2;
+        std::vector<float> next(std::size_t(half) * half * half * 2, 0.0f);
+        for (std::uint32_t z = 0; z < 2 * half; ++z)
+            for (std::uint32_t y = 0; y < 2 * half; ++y)
+                for (std::uint32_t x = 0; x < 2 * half; ++x)
+                    for (std::size_t c = 0; c < 2; ++c)
+                        next[((std::size_t(z / 2) * half + y / 2) * half + x / 2) * 2 + c] +=
+                            0.125f * level[((std::size_t(z) * side + y) * side + x) * 2 + c];
+        const std::size_t left = next.size() / 2;
+        for (std::size_t c = 0; c < 2 && left > 1; ++c) {
+            double mean = 0.0, square = 0.0;
+            for (std::size_t i = 0; i < left; ++i) mean += double(next[2 * i + c]);
+            mean /= double(left);
+            for (std::size_t i = 0; i < left; ++i)
+                square += (double(next[2 * i + c]) - mean) * (double(next[2 * i + c]) - mean);
+            const float wider = float(1.0 / (6.0 * std::max(std::sqrt(square / double(left)), 1e-4)));
+            for (std::size_t i = 0; i < left; ++i)
+                next[2 * i + c] = std::clamp(0.5f + (next[2 * i + c] - float(mean)) * wider, 0.0f, 1.0f);
+        }
+        level = std::move(next);
+        side = half;
+    }
+};
+
+SurfRenderer::SurfRenderer() = default;
+SurfRenderer::~SurfRenderer() = default;
+SurfRenderer::SurfRenderer(SurfRenderer&&) noexcept = default;
+SurfRenderer& SurfRenderer::operator=(SurfRenderer&&) noexcept = default;
+
 float SurfRenderer::lifeOf(const WaterBurst& burst) {
-    return std::max(2.0f * burst.speed / kGravity + 0.6f, burst.speed > 4.0f ? kMistLife : 0.0f);
+    return std::max(2.5f * burst.speed / kGravity + 1.0f, burst.speed > 4.0f ? kMistLife : 0.0f);
 }
 
 bool SurfRenderer::init(gpu::Device& device, gpu::TextureFormat hdrFormat, std::uint32_t& pipelines) {
@@ -298,21 +352,29 @@ bool SurfRenderer::init(gpu::Device& device, gpu::TextureFormat hdrFormat, std::
     }
     m_sampler = std::move(*sampler);
     m_clamp = std::move(*clamp);
-#ifndef __EMSCRIPTEN__
-    m_fields = std::async(std::launch::async, noiseFields);
-#endif
     return true;
 }
 
-// The noise of the lumps and the lobes, uploaded when water first flies. init() has begun it on another thread.
+void SurfRenderer::prepare(gpu::CommandBuffer& commands) {
+    if (!ready() || m_noise || m_noiseFailed) return;
+    if (!m_making) m_making = std::make_unique<Noise>();
+    if (!m_making->step()) upload(commands);
+}
+
+// Water that flies before the noise is finished has the rest of it made at once.
 bool SurfRenderer::makeNoise(gpu::CommandBuffer& commands) {
     if (m_noise) return true;
     if (m_noiseFailed) return false;
+    if (!m_making) m_making = std::make_unique<Noise>();
+    while (m_making->step()) {}
+    return upload(commands);
+}
+
+bool SurfRenderer::upload(gpu::CommandBuffer& commands) {
     constexpr std::uint32_t n = kNoiseSize, levels = 7;
     static_assert(n >> (levels - 1) == 1);
-    constexpr std::size_t texels = std::size_t(n) * n * n;
-    std::size_t bytes = 0;
-    for (std::uint32_t level = 0; level < levels; ++level) bytes += 2 * (texels >> (3 * level));
+    const std::unique_ptr<Noise> made = std::move(m_making);
+    const std::size_t bytes = made->texels.size();
     Result<gpu::Texture> noise = m_device->createTexture({.type = gpu::TextureType::Texture3D,
                                                           .format = gpu::TextureFormat::Rg8Unorm,
                                                           .usage = gpu::TextureUsage::Sampled,
@@ -328,42 +390,13 @@ bool SurfRenderer::makeNoise(gpu::CommandBuffer& commands) {
         m_noiseFailed = true;
         return false;
     }
-    std::vector<float> sum = m_fields.valid() ? m_fields.get() : noiseFields();
-    {
-        const std::span<std::byte> mapped = transfer->map();
-        if (mapped.size() < bytes) {
-            m_noiseFailed = true;
-            return false;
-        }
-        // Each level holds the means of eight texels of the one before it, spread again as widely as the first: from afar
-        // the water is as rough as close by, only the details finer than a pixel are gone from it.
-        std::size_t put = 0;
-        for (std::uint32_t level = 0, m = n; level < levels; ++level, m /= 2) {
-            const std::size_t count = std::size_t(m) * m * m * 2;
-            for (std::size_t i = 0; i < count; ++i) mapped[put + i] = std::byte(std::uint8_t(sum[i] * 255.0f + 0.5f));
-            put += count;
-            const std::uint32_t half = m / 2;
-            std::vector<float> next(std::size_t(half) * half * half * 2, 0.0f);
-            for (std::uint32_t z = 0; z < 2 * half; ++z)
-                for (std::uint32_t y = 0; y < 2 * half; ++y)
-                    for (std::uint32_t x = 0; x < 2 * half; ++x)
-                        for (std::size_t c = 0; c < 2; ++c)
-                            next[((std::size_t(z / 2) * half + y / 2) * half + x / 2) * 2 + c] +=
-                                0.125f * sum[((std::size_t(z) * m + y) * m + x) * 2 + c];
-            const std::size_t left = next.size() / 2;
-            for (std::size_t c = 0; c < 2 && left > 1; ++c) {
-                double mean = 0.0, square = 0.0;
-                for (std::size_t i = 0; i < left; ++i) mean += double(next[2 * i + c]);
-                mean /= double(left);
-                for (std::size_t i = 0; i < left; ++i) square += (double(next[2 * i + c]) - mean) * (double(next[2 * i + c]) - mean);
-                const float wider = float(1.0 / (6.0 * std::max(std::sqrt(square / double(left)), 1e-4)));
-                for (std::size_t i = 0; i < left; ++i)
-                    next[2 * i + c] = std::clamp(0.5f + (next[2 * i + c] - float(mean)) * wider, 0.0f, 1.0f);
-            }
-            sum = std::move(next);
-        }
-        transfer->unmap();
+    const std::span<std::byte> mapped = transfer->map();
+    if (mapped.size() < bytes) {
+        m_noiseFailed = true;
+        return false;
     }
+    std::memcpy(mapped.data(), made->texels.data(), bytes);
+    transfer->unmap();
     gpu::CopyPass copy = commands.beginCopyPass();
     if (!copy) return false;
     std::uint32_t from = 0;
@@ -375,39 +408,39 @@ bool SurfRenderer::makeNoise(gpu::CommandBuffer& commands) {
     return true;
 }
 
-bool SurfRenderer::makePieces(gpu::CommandBuffer& commands) {
-    if (m_pieces) return true;
+bool SurfRenderer::makeClumps(gpu::CommandBuffer& commands) {
+    if (m_clumps) return true;
     if (m_noiseFailed) return false;
-    constexpr std::uint32_t w = kPiece * kAcross, h = kPiece * kDown;
+    constexpr std::uint32_t w = kClump * kAcross, h = kClump * kDown;
     std::size_t bytes = 0;
-    for (std::uint32_t level = 0; level < kPieceLevels; ++level) bytes += std::size_t(w >> level) * (h >> level) * 4;
-    Result<gpu::Texture> sheet = m_device->createTexture({.format = gpu::TextureFormat::Rgba8Unorm,
+    for (std::uint32_t level = 0; level < kClumpLevels; ++level) bytes += std::size_t(w >> level) * (h >> level) * 2;
+    Result<gpu::Texture> sheet = m_device->createTexture({.format = gpu::TextureFormat::Rg8Unorm,
                                                           .usage = gpu::TextureUsage::Sampled,
                                                           .width = w,
                                                           .height = h,
-                                                          .mipLevels = kPieceLevels,
-                                                          .name = "render surf pieces"});
+                                                          .mipLevels = kClumpLevels,
+                                                          .name = "render surf clumps"});
     Result<gpu::TransferBuffer> transfer =
-        m_device->createTransferBuffer({.size = std::uint32_t(bytes), .name = "render surf pieces"});
+        m_device->createTransferBuffer({.size = std::uint32_t(bytes), .name = "render surf clumps"});
     const std::span<std::byte> mapped = sheet && transfer ? transfer->map() : std::span<std::byte>{};
     if (mapped.size() < bytes) {
-        log::error("render", "the surf's torn water: no room for its sheet; blows throw up no water");
+        log::error("render", "the surf's drops: no room for their sheet; blows throw up no water");
         m_noiseFailed = true;
         return false;
     }
-    std::vector<std::uint8_t> texels = tornPieces();
+    std::vector<std::uint8_t> texels = clumpsOfDrops();
     std::size_t put = 0;
-    for (std::uint32_t level = 0; level < kPieceLevels; ++level) {
+    for (std::uint32_t level = 0; level < kClumpLevels; ++level) {
         std::memcpy(mapped.data() + put, texels.data(), texels.size());
         put += texels.size();
         const std::size_t wide = w >> level, half = wide / 2, high = (h >> level) / 2;
-        std::vector<std::uint8_t> next(half * high * 4);
+        std::vector<std::uint8_t> next(half * high * 2);
         for (std::size_t y = 0; y < high; ++y)
             for (std::size_t x = 0; x < half; ++x)
-                for (std::size_t c = 0; c < 4; ++c) {
-                    const std::size_t at = (2 * y * wide + 2 * x) * 4 + c;
-                    next[(y * half + x) * 4 + c] =
-                        std::uint8_t((texels[at] + texels[at + 4] + texels[at + wide * 4] + texels[at + wide * 4 + 4] + 2) / 4);
+                for (std::size_t c = 0; c < 2; ++c) {
+                    const std::size_t at = (2 * y * wide + 2 * x) * 2 + c;
+                    next[(y * half + x) * 2 + c] = std::uint8_t(
+                        (texels[at] + texels[at + 2] + texels[at + wide * 2] + texels[at + wide * 2 + 2] + 2) / 4);
                 }
         texels = std::move(next);
     }
@@ -415,12 +448,12 @@ bool SurfRenderer::makePieces(gpu::CommandBuffer& commands) {
     gpu::CopyPass copy = commands.beginCopyPass();
     if (!copy) return false;
     std::uint32_t from = 0;
-    for (std::uint32_t level = 0; level < kPieceLevels; ++level) {
+    for (std::uint32_t level = 0; level < kClumpLevels; ++level) {
         copy.upload(*transfer, from, {.texture = *sheet, .mipLevel = level, .width = w >> level, .height = h >> level});
-        from += (w >> level) * (h >> level) * 4;
+        from += (w >> level) * (h >> level) * 2;
     }
     copy.end();
-    m_pieces = std::move(*sheet);
+    m_clumps = std::move(*sheet);
     return true;
 }
 
@@ -486,8 +519,8 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
         const auto add = [&](glm::vec3 blown, float reach, float fallen, float wide, float along_) {
             for (int i = -2; i <= 2; ++i) {
                 const float at = climbs + 0.5f * float(i) * wide;
-                const glm::vec3 tip = from + blown + glm::vec3(leanAlong * reach, std::sin(at) * reach - fallen,
-                                                               std::cos(at) * reach);
+                const glm::vec3 tip =
+                    from + blown + glm::vec3(leanAlong * reach, std::sin(at) * reach - fallen, std::cos(at) * reach);
                 const glm::vec3 around(along_, 0.15f, 0.15f);
                 low = glm::min(low, tip - around);
                 high = glm::max(high, tip + around);
@@ -524,10 +557,10 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
         d.to = glm::vec2(-1e9f);
         for (int i = 0; i < 8; ++i) {
             const glm::vec3 q(i & 1 ? high.x : low.x, i & 2 ? high.y : low.y, i & 4 ? high.z : low.z);
-            const glm::vec4 clip = frame.viewProjStable *
-                                   glm::vec4(burst.position + glm::vec3(along.x * q.x + out.x * q.z, q.y,
-                                                                        along.y * q.x + out.y * q.z),
-                                             1.0f);
+            const glm::vec4 clip =
+                frame.viewProjStable *
+                glm::vec4(burst.position + glm::vec3(along.x * q.x + out.x * q.z, q.y, along.y * q.x + out.y * q.z),
+                          1.0f);
             if (clip.w < frame.nearPlane) { // it reaches behind the eye
                 d.from = glm::vec2(0.0f);
                 d.to = glm::vec2(float(w), float(h));
@@ -547,18 +580,18 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
         u.look = glm::vec4(frame.white, clump, 0.0f, 0.0f);
         const float texel = 2.0f * std::max(d.away - radius, 1.0f) / focal;
         u.view.w = texel < 0.4f * clump ? texel : 0.0f;
-        // The net: its holes are one to two hands wide, and from afar no narrower than some pixels.
+        // Its water, drop by drop: as many as pixels that it will cover need, and as wide as to cover them some times over.
         const float stood = fast * flightOf(kSheetDrag, 0.5f * life).x;
-        const float hole = std::max(std::clamp(0.12f + 0.020f * stood, 0.14f, 0.26f), 5.0f * 0.5f * texel);
-        const glm::vec3 net = glm::clamp(glm::round(glm::vec3((2.0f * half + 2.0f * kFan * stood) / hole, 1.0f * stood / hole,
-                                                              2.0f * spread * stood * 0.5f / hole)),
-                                         glm::vec3(3.0f, 3.0f, 1.0f), glm::vec3(128.0f, 40.0f, detail.sheets));
-        u.net = glm::vec4(net, 0.0f);
+        const float covers = (2.0f * half + 2.0f * kFan * stood) * std::max(1.3f * stood * std::max(std::sin(climbs), 0.4f), 0.3f);
+        const float metre = focal / std::max(d.away, 1.0f);
+        u.net.x = glm::clamp(0.20f * covers * metre * metre, 200.0f, detail.most);
+        u.net.w = covers;
         u.field = u.target;
-        u.look.w = hole;
+        // The cells of its net: some to the height of the sheet.
+        u.look.w = std::clamp(0.30f * stood, 0.25f, 1.1f);
         drawn.push_back(d);
     }
-    if (drawn.empty() || !makeNoise(commands) || !makePieces(commands)) return image;
+    if (drawn.empty() || !makeNoise(commands) || !makeClumps(commands)) return image;
     // The biggest on the screen first when there are too many, then from the far ones to the near ones.
     if (drawn.size() > detail.bursts) {
         std::partial_sort(drawn.begin(), drawn.begin() + detail.bursts, drawn.end(),
@@ -566,18 +599,12 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
         drawn.resize(detail.bursts);
     }
     std::sort(drawn.begin(), drawn.end(), [](const Drawn& a, const Drawn& b) { return a.away > b.away; });
-    // Too many threads for a frame: wider holes in the nets, and the farther ones first.
-    float left = detail.knots;
-    for (auto it = drawn.rbegin(); it != drawn.rend(); ++it) {
-        Drawn& d = *it;
-        const float knots = d.u.net.x * d.u.net.y * d.u.net.z, may = std::max(0.6f * left, 64.0f);
-        const float wider = std::sqrt(std::max(knots / may, 1.0f));
-        d.u.look.w *= wider;
-        d.u.net.x = std::max(std::round(d.u.net.x / wider), 3.0f);
-        d.u.net.y = std::max(std::round(d.u.net.y / wider), 3.0f);
-        left = std::max(left - d.u.net.x * d.u.net.y * d.u.net.z, 0.0f);
-    }
+    float all = 0.0f;
+    for (const Drawn& d : drawn) all += d.u.net.x;
+    const float share = std::min(detail.drops / all, 1.0f);
     for (Drawn& d : drawn) {
+        // Too many for a frame: fewer of all.
+        d.u.net.x = std::max(std::floor(d.u.net.x * share), 64.0f);
         d.u.look.z = drawn.back().away;
     }
 
@@ -646,20 +673,25 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
     const gpu::TextureSamplerBinding noise{m_noise, m_sampler}, depth{*frame.depth, *frame.pointClamp};
 
     const gpu::Color none{0.0f, 0.0f, 0.0f, 0.0f};
-    const gpu::ColorTarget sums[] = {{.texture = m_sums[0], .clear = none, .cycle = true},
-                                     {.texture = m_sums[1], .clear = none, .cycle = true},
-                                     {.texture = m_sums[2], .clear = none, .cycle = true},
-                                     {.texture = m_sums[3], .clear = none, .cycle = true}};
+    const gpu::ColorTarget sums{.texture = m_sums[0], .clear = none, .cycle = true};
     if (gpu::RenderPass pass = commands.beginRenderPass(sums)) {
         pass.pushUniforms(kVertex, 0, fu);
         pass.pushUniforms(kFragment, 0, fu);
-        const gpu::TextureSamplerBinding seen[] = {depth, noise};
-        pass.bindPipeline(m_sumPipeline);
-        pass.bindSamplers(kFragment, 0, seen);
+        const gpu::TextureSamplerBinding read[] = {depth, {m_clumps, m_clamp}};
+        pass.bindPipeline(m_dropPipeline);
+        pass.bindSamplers(kVertex, 0, std::span(&noise, 1));
+        pass.bindSamplers(kFragment, 0, read);
         for (const Drawn& d : drawn) {
-            pass.pushUniforms(kVertex, 1, d.u);
-            pass.pushUniforms(kFragment, 1, d.u);
-            pass.draw(36);
+            shader::SurfUniforms u = d.u;
+            const float metre = 0.5f * focal / std::max(d.away, 1.0f);
+            u.net.x = std::floor(glm::clamp(0.5f * u.net.w * metre * metre, 200.0f, detail.puffs));
+            u.net.y = std::max(0.15f, 1.2f / metre);
+            u.net.z = kDeep * 3.0f * u.net.w / (u.net.x * 3.14159f);
+            u.field = {1.0f, 0.0f, u.sums.z, u.sums.w};
+            u.view.y = 0.5f * focal;
+            pass.pushUniforms(kVertex, 1, u);
+            pass.pushUniforms(kFragment, 1, u);
+            pass.draw(3, std::uint32_t(u.net.x));
             ++stats.waterBursts;
         }
         pass.end();
@@ -672,12 +704,15 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
         pass.pushUniforms(kFragment, 0, fu);
         pass.bindPipeline(m_dropPipeline);
         pass.bindSamplers(kVertex, 0, std::span(&noise, 1));
-        const gpu::TextureSamplerBinding read[] = {depth, {m_pieces, m_clamp}};
+        const gpu::TextureSamplerBinding read[] = {depth, {m_clumps, m_clamp}};
         pass.bindSamplers(kFragment, 0, read);
         for (const Drawn& d : drawn) {
-            pass.pushUniforms(kVertex, 1, d.u);
-            pass.pushUniforms(kFragment, 1, d.u);
-            pass.draw(3, std::uint32_t((1.0f + detail.drops) * d.u.net.x * d.u.net.y * d.u.net.z));
+            shader::SurfUniforms u = d.u;
+            u.net.y = 0.075f;
+            u.field.x = 0.0f;
+            pass.pushUniforms(kVertex, 1, u);
+            pass.pushUniforms(kFragment, 1, u);
+            pass.draw(3, std::uint32_t(u.net.x));
         }
         pass.end();
     } else {

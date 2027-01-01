@@ -881,6 +881,33 @@ m_sea.stir = 0.0f;           // ripples of decimetres that pumps and eddies keep
   `m_shelter.solve(m_waves)` has the field at once (a loading screen, a test). `field().at(xz)` are the shares per cascade,
   `m_waves.heightFrom(0, field.at(xz))` the significant height there. `setPaint(1)` shows the field on the water.
   `setDesc` changes the coast. Check `stats().waterShelter`. Only the height changes, not the waves' direction.
+- **Surf on rocks, breakwaters and quays** (after 0.47.2). Steep stone that is marked `waterBed` gets it. Beaches have their washes.
+
+  ```cpp
+  #include <quench/water/Surf.h>
+
+  // init: the same ground as the bed instances, and the shelter's walls
+  water::SurfDesc steep;
+  steep.depth = [&](glm::vec2 p) { return m_sea.level - groundHeight(p); }; // m, negative: land
+  steep.barriers = m_barriers;                                              // std::vector<water::ShelterBarrier>
+  steep.level = m_sea.level;
+  m_surf = water::Surf(std::move(steep));
+
+  // update, every frame, after m_surface.evaluate() and setShelter()
+  m_surf.update(m_waves, m_surface, camera);
+  m_scene->setWaterSurf(m_surf); // foam, wet stone and the water of every new blow
+  for (const water::SurfBlow& blow : m_surf.blows()) playBlow(blow.position, blow.speed, blow.volume);
+  const float wet = m_surf.wetAt(xz); // the stone there is wet up to here (m over the level)
+  ```
+
+  Rubble and rock differ by `SurfDesc::reflects` and `ShelterBarrier::reflects` (0.35 and 0.5). `SurfDesc::lets` keeps the sea
+  from places that a ship or a deck covers. `reach` and `spacing` say how far and how closely the shores are followed,
+  `blowsPerSecond` how many crests strike at most, near and hard ones first. `places()` are `SurfPlace`s, pieces of shore:
+  the sea's height there (`wave`), the water on the stone now (`runup`, also `runupAt(xz)`), how high a wave runs up by its
+  own height (`climbs`), head or gully (`hollow`), and how much foam lies before it (`white`, for the hiss). A blow's `serial`
+  counts up. `m_scene->burstWater(render::WaterBurst{...})` throws up water without a shore. The surf ends some seconds after
+  the last steep shore, `clearWaterSurf()` ends it at once. `RenderSettings::waterSurf` is the player's setting,
+  `stats().waterSurf` and `waterBursts` tell what was drawn. See `docs/water.md`, "Surf on rocks and walls".
 - **Light the waves throw back.** Set `MaterialDesc::waterLight` on hulls, quays and bridges over an open sea: the
   moving net of sunlight on their shaded sides (with caustics on). Leave texture 3 unset, emissive at zero and
   `params[3]` to the renderer. Any surface that ends in `quenchShade` has it.

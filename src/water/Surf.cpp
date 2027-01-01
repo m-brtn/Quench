@@ -35,6 +35,13 @@ constexpr double kJump = 0.6;
 constexpr float kLeastWave = 0.35f;
 constexpr float kLeastSpeed = 2.3f;
 constexpr float kFastest = 21.0f;
+// How many times its own height, from the trough to the crest, a wave runs up over the water at rest: on rubble that
+// lets water in, on bare steep rock, at a wall and on ground that hardly counts as steep. The 2 % run-up of EurOtop
+// (2018, equations 6.1, 5.6 and 7.24) over the height that two waves in a hundred pass, 1.4 times the significant one.
+constexpr float kUpRubble = 1.25f, kUpRock = 1.7f, kUpWall = 1.3f, kUpShelf = 0.5f;
+// The surface of a sea of height H (m) rises no faster than about half of this times the root of H (m/s; the fastest in
+// hours of wind seas and swells of 0.7 to 2.8 m). What does is no wave: another sea, or another level of the water.
+constexpr float kRisesAtMost = 4.0f;
 
 float smooth(float a, float b, float x) {
     const float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f);
@@ -54,13 +61,15 @@ struct Memory {
     float at = 0.0f;       // ... the height where it was ...
     float pushed = 0.0f;   // ... and how far the wave had moved the water toward the stone there
     bool struck = false;   // this crest has been counted
-    float climb = 0.0f;    // m/s of the sheet of water on the stone
+    float climb = 0.0f;    // m/s of the sheet of water that runs down the stone (below 0)
 };
 
 struct Tile {
     glm::ivec2 key{0};
     int tier = -1;
     double looked = -1e9;
+    std::uint32_t sea = 0; // Impl::seas at that look
+    bool turning = false;  // the sea was another one at that look than at the one before
     std::vector<SurfPlace> places;
     std::vector<Memory> memories;
 };
@@ -75,6 +84,9 @@ struct Surf::Impl {
     std::vector<SurfBlow> recent; // of the last moments: two blows side by side are one
     std::uint32_t serial = 0;
     double time = 0.0;
+    SeaState sea; // of the last update, and how many of its cascades
+    int cascades = 0;
+    std::uint32_t seas = 0; // counts the changes of it
     bool started = false;
     bool first = true;
     float tokens = 0.0f;
@@ -96,6 +108,13 @@ struct Surf::Impl {
     }
 
     static float slopeWeight(const SurfDesc& d, float slope) { return smooth(d.steep.x, d.steep.y, slope); }
+
+    // How high a wave climbs (SurfPlace::climbs). Loose stones swallow more of it than bare rock does, and send less
+    // back.
+    static float climbsOf(float steep, float upright, float reflects) {
+        const float slope = glm::mix(kUpRubble, kUpRock, smooth(0.35f, 0.5f, reflects));
+        return glm::mix(kUpShelf, glm::mix(slope, kUpWall, upright), steep);
+    }
 
     void addGround(Tile& tile, glm::vec2 a, glm::vec2 b, float cell, int& asked) const {
         const float length = glm::distance(a, b);
@@ -130,6 +149,7 @@ struct Surf::Impl {
         place.steep = steep;
         place.upright = smooth(0.8f, 2.4f, foot / 2.5f);
         place.hollow = 0.5f * float(walls - open);
+        place.climbs = climbsOf(steep, place.upright, desc.reflects);
         tile.places.push_back(place);
     }
 
@@ -144,7 +164,8 @@ struct Surf::Impl {
         });
     }
 
-    void addFace(Tile& tile, const ShelterBarrier& wall, glm::vec2 a, glm::vec2 b, glm::vec2 out, float upright, float cell, int& asked) const {
+    void addFace(Tile& tile, const ShelterBarrier& wall, glm::vec2 a, glm::vec2 b, glm::vec2 out, float upright,
+                 float cell, int& asked) const {
         // The part of the face in this tile.
         const glm::vec2 low = glm::vec2(tile.key) * side(), high = low + side(), d = b - a;
         float t0 = 0.0f, t1 = 1.0f;
@@ -172,6 +193,7 @@ struct Surf::Impl {
             place.depth = std::max(foot, depthAt(p + out * 5.0f, asked));
             place.steep = 1.0f;
             place.upright = upright;
+            place.climbs = climbsOf(1.0f, upright, wall.reflects);
             tile.places.push_back(place);
         }
     }
@@ -303,10 +325,10 @@ struct Surf::Impl {
 
     // One look at the surface in front of a place, `dt` s after the last one.
     void look(SurfPlace& place, Memory& m, const Waves& waves, const Surface& surface, float dt, double now,
-              glm::vec3 camera, std::vector<SurfBlow>& found) const {
+              bool swapped, glm::vec3 camera, std::vector<SurfBlow>& found) const {
         const glm::vec2 stone{place.position.x, place.position.z}, before = stone + place.out * 1.5f;
         const float sends = glm::mix(desc.reflects, 0.9f, place.upright);
-        if (now - m.shared > kShareEvery || now < m.shared) {
+        if (swapped || now - m.shared > kShareEvery || now < m.shared) {
             m.left = waves.shoals(place.depth);
             BandShares lee = surface.shelter().at(before);
             // What the stone sends back stands on what comes in. A shelter's field has some of it in front of its
@@ -333,12 +355,24 @@ struct Surf::Impl {
             }
             return;
         }
-        const float rise = (height - m.height) / dt;
-        m.height = height;
         const float scale = std::max(place.wave, 0.05f);
+        const float jump = height - m.height, rise = jump / dt;
+        m.height = height;
+        if (swapped || std::abs(rise) > kRisesAtMost * std::sqrt(scale)) {
+            if (std::abs(jump) < 0.25f * scale) {
+                // A sea that changes little by little: the wave that comes goes on from the new height.
+                m.low += jump;
+                m.high += jump;
+                m.at += jump;
+            } else {
+                m.low = m.high = height;
+                m.steepest = 0.0f;
+                m.struck = true;
+            }
+            return;
+        }
 
         // The crest that comes: from the last trough up to where it rises fastest.
-        float thrown = 0.0f;
         if (m.struck) {
             m.high = std::max(m.high, height);
             if (height < m.high - std::max(0.22f * scale, 0.05f)) {
@@ -376,7 +410,6 @@ struct Surf::Impl {
                                                  glm::mix(0.6f, 1.0f, place.steep),
                                              kFastest);
                 if (wave > kLeastWave && toward > 0.05f && speed > kLeastSpeed) {
-                    thrown = speed;
                     SurfBlow blow;
                     blow.time = now;
                     // Over loose stones it starts at the outer ones.
@@ -398,16 +431,21 @@ struct Surf::Impl {
             }
         }
 
-        // The water on the stone: the wave lifts it and sends it on with the speed it came up with, and it drains more
-        // slowly than the wave falls.
+        // The water on the stone: the wave carries it up as far as its height since the trough sends it, and it drains
+        // more slowly than the wave falls. A field that holds what the walls send back has raised the surface by it: the
+        // wave that comes is lower than that.
         const float stands = height * (height > 0.0f ? gain : 1.0f + 0.4f * sends);
+        const float comes = gain / (1.0f + sends);
+        const float sent = comes * (height + std::max(height - m.low, 0.0f) * (place.climbs - 0.5f));
         const float drains = 1.1f + 0.45f * std::sqrt(scale);
         m.climb = std::max(m.climb - 5.2f * dt, -drains);
-        if (thrown > 0.0f) m.climb = std::max(m.climb, 0.3f * thrown);
         place.runup += m.climb * dt;
-        if (place.runup <= stands) {
-            place.runup = stands;
-            m.climb = std::max(m.climb, 2.4f * gain * std::max(rise, 0.0f));
+        const float lifted = std::max(stands, rise > 0.0f ? sent : stands);
+        if (place.runup <= lifted) {
+            // Its front is no faster than a fall from where it ends.
+            const float front = 1.5f * std::sqrt(kGravity * std::max(lifted, 0.1f));
+            place.runup = std::max(stands, std::min(lifted, std::max(place.runup, stands) + front * dt));
+            m.climb = 0.0f;
         }
         // Stone dries over some minutes, the last of it slowly.
         place.wet = std::max(place.wet * std::exp(-dt / 150.0f) - 0.002f * dt, std::max(place.runup, 0.0f) + 0.04f);
@@ -422,6 +460,9 @@ struct Surf::Impl {
         const double now = surface.time();
         const double passed = now - time;
         const bool jumped = !started || passed < 0.0 || passed > kJump;
+        if (waves.sea() != sea || waves.cascades() != cascades) ++seas;
+        sea = waves.sea();
+        cascades = waves.cascades();
         time = now;
         started = true;
         follow(camera);
@@ -435,8 +476,12 @@ struct Surf::Impl {
                 if (std::ranges::all_of(tile.memories, &Memory::seen)) continue;
             }
             tile.looked = now;
+            // One that is another at every look turns little by little: its crests are judged by how fast they rise alone.
+            const bool other = std::exchange(tile.sea, seas) != seas;
+            const bool swapped = other && !tile.turning;
+            tile.turning = other;
             for (std::size_t i = 0; i < tile.places.size(); ++i)
-                look(tile.places[i], tile.memories[i], waves, surface, float(since), now, camera, found);
+                look(tile.places[i], tile.memories[i], waves, surface, float(since), now, swapped, camera, found);
         }
         if (jumped) {
             recent.clear();
@@ -459,7 +504,8 @@ struct Surf::Impl {
             if (beside != recent.end()) {
                 // One that is thrown up this very moment takes its water along.
                 const auto same = std::ranges::find(blows, beside->serial, &SurfBlow::serial);
-                if (same != blows.end()) same->volume = std::min(same->volume + 0.5f * blow.volume, 2.0f * beside->volume);
+                if (same != blows.end())
+                    same->volume = std::min(same->volume + 0.5f * blow.volume, 2.0f * beside->volume);
                 continue;
             }
             if (tokens < 1.0f) break;
@@ -536,6 +582,7 @@ void Surf::update(const Waves& waves, const Surface& surface, glm::vec3 camera) 
 std::span<const SurfPlace> Surf::places() const { return m_impl->places; }
 std::span<const SurfBlow> Surf::blows() const { return m_impl->blows; }
 std::uint32_t Surf::count() const { return m_impl->serial; }
+double Surf::time() const { return m_impl->time; }
 
 float Surf::wetAt(glm::vec2 xz, float within) const {
     return m_impl->highest(xz, within, [](const SurfPlace& p) { return p.wet; });

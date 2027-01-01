@@ -269,8 +269,8 @@ struct WaterStrike {
 };
 
 // Water that a blow throws into the air (Scene::burstWater): a crest against a rock or a wall, a hull that lands beside
-// one. It springs from a line on the water as a sheet with threads and drops in it, rises and falls back, and the wind
-// takes its mist. Its looks follow from these numbers and its age alone.
+// one. It springs from a line on the water as a sheet of clumps, rises, tears and falls back, and the wind takes its
+// mist. Its looks follow from these numbers and its age alone.
 struct WaterBurst {
     glm::vec3 position{0.0f};        // the middle of the line (world, m), on the water
     glm::vec2 out{1.0f, 0.0f};       // world xz, across the line: away from what was struck
@@ -463,7 +463,8 @@ public:
     // Surf on steep shores (docs/water.md, "Surf on rocks and walls"; RenderSettings::waterSurf), from the first call
     // with a steep shore in reach. The waves then come up to rock, rubble and walls among the water's bed instances,
     // stand up at them and leave white water and wet stone. Every new blow of `surf` throws up its water (burstWater).
-    // Call it every frame after its update(). Without a steep shore nothing is drawn another way and nothing costs.
+    // Call it every frame after its update(). Without a steep shore nothing is drawn another way and nothing costs, and
+    // it ends by itself when none has been in reach for some seconds of the surface's time.
     void setWaterSurf(const water::Surf& surf);
     void clearWaterSurf();
     bool waterSurf() const;

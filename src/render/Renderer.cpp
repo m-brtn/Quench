@@ -3996,7 +3996,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     if (waterMode != Water::Off && !water.ready()) {
         if (!waterTried) {
             const TextureFormat bedFormat = support.shadowArray ? shadowFormat : TextureFormat::Invalid;
-            if (!water.init(*device, hdrFormat, depthFormat, bedFormat, velocityFormat, pipelineCount)) support.water = false; // logged
+            if (!water.init(*device, hdrFormat, depthFormat, bedFormat, velocityFormat, pipelineCount))
+                support.water = false; // logged
             support.waterCompute = water.computes();
             applySettings();
         }
@@ -4006,7 +4007,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     if (waterMode == Water::Off && (settings.water == Water::Off || !scene.water)) water.release();
     // Surf on steep shores, and the water that blows throw up: a burst is in the air from the frame that first sees it.
     const bool surfOn = waterMode != Water::Off && settings.waterSurf && scene.waterSurf && !scene.water->bounded();
-    water.setSurf(surfOn, 1.0f);
+    water.setSurf(surfOn, scene.surfStrength);
     for (WaterBurst& burst : scene.bursts)
         if (burst.time < 0.0) burst.time = view.time;
     std::erase_if(scene.bursts, [&](const WaterBurst& burst) {
@@ -4014,7 +4015,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         return age < -1.0 || age > double(SurfRenderer::lifeOf(burst));
     });
     const bool burstsOn = waterMode != Water::Off && settings.waterSurf && !scene.bursts.empty();
-    if (burstsOn && !surf.ready() && !surfTried) {
+    if ((surfOn || burstsOn) && !surf.ready() && !surfTried) {
         surf.init(*device, hdrFormat, pipelineCount); // logged
         surfTried = true;
     }
@@ -5633,6 +5634,9 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
             e && (e->stage == PassStage::PostHdr || e->stage == PassStage::Overlay))
             hasLaterPasses = true;
     const bool particlesDrawn = particleMode != ParticleSimulation::Off && (!pathFrame || livePath);
+    // Not over the path tracer's mean: it would have to begin anew with every frame in which water flies.
+    const bool burstsDrawn = burstsOn && (!pathFrame || livePath);
+    if (surfOn || burstsDrawn) surf.prepare(commands);
     // The clouds in front of the scene's surfaces (a mountain in its clouds, the ground under a camera above them):
     // drawn over the image between the opaque surfaces with the sky and the transparent ones, which cuts the HDR
     // pass in two there. Only where they can be: with a camera or surfaces at the cloud base or higher.
@@ -5644,7 +5648,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     const bool copiesDepth = wantsBehind && !pathFrame && depthCopyPipeline;
     const auto& detail = settings.distanceDetail;
     const bool farBlur = !pathFrame && detail.blur && detail.valid();
-    const bool keepDepth = farBlur || taa || hasLaterPasses || raining || particlesDrawn || burstsOn;
+    const bool keepDepth = farBlur || taa || hasLaterPasses || raining || particlesDrawn || burstsDrawn;
     const glm::vec3 clear = settings.sky ? glm::vec3(0.0f) : settings.clearColor;
     if (pathFrame) {
         // ---- 2. The path tracer's mean in place of the HDR pass (sky, lights and materials as the hits see them)
@@ -6228,7 +6232,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         image = upscaled;
     }
     // ---- 3a. The water that blows throw into the air, after TAA and upscaling (TAA's history is kept as it is)
-    if (burstsOn && stats.water != Water::Off && surf.ready() && !cameraInWater) {
+    if (burstsDrawn && stats.water != Water::Off && surf.ready() && !cameraInWater) {
         commands.beginTiming("water_bursts");
         const glm::vec3 foam = scene.water->look.foamColor;
         const glm::vec2 wind = scene.water->sea.windSpeed * scene.water->sea.windDirection;

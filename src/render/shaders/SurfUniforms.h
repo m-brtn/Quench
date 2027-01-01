@@ -28,7 +28,8 @@ struct QUENCH_ALIGN16 SurfUniforms {
                    // y: how far they go to each side (rad), z: how long the top of the sheet is in the air (s), w: how
                    // far under the sea the line lies that it seems to come from (m)
     float4 sums;   // the targets that the bursts are added up in: width, height, 1 / width, 1 / height
-    float4 net;    // the net of threads: knots along the line, up the sheet and from sheet to sheet
+    float4 net;    // its drops: x: how many, y: how wide (m), z: the white of one at its heart times its width squared (m^2),
+                   // w: how much the sheet covers in the middle of its flight (m^2)
     float4 field;  // the target that the drops are added up in: width, height, 1 / width, 1 / height
     float4 sea;    // rgb: what the sea takes of the light (1/m), w: turns of the noise that lays the sheet's lobes (1/m)
 };

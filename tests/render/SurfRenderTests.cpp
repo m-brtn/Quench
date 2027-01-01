@@ -3,6 +3,7 @@
 // wets, and the water that a blow throws into the air.
 
 #include "GpuTest.h"
+#include "render/Water.h"
 
 #include <quench/render/MeshBuilder.h>
 #include <quench/render/Projection.h>
@@ -13,10 +14,13 @@
 
 #include <glm/ext/matrix_clip_space.hpp>
 #include <glm/ext/matrix_transform.hpp>
+#include <glm/gtc/packing.hpp>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <ctime>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -273,8 +277,7 @@ QUENCH_TEST(renderer_water_surf_breaks_at_a_wall) {
     const int darkened = changed(lee.picture, still, 12, 0, rowOf(-1.0f));
     std::printf("  %d blows in %.0f s, %u bursts at the end; whiter pixels within 5 m of the wall %d, out "
                 "at sea %d, in a lee of 3 %% %d with %d blows; run again %d pixels differ\n",
-                open.blows, kSeconds, open.stats.waterBursts, near, far, nearLee, lee.blows,
-                repeated);
+                open.blows, kSeconds, open.stats.waterBursts, near, far, nearLee, lee.blows, repeated);
     CHECK(open.stats.waterSurf, "drawn with surf");
     CHECK(open.blows > 0, "crests strike the wall: %d blows", open.blows);
     CHECK(near > 120, "white water at the wall: %d pixels", near);
@@ -404,8 +407,7 @@ QUENCH_TEST(renderer_water_burst_rises_and_falls) {
         pair(kAway, ages[i], with, without);
         heights[i] = heightOf(with, without);
         if (i == 2) atTop = with;
-        if (i == 1)
-            CHECK(renderer->stats().waterBursts == 1, "one burst: %u", renderer->stats().waterBursts);
+        if (i == 1) CHECK(renderer->stats().waterBursts == 1, "one burst: %u", renderer->stats().waterBursts);
     }
     const float highest = *std::max_element(heights, heights + 7);
     std::printf("  thrown with %.0f m/s: %.1f, %.1f, %.1f, %.1f, %.1f, %.1f, %.1f m after 0.1 to 2.3 s\n",
@@ -486,4 +488,361 @@ QUENCH_TEST(renderer_water_burst_budget) {
     scene.clearWaterSurf();
     const std::vector<Rgba8> after = renderOnce(device, *renderer, scene, view, *target);
     CHECK(changed(after, calm, 2) == 0, "nothing of them stays in the history: %d pixels", changed(after, calm, 2));
+}
+
+// The surf ends by itself some seconds after the last steep shore has gone out of reach, and the sea is drawn as it was
+// before, to the bit. Shores that come and go at the edge of the reach leave it on.
+QUENCH_TEST(renderer_water_surf_ends_out_of_reach) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::Medium));
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const Coast coast;
+    Scene scene(device);
+    REQUIRE(coast.build(scene, 9.0f), "the coast's meshes");
+    const water::Waves waves(Coast::sea(9.0f).sea, {.cascades = 4, .resolution = 64});
+    water::Surface surface;
+    water::Surf surf = coast.surf();
+    double now = 20.0;
+    // The finder looks around a camera at the wall or a kilometre out at sea, for some seconds of steps of 0.1 s.
+    const auto look = [&](bool atTheWall, double seconds) {
+        int off = 0;
+        for (int i = int(std::lround(seconds * 10.0)); i > 0; --i) {
+            now += 0.1;
+            surface.evaluate(waves, now);
+            surf.update(waves, surface, atTheWall ? glm::vec3(0.0f, 5.0f, -12.0f) : glm::vec3(0.0f, 5.0f, -1000.0f));
+            scene.setWaterSurf(surf);
+            off += scene.waterSurf() ? 0 : 1;
+        }
+        return off;
+    };
+    CHECK(look(true, 2.0) == 0, "on from the first look at a wall");
+    int off = 0;
+    for (int i = 0; i < 10; ++i) off += look(false, 2.0) + look(true, 0.5);
+    CHECK(off == 0, "a shore at the edge of the reach: off in %d of 250 frames", off);
+    CHECK(look(false, 4.0) == 0, "still on after 4 s");
+    off = look(false, 6.0);
+    CHECK(surf.places().empty() && !scene.waterSurf(), "off 10 s after the last shore");
+    std::printf("  the surf ended %.1f s after the last shore\n", 10.0 - 0.1 * double(off));
+    const std::vector<Rgba8> after = renderOnce(device, *renderer, scene, fromAbove(now), *target);
+    CHECK(!renderer->stats().waterSurf, "the sea without surf");
+    scene.clearWaterSurf();
+    const std::vector<Rgba8> never = renderOnce(device, *renderer, scene, fromAbove(now), *target);
+    CHECK(changed(after, never, 0) == 0, "the sea as it was: %d pixels differ", changed(after, never, 0));
+    CHECK(look(true, 0.1) == 0, "on again at the next wall");
+    renderOnce(device, *renderer, scene, fromAbove(now), *target);
+    CHECK(renderer->stats().waterSurf, "and drawn");
+}
+
+// The noise of the thrown water is made a piece a frame from the first sight of a steep shore on: the frame in which
+// the first crest strikes takes no longer than the next ones.
+QUENCH_TEST(renderer_water_burst_costs_no_frame) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::Medium));
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const Coast coast;
+    Scene scene(device);
+    REQUIRE(coast.build(scene, 9.0f), "the coast's meshes");
+    water::Surface surface;
+    water::Surf surf = coast.surf();
+    const water::Waves waves(Coast::sea(9.0f).sea, {.cascades = 4, .resolution = 64});
+    surface.evaluate(waves, 20.0);
+    surf.update(waves, surface, glm::vec3(0.0f, 5.0f, -12.0f));
+    scene.setWaterSurf(surf);
+    View view = fromAbove(20.0);
+    // The process's own time: what other programs take from the processor does not count.
+    const auto frame = [&] {
+        view.time += 1.0 / 60.0;
+        const std::clock_t from = std::clock();
+        renderOnce(device, *renderer, scene, view, *target);
+        return 1000.0f * float(std::clock() - from) / float(CLOCKS_PER_SEC);
+    };
+    frame(); // makes the pipelines
+    std::vector<float> ahead;
+    for (int i = 0; i < 200; ++i) ahead.push_back(frame());
+    const auto burst = [&](float x) {
+        scene.burstWater({.position = glm::vec3(x, 0.0f, 0.0f),
+                          .out = {0.0f, -1.0f},
+                          .halfLength = 2.5f,
+                          .speed = 9.0f,
+                          .volume = 3.0f,
+                          .time = view.time});
+    };
+    burst(0.0f);
+    const float first = frame();
+    CHECK(renderer->stats().waterBursts == 1, "the first burst is drawn");
+    std::vector<float> later;
+    for (int i = 0; i < 20; ++i) later.push_back(frame());
+    const float longest = *std::max_element(ahead.begin(), ahead.end());
+    std::sort(ahead.begin(), ahead.end());
+    std::sort(later.begin(), later.end());
+    std::printf(
+        "  processor time of a frame: %.1f ms while the noise is made (at most %.1f), %.1f with the first burst, "
+        "%.1f after it\n",
+        double(ahead[ahead.size() / 2]), double(longest), double(first), double(later[later.size() / 2]));
+    CHECK(first < later[later.size() / 2] + 20.0f, "the first burst's frame takes %.1f ms", double(first));
+}
+
+// What flies is not blended over the path tracer's mean, which goes on, and it is in the frame of one path a pixel.
+QUENCH_TEST(renderer_path_tracer_water_bursts) {
+    QUENCH_GPU_DEVICE(device);
+    RenderSettings settings = plainSettings(Water::Medium);
+    settings.pathTracer = true;
+    Scene scene(device);
+    scene.setEnvironment(dimSky());
+    scene.addLight({.type = LightType::Directional,
+                    .color = glm::vec3(2.6f),
+                    .direction = glm::normalize(glm::vec3(0.25f, -1.0f, 0.35f))});
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 1.0f;
+    scene.setWater(desc);
+    // Something for the rays to meet.
+    Result<MeshId> plane = scene.addMesh(planeMesh(glm::vec2(60.0f)).desc());
+    REQUIRE(plane, "%s", plane.error().c_str());
+    scene.addInstance({.mesh = *plane,
+                       .material = scene.addMaterial({.baseColor = glm::vec4(0.5f, 0.48f, 0.45f, 1), .roughness = 1}),
+                       .transform = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, -6.0f, 0.0f))});
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const View view{.view = glm::lookAt(glm::vec3(0.0f, 4.0f, -30.0f), glm::vec3(0.0f, 4.0f, 0.0f), glm::vec3(0, 1, 0)),
+                    .fovY = 0.46f,
+                    .nearPlane = 0.1f,
+                    .time = 10.5};
+    std::vector<Rgba8> mean[2];
+    for (const bool flies : {false, true}) {
+        Result<Renderer> renderer = Renderer::create(device, settings);
+        REQUIRE(renderer, "%s", renderer.error().c_str());
+        if (!renderer->effects().pathTracer) QUENCH_SKIP("no ray tracing: no path tracer");
+        if (flies)
+            scene.burstWater({.position = glm::vec3(0.0f),
+                              .out = {0.0f, -1.0f},
+                              .halfLength = 2.5f,
+                              .speed = 9.0f,
+                              .volume = 3.0f,
+                              .time = 10.0,
+                              .seed = 5});
+        for (int i = 0; i < 16; ++i) mean[flies] = renderOnce(device, *renderer, scene, view, *target);
+        CHECK(renderer->stats().pathSamples == 16, "%u samples in the mean", renderer->stats().pathSamples);
+        CHECK(renderer->stats().waterBursts == 0, "%u bursts over the mean", renderer->stats().waterBursts);
+        if (!flies || !device.caps().denoisedUpscaling) continue;
+        settings.upscaling = Upscaling::TemporalDenoised;
+        renderer->setSettings(settings);
+        REQUIRE(renderer->effects().pathLive, "one path a pixel");
+        renderOnce(device, *renderer, scene, view, *target);
+        CHECK(renderer->stats().waterBursts == 1, "the burst of the live frame: %u", renderer->stats().waterBursts);
+    }
+    CHECK(changed(mean[0], mean[1], 0) == 0, "the same mean: %d pixels differ", changed(mean[0], mean[1], 0));
+}
+
+// An instance that stops being ground under the water (Scene::setWaterBed) leaves the bed map with the next frame: the
+// sea is drawn as if it had never been in it, and the surf with it.
+QUENCH_TEST(renderer_water_surf_bed_lets_go) {
+    QUENCH_GPU_DEVICE(device);
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const View view = fromAbove(33.0);
+    const water::Waves waves(Coast::sea(8.0f).sea, {.cascades = 4, .resolution = 64});
+    water::Surface surface;
+    surface.evaluate(waves, view.time);
+    const Coast coast;
+    std::vector<Rgba8> pictures[3]; // with a rock out at sea in the bed, after it has left it, never in it
+    for (const bool was : {true, false}) {
+        Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::Medium));
+        REQUIRE(renderer, "%s", renderer.error().c_str());
+        Scene scene(device);
+        REQUIRE(coast.build(scene, 8.0f), "the coast's meshes");
+        Result<MeshId> box = scene.addMesh(boxMesh({6.0f, 4.0f, 2.0f}).desc());
+        REQUIRE(box, "%s", box.error().c_str());
+        const InstanceId rock = scene.addInstance(
+            {.mesh = *box,
+             .material = scene.addMaterial({.baseColor = glm::vec4(0.5f, 0.48f, 0.45f, 1.0f), .roughness = 1}),
+             .transform = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, -3.4f, -16.0f)),
+             .waterBed = was});
+        water::Surf surf = coast.surf();
+        surf.update(waves, surface, glm::vec3(0.0f, 5.0f, -12.0f));
+        scene.setWaterSurf(surf);
+        if (was) {
+            pictures[0] = renderOnce(device, *renderer, scene, view, *target);
+            CHECK(renderer->stats().waterBedInstances == 3, "%u in the bed", renderer->stats().waterBedInstances);
+            scene.setWaterBed(rock, false);
+            scene.clearWaterSurf(); // and what the surf map remembers of it
+            renderOnce(device, *renderer, scene, view, *target);
+            CHECK(renderer->stats().waterBedInstances == 2 && renderer->stats().waterBedDraws > 0,
+                  "%u in the bed, drawn anew with %u draws", renderer->stats().waterBedInstances,
+                  renderer->stats().waterBedDraws);
+            scene.setWaterSurf(surf);
+        } else {
+            scene.clearWaterSurf();
+            renderOnce(device, *renderer, scene, view, *target);
+            scene.setWaterSurf(surf);
+        }
+        pictures[was ? 1 : 2] = renderOnce(device, *renderer, scene, view, *target);
+    }
+    test::saveImages("surf_bed", {&pictures[0], &pictures[1], &pictures[2]}, kSize);
+    const int with = changed(pictures[0], pictures[2], 8), after = changed(pictures[1], pictures[2], 0);
+    std::printf("  a rock in the bed map changes %d pixels, one that has left it %d\n", with, after);
+    CHECK(with > 100, "the rock counts while it is in the bed: %d pixels", with);
+    CHECK(after == 0, "and not at all once it has left it: %d pixels", after);
+}
+
+// The motion vectors of the surface (WaterRenderer::drawMotion): where the water is in front they follow its waves as
+// the processor has them, and where it is not the camera's motion stays.
+QUENCH_TEST(renderer_water_motion_follows_the_waves) {
+    QUENCH_GPU_DEVICE(device);
+    using gpu::TextureFormat;
+    using gpu::TextureUsage;
+    const auto target = [&](TextureFormat format, TextureUsage usage, const char* name) {
+        return device.createTexture(
+            {.format = format, .usage = usage | TextureUsage::Sampled, .width = kSize, .height = kSize, .name = name});
+    };
+    if (!render::detail::WaterRenderer::supported(device)) QUENCH_SKIP("no water on this device");
+    Result<gpu::Texture> hdr = target(TextureFormat::Rgba16Float, TextureUsage::ColorTarget, "test image");
+    Result<gpu::Texture> velocity = target(TextureFormat::Rg16Float, TextureUsage::ColorTarget, "test motion");
+    Result<gpu::Texture> depth = target(TextureFormat::Depth32Float, TextureUsage::DepthStencilTarget, "test depth");
+    Result<gpu::Sampler> point =
+        device.createSampler({.minFilter = gpu::Filter::Nearest, .magFilter = gpu::Filter::Nearest});
+    REQUIRE(hdr && velocity && depth && point, "targets");
+    render::detail::WaterRenderer renderer;
+    std::uint32_t pipelines = 0;
+    REQUIRE(renderer.init(device, TextureFormat::Rgba16Float, TextureFormat::Depth32Float, TextureFormat::Invalid,
+                          TextureFormat::Rg16Float, pipelines),
+            "the water's pipelines");
+
+    // Straight down from 40 m on the level of the sea, which the whole depth holds; 39 m of it across.
+    const float kHigh = 40.0f, kNear = 0.1f, kFov = 0.9f;
+    const double kThen = 20.0, kNow = kThen + 1.0 / 30.0;
+    const glm::mat4 view = glm::lookAt(glm::vec3(0.0f, kHigh, 0.0f), glm::vec3(0.0f), glm::vec3(0, 0, -1));
+    const float f = 1.0f / std::tan(0.5f * kFov);
+    const glm::mat4 proj(f, 0, 0, 0, 0, f, 0, 0, 0, 0, 0, -1, 0, 0, kNear, 0); // reversed, no far plane
+    shader::FrameUniforms fu{};
+    fu.viewProj = fu.viewProjStable = fu.prevViewProj = proj * view;
+    fu.invViewProj = glm::inverse(fu.viewProj);
+    fu.cameraPos = glm::vec4(0.0f, kHigh, 0.0f, float(kNow));
+    fu.screen = glm::vec4(float(kSize), float(kSize), 1.0f / float(kSize), 1.0f / float(kSize));
+
+    const water::WaterDesc desc = Coast::sea(12.0f);
+    const float kMark = 0.25f; // what the velocity holds before
+    // `covered`: the depth the water's image was copied over, 0 where nothing is behind the water.
+    const auto motion = [&](float covered) {
+        RenderStats stats;
+        for (const double time : {kThen, kNow}) {
+            gpu::CommandBuffer sea = device.acquireCommandBuffer();
+            CHECK(renderer.simulate(sea, desc,
+                                    {.quality = Water::Medium,
+                                     .compute = false,
+                                     .time = time,
+                                     .camera = {0.0f, kHigh, 0.0f},
+                                     .motion = true},
+                                    *point, stats),
+                  "the waves");
+            CHECK(sea.submit(), "submit");
+        }
+        gpu::CommandBuffer commands = device.acquireCommandBuffer();
+        const auto clearDepth = [&](float d) {
+            const gpu::DepthTarget far{.texture = *depth, .store = gpu::StoreOp::Store, .clearDepth = d};
+            commands.beginRenderPass(gpu::ColorTarget{.texture = *hdr}, &far).end();
+        };
+        clearDepth(covered);
+        CHECK(renderer.copyBehind(commands, *hdr, *depth, *point), "the copy of the depth");
+        clearDepth(kNear / kHigh);
+        commands.beginRenderPass(gpu::ColorTarget{.texture = *velocity, .clear = {kMark, kMark, 0.0f, 0.0f}}).end();
+        commands.pushUniforms(ShaderStage::Fragment, 0, fu);
+        CHECK(renderer.drawMotion(commands, *velocity, *depth, desc, proj, *point), "the motion");
+        CHECK(commands.submit(), "submit");
+        std::vector<glm::vec2> out(kSize * kSize);
+        const Result<std::vector<std::byte>> bytes = device.download({.texture = *velocity});
+        CHECK(bytes && bytes->size() == out.size() * 4, "download");
+        if (bytes)
+            for (std::size_t i = 0; i < out.size(); ++i) {
+                std::uint32_t halves = 0;
+                std::memcpy(&halves, bytes->data() + i * 4, 4);
+                out[i] = glm::unpackHalf2x16(halves);
+            }
+        return out;
+    };
+    const std::vector<glm::vec2> front = motion(0.0f), behind = motion(kNear / kHigh);
+
+    // The same waves on the processor: the water under a pixel, and where it was a thirtieth of a second before.
+    const water::Waves waves(desc.sea, {.cascades = 4, .resolution = 64});
+    water::Surface now, then;
+    now.evaluate(waves, kNow);
+    then.evaluate(waves, kThen);
+    double both = 0.0, told = 0.0, shown = 0.0;
+    int kept = 0;
+    for (std::uint32_t y = 0; y < kSize; ++y)
+        for (std::uint32_t x = 0; x < kSize; ++x) {
+            const glm::vec2 uv = (glm::vec2(x, y) + 0.5f) / float(kSize);
+            const glm::vec4 seen = fu.invViewProj * glm::vec4(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f, kNear / kHigh, 1);
+            const glm::vec3 p = glm::vec3(seen) / seen.w;
+            glm::vec2 rest(p.x, p.z);
+            for (int i = 0; i < 3; ++i) {
+                const glm::vec3 d = now.displacement(rest);
+                rest = glm::vec2(p.x - d.x, p.z - d.z);
+            }
+            const glm::vec3 came = p + then.displacement(rest) - now.displacement(rest);
+            const glm::vec4 from = fu.prevViewProj * glm::vec4(came, 1.0f);
+            const glm::vec2 was = glm::vec2(from.x, -from.y) / from.w * 0.5f + 0.5f, wanted = uv - was;
+            const glm::vec2 got = front[y * kSize + x];
+            both += double(glm::dot(wanted, got));
+            told += double(glm::dot(wanted, wanted));
+            shown += double(glm::dot(got, got));
+            kept += behind[y * kSize + x] == glm::vec2(kMark) ? 1 : 0;
+        }
+    const double alike = both / std::sqrt(std::max(told * shown, 1e-30)),
+                 size = std::sqrt(shown / std::max(told, 1e-30));
+    std::printf("  the water moves %.2f pixels between two frames (root mean square); its vectors agree with the waves "
+                "to %.3f and are %.2f times as long\n",
+                std::sqrt(told / kPixels) * double(kSize), alike, size);
+    CHECK(told > 0.0 && alike > 0.9 && size > 0.8 && size < 1.1, "the motion of the waves");
+    CHECK(kept == kPixels, "where no water is in front nothing is written: %d of %d pixels", kPixels - kept, kPixels);
+}
+
+// The foam of a boat that passes along a quay, seen from a low eye: the sight line meets the quay under the water soon
+// after the surface, and the foam is not taken for the thin edge of a shore.
+QUENCH_TEST(renderer_water_surf_keeps_a_wake_at_a_quay) {
+    QUENCH_GPU_DEVICE(device);
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    const Coast coast;
+    // Far enough off that a pixel is long on the water: an edge that grows with it would take the wake. From 9 m it
+    // would not show.
+    const float kEye = 1.5f, kAway = 20.0f, kCourse = -1.2f;
+    View view{.view = glm::lookAt(glm::vec3(0.0f, kEye, -kAway), glm::vec3(0.0f, 0.0f, -1.5f), glm::vec3(0, 1, 0)),
+              .fovY = 0.12f,
+              .nearPlane = 0.1f};
+    std::vector<Rgba8> pictures[2][2]; // without and with surf: still water, the wake
+    for (const bool surfs : {false, true}) {
+        Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::Medium, surfs));
+        REQUIRE(renderer, "%s", renderer.error().c_str());
+        Scene scene(device);
+        REQUIRE(coast.build(scene, 0.0f), "the coast's meshes");
+        const water::Waves waves(Coast::sea(0.0f).sea, {.cascades = 4, .resolution = 64});
+        water::Surface surface;
+        surface.evaluate(waves, 10.0);
+        water::Surf surf = coast.surf();
+        surf.update(waves, surface, glm::vec3(0.0f, kEye, -kAway));
+        scene.setWaterSurf(surf);
+        view.time = 10.0;
+        pictures[surfs][0] = renderOnce(device, *renderer, scene, view, *target);
+        CHECK(renderer->stats().waterSurf == surfs, "surf %d", int(surfs));
+        const WakeId wake = scene.addWake({.halfLength = 2.4f, .halfWidth = 0.8f, .draft = 0.25f});
+        for (int i = 0; i <= 60; ++i) {
+            view.time += 1.0 / 30.0;
+            scene.setWake(wake, glm::vec3(-5.0f + 0.15f * float(i), 0.0f, kCourse), glm::vec2(1.0f, 0.0f), 4.5f);
+            pictures[surfs][1] = renderOnce(device, *renderer, scene, view, *target);
+        }
+    }
+    test::saveImages("surf_quay_wake", {&pictures[0][0], &pictures[0][1], &pictures[1][0], &pictures[1][1]}, kSize);
+    int white[2] = {};
+    for (int k = 0; k < 2; ++k)
+        for (int y = 0; y < int(kSize); ++y)
+            for (int x = 0; x < int(kSize); ++x)
+                white[k] += light(at(pictures[k][1], x, y)) > light(at(pictures[k][0], x, y)) + 25 ? 1 : 0;
+    std::printf("  the foam of a boat 1.2 m from a quay, from an eye 20 m off and 1.5 m up: %d pixels, %d with surf\n",
+                white[0], white[1]);
+    CHECK(white[0] > kPixels / 20, "a wake of foam: %d pixels", white[0]);
+    CHECK(float(white[1]) > 0.85f * float(white[0]), "the surf leaves it: %d of %d pixels", white[1], white[0]);
 }

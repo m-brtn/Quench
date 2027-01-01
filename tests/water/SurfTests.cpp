@@ -83,11 +83,6 @@ Run run(const SurfDesc& desc, const SeaState& sea, double seconds, double step =
     return out;
 }
 
-// What two in a hundred crests climb over (m).
-float highest2(const Run& r) {
-    return r.peaks.empty() ? 0.0f : r.peaks[std::min(r.peaks.size() - 1, std::size_t(0.98 * double(r.peaks.size())))];
-}
-
 float meanSpeed(const Run& r) {
     float sum = 0.0f;
     for (const SurfBlow& b : r.blows) sum += b.speed;
@@ -178,21 +173,238 @@ QUENCH_TEST(water_surf_follows_the_sea) {
     CHECK(lee.white < 0.05f && lee.wet < 0.6f, "and the water's edge stays quiet");
 }
 
-// The run-up against what is published for rock armour and smooth steep faces: two in a hundred climb to some 1.3 to 2
-// times the sea's height on a mound of rubble, up to 3 times on a smooth one (van der Meer and Stam 1992, EurOtop).
+// The run-up against what EurOtop (2018) has for rubble that lets water in (equation 6.1), bare steep rock (5.6) and a
+// wall (7.24), in two seas: what two waves in a hundred climb over, over the height of such a wave from its trough to
+// its crest, and over the significant height of the sea. The second follows from the first where the heights of the
+// waves spread as in a flume, where two in a hundred pass 1.4 times the significant one. In a short-crested wind sea
+// they pass less.
 QUENCH_TEST(water_surf_climbs_as_measured) {
-    SurfDesc mound = shore(0.67f, 8.0f), wall = shore(8.0f, 8.0f);
-    mound.reflects = 0.35f;
-    for (const float wind : {9.0f, 14.0f}) {
-        const Run rubble = run(mound, seaToward(wind), 240.0, 1.0 / 30.0),
-                  face = run(wall, seaToward(wind), 240.0, 1.0 / 30.0);
-        const float onRubble = highest2(rubble) / rubble.wave, onFace = highest2(face) / face.wave;
-        std::printf("  sea %.2f m: two in a hundred climb %.2f of it on rubble, %.2f on a wall\n", double(rubble.wave),
-                    double(onRubble), double(onFace));
-        CHECK(onRubble > 1.1f && onRubble < 2.1f, "on rubble");
-        CHECK(onFace > 1.4f && onFace < 3.0f, "on a wall");
-        CHECK(onFace > onRubble, "higher on a wall");
+    struct Shore {
+        const char* name;
+        float slope, reflects, ofWave, ofSea;
+        std::vector<float> tops{}, heights{}; // per wave, from one rise through the level to the next
+        struct Now {
+            float low = 0.0f, high = 0.0f, top = 0.0f;
+            bool over = true;
+        };
+        std::vector<Now> now{};
+        float sea = 0.0f;
+    };
+    const auto share = [](std::vector<float>& of, double part) {
+        std::ranges::sort(of);
+        return of.empty() ? 0.0f : of[std::size_t(part * double(of.size() - 1))];
+    };
+    for (const SeaState& sea : {seaToward(14.0f), seaToward(9.0f, 0.0f, 2.0f)}) {
+        std::vector<Shore> shores{{"rubble", 0.67f, 0.35f, 1.25f, 1.75f},
+                                  {"rock", 1.0f, 0.5f, 1.7f, 2.4f},
+                                  {"a wall", 8.0f, 0.5f, 1.3f, 1.8f}};
+        std::vector<Surf> surfs;
+        for (const Shore& s : shores) {
+            SurfDesc desc = shore(s.slope, 9.0f);
+            desc.reflects = s.reflects;
+            surfs.emplace_back(desc);
+        }
+        const Waves waves(sea, {.cascades = 2, .resolution = 64});
+        Surface surface;
+        for (double t = 0.0; t < 240.0; t += 1.0 / 30.0) {
+            surface.evaluate(waves, 10.0 + t);
+            for (std::size_t k = 0; k < shores.size(); ++k) {
+                Shore& s = shores[k];
+                surfs[k].update(waves, surface, {-20.0f, 4.0f, 0.0f});
+                const auto places = surfs[k].places();
+                s.now.resize(places.size());
+                for (std::size_t i = 0; i < places.size(); i += 4) {
+                    const SurfPlace& p = places[i];
+                    Shore::Now& n = s.now[i];
+                    s.sea = std::max(s.sea, p.wave);
+                    const glm::vec2 before = glm::vec2(p.position.x, p.position.z) + p.out * 1.5f;
+                    const float height = surface.displacement(before, waves.shoals(p.depth)).y;
+                    if (height > 0.0f && !n.over) {
+                        if (n.high > 0.0f) {
+                            s.heights.push_back(n.high - n.low);
+                            s.tops.push_back(n.top);
+                        }
+                        n = {};
+                    }
+                    n.over = height > 0.0f || (n.over && height > -0.02f);
+                    n.low = std::min(n.low, height);
+                    n.high = std::max(n.high, height);
+                    n.top = std::max(n.top, p.runup);
+                }
+            }
+        }
+        for (Shore& s : shores) {
+            const float top = share(s.tops, 0.98), ofWave = top / share(s.heights, 0.98), ofSea = top / s.sea;
+            std::printf(
+                "  sea %.2f m on %s: two in a hundred of %zu waves climb %.2f of their height (published %.2f), %.2f "
+                "of the sea's (%.2f), ten in a hundred %.2f, the highest %.2f\n",
+                double(s.sea), s.name, s.tops.size(), double(ofWave), double(s.ofWave), double(ofSea), double(s.ofSea),
+                double(share(s.tops, 0.9) / s.sea), double(s.tops.back() / s.sea));
+            CHECK(s.tops.size() > 300, "enough waves");
+            CHECK(std::abs(ofWave / s.ofWave - 1.0f) < 0.12f, "as high for its height as published");
+            CHECK(ofSea > 0.72f * s.ofSea && ofSea < 1.1f * s.ofSea, "and for the sea's");
+        }
     }
+}
+
+// Another sea from one frame to the next, and a lee that is taken away at once: the whole surface stands at another
+// height, and that is no wave. Nothing is flung up by it, and the water climbs no higher than in the seas themselves.
+QUENCH_TEST(water_surf_takes_no_jump_for_a_wave) {
+    const SurfDesc desc = shore(3.0f);
+    SeaState sea = seaToward(14.0f);
+    const Run steady = run(desc, sea, 120.0, 1.0 / 30.0);
+    float fastest = 0.0f;
+    for (const SurfBlow& b : steady.blows) fastest = std::max(fastest, b.speed);
+    REQUIRE(!steady.peaks.empty(), "waves");
+
+    ShelterMaps maps;
+    maps.resolution = 2;
+    maps.count = 1;
+    maps.places[0] = {0.0f, 0.0f, 1.0f / 4000.0f, 1.0f};
+    maps.texels.assign(16, std::uint8_t(std::lround(0.05f * 255.0f / QUENCH_WATER_SHELTER_TOP)));
+    ShelterField field;
+    field.maps = std::make_shared<const ShelterMaps>(maps);
+
+    for (const bool lees : {false, true}) {
+        Surface surface;
+        Surf surf(desc);
+        Waves waves(sea, {.cascades = 2, .resolution = 64});
+        float highest = 0.0f, hardest = 0.0f;
+        int atOnce = 0;
+        for (int i = 0; i < 30 * 60; ++i) {
+            // Every two seconds the waves of another seed, or the lee over the same ones, there and gone again.
+            const int turn = i / 60;
+            const bool jumps = i > 0 && i % 60 == 0;
+            if (jumps && !lees) {
+                sea.seed = std::uint32_t(turn + 1);
+                waves = Waves(sea, {.cascades = 2, .resolution = 64});
+            }
+            surface.evaluate(waves, 10.0 + i / 30.0);
+            surface.setShelter(lees && turn % 2 == 0 ? field : ShelterField{});
+            surf.update(waves, surface, {-20.0f, 4.0f, 0.0f});
+            if (jumps) atOnce += int(surf.blows().size());
+            for (const SurfBlow& b : surf.blows()) hardest = std::max(hardest, b.speed);
+            for (const SurfPlace& p : surf.places()) highest = std::max(highest, p.runup);
+        }
+        std::printf("  30 %s: water up to %.2f m (%.2f m in a steady sea), blows up to %.1f m/s (%.1f), %d as it "
+                    "jumps\n",
+                    lees ? "changes of the lee" : "other seas", double(highest), double(steady.peaks.back()),
+                    double(hardest), double(fastest), atOnce);
+        CHECK(highest < 1.3f * steady.peaks.back(), "no run-up from a jump");
+        CHECK(hardest < 1.2f * fastest, "no harder blow");
+        // A lee that comes may cut off the top of a crest that was about to strike.
+        CHECK(lees || atOnce == 0, "and none in the frame of the jump");
+    }
+}
+
+// A wind that freshens with every frame makes another sea of each of them. Its crests strike and climb as those of a
+// steady wind do.
+QUENCH_TEST(water_surf_goes_on_while_the_sea_turns) {
+    const SurfDesc desc = shore(3.0f);
+    const auto most = [](const Run& r) { return r.peaks.empty() ? 0.0f : r.peaks.back(); };
+    const Run steady = run(desc, seaToward(14.0f), 40.0, 1.0 / 30.0);
+    Surface surface;
+    Surf surf(desc);
+    std::size_t blows = 0;
+    float highest = 0.0f;
+    for (int i = 0; i < 40 * 30; ++i) {
+        const Waves waves(seaToward(13.0f + float(i) / 1200.0f), {.cascades = 2, .resolution = 64});
+        surface.evaluate(waves, 10.0 + i / 30.0);
+        surf.update(waves, surface, {-20.0f, 4.0f, 0.0f});
+        blows += surf.blows().size();
+        for (const SurfPlace& p : surf.places()) highest = std::max(highest, p.runup);
+    }
+    std::printf("  %zu blows and water up to %.2f m while the wind freshens, %zu and %.2f m in a steady one\n", blows,
+                double(highest), steady.blows.size(), double(most(steady)));
+    CHECK(2 * blows > steady.blows.size(), "crests strike");
+    CHECK(highest > 0.6f * most(steady) && highest < 1.3f * most(steady), "and climb as in a steady sea");
+}
+
+// A shelter's field holds the chop that a wall sends back, on top of the waves that come. They climb no higher for it.
+QUENCH_TEST(water_surf_climbs_by_the_waves_that_come) {
+    const SurfDesc desc = shore(8.0f);
+    ShelterMaps maps;
+    maps.resolution = 2;
+    maps.count = 1;
+    maps.places[0] = {0.0f, 0.0f, 1.0f / 4000.0f, 1.0f};
+    maps.texels.assign(16, std::uint8_t(std::lround(1.4f * 255.0f / QUENCH_WATER_SHELTER_TOP)));
+    ShelterField field;
+    field.maps = std::make_shared<const ShelterMaps>(maps);
+    const Run open = run(desc, seaToward(12.0f), 120.0, 1.0 / 30.0),
+              held = run(desc, seaToward(12.0f), 120.0, 1.0 / 30.0, {-20.0f, 4.0f, 0.0f}, field);
+    REQUIRE(!open.peaks.empty() && !held.peaks.empty(), "waves");
+    const float without = open.peaks[open.peaks.size() * 98 / 100], with = held.peaks[held.peaks.size() * 98 / 100];
+    std::printf("  two in a hundred climb %.2f m, %.2f m where the field holds what the wall sends back\n",
+                double(without), double(with));
+    CHECK(std::abs(with / without - 1.0f) < 0.06f, "as high with such a field");
+}
+
+// What a game knows of the way to a place (SurfDesc::lets): nothing strikes where nothing of the waves gets to.
+QUENCH_TEST(water_surf_asks_what_gets_there) {
+    SurfDesc desc = shore(3.0f);
+    desc.lets = [](glm::vec2 stone, glm::vec2 out) {
+        CHECK(std::abs(glm::length(out) - 1.0f) < 1e-3f && out.x < -0.9f, "the way to the sea");
+        return stone.y > 0.0f ? 0.0f : 1.0f;
+    };
+    const Waves waves(seaToward(15.0f), {.cascades = 2, .resolution = 64});
+    Surface surface;
+    Surf surf(desc);
+    int open = 0, shut = 0;
+    for (int i = 0; i < 900; ++i) {
+        surface.evaluate(waves, i / 30.0);
+        surf.update(waves, surface, {-20.0f, 4.0f, 0.0f});
+        for (const SurfBlow& b : surf.blows()) ++(b.position.z > 0.0f ? shut : open);
+    }
+    float wet = 0.0f, wave = 0.0f;
+    for (const SurfPlace& p : surf.places())
+        if (p.position.z > 0.0f) {
+            wet = std::max(wet, p.runup);
+            wave = std::max(wave, p.wave);
+        }
+    std::printf("  %d blows where the sea gets to, %d behind what stops it\n", open, shut);
+    CHECK(open > 60 && shut == 0, "blows only where the sea gets to");
+    CHECK(wave == 0.0f && wet < 0.05f, "still water at the stone behind it");
+}
+
+// Long walls are laid of pieces that overlap. A face that lies inside another piece looks at no water: it is no place
+// and nothing strikes it.
+QUENCH_TEST(water_surf_skips_faces_inside_walls) {
+    SurfDesc desc;
+    desc.reach = 200.0f;
+    const auto wall = [&](glm::vec2 from, glm::vec2 to, float width) {
+        desc.barriers.push_back({.from = from, .to = to, .width = width, .lets = 0.0f, .reflects = 0.9f});
+    };
+    // A wall along z of two pieces that overlap by 4 m, and a wing that leaves it on the side of the waves.
+    wall({0.0f, -40.0f}, {0.0f, 2.0f}, 6.0f);
+    wall({0.0f, -2.0f}, {0.0f, 40.0f}, 6.0f);
+    wall({-30.0f, 20.0f}, {0.0f, 20.0f}, 8.0f);
+    const Waves waves(seaToward(18.0f), {.cascades = 2, .resolution = 64});
+    Surface surface;
+    Surf surf(desc);
+    const auto inside = [&](glm::vec2 p) {
+        return (std::abs(p.x) < 2.9f && std::abs(p.y) < 39.9f) ||
+               (p.x > -29.9f && p.x < 0.0f && std::abs(p.y - 20.0f) < 3.9f);
+    };
+    int wrong = 0, blows = 0;
+    for (int i = 0; i < 900; ++i) {
+        surface.evaluate(waves, i / 30.0);
+        surf.update(waves, surface, {-20.0f, 4.0f, 0.0f});
+        for (const SurfBlow& b : surf.blows()) {
+            ++blows;
+            wrong += int(inside(glm::vec2(b.position.x, b.position.z) + b.out * 1.5f));
+        }
+    }
+    int buried = 0, ends = 0;
+    for (const SurfPlace& p : surf.places()) {
+        const glm::vec2 at(p.position.x, p.position.z);
+        buried += int(inside(at + p.out * 1.5f));
+        ends += int(std::abs(p.out.y) > 0.9f && std::abs(at.x) < 3.0f);
+        if (std::abs(p.out.y) > 0.9f && std::abs(at.x) < 3.0f) CHECK(std::abs(at.y) > 39.0f, "an end in the middle");
+    }
+    std::printf("  %zu places, %d of them on the two ends, %d in a wall, %d of %d blows in a wall\n",
+                surf.places().size(), ends, buried, wrong, blows);
+    CHECK(ends >= 2 && buried == 0, "only faces that look at water");
+    CHECK(blows > 60 && wrong == 0, "and only they are struck");
 }
 
 // Beaches are the washes', and a game without steep shores pays for the look at the ground alone.
