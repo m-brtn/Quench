@@ -44,6 +44,10 @@ struct SurfDesc {
     float reflects = 0.5f;
     // At most this many blows a second, the near and the hard ones first.
     float blowsPerSecond = 14.0f;
+    // What of the waves' height gets to a place besides what the shelter's field knows (0..1): less where a ship lies
+    // before the wall, none under a deck on piles. Asked for the stone's world xz and its way to the sea about every
+    // 0.7 s on the thread that calls update(). Empty: all of it.
+    std::function<float(glm::vec2 stone, glm::vec2 out)> lets;
 
     // The depths and the barriers that a shelter was made from, so that a game describes its coast once. Where its
     // squares lie in one another the finest counts; outside all of them the water is deep.

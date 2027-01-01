@@ -751,6 +751,8 @@ void Scene::setWaterSurf(const water::Surf& surf) {
                     .halfLength = blow.halfLength,
                     .speed = blow.speed,
                     .volume = blow.volume,
+                    // Rubble throws it every way, a wall straight up.
+                    .spread = glm::mix(0.46f, 0.26f, blow.upright),
                     .time = blow.time,
                     .seed = blow.serial});
     }

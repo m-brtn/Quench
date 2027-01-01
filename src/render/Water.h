@@ -40,9 +40,9 @@ public:
     // compute pipelines fail or the device has no compute shaders (the waves on the CPU). `pipelines` counts the
     // ones made.
     // `bedDepthFormat`: the depth format the shadow casters' pipelines draw into (the bed is drawn with them);
-    // Invalid: no bed map.
+    // Invalid: no bed map. `motionFormat`: of the motion vectors' texture (drawMotion).
     bool init(gpu::Device& device, gpu::TextureFormat hdrFormat, gpu::TextureFormat depthFormat,
-              gpu::TextureFormat bedDepthFormat, std::uint32_t& pipelines);
+              gpu::TextureFormat bedDepthFormat, gpu::TextureFormat motionFormat, std::uint32_t& pipelines);
     bool ready() const { return static_cast<bool>(m_drawPipeline); }
     bool computes() const { return static_cast<bool>(m_fftPipeline); }
 
@@ -56,6 +56,7 @@ public:
         bool rays = false;
         gpu::TextureRef blank{};
         const water::ShelterField* shelter = nullptr; // Scene::setWaterShelter (null: none; a basin has its own)
+        bool motion = false; // drawMotion() will be asked for: the waves of the frame before are kept
     };
     // Outside passes: the waves at the frame's time into the cascades' textures. False when something could not be
     // made (logged): no water this frame.
@@ -112,6 +113,11 @@ public:
     // The optional sun visibility pass and the HDR pass draw the same displaced mesh.
     bool draw(gpu::CommandBuffer& commands, const gpu::Texture& hdr, const gpu::Texture& depth, bool storeDepth,
               const water::WaterDesc& desc, const Draw& draw, RenderStats& stats);
+    // Outside passes, after draw, with the frame uniforms in slot 0: the motion of the open sea's surface since the frame
+    // before into `velocity`, which holds the camera's, where `depth` has the water in front. False when nothing is known
+    // of the frame before.
+    bool drawMotion(gpu::CommandBuffer& commands, const gpu::Texture& velocity, const gpu::Texture& depth,
+                    const water::WaterDesc& desc, const glm::mat4& proj, const gpu::Sampler& pointClamp);
     // The water as the rays meet it (RaySea.hlsli): the waves of the last simulate() and the bed map as it stands,
     // their numbers in `uniforms` (sea*). Before the first simulate() a flat water.
     struct RayView {
@@ -254,6 +260,7 @@ private:
     gpu::GraphicsPipeline m_trailPipeline;
     gpu::GraphicsPipeline m_shoreRowsPipeline, m_shorePipeline, m_surfPipeline; // none: no surf
     gpu::GraphicsPipeline m_stonePipeline;                                      // none: the stone stays dry
+    gpu::GraphicsPipeline m_motionPipeline; // none: the temporal filter takes the sea for still
     gpu::GraphicsPipeline m_hullPipeline;                                       // open sea with a dry interior
     gpu::GraphicsPipeline m_boundedPipeline; // m_drawPipeline for a water with an end
     gpu::GraphicsPipeline m_lightPipeline;   // none: the waves throw no light back
@@ -279,6 +286,9 @@ private:
     std::uint32_t m_transferSize = 0;
 
     gpu::Texture m_displacement, m_derivatives, m_slopeMap;
+    gpu::Texture m_before;    // m_displacement of the frame before (Frame::motion)
+    bool m_moves = false;     // m_before is the same sea's a moment ago
+    bool m_seaMade = false;   // ensureWaves has made another sea since the last frame
     bool m_slopesFailed = false;
     glm::vec4 m_near{0.0f};     // RayHitUniforms::seaNear: the map in the last layer of m_derivatives
     gpu::Texture m_light;       // the light the waves throw back: two tiles side by side

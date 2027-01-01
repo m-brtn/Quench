@@ -278,6 +278,7 @@ struct WaterBurst {
     float halfLength = 2.0f;         // m of the line, to each side of its middle
     float speed = 6.0f;              // m/s of the fastest water: it rises about speed² / 2 g
     float volume = 1.0f;             // m³ in all
+    float spread = 0.42f;            // rad: how far the water flies to either side of `way`, across the line
     double time = -1.0;              // View::time of the blow. Negative: that of the next frame
     std::uint32_t seed = 0;          // another number, another shape
 };

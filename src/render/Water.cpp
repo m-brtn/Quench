@@ -60,8 +60,8 @@ constexpr double kTrailRunsOn = 150.0;
 // water, how long wet stone takes to dry (s), and the share of a wave that a steep shore sends back (estimates).
 constexpr float kSurfSide = 192.0f;
 constexpr double kSurfStep = 1.0 / 30.0;
-constexpr float kSurfFoamKept = 0.88f;
-constexpr float kSurfAirKept = 0.60f;
+constexpr float kSurfFoamKept = 0.955f;
+constexpr float kSurfAirKept = 0.80f;
 constexpr float kSurfDries = 150.0f;
 constexpr float kSurfSentBack = 0.45f;
 // The width of the map's rim, over which the surface lets go of it (m; wakeEnvelope in water.hlsl).
@@ -167,7 +167,7 @@ bool WaterRenderer::supported(const gpu::Device& device) {
 }
 
 bool WaterRenderer::init(gpu::Device& device, TextureFormat hdrFormat, TextureFormat depthFormat,
-                         TextureFormat bedDepthFormat, std::uint32_t& pipelines) {
+                         TextureFormat bedDepthFormat, TextureFormat motionFormat, std::uint32_t& pipelines) {
     m_device = &device;
     m_hdrFormat = hdrFormat;
     const auto& set = shaders::render_water;
@@ -326,6 +326,15 @@ bool WaterRenderer::init(gpu::Device& device, TextureFormat hdrFormat, TextureFo
             log::warning("render", "the surf does not wet the stone (logged)");
         }
     }
+    if (device.supportsFormat(motionFormat, gpu::TextureType::Texture2D,
+                              TextureUsage::ColorTarget | TextureUsage::Sampled)) {
+        const gpu::ColorTargetDesc motionTarget{motionFormat, {}};
+        if (!make(m_motionPipeline, {.vertexShader = fullscreen,
+                                     .fragmentShader = set.find("water_motion_fs"),
+                                     .colorTargets = {&motionTarget, 1},
+                                     .name = "render water motion"}))
+            log::warning("render", "the waves' own motion stays out of the motion vectors (logged)");
+    }
     if (device.caps().computeShaders) {
         const auto compute = [&](gpu::ComputePipeline& out, const char* entry, const char* name) {
             const ShaderBlob* shader = set.find(entry);
@@ -355,6 +364,8 @@ void WaterRenderer::release() {
     m_transfer = {};
     m_transferSize = 0;
     m_displacement = {};
+    m_before = {};
+    m_moves = false;
     m_derivatives = {};
     m_extra[0] = {};
     m_extra[1] = {};
@@ -402,6 +413,7 @@ bool WaterRenderer::ensureWaves(const water::WaterDesc& desc, int modes) {
     m_waves = water::Waves(basin, {.cascades = kCascades, .resolution = modes});
     m_basinDesc = basin;
     m_wavesMade = true;
+    m_seaMade = true;
     m_spectrumUploaded = false;
     return m_waves.cascades() == kCascades && m_waves.resolution() == modes;
 }
@@ -409,6 +421,7 @@ bool WaterRenderer::ensureWaves(const water::WaterDesc& desc, int modes) {
 bool WaterRenderer::ensureTextures(int modes) {
     if (m_displacement && m_modes == modes) return true;
     m_displacement = {};
+    m_before = {};
     m_derivatives = {};
     m_extra[0] = {};
     m_extra[1] = {};
@@ -714,6 +727,22 @@ bool WaterRenderer::simulate(gpu::CommandBuffer& commands, const water::WaterDes
         compute ? evaluateOnGpu(commands, float(turns - std::floor(turns))) : evaluateOnCpu(commands, frame.time);
     if (!evaluated) return false;
 
+    // The waves of the frame before, for their motion across the image.
+    const double since = frame.time - m_lastTime;
+    m_moves = frame.motion && m_motionPipeline && m_history && !m_seaMade && since >= 0.0 && since < 0.2;
+    m_seaMade = false;
+    if (!frame.motion || !m_motionPipeline) {
+        m_before = {};
+    } else {
+        if (!m_before) {
+            m_moves = false;
+            Result<gpu::Texture> made = m_device->createTexture(m_displacement.desc());
+            if (made) m_before = std::move(*made);
+            else log::error("render", "the waves of the frame before: {}", made.error());
+        }
+        if (m_before) std::swap(m_displacement, m_before);
+    }
+
     // The cascades' layers from the fields, the folded water's mark against the frame before, then the mips.
     // A step of up to a second either way keeps the marks (a clock set back a little); a longer one starts them
     // anew.
@@ -974,6 +1003,38 @@ bool WaterRenderer::wetStone(gpu::CommandBuffer& commands, const gpu::Texture& h
                                                         : draw.weatherMaps,
                                                   {m_displacement, m_vertexSampler}};
     pass.bindPipeline(m_stonePipeline);
+    pass.bindSamplers(kFragment, 0, sources);
+    pass.pushUniforms(kFragment, 1, wd);
+    pass.draw(3);
+    pass.end();
+    return true;
+}
+
+bool WaterRenderer::drawMotion(gpu::CommandBuffer& commands, const gpu::Texture& velocity, const gpu::Texture& depth,
+                               const water::WaterDesc& desc, const glm::mat4& proj, const gpu::Sampler& pointClamp) {
+    if (!m_moves || !m_before || !m_behindDepth || desc.bounded() || m_waves.basin().active) return false;
+    if (m_behindDepth.desc().width != depth.desc().width || m_behindDepth.desc().height != depth.desc().height)
+        return false;
+    shader::WaterDrawUniforms wd{};
+    placeSurface(wd, desc);
+    wd.waves = glm::vec4(0.0f, m_waves.significantHeight(), 0.0f, washReach());
+    // y: the image's halves over the slope of a sight line, w: how far off the motion counts (m): there the water of a
+    // high sea crosses a twentieth of a pixel in a sixtieth of a second.
+    const float pixels = 0.5f * proj[1][1] * float(depth.desc().height);
+    const float speed = 0.6f + 1.1f * std::sqrt(m_waves.significantHeight()); // m/s, of its water
+    wd.lens = glm::vec4(0.5f * proj[0][0], 0.5f * proj[1][1], 0.0f, pixels * speed / (60.0f * 0.05f));
+    const gpu::ColorTarget target{.texture = velocity, .load = gpu::LoadOp::Load};
+    gpu::RenderPass pass = commands.beginRenderPass({&target, 1});
+    if (!pass) return false;
+    const gpu::TextureSamplerBinding sources[] = {
+        {depth, pointClamp},
+        {m_behindDepth, pointClamp},
+        {m_displacement, m_vertexSampler},
+        {m_before, m_vertexSampler},
+        wd.shore.w > 0.0f ? gpu::TextureSamplerBinding{m_bed, m_bedSampler}
+                          : gpu::TextureSamplerBinding{m_extra[0], pointClamp},
+        shelterBinding()};
+    pass.bindPipeline(m_motionPipeline);
     pass.bindSamplers(kFragment, 0, sources);
     pass.pushUniforms(kFragment, 1, wd);
     pass.draw(3);

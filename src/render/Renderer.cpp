@@ -3996,7 +3996,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
     if (waterMode != Water::Off && !water.ready()) {
         if (!waterTried) {
             const TextureFormat bedFormat = support.shadowArray ? shadowFormat : TextureFormat::Invalid;
-            if (!water.init(*device, hdrFormat, depthFormat, bedFormat, pipelineCount)) support.water = false; // logged
+            if (!water.init(*device, hdrFormat, depthFormat, bedFormat, velocityFormat, pipelineCount)) support.water = false; // logged
             support.waterCompute = water.computes();
             applySettings();
         }
@@ -5530,7 +5530,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                                      .camera = cameraPos,
                                      .rays = hitData,
                                      .blank = white,
-                                     .shelter = &scene.waterShelter},
+                                     .shelter = &scene.waterShelter,
+                                     .motion = taa && !pathFrame},
                                     pointClamp, stats);
         if (waterDrawn && !pathFrame && wantsSlopes && waterCaustics && !scene.water->bounded())
             slopes = water.copySlopes(commands, scene.water->level);
@@ -6113,6 +6114,8 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
                 pass.end();
             }
         }
+        // And the waves carry the water's surface, its foam and its glints with them.
+        if (waterDrawn && !cut) water.drawMotion(commands, velocity, depth, *scene.water, proj, pointClamp);
         if (cut) historyFrames = 0;
         // The path tracer's frame and its denoiser's input swing by their own noise.
         if (targetSteady && steadyImage && !pathFrame) {
@@ -6234,6 +6237,7 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
              .time = view.time,
              .wind = glm::vec3(wind.x, 0.0f, wind.y),
              .white = (foam.x + foam.y + foam.z) / 3.0f,
+             .absorption = scene.water->look.absorption,
              .quality = waterMode,
              .shadowMap = {shadow.count > 0 ? gpu::TextureRef(shadowMap) : gpu::TextureRef(dummyShadow), shadowSampler},
              .weatherMaps = weatherMapsBinding,

@@ -300,6 +300,8 @@ struct Surf::Impl {
             // What the stone sends back stands on what comes in. A shelter's field has some of it in front of its
             // walls.
             m.gain = (1.0f + sends) / std::clamp(lee[0], 1.0f, 1.0f + sends);
+            const float lets = desc.lets ? std::clamp(desc.lets(stone, place.out), 0.0f, 1.0f) : 1.0f;
+            for (float& left : m.left) left *= lets;
             for (std::size_t k = 0; k < lee.size(); ++k) lee[k] *= m.left[k];
             place.wave = waves.cascades() > 0 ? waves.heightFrom(0, lee) : 0.0f;
             // Not all places at once.

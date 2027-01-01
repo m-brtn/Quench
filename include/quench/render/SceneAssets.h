@@ -250,6 +250,9 @@ public:
     void setVisible(ModelInstanceId instance, bool visible);
     // Whether the model's parts cast shadows (InstanceDesc::castsShadows; they do until set otherwise).
     void setCastsShadows(ModelInstanceId instance, bool castsShadows);
+    // Whether the model is ground under the scene's water (InstanceDesc::waterBed; it is not until set): a mole, a jetty,
+    // a rock in the sea. Kept as the above.
+    void setWaterBed(ModelInstanceId instance, bool waterBed);
     // InstanceDesc::color and custom of all the model's parts (Scene::setInstanceColor); kept and applied again when
     // the parts are rebuilt. A placeholder keeps its own colour.
     void setInstanceColor(ModelInstanceId instance, const glm::vec4& color, const glm::vec4& custom = glm::vec4(0.0f));

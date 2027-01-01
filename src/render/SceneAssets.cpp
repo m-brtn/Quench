@@ -46,6 +46,7 @@ struct SceneAssets::Impl {
         glm::mat4 transform{1.0f};
         bool visible = true;
         bool castsShadows = true;
+        bool waterBed = false;
         glm::vec4 color{1.0f};
         glm::vec4 custom{0.0f};
         std::vector<InstanceId> instances;
@@ -674,6 +675,14 @@ void SceneAssets::setCastsShadows(ModelInstanceId instance, bool castsShadows) {
     for (InstanceId id : placed->instances) m_scene.setCastsShadows(id, castsShadows);
 }
 
+void SceneAssets::setWaterBed(ModelInstanceId instance, bool waterBed) {
+    Impl::Placed* placed = m_impl->placed.get(instance);
+    QUENCH_ASSERT(placed, "setWaterBed: stale or null model instance");
+    if (!placed) return;
+    placed->waterBed = waterBed;
+    for (InstanceId id : placed->instances) m_scene.setWaterBed(id, waterBed);
+}
+
 void SceneAssets::setInstanceColor(ModelInstanceId instance, const glm::vec4& color, const glm::vec4& custom) {
     Impl::Placed* placed = m_impl->placed.get(instance);
     QUENCH_ASSERT(placed, "setInstanceColor: stale or null model instance");
@@ -779,7 +788,8 @@ void SceneAssets::update() {
                      .custom = placed->custom,
                      .visible = placed->visible,
                      .castsShadows = placed->castsShadows,
-                     .skinning = known ? placed->skinnings[std::size_t(part.skin)] : Skinning::Linear});
+                     .skinning = known ? placed->skinnings[std::size_t(part.skin)] : Skinning::Linear,
+                     .waterBed = placed->waterBed});
                 placed->instances.push_back(id);
                 const std::uint32_t joints = m_scene.jointCount(part.mesh);
                 placed->instanceSkins.push_back(part.skin);

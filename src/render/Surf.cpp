@@ -2,6 +2,7 @@
 
 #include <quench/core/Log.h>
 
+#include <render_frame_shaders.h>
 #include <render_surf_shaders.h>
 
 #include <glm/gtc/matrix_access.hpp>
@@ -10,6 +11,8 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <future>
+#include <numeric>
 #include <vector>
 
 namespace quench::render::detail {
@@ -19,26 +22,26 @@ constexpr ShaderStage kVertex = ShaderStage::Vertex;
 constexpr ShaderStage kFragment = ShaderStage::Fragment;
 constexpr float kGravity = 9.81f;
 constexpr std::uint32_t kNoiseSize = 64;
+constexpr gpu::TextureFormat kSumFormat = gpu::TextureFormat::Rgba16Float, kSkyFormat = gpu::TextureFormat::R16Float;
 // The drag of the sheet's water and of its mist (1/s), and how long the mist is seen (s). Estimates.
-constexpr float kSheetDrag = 0.38f;
-constexpr float kLip = 0.04f; // s: how long the sheet has flown when it is first seen (surf.hlsl)
-constexpr float kMistDrag = 2.1f;
-constexpr float kMistLife = 4.2f;
-// How far the sheet fans out at its ends, as a share of its speed upward.
-constexpr float kFan = 0.20f;
+constexpr float kSheetDrag = 0.42f;
+constexpr float kMistDrag = 2.4f;
+constexpr float kMistLife = 3.4f;
+// How far the sheet fans out at its ends, as a share of its speed.
+constexpr float kFan = 0.22f;
 
 struct Detail {
     std::uint32_t bursts; // drawn in a frame
-    float steps, mist;    // of the march across the sheet and through the mist, at most
+    float looks, into, mist; // of a line of sight for the sheet's front, from there into it and into the mist, at most
     float drops;          // of a burst close by
     float allDrops;       // of all bursts in a frame
 };
 
 Detail detailOf(Water quality) {
     switch (quality) {
-    case Water::Low: return {10, 5.0f, 5.0f, 2000.0f, 6000.0f};
-    case Water::High: return {40, 11.0f, 14.0f, 26000.0f, 90000.0f};
-    default: return {22, 7.0f, 9.0f, 9000.0f, 30000.0f};
+    case Water::Low: return {16, 5.0f, 4.0f, 2.0f, 0.0f, 0.0f};
+    case Water::High: return {48, 8.0f, 6.0f, 3.0f, 0.0f, 0.0f};
+    default: return {32, 6.0f, 5.0f, 2.0f, 0.0f, 0.0f};
     }
 }
 
@@ -48,22 +51,100 @@ glm::vec2 flightOf(float drag, float t) {
     return {flown, kGravity / drag * std::max(t - flown, 0.0f)};
 }
 
-// Value noise that repeats after `period` cells.
-struct Lattice {
-    std::uint32_t period;
-    std::vector<float> values;
-    Lattice(std::uint32_t cells, std::uint32_t seed) : period(cells), values(std::size_t(cells) * cells * cells) {
-        std::uint32_t state = seed * 747796405u + 2891336453u;
-        for (float& v : values) {
-            state = state * 747796405u + 2891336453u;
-            const std::uint32_t word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
-            v = float((word >> 22u) ^ word) * (1.0f / 4294967296.0f);
+// The two fields of the noise, which repeat after kNoiseSize texels. Red: billows, cells with round tops and sharp seams
+// at three scales (4, 8 and 16 cells a side): the clumps of thrown water. They are spread as a normal distribution with a
+// deviation of a sixth around one half, so that the shade knows which share of them lies above any value. Green: a smooth
+// noise with a deviation of a quarter around one half.
+std::vector<float> noiseFields() {
+    constexpr int n = int(kNoiseSize);
+    const auto hash = [](int x, int y, int z, int seed) {
+        std::uint32_t h = std::uint32_t(x) * 0x8da6b343u ^ std::uint32_t(y) * 0xd8163841u ^
+                          std::uint32_t(z) * 0xcb1ab31fu ^ std::uint32_t(seed) * 0x9e3779b9u;
+        h = (h ^ (h >> 15)) * 0x2c1b3c6du;
+        h = (h ^ (h >> 12)) * 0x297a2d39u;
+        return float((h ^ (h >> 15)) & 0xffffffu) / float(0x1000000);
+    };
+    // What a cell holds, made once: a point in it, or a slope.
+    struct Cells {
+        int count;
+        std::vector<glm::vec3> held;
+        const glm::vec3& at(int x, int y, int z) const {
+            return held[std::size_t((z % count) * count + y % count) * std::size_t(count) + std::size_t(x % count)];
         }
+    };
+    const auto cellsOf = [&](int count, int seed) {
+        Cells c{count, {}};
+        c.held.reserve(std::size_t(count) * std::size_t(count) * std::size_t(count));
+        for (int z = 0; z < count; ++z)
+            for (int y = 0; y < count; ++y)
+                for (int x = 0; x < count; ++x)
+                    c.held.emplace_back(hash(x, y, z, seed), hash(y, z, x, seed + 7), hash(z, x, y, seed + 13));
+        return c;
+    };
+    const std::array<Cells, 3> points{cellsOf(4, 4), cellsOf(8, 8), cellsOf(16, 16)};
+    const std::array<Cells, 3> slopes{cellsOf(4, 105), cellsOf(5, 106), cellsOf(8, 109)};
+    const auto billow = [](const Cells& cells, glm::vec3 p) {
+        p = (p + 2.0f) * float(cells.count); // positive, for the remainders
+        const glm::ivec3 c(p);
+        float best = 1.0f;
+        for (int k = -1; k <= 1; ++k)
+            for (int j = -1; j <= 1; ++j)
+                for (int i = -1; i <= 1; ++i) {
+                    const glm::ivec3 q = c + glm::ivec3(i, j, k);
+                    const glm::vec3 d = glm::vec3(q) + cells.at(q.x, q.y, q.z) - p;
+                    best = std::min(best, glm::dot(d, d));
+                }
+        return 1.0f - best;
+    };
+    const auto smooth = [](const Cells& cells, glm::vec3 p) {
+        p = (p + 2.0f) * float(cells.count);
+        const glm::ivec3 c(p);
+        const glm::vec3 f = p - glm::vec3(c), u = f * f * f * (f * (f * 6.0f - 15.0f) + 10.0f);
+        float sum = 0.0f;
+        for (int k = 0; k < 8; ++k) {
+            const glm::ivec3 o(k & 1, (k >> 1) & 1, k >> 2);
+            const glm::vec3 g = cells.at(c.x + o.x, c.y + o.y, c.z + o.z) - 0.5f;
+            const glm::vec3 s = glm::mix(1.0f - u, u, glm::vec3(o));
+            sum += s.x * s.y * s.z * glm::dot(g, f - glm::vec3(o));
+        }
+        return sum;
+    };
+    std::vector<float> fields(std::size_t(n) * n * n * 2);
+    double mean = 0.0, square = 0.0;
+    std::size_t put = 0;
+    for (int z = 0; z < n; ++z)
+        for (int y = 0; y < n; ++y)
+            for (int x = 0; x < n; ++x) {
+                const glm::vec3 at = (glm::vec3(x, y, z) + 0.5f) / float(n);
+                const glm::vec3 p = at + 0.16f * glm::vec3(smooth(slopes[1], at), smooth(slopes[1], at + 0.37f),
+                                                           smooth(slopes[1], at + 0.71f));
+                fields[put++] = 0.56f * billow(points[0], p) + 0.29f * billow(points[1], p) + 0.15f * billow(points[2], p);
+                const float soft = smooth(slopes[0], p) + 0.45f * smooth(slopes[2], p);
+                fields[put++] = soft;
+                mean += double(soft);
+                square += double(soft) * double(soft);
+            }
+    const std::size_t texels = fields.size() / 2;
+    mean /= double(texels);
+    const double spread = std::sqrt(square / double(texels) - mean * mean);
+    for (std::size_t i = 1; i < fields.size(); i += 2)
+        fields[i] = std::clamp(0.5f + 0.25f * float((double(fields[i]) - mean) / spread), 0.0f, 1.0f);
+    // The billows by their rank.
+    std::vector<std::uint32_t> order(texels);
+    std::iota(order.begin(), order.end(), 0u);
+    std::sort(order.begin(), order.end(),
+              [&](std::uint32_t a, std::uint32_t b) { return fields[2 * std::size_t(a)] < fields[2 * std::size_t(b)]; });
+    std::vector<float> ranked(texels);
+    for (std::size_t i = 0; i < texels; ++i) {
+        // Deviations from the mean below which this share lies (Abramowitz and Stegun 26.2.22).
+        const float share = (float(i) + 0.5f) / float(texels), tail = std::min(share, 1.0f - share);
+        const float t = std::sqrt(-2.0f * std::log(tail));
+        const float away = t - (2.30753f + 0.27061f * t) / (1.0f + (0.99229f + 0.04481f * t) * t);
+        ranked[order[i]] = std::clamp(0.5f + (share < 0.5f ? -away : away) / 6.0f, 0.0f, 1.0f);
     }
-    float at(std::uint32_t x, std::uint32_t y, std::uint32_t z) const {
-        return values[((z % period) * period + y % period) * period + x % period];
-    }
-};
+    for (std::size_t i = 0; i < texels; ++i) fields[2 * i] = ranked[i];
+    return fields;
+}
 
 } // namespace
 
@@ -77,6 +158,14 @@ bool SurfRenderer::init(gpu::Device& device, gpu::TextureFormat hdrFormat, std::
     gpu::BlendState over = gpu::BlendState::premultiplied();
     over.writeMask = gpu::ColorWrite::R | gpu::ColorWrite::G | gpu::ColorWrite::B;
     const gpu::ColorTargetDesc target{hdrFormat, over};
+    const gpu::BlendState add{true,
+                              gpu::BlendFactor::One,
+                              gpu::BlendFactor::One,
+                              gpu::BlendOp::Add,
+                              gpu::BlendFactor::One,
+                              gpu::BlendFactor::One,
+                              gpu::BlendOp::Add};
+    const gpu::ColorTargetDesc sums[] = {{kSumFormat, add}, {kSumFormat, add}, {kSumFormat, add}, {kSkyFormat, add}};
     const auto make = [&](gpu::GraphicsPipeline& out, gpu::GraphicsPipelineDesc desc) {
         if (!desc.vertexShader || !desc.fragmentShader) {
             log::error("render", "pipeline '{}': the shader is not in this build", desc.name);
@@ -92,29 +181,40 @@ bool SurfRenderer::init(gpu::Device& device, gpu::TextureFormat hdrFormat, std::
         return true;
     };
     Result<gpu::Sampler> sampler = device.createSampler({.name = "render surf noise"});
-    if (!sampler ||
+    Result<gpu::Sampler> clamp = device.createSampler({.addressU = gpu::AddressMode::ClampToEdge,
+                                                       .addressV = gpu::AddressMode::ClampToEdge,
+                                                       .addressW = gpu::AddressMode::ClampToEdge,
+                                                       .name = "render surf sums"});
+    if (!sampler || !clamp ||
         !device.supportsFormat(gpu::TextureFormat::Rg8Unorm, gpu::TextureType::Texture3D, gpu::TextureUsage::Sampled) ||
-        !make(m_burstPipeline, {.vertexShader = set.find("surf_burst_vs"),
-                                .fragmentShader = set.find("surf_burst_fs"),
-                                .rasterizer = {.cull = gpu::CullMode::None},
+        !make(m_sumPipeline, {.vertexShader = set.find("surf_burst_vs"),
+                              .fragmentShader = set.find("surf_sum_fs"),
+                              .rasterizer = {.cull = gpu::CullMode::Front}, // its far faces
+                              .colorTargets = sums,
+                              .name = "render surf sums"}) ||
+        !make(m_shadePipeline, {.vertexShader = shaders::render_frame.find("fullscreen_vs"),
+                                .fragmentShader = set.find("surf_shade_fs"),
                                 .colorTargets = {&target, 1},
-                                .name = "render surf burst"}) ||
+                                .name = "render surf shade"}) ||
         !make(m_dropPipeline, {.vertexShader = set.find("surf_drop_vs"),
                                .fragmentShader = set.find("surf_drop_fs"),
                                .primitive = gpu::PrimitiveType::TriangleStrip,
                                .rasterizer = {.cull = gpu::CullMode::None},
                                .colorTargets = {&target, 1},
                                .name = "render surf drops"})) {
-        m_burstPipeline = {};
+        m_sumPipeline = {};
         log::warning("render", "blows throw up no water (logged)");
         return false;
     }
     m_sampler = std::move(*sampler);
+    m_clamp = std::move(*clamp);
+#ifndef __EMSCRIPTEN__
+    m_fields = std::async(std::launch::async, noiseFields);
+#endif
     return true;
 }
 
-// Two noises that repeat after 64 texels: the sheet's fingers and clots, and its threads. Made once, when water first
-// flies.
+// The noise of the lumps and the lobes, uploaded when water first flies. init() has begun it on another thread.
 bool SurfRenderer::makeNoise(gpu::CommandBuffer& commands) {
     if (m_noise) return true;
     if (m_noiseFailed) return false;
@@ -138,44 +238,13 @@ bool SurfRenderer::makeNoise(gpu::CommandBuffer& commands) {
         m_noiseFailed = true;
         return false;
     }
-    std::vector<float> sum(texels * 2, 0.0f);
-    struct Octave {
-        std::uint32_t cells;
-        float amount;
-        int channel;
-    };
-    std::uint32_t seed = 11;
-    for (const Octave octave : {Octave{6, 0.56f, 0}, Octave{13, 0.29f, 0}, Octave{27, 0.15f, 0}, Octave{9, 0.50f, 1},
-                                Octave{19, 0.31f, 1}, Octave{32, 0.19f, 1}}) {
-        const Lattice lattice(octave.cells, seed++);
-        std::array<std::uint32_t, n> cell{};
-        std::array<float, n> weight{};
-        for (std::uint32_t i = 0; i < n; ++i) {
-            const float at = float(i) * float(octave.cells) / float(n);
-            cell[i] = std::uint32_t(at);
-            const float f = at - std::floor(at);
-            weight[i] = f * f * f * (f * (f * 6.0f - 15.0f) + 10.0f);
-        }
-        for (std::uint32_t z = 0; z < n; ++z)
-            for (std::uint32_t y = 0; y < n; ++y)
-                for (std::uint32_t x = 0; x < n; ++x) {
-                    const auto row = [&](std::uint32_t dy, std::uint32_t dz) {
-                        return glm::mix(lattice.at(cell[x], cell[y] + dy, cell[z] + dz),
-                                        lattice.at(cell[x] + 1, cell[y] + dy, cell[z] + dz), weight[x]);
-                    };
-                    sum[((std::size_t(z) * n + y) * n + x) * 2 + std::size_t(octave.channel)] +=
-                        octave.amount * glm::mix(glm::mix(row(0, 0), row(1, 0), weight[y]),
-                                                 glm::mix(row(0, 1), row(1, 1), weight[y]), weight[z]);
-                }
-    }
+    std::vector<float> sum = m_fields.valid() ? m_fields.get() : noiseFields();
     {
         const std::span<std::byte> mapped = transfer->map();
         if (mapped.size() < bytes) {
             m_noiseFailed = true;
             return false;
         }
-        // Drawn out to most of the range: a sum of noises stays close to its mean.
-        for (float& v : sum) v = std::clamp(0.5f + 1.75f * (v - 0.5f), 0.0f, 1.0f);
         // Each level holds the means of eight texels of the one before it: from afar the water is smooth, not torn by
         // details finer than a pixel.
         std::size_t put = 0;
@@ -213,12 +282,14 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
         return image;
     const Detail detail = detailOf(frame.quality);
     const std::uint32_t w = image.desc.width, h = image.desc.height;
+    const glm::uvec2 half_((w + 1) / 2, (h + 1) / 2);
     const float focal = frame.proj[1][1] * float(h) * 0.5f; // pixels
 
     struct Drawn {
         shader::SurfUniforms u;
         std::uint32_t drops;
-        float away, big; // m, pixels
+        float away, big;    // m, pixels
+        glm::vec2 from, to; // what it covers of the image (pixels)
     };
     std::vector<Drawn> drawn;
     drawn.reserve(bursts.size());
@@ -235,7 +306,11 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
         const float leanAlong = std::clamp(glm::dot(glm::vec2(burst.way.x, burst.way.z), along) / rise, -1.2f, 1.2f);
         const float number = float(burst.seed % 4096u) / 64.0f;
         // A fast blow tears more of its water fine.
-        const float mist = glm::smoothstep(6.0f, 16.0f, fast);
+        const float mist = glm::smoothstep(7.0f, 15.0f, fast);
+        const float climbs = std::atan2(rise, glm::dot(glm::vec2(burst.way.x, burst.way.z), out));
+        const float spread = std::clamp(burst.spread, 0.08f, 0.7f);
+        // At the water it is as wide as the water that it takes along.
+        const float under = std::clamp((0.10f + 0.9f * perMetre) / 0.42f, 0.25f, 1.8f);
         const float takes = std::min(0.06f + 0.05f * half, 0.55f);
         const glm::vec3 wind(glm::dot(glm::vec2(frame.wind.x, frame.wind.z), along), 0.0f,
                              glm::dot(glm::vec2(frame.wind.x, frame.wind.z), out));
@@ -248,30 +323,36 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
         u.air = glm::vec4(kSheetDrag, kMistDrag, mist, takes);
         u.wind = glm::vec4(wind, kFan);
 
-        // The box: the sheet between its slowest and its fastest water, and the mist.
-        const glm::vec2 f = flightOf(kSheetDrag, age) + glm::vec2(kLip, 0.0f);
+        u.sums = glm::vec4(float(half_.x), float(half_.y), 1.0f / float(half_.x), 1.0f / float(half_.y));
+        // The lobes are some a third of the sheet's height wide.
+        u.sea = glm::vec4(frame.absorption, std::clamp(0.71f * 2.0f * kGravity / (fast * fast), 0.045f, 0.75f));
+
+        // It tears while it falls: its life is the time that the top of its lobes is in the air.
+        const float life = std::clamp(2.0f * 0.85f * fast * std::max(std::sin(climbs), 0.3f) / kGravity, 0.45f, 4.5f);
+        u.fan = glm::vec4(climbs, spread, life, under);
+
+        // The box: the fan that the sheet fills by now, and that of its mist.
+        const glm::vec2 f = flightOf(kSheetDrag, age) + glm::vec2(under / fast, 0.0f);
+        const glm::vec3 from = -under * glm::vec3(0.0f, std::sin(climbs), std::cos(climbs));
         glm::vec3 low(1e9f), high(-1e9f);
-        const auto add = [&](glm::vec3 at, glm::vec3 around) {
-            low = glm::min(low, at - around);
-            high = glm::max(high, at + around);
+        const auto add = [&](glm::vec3 blown, float reach, float fallen, float wide, float along_) {
+            for (int i = -2; i <= 2; ++i) {
+                const float at = climbs + 0.5f * float(i) * wide;
+                const glm::vec3 tip = from + blown + glm::vec3(leanAlong * reach, std::sin(at) * reach - fallen,
+                                                               std::cos(at) * reach);
+                const glm::vec3 around(along_, 0.15f, 0.15f);
+                low = glm::min(low, tip - around);
+                high = glm::max(high, tip + around);
+            }
+            low = glm::min(low, from + blown - glm::vec3(along_, 0.0f, 0.15f));
+            high = glm::max(high, from + blown + glm::vec3(along_, 0.1f, 0.15f));
         };
-        const float top = fast * f.x - f.y;
-        const float width = 2.4f * (0.10f + 0.05f * perMetre + fast * 0.13f * f.x);
-        const glm::vec3 blown = wind * (0.35f * std::max(age - f.x, 0.0f));
-        if (top > -0.5f) {
-            const float wide = half + kFan * fast * f.x;
-            add({0.0f, 0.0f, 0.0f}, {half, 0.35f, width});
-            add({blown.x + leanAlong * fast * f.x, std::max(top, 0.0f) + 0.15f, blown.z + leanOut * fast * f.x},
-                {wide, 0.2f, width});
-            add({blown.x, 0.0f, blown.z}, {wide, 0.3f, width});
-        }
+        const float reach_ = 1.15f * fast * f.x, top = reach_ - f.y;
+        if (top > -0.3f)
+            add(wind * (0.35f * std::max(age - f.x, 0.0f)), reach_, f.y, 1.6f * spread, 1.1f * (half + kFan * reach_));
         if (mist > 0.0f && age < kMistLife) {
-            const glm::vec2 m = flightOf(kMistDrag, age);
-            const float deep = 0.35f + 0.11f * fast * m.x + 0.35f * std::sqrt(age);
-            const float over = std::max(0.62f * fast * m.x - 0.35f * std::max(age - 0.5f, 0.0f), 0.0f) + 0.35f;
-            const glm::vec3 goes = wind * std::max(age - m.x, 0.0f);
-            add(goes + glm::vec3(0.0f, 0.55f * over, leanOut * 0.3f * fast * m.x),
-                {1.15f * (half + 0.5f * deep), 0.75f * over, 2.2f * deep});
+            const float flown = flightOf(kMistDrag, age).x + under / fast, far = 1.5f * fast * flown;
+            add(wind * (age - flown), far, 0.35f * age, 2.1f * spread, 1.3f * (half + kFan * far));
         }
         if (low.x > high.x) continue;
         low.y = std::max(low.y, -0.5f);
@@ -291,17 +372,37 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
         d.away = glm::distance(frame.camera, middle);
         d.big = radius * focal / std::max(d.away - radius, 1.0f);
         if (d.big < 0.7f) continue;
-        // Fewer steps for what is only some pixels big.
+        d.from = glm::vec2(1e9f);
+        d.to = glm::vec2(-1e9f);
+        for (int i = 0; i < 8; ++i) {
+            const glm::vec3 q(i & 1 ? high.x : low.x, i & 2 ? high.y : low.y, i & 4 ? high.z : low.z);
+            const glm::vec4 clip = frame.viewProjStable *
+                                   glm::vec4(burst.position + glm::vec3(along.x * q.x + out.x * q.z, q.y,
+                                                                        along.y * q.x + out.y * q.z),
+                                             1.0f);
+            if (clip.w < frame.nearPlane) { // it reaches behind the eye
+                d.from = glm::vec2(0.0f);
+                d.to = glm::vec2(float(w), float(h));
+                break;
+            }
+            const glm::vec2 at = (glm::vec2(clip.x, -clip.y) / clip.w * 0.5f + 0.5f) * glm::vec2(float(w), float(h));
+            d.from = glm::min(d.from, at);
+            d.to = glm::max(d.to, at);
+        }
+        // Fewer looks at what is only some pixels big, and no clumps that no texel shows.
         const float much = glm::smoothstep(10.0f, 120.0f, d.big);
-        u.low = glm::vec4(low, std::round(glm::mix(4.0f, detail.steps, much)));
-        u.view.z = std::round(glm::mix(4.0f, detail.mist, much));
-        u.high = glm::vec4(high, std::min(frame.strength, 1.0f));
-        // Drops while they are some pixels of their own, as many as the water makes.
-        const float close = glm::smoothstep(150.0f, 25.0f, d.away - radius);
+        u.low = glm::vec4(low, std::round(glm::mix(5.0f, detail.looks, much)));
+        u.view.z = std::round(glm::mix(2.0f, detail.mist, much));
+        u.high = glm::vec4(high, std::round(glm::mix(4.0f, detail.into, much)));
+        // Drops only where one of them is about as wide as a pixel, as many as the water makes.
+        const float close = glm::smoothstep(24.0f, 7.0f, d.away - radius);
         const float wet = std::clamp(0.25f + perMetre * half * 0.35f, 0.25f, 1.0f);
-        u.view.w = 1.0f - close;
-        d.drops = top > -0.5f ? std::uint32_t(detail.drops * close * wet) : 0u;
-        u.drops = glm::vec4(0.0f, 1.0f / 160.0f, frame.white, wet);
+        d.drops = top > -0.3f ? std::uint32_t(detail.drops * close * wet) : 0u;
+        // Clumps of a hand's width in a slop, of half a metre and more in a big sheet.
+        const float clump = std::clamp(0.16f * fast * fast / (2.0f * kGravity), 0.16f, 0.9f);
+        u.drops = glm::vec4(0.0f, 1.0f / 120.0f, frame.white, clump);
+        const float texel = 2.0f * std::max(d.away - radius, 1.0f) / focal;
+        u.view.w = texel < 0.4f * clump ? texel : 0.0f;
         drawn.push_back(d);
     }
     if (drawn.empty() || !makeNoise(commands)) return image;
@@ -312,14 +413,12 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
         drawn.resize(detail.bursts);
     }
     std::sort(drawn.begin(), drawn.end(), [](const Drawn& a, const Drawn& b) { return a.away > b.away; });
-    // With fewer drops each stands for more of the spray.
     float wanted = 0.0f;
     for (const Drawn& d : drawn) wanted += float(d.drops);
     const float share = std::min(detail.allDrops / std::max(wanted, 1.0f), 1.0f);
     for (Drawn& d : drawn) {
         d.drops = std::uint32_t(float(d.drops) * share);
         d.u.drops.x = float(d.drops);
-        d.u.drops.w = std::clamp(150000.0f * d.u.drops.w / std::max(float(d.drops), 1.0f), 4.0f, 24.0f);
     }
 
     if (frame.keepImage) {
@@ -343,26 +442,86 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
         copy.end();
         image = m_image;
     }
+    for (std::size_t i = 0; i < m_sums.size(); ++i) {
+        gpu::Texture& sum = m_sums[i];
+        if (sum && sum.desc().width == half_.x && sum.desc().height == half_.y) continue;
+        sum = {};
+        Result<gpu::Texture> made =
+            m_device->createTexture({.format = i + 1 == m_sums.size() ? kSkyFormat : kSumFormat,
+                                     .usage = gpu::TextureUsage::ColorTarget | gpu::TextureUsage::Sampled,
+                                     .width = half_.x,
+                                     .height = half_.y,
+                                     .name = "render surf sums"});
+        if (!made) {
+            log::error("render", "surf sums {} x {}: {}; no bursts", half_.x, half_.y, made.error());
+            m_sums = {};
+            return image;
+        }
+        sum = std::move(*made);
+    }
+    // Only what the bursts cover of the image, and a texel of the sums around it.
+    glm::vec2 from(1e9f), to(-1e9f);
+    for (const Drawn& d : drawn) {
+        from = glm::min(from, d.from);
+        to = glm::max(to, d.to);
+    }
+    const glm::ivec2 low = glm::clamp(glm::ivec2(glm::floor((from - 4.0f) * 0.5f)), glm::ivec2(0), glm::ivec2(half_));
+    const glm::ivec2 high = glm::clamp(glm::ivec2(glm::ceil((to + 4.0f) * 0.5f)), low, glm::ivec2(half_));
+    const glm::ivec2 size = high - low;
+    if (size.x <= 0 || size.y <= 0) return image;
+    const gpu::TextureSamplerBinding noise{m_noise, m_sampler}, depth{*frame.depth, *frame.pointClamp};
+
+    const gpu::Color none{0.0f, 0.0f, 0.0f, 0.0f};
+    const gpu::ColorTarget sums[] = {{.texture = m_sums[0], .clear = none, .cycle = true},
+                                     {.texture = m_sums[1], .clear = none, .cycle = true},
+                                     {.texture = m_sums[2], .clear = none, .cycle = true},
+                                     {.texture = m_sums[3], .clear = none, .cycle = true}};
+    if (gpu::RenderPass pass = commands.beginRenderPass(sums)) {
+        pass.pushUniforms(kVertex, 0, fu);
+        pass.pushUniforms(kFragment, 0, fu);
+        const gpu::TextureSamplerBinding seen[] = {depth, noise};
+        pass.bindPipeline(m_sumPipeline);
+        pass.bindSamplers(kFragment, 0, seen);
+        for (const Drawn& d : drawn) {
+            pass.pushUniforms(kVertex, 1, d.u);
+            pass.pushUniforms(kFragment, 1, d.u);
+            pass.draw(36);
+            ++stats.waterBursts;
+        }
+        pass.end();
+    } else {
+        return image;
+    }
     gpu::RenderPass pass = commands.beginRenderPass(gpu::ColorTarget{.texture = image, .load = gpu::LoadOp::Load});
     if (!pass) return image;
     pass.pushUniforms(kVertex, 0, fu);
     pass.pushUniforms(kFragment, 0, fu);
-    const gpu::TextureSamplerBinding noise{m_noise, m_sampler}, depth{*frame.depth, *frame.pointClamp};
-    const gpu::TextureSamplerBinding seen[] = {depth, noise, frame.shadowMap, frame.weatherMaps};
+    {
+        const gpu::TextureSamplerBinding seen[] = {depth,
+                                                   noise,
+                                                   {m_sums[0], m_clamp},
+                                                   {m_sums[1], m_clamp},
+                                                   {m_sums[2], m_clamp},
+                                                   {m_sums[3], m_clamp},
+                                                   frame.shadowMap,
+                                                   frame.weatherMaps};
+        pass.bindPipeline(m_shadePipeline);
+        pass.pushUniforms(kFragment, 1, drawn.front().u); // what all of them share
+        pass.bindSamplers(kFragment, 0, seen);
+        const glm::ivec2 corner = low * 2, rest = glm::ivec2(int(w), int(h)) - corner;
+        pass.setScissor({corner.x, corner.y, std::min(size.x * 2, rest.x), std::min(size.y * 2, rest.y)});
+        pass.draw(3);
+        pass.setScissor({0, 0, int(w), int(h)});
+    }
     for (const Drawn& d : drawn) {
+        if (d.drops == 0) continue;
+        pass.bindPipeline(m_dropPipeline);
         pass.pushUniforms(kVertex, 1, d.u);
         pass.pushUniforms(kFragment, 1, d.u);
-        pass.bindPipeline(m_burstPipeline);
-        pass.bindSamplers(kFragment, 0, seen);
-        pass.draw(36);
-        ++stats.waterBursts;
-        if (d.drops > 0) {
-            pass.bindPipeline(m_dropPipeline);
-            pass.bindSampler(kVertex, 0, noise);
-            pass.bindSampler(kFragment, 0, depth);
-            pass.draw(4, d.drops);
-            stats.waterBurstDrops += d.drops;
-        }
+        pass.bindSampler(kVertex, 0, noise);
+        pass.bindSampler(kFragment, 0, depth);
+        pass.draw(4, d.drops);
+        stats.waterBurstDrops += d.drops;
     }
     pass.end();
     return image;

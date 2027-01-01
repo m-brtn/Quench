@@ -907,12 +907,14 @@ float4 water_trail_fs(FullscreenOut i) : SV_Target0 {
 // The open sea's own entries leave a basin's walls, lee and shifted reads out: code that never runs there still costs
 // each of their pixels time.
 #if (defined(QUENCH_ENTRY_water_fs) && !defined(QUENCH_WATER_BOUNDED)) || defined(QUENCH_ENTRY_water_near_fs) ||    \
-    defined(QUENCH_ENTRY_water_surf_fs) || defined(QUENCH_ENTRY_water_stone_fs)
+    defined(QUENCH_ENTRY_water_surf_fs) || defined(QUENCH_ENTRY_water_stone_fs) ||                                   \
+    defined(QUENCH_ENTRY_water_motion_fs)
 #define QUENCH_WATER_OPEN 1
 #endif
 
 #if defined(QUENCH_ENTRY_water_vs) || defined(QUENCH_ENTRY_water_fs) || defined(QUENCH_ENTRY_water_under_fs) ||   \
-    defined(QUENCH_ENTRY_water_near_fs) || defined(QUENCH_ENTRY_water_surf_fs) || defined(QUENCH_ENTRY_water_stone_fs)
+    defined(QUENCH_ENTRY_water_near_fs) || defined(QUENCH_ENTRY_water_surf_fs) ||                                     \
+    defined(QUENCH_ENTRY_water_stone_fs) || defined(QUENCH_ENTRY_water_motion_fs)
 #include "quench/Common.hlsli"
 #include "quench/Frame.hlsli"
 #include "quench/WaterField.h"
@@ -1129,7 +1131,7 @@ float waterHeightOver(Texture2DArray<float4> waves, SamplerState wavesSampler, T
     const int count = int(wd.place.y);
     const float n = wd.place.z;
     float4 shares = float4(1.0, 1.0, 1.0, 1.0);
-    float2 face = float2(1.0, 1.0);
+    float3 face = float3(1.0, 1.0, 1.0);
     waterShoreOpen();
     [branch] if (wd.shelter.state.x > 0.0) {
         shares = waterShelterAt(shelter, shelterSampler, xz);
@@ -1153,7 +1155,7 @@ float waterHeightOver(Texture2DArray<float4> waves, SamplerState wavesSampler, T
                 moved += waterBasinDisplacement(waves, wavesSampler, basin, rest, c, lod) * shares[c];
         }
         rest = xz - moved.xz * face.y;
-        height = moved.y * face.x;
+        height = moved.y * waterFaceGain(face, moved.y);
     }
     return height;
 }
@@ -1459,7 +1461,7 @@ WaterVaryings water_vs(uint vid : SV_VertexID) {
             lee = waterShelterAt(vertexShelterTex, vertexShelterSampler, xz);
             waterShoreIn(waterShelterHeight(lee));
         }
-        float2 face = float2(1.0, 1.0);
+        float3 face = float3(1.0, 1.0, 1.0);
         [branch] if (wd.surf.x > 0.5) {
             const float4 shore = waterShoreAt(vertexBedTex, vertexBedSampler, xz);
             shares = waterShoals(waterFeels(shore));
@@ -1488,7 +1490,7 @@ WaterVaryings water_vs(uint vid : SV_VertexID) {
         }
         open *= left;
         moved *= left;
-        [branch] if (wd.surf.x > 0.5) moved *= face.yxy;
+        [branch] if (wd.surf.x > 0.5) moved *= float3(face.y, waterFaceGain(face, moved.y), face.y);
         moved.y += lift;
         // The wakes' waves, where the grid is fine enough to show them.
         [branch] if (wd.wake.z > 0.0 && spacing < 4.0 * wd.wake.w) {
@@ -2443,7 +2445,7 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
         shares *= lee;
         waterShoreIn(leeHeight);
     }
-    [branch] if (stone.w > 0.0) shares *= waterFaceAt(stone).x;
+    [branch] if (stone.w > 0.0) shares *= waterFaceGain(waterFaceAt(stone), i.open.x);
 #endif
     // In a basin: what the wind's run to here leaves of each cascade, and what the nearest walls send back.
     const WaterBasinAt basin = waterBasinAt(i.rest.xy);
@@ -2730,33 +2732,18 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
         const float3 at = waterSurfPlace(i.rest.xy);
         float2 surf = float2(0.0, 0.0);
         [branch] if (at.z > 0.0) surf = surfTex.SampleLevel(surfSampler, at.xy, 0.0).rg * at.z;
-        [branch] if (stone.w > 0.002 && stone.z < 0.98 * QUENCH_WATER_SHORE_FAR) {
+        [branch] if (at.z < 1.0 && stone.w > 0.002 && stone.z < 0.98 * QUENCH_WATER_SHORE_FAR) {
             const float2 away = waterSeaward(bedTex, bedSampler, i.world.xz, max(1.0, 0.5 * longSide));
             const float tall = waterTall * waterExposed(away);
-            [branch] if (at.z < 1.0) {
-                const float lies = waterCollar(stone, tall, i.rest.xy, quenchFrame.cameraPos.w) *
-                                   saturate(0.62 + 0.6 * i.open.x / (0.5 * waterTall + 0.1));
-                surf += (1.0 - at.z) * lies * float2(0.85, 0.25);
-            }
-            // The run of the water draws it out into threads, off the stone and back. From farther off the broad ones
-            // are left to see.
-            const float drawn = saturate(1.6 - 2.9 * longSide) * stone.w *
-                                exp(-max(stone.z, 0.0) / (2.5 + 3.0 * tall));
-            [branch] if (drawn > 0.01 && surf.x > 0.01 && dot(away, away) > 0.01) {
-                const float2 flow = normalize(away);
-                const float speed = 0.35 + 0.5 * sqrt(tall), broad = smoothstep(0.12, 0.34, longSide);
-                float threads = 0.0;
-                [branch] if (broad < 1.0)
-                    threads += (1.0 - broad) * waterThreads(i.rest.xy, flow, speed, 3.4, quenchFrame.cameraPos.w);
-                [branch] if (broad > 0.0)
-                    threads += broad * waterThreads(i.rest.xy, flow, speed, 0.95, quenchFrame.cameraPos.w);
-                surf.x *= lerp(1.0, 0.30 + 1.35 * smoothstep(0.30, 0.78, threads), drawn);
-            }
+            const float lies = waterCollar(stone, tall, i.rest.xy, quenchFrame.cameraPos.w) *
+                               saturate(0.50 + 0.9 * i.open.x / (0.5 * waterTall + 0.1));
+            surf += (1.0 - at.z) * lies * float2(0.85, 0.30);
         }
-        wakeFoam += min(surf.x, 1.0) * wd.surf.z;
+        // The foam of a wake opens its bubbles early: below a half of it little is white. Here half of it covers half.
+        wakeFoam += pow(saturate(1.02 * surf.x - 0.02), 0.45) * wd.surf.z;
         // Where its pattern is finer than the pixel, what it covers on average.
-        surfCover = smoothstep(0.10, 0.95, surf.x) * 0.86 * wd.surf.z * smoothstep(0.25, 0.9, longSide);
-        wakeCrest = max(wakeCrest, smoothstep(0.42, 0.86, surf.x)); // what has just broken closes up
+        surfCover = saturate(0.92 * surf.x) * wd.surf.z * smoothstep(0.25, 0.9, longSide);
+        wakeCrest = max(wakeCrest, smoothstep(0.55, 0.92, surf.x)); // what has just broken closes up
         wakeAir = max(wakeAir, saturate(surf.y * wd.surf.z));
         variance *= 1.0 - 0.5 * saturate(surf.x);
     }
@@ -3421,8 +3408,10 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
             // A thin sheet over the stone is clear, and where it ends its foam ends in shreds, not at a cut.
             froth.x = max(froth.x, surfCover * min(amount, 1.1));
             [branch] if (stone.w > 0.0) {
-                const float deep_ = straight * max(abs(V.y), 0.12);
-                froth.x *= lerp(1.0, smoothstep(0.0, 0.03 + 0.20 * strewn + 2.0 * longSide, deep_), stone.w);
+                // By the water that stands there, or by what the eye looks through: the bed map has no joints as narrow as
+                // those of the stones, and from a low eye a deep sea is thin before a stone.
+                const float deep_ = max(stone.x + i.world.y - wd.place.x, straight * max(abs(V.y), 0.35));
+                froth.x *= lerp(1.0, smoothstep(0.0, 0.03 + 0.14 * strewn, deep_), stone.w);
             }
 #endif
             const float3 out_ = normalize(float3(N.x - froth.z, N.y, N.z - froth.w));
@@ -3565,7 +3554,7 @@ float4 water_surf_fs(FullscreenOut i) : SV_Target0 {
                             shares[c];
             }
         }
-        high = high * (1.0 + wd.surf.y * shore.w) - waterInlandLoss(shore, xz);
+        high = high * waterFaceGain(waterFaceAt(shore), high) - waterInlandLoss(shore, xz);
         lies = waterCollar(shore, tall, xz, time);
     }
     const float root = sqrt(max(tall, 0.0));
@@ -3600,20 +3589,25 @@ float4 water_surf_fs(FullscreenOut i) : SV_Target0 {
                                    smoothstep(0.30, 0.75, clumps) * saturate(0.35 + 0.3 * ws.blowHow[b].w));
         }
     }
-    // It breaks up in clumps, which the water then draws out.
+    // It breaks up in clumps, which the water then draws out: in a high sea into broad ones, with dark water between.
     const float clumped = 0.60 * valueNoise(xz * 0.72 + float2(0.19 * time, 0.31 * time)) +
                           0.40 * valueNoise(xz * 1.9 - float2(0.43 * time, 0.27 * time));
-    lies *= smoothstep(0.16, 0.66, clumped);
+    const float heaps = 0.65 * valueNoise(xz * 0.17 + float2(0.07 * time, 5.3)) +
+                        0.35 * valueNoise(xz * 0.37 - float2(2.9, 0.11 * time));
+    const float from_ = max(shore.z, 0.0) / (0.8 + 1.6 * tall); // how far off the stone, in waves
+    lies *= smoothstep(0.16, 0.66, clumped) *
+            lerp(1.0, smoothstep(0.22, 0.68, heaps), smoothstep(0.4, 1.8, from_) * smoothstep(0.3, 1.2, tall));
     white *= smoothstep(0.05, 0.55, clumped) * smoothstep(-6.5, -2.0, shore.z + 3.0 * (clumped - 0.5));
 
-    // How the foam goes: with the wind, back off the stone while the sheet on it runs down, along the shore where the sea
-    // runs aslant to it, and round in eddies.
+    // How the foam goes: with the wind, back off the stone while the sheet on it runs down and slowly on to the open, along
+    // the shore where the sea runs aslant to it, and round in eddies.
     const float4 was = surfLastTex.SampleLevel(surfLastSampler, uv + ws.step.xy, 0.0);
     float2 flow = ws.drift.xy;
     [branch] if (near) {
         const float off = max(shore.z, 0.0);
         const float drains = saturate((was.b - high) / (0.25 * tall + 0.05));
-        flow += away * (root * lerp(0.20, 1.25, drains) * exp(-off / (2.0 * tall + 1.2)) * shore.w);
+        flow += away * (root * lerp(0.10, 1.15, drains) * exp(-off / (2.0 * tall + 1.2)) * shore.w +
+                        0.16 * root * exp(-off / (9.0 * tall + 4.0)));
         const float2 beside = float2(-away.y, away.x);
         flow += beside * (0.45 * root * dot(beside, wd.basin.yz) * exp(-off / (4.0 * tall + 3.0)) * shore.w);
         const float2 e = float2(0.9, 0.0), p = xz + float2(0.11, -0.07) * time;
@@ -3627,9 +3621,9 @@ float4 water_surf_fs(FullscreenOut i) : SV_Target0 {
     float sheet = high, wet = near ? 0.75 * tall + 0.1 - waterInlandLoss(shore, xz) : 0.0;
     [branch] if (known) {
         foam = surfLastTex.SampleLevel(surfLastSampler, from, 0.0).rg *
-               float2(pow(ws.keep.x, 1.0 - 0.55 * big), ws.keep.y);
+               float2(pow(ws.keep.x, 1.0 - 0.35 * big), ws.keep.y);
         // A thick head of it falls together at once, the last lace lies for long.
-        foam.x -= lerp(0.7, 0.35, big) * dt * max(foam.x - lerp(0.28, 0.55, big), 0.0);
+        foam.x -= lerp(0.60, 0.42, big) * dt * max(foam.x - lerp(0.26, 0.40, big), 0.0);
         sheet = was.b;
         wet = was.a;
     }
@@ -3639,7 +3633,7 @@ float4 water_surf_fs(FullscreenOut i) : SV_Target0 {
                                          0.40 * risen / (0.4 + 1.6 * root),
                                      0.0, 1.15);
     foam.x = max(foam.x, max(comes, white));
-    foam.y = max(foam.y, max(0.17 * comes * smoothstep(0.25, 1.6, tall), 0.26 * white));
+    foam.y = max(foam.y, max(0.42 * comes * smoothstep(0.20, 1.5, tall), 0.50 * white));
     sheet = max(max(high, thrown), sheet - dt * (0.9 + 0.55 * root));
     wet = max(wet * (1.0 - dt * ws.keep.z), sheet + 0.05 * tall);
     [branch] if (!near) {
@@ -3647,6 +3641,79 @@ float4 water_surf_fs(FullscreenOut i) : SV_Target0 {
         wet = 0.0;
     }
     return float4(foam, sheet, wet);
+}
+#endif
+
+// ---------------------------------------------------------------- the surface's own motion
+
+#if defined(QUENCH_ENTRY_water_motion_fs)
+#include "quench/Fullscreen.hlsli"
+
+Texture2D<float> motionDepthTex : QUENCH_TEXTURE(0);
+SamplerState motionDepthSampler : QUENCH_SAMPLER(0);
+Texture2D<float> motionBehindTex : QUENCH_TEXTURE(1);
+SamplerState motionBehindSampler : QUENCH_SAMPLER(1);
+Texture2DArray<float4> motionWavesTex : QUENCH_TEXTURE(2);
+SamplerState motionWavesSampler : QUENCH_SAMPLER(2);
+Texture2DArray<float4> motionBeforeTex : QUENCH_TEXTURE(3);
+SamplerState motionBeforeSampler : QUENCH_SAMPLER(3);
+Texture2DArray<float4> motionBedTex : QUENCH_TEXTURE(4);
+SamplerState motionBedSampler : QUENCH_SAMPLER(4);
+Texture2DArray<float4> motionShelterTex : QUENCH_TEXTURE(5);
+SamplerState motionShelterSampler : QUENCH_SAMPLER(5);
+
+// How the water under each pixel has moved across the image since the frame before (velocity_fs has only the camera's
+// motion). A wave carries its foam up and down at metres a second: taken for still, the temporal filter draws it out
+// into upright strokes. The waves below a few centimetres are left out.
+float4 water_motion_fs(FullscreenOut i) : SV_Target0 {
+    const int3 p = int3(i.position.xy, 0);
+    const float d = motionDepthTex.Load(p);
+    if (d <= motionBehindTex.Load(p) * 1.00001) discard; // no water in front there; reversed depth
+    const float4 seen = mul(quenchFrame.invViewProj, float4(i.uv.x * 2.0 - 1.0, 1.0 - i.uv.y * 2.0, d, 1.0));
+    const float3 P = seen.xyz / seen.w;
+    const float off = distance(P, quenchFrame.cameraPos.xyz);
+    if (off > wd.lens.w) discard; // less than a part of a pixel there
+
+    float4 shares = float4(1.0, 1.0, 1.0, 1.0);
+    float3 face = float3(1.0, 1.0, 1.0);
+    waterShoreOpen();
+    [branch] if (wd.shelter.state.x > 0.0) {
+        shares = waterShelterAt(motionShelterTex, motionShelterSampler, P.xz);
+        waterShoreIn(waterShelterHeight(shares));
+    }
+    [branch] if (wd.surf.x > 0.5) {
+        const float4 shore = waterShoreAt(motionBedTex, motionBedSampler, P.xz);
+        shares *= waterShoals(waterFeels(shore));
+        face = waterFaceAt(shore);
+    } else if (wd.shore.w > 0.5) {
+        shares *= waterShoals(waterBedDepth(motionBedTex, motionBedSampler, P.xz));
+    }
+    const int count = min(int(wd.place.y), 3);
+    const float wide = max(0.3, 2.0 * off * quenchFrame.screen.w / wd.lens.y); // m, a few pixels
+    float2 rest = P.xz;
+    float3 now = float3(0.0, 0.0, 0.0), before = float3(0.0, 0.0, 0.0);
+    [unroll] for (int step = 0; step < 3; ++step) {
+        float3 moved = float3(0.0, 0.0, 0.0);
+        [unroll] for (int c = 0; c < 3; ++c) {
+            const float lod = log2(max(wide * wd.patches[c] * wd.place.z, 1.0));
+            [branch] if (c < count && lod < wd.place.w) {
+                const float3 at = float3(rest * wd.patches[c] + 0.5 / wd.place.z, float(c));
+                moved += shares[c] * (step < 2 ? motionWavesTex.SampleLevel(motionWavesSampler, at, lod).xyz
+                                               : motionBeforeTex.SampleLevel(motionBeforeSampler, at, lod).xyz);
+            }
+        }
+        moved *= float3(face.y, waterFaceGain(face, moved.y), face.y);
+        if (step < 2) {
+            now = moved;
+            if (step == 0) rest = P.xz - moved.xz;
+        } else {
+            before = moved;
+        }
+    }
+    const float4 to = mul(quenchFrame.viewProjStable, float4(P, 1.0));
+    const float4 from = mul(quenchFrame.prevViewProj, float4(P + before - now, 1.0));
+    const float2 v = (to.xy / to.w - from.xy / from.w) * float2(0.5, -0.5);
+    return float4(from.w > 1e-3 ? v : float2(0.0, 0.0), 0.0, 1.0);
 }
 #endif
 
@@ -3731,10 +3798,12 @@ float4 water_stone_fs(FullscreenOut i) : SV_Target0 {
     static const float2 kAround[8] = {float2(1, 0),      float2(-1, 0),    float2(0, 1),       float2(0, -1),
                                       float2(1.7, 1.7),  float2(-1.7, 1.7), float2(1.7, -1.7), float2(-1.7, -1.7)};
     float2 falls = float2(0.0, 0.0); // how the ground falls away there, over the facets of its stones
+    float around = 0.0;              // and how high it stands there on average
     [unroll] for (int k = 0; k < 8; ++k) {
         const float h = -waterBedDepth(stoneBedTex, stoneBedSampler, P.xz + span * kAround[k]);
         low = min(low, h);
         top = max(top, h);
+        around += 0.125 * h;
         if (k < 4) falls -= kAround[k] * (h * 0.5 / span);
     }
     const float off = distance(P, camera);
@@ -3786,30 +3855,31 @@ float4 water_stone_fs(FullscreenOut i) : SV_Target0 {
     const float bare = smoothstep(-0.06, 0.04 + pixel, high - sea);
     const float sheet = (1.0 - smoothstep(-0.05 - pixel, 0.16 + pixel, high + 0.7 * ragged - left.b)) * shore.w * bare;
 
-    // White water on it, in threads down the slope.
+    // White water on it: a torn sheet as long as the wave stands there, and then what still drains out of the joints.
+    // Both run down, in two turns that take over from each other.
     float white = 0.0;
-    [branch] if (sheet > 0.01 && left.r > 0.02) {
+    [branch] if (bare > 0.01 && left.r > 0.02) {
         const float3 down = normalize(float3(falls.x, -dot(falls, falls) - 0.05, falls.y));
-        const float turn = frac(0.45 * quenchFrame.cameraPos.w);
-        float threads = 0.0;
+        const float turn = 0.55 * quenchFrame.cameraPos.w, seen = 1.0 - smoothstep(0.05, 0.16, pixel);
+        float torn = 0.0, web = 0.0;
         [unroll] for (int j = 0; j < 2; ++j) {
-            const float phase = frac(turn + 0.5 * float(j));
-            const float3 p = (P - down * (1.7 * (phase - 0.5)) + float3(0.0, 0.0, 5.7 * float(j))) * 13.0;
-            float v = 0.0;
-            [unroll] for (int m = -2; m <= 2; ++m) v += stoneNoise(p + down * (1.05 * float(m)));
-            threads += 0.2 * v * (1.0 - abs(2.0 * phase - 1.0));
+            const float phase = frac(turn + 0.5 * float(j)), part = 1.0 - abs(2.0 * phase - 1.0);
+            const float3 p = P - down * (1.3 * (phase - 0.5)) +
+                             float3(0.0, 0.0, 5.7 * float(j) + 3.1 * fmod(floor(turn + 0.5 * float(j)), 16.0));
+            torn += part * (0.62 * stoneNoise(p * 2.3) + 0.38 * stoneNoise(p * 6.1 + 7.0));
+            // Lace: the lines along which a noise changes its side.
+            [branch] if (seen > 0.0)
+                web += part * (1.0 - smoothstep(0.03, 0.15, abs(stoneNoise(p * 4.7 + 13.0) - 0.5))) *
+                       (0.45 + 0.55 * stoneNoise(p * 12.0 + 3.0));
         }
-        // From afar the strands of a whole face, a metre wide and some long, are what is left of them to see.
-        const float strand = stoneNoise(float3(P.x * 8.3, P.y * 0.9 + 1.9 * quenchFrame.cameraPos.w, P.z * 8.3));
-        const float face = stoneNoise(float3(P.x * 1.3, P.y * 0.24 + 0.5 * quenchFrame.cameraPos.w, P.z * 1.3)) * 0.42 +
-                           stoneNoise(float3(P.x * 3.1, P.y * 0.55 + 1.1 * quenchFrame.cameraPos.w, P.z * 3.1)) * 0.30 +
-                           lerp(strand, 0.5, smoothstep(0.05, 0.11, pixel)) * 0.28;
-        threads = lerp(saturate(0.5 + 2.4 * (threads - 0.5)), saturate(0.40 + 2.3 * (face - 0.5)),
-                       smoothstep(0.012, 0.05, pixel));
-        // Dense where the sheet is thick, strands higher up, and steep faces shed it at once.
+        web = lerp(0.22, web, seen);
+        // Lower than the stones around it: a joint.
+        const float joint = smoothstep(0.03, 0.40, around - high);
         const float under = saturate((left.b - high) / (0.25 + 0.6 * max(left.b, 0.0)));
-        const float body = saturate(left.r) * (0.30 + 0.70 * under) * (0.55 + 0.45 * saturate(N.y));
-        white = sheet * smoothstep(1.00 - 0.95 * body, 1.62 - 0.80 * body, threads + 0.7 * (broad - 0.5)) * 0.92;
+        const float body = saturate(left.r) * (0.45 + 0.55 * under) * (0.60 + 0.40 * saturate(N.y)) + 0.30 * joint;
+        const float thrown = smoothstep(0.98 - 0.95 * body, 1.30 - 0.90 * body, torn + 0.30 * web);
+        const float drains = joint * smoothstep(0.30, 0.75, left.r + 0.9 * (torn - 0.5)) * (0.35 + 0.65 * web);
+        white = saturate(max(sheet * max(thrown, 0.55 * web * saturate(1.6 * left.r)), shore.w * bare * wet * drains)) * 0.95;
     }
 
     const float4 fog = fogAt(P, camera);

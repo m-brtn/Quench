@@ -2,7 +2,8 @@
 
 // The water that blows throw into the air (Scene::burstWater, Scene::setWaterSurf; docs/water.md, "Surf on rocks and
 // walls"): each burst is a march through a box around it and a number of drops, both found from the burst's age alone.
-// Drawn after TAA and upscaling, before the rain.
+// The marches are added up in targets of half the image's size and shaded once. Drawn after TAA and upscaling, before
+// the rain.
 
 #include "shaders/SurfUniforms.h"
 
@@ -14,8 +15,11 @@
 
 #include <glm/glm.hpp>
 
+#include <array>
 #include <cstdint>
+#include <future>
 #include <span>
+#include <vector>
 
 namespace quench::render::detail {
 
@@ -26,7 +30,7 @@ public:
 
     // False when a pipeline or the noise could not be made (logged): no bursts.
     bool init(gpu::Device& device, gpu::TextureFormat hdrFormat, std::uint32_t& pipelines);
-    bool ready() const { return static_cast<bool>(m_burstPipeline); }
+    bool ready() const { return static_cast<bool>(m_sumPipeline); }
 
     struct Frame {
         gpu::TextureRef image{}; // the frame after TAA and upscaling
@@ -39,6 +43,7 @@ public:
         double time = 0.0;
         glm::vec3 wind{0.0f}; // m/s, some metres over the water
         float white = 0.9f;   // of the foam on the sea
+        glm::vec3 absorption{0.42f, 0.063f, 0.019f}; // of the sea's water (1/m)
         float strength = 1.0f;
         Water quality = Water::Medium;
         gpu::TextureSamplerBinding shadowMap, weatherMaps;
@@ -49,16 +54,21 @@ public:
     // Outside passes: the bursts in view, the far ones first. Returns the image that holds them.
     gpu::TextureRef draw(gpu::CommandBuffer& commands, const Frame& frame, std::span<const WaterBurst> bursts,
                          const shader::FrameUniforms& fu, RenderStats& stats);
-    void release() { m_image = {}; }
+    void release() {
+        m_image = {};
+        m_sums = {};
+    }
 
 private:
     bool makeNoise(gpu::CommandBuffer& commands);
 
     gpu::Device* m_device = nullptr;
-    gpu::GraphicsPipeline m_burstPipeline, m_dropPipeline;
-    gpu::Sampler m_sampler; // repeat, trilinear
+    gpu::GraphicsPipeline m_sumPipeline, m_shadePipeline, m_dropPipeline;
+    gpu::Sampler m_sampler, m_clamp; // trilinear, repeating and clamped
     gpu::Texture m_noise;
     gpu::Texture m_image; // the frame, when TAA keeps its own
+    std::array<gpu::Texture, 4> m_sums; // the bursts added up, at half the image's size
+    std::future<std::vector<float>> m_fields; // of the noise, before it is uploaded
     bool m_noiseFailed = false;
 };
 

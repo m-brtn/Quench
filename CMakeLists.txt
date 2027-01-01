@@ -483,12 +483,13 @@ if(NOT QUENCH_HEADLESS)
         ENTRIES water_spectrum_cs:compute water_fft_cs:compute water_resolve_fs:fragment water_copy_fs:fragment
                 water_bed_fs:fragment water_shore_rows_fs:fragment water_shore_fs:fragment
                 water_wake_fs:fragment water_trail_fs:fragment water_surf_fs:fragment water_stone_fs:fragment
-                water_under_fs:fragment water_near_fs:fragment
+                water_under_fs:fragment water_near_fs:fragment water_motion_fs:fragment
                 water_light_vs:vertex water_light_fs:fragment
                 water_vs:vertex water_fs:fragment water_hull_fs:fragment water_bounded_fs:fragment)
     # The water that blows throw into the air (Scene::burstWater): the sheet's march and its drops.
     quench_add_shaders(quench_render NAME render_surf SOURCE src/render/shaders/surf.hlsl
-        ENTRIES surf_burst_vs:vertex surf_burst_fs:fragment surf_drop_vs:vertex surf_drop_fs:fragment)
+        ENTRIES surf_burst_vs:vertex surf_sum_fs:fragment surf_shade_fs:fragment
+                surf_drop_vs:vertex surf_drop_fs:fragment)
     # Ray tracing (gpu::Caps::rayTracing): the rayquery entries need DXC (cmake/QuenchDxc.cmake); without it the sets
     # have the other entries only and the renderer uses the shadow maps and the sky's light.
     quench_add_shaders(quench_render NAME render_raytrace SOURCE src/render/shaders/raytrace.hlsl

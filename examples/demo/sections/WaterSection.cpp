@@ -1515,9 +1515,9 @@ public:
             // One blow on the mound, as hard as it is told (m/s).
             const float wave = *number * *number / 30.f;
             if (m_scene)
-                m_scene->burstWater({.position = {SteepCoast::centre.x - 4.6f, 0.f, SteepCoast::centre.y + 22.f},
+                m_scene->burstWater({.position = {SteepCoast::centre.x - 6.3f, 0.f, SteepCoast::centre.y + 22.f},
                                      .out = {-1.f, 0.f},
-                                     .way = glm::normalize(glm::vec3(0.22f, 1.f, 0.05f)),
+                                     .way = glm::normalize(glm::vec3(0.12f, 1.f, 0.05f)),
                                      .halfLength = 1.2f + 0.9f * wave,
                                      .speed = *number,
                                      .volume = 0.22f * wave * wave * (1.2f + 0.9f * wave),
