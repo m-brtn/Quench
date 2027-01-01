@@ -512,7 +512,7 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
         };
         const float reach_ = 1.4f * fast * f.x, top = reach_ - f.y;
         if (top > -0.3f)
-            add(wind * (0.35f * std::max(age - f.x, 0.0f)), reach_, f.y, 1.6f * spread, 1.1f * (half + kFan * reach_));
+            add(wind * (0.1f * (age - flightOf(kSheetDrag, age).x)), reach_, f.y, 1.6f * spread, 1.1f * (half + kFan * reach_));
         if (low.x > high.x) continue;
         low.y = std::max(low.y, -0.5f);
 

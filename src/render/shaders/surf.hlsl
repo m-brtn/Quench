@@ -171,8 +171,8 @@ struct DropVaryings {
     float2 at : TEXCOORD0;                   // from its middle to its rim (1)
     nointerpolation float4 much : TEXCOORD1; // x: the white at its heart (optical depth), y: how much light it gets, z: how
                                              // far ahead of the eye (m), w: how near to the eye it is for its place (m)
-    nointerpolation float4 tile : TEXCOORD2; // xy: its tile in the sheet of drops, z: 1: a clump of them, 0: one alone or a
-                                             // puff, w: over what depth it goes into what stands behind it (m)
+    nointerpolation float4 tile : TEXCOORD2; // xy: its tile in the sheet of drops, z: from 1: a clump of them, and how far it
+                                             // has thinned out, 0: one alone, -1: a puff, w: over what depth it goes into what stands behind it (m)
     nointerpolation float2 turn : TEXCOORD3; // of its tile, the cosine and the sine; its length: how deep it is (m)
 };
 #endif
@@ -261,7 +261,9 @@ DropVaryings surf_drop_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     const float opens = f.x / far_;
     const float light = puff ? 0.6 * e.w * e.w : single ? 0.0 : 0.15 * e.w;
     const float3 foot = burst.fan.w * float3(0.0, sin(burst.fan.x), cos(burst.fan.x));
-    const float3 blown = burst.wind.xyz * (lerp(0.35, 1.0, light) * max(age - f.x, 0.0));
+    // The wind hardly moves it: before a wall the air stands, and what is thrown there is heavy. With the whole wind the
+    // burst slid aside in one piece as it fell.
+    const float3 blown = burst.wind.xyz * (lerp(0.04, 0.22, light) * (age - flightOf(burst.launch.y, age).x));
     const float3 d0 = float3(line_ * burst.wind.w, 0.0, 0.0) + way + float3(burst.launch.z, 0.0, 0.0);
     float3 at = float3(line_ * half_, 0.0, 0.0) + d0 * (speed * f.x) - foot + blown + own * opens;
     at.y -= f.y * (1.0 - 0.5 * light);
@@ -276,7 +278,7 @@ DropVaryings surf_drop_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     if (ahead < 0.4) return v;
     // How wide it is, and how white for that. A puff grows, and never hides what is behind it alone: no ball is seen.
     const float mean = burst.net.y, pull = smoothstep(0.0, 0.7, t);
-    float radius = mean * (0.45 + 0.95 * e.w * e.w) * lerp(0.8, 1.2, pull), much;
+    float radius = mean * (0.45 + 0.95 * e.w * e.w) * lerp(0.8, 1.7, smoothstep(0.1, 1.0, t)), much;
     if (puff) radius = mean * (0.6 + 0.9 * e.w) * lerp(0.7, 2.1, pull) * lerp(1.15, 0.5, up * up);
     if (single) radius = min(0.005 * pow(max(e.w, 1e-2), -0.6), 0.028);
     const float rim = max(radius, 1.1 * pixel);
@@ -285,7 +287,7 @@ DropVaryings surf_drop_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     else much = 1.5 * radius * radius / (rim * rim);
     // The spray is gone before the last drops are down.
     much *= (puff ? 1.0 - smoothstep(0.45, 1.05, t + 0.25 * up) : 1.0) * smoothstep(0.0, 0.03, age);
-    v.tile = float4(floor(float2(8.0 * e.x, 4.0 * e.y)), puff ? -1.0 : single ? 0.0 : 1.0, puff ? 0.5 * rim + 0.05 : 0.04);
+    v.tile = float4(floor(float2(8.0 * e.x, 4.0 * e.y)), puff ? -1.0 : single ? 0.0 : 1.0 + 0.55 * smoothstep(0.25, 1.0, t), puff ? 0.5 * rim + 0.05 : 0.04);
     sincos(2.0 * QUENCH_PI * e.z, v.turn.y, v.turn.x);
     v.turn *= radius;
     // Against the middle of the sheet at its height.
@@ -328,7 +330,8 @@ float4 surf_drop_fs(DropVaryings v) : SV_Target0 {
         const float level = log2(max(max(length(ddx(v.at)), length(ddy(v.at))) * 63.0, 1.0));
         const float2 drops = dropTex.SampleLevel(
             dropSampler, (v.tile.xy + 0.5 + at * (0.5 * 126.0 / 128.0)) * float2(1.0 / 8.0, 1.0 / 4.0), min(level, 5.0)).rg;
-        much = drops.x * 4.0;
+        // On the way the drops of a clump go apart and thin out.
+        much = max(drops.x - (v.tile.z - 1.0), 0.0) * 4.0;
         nearer += deep * (2.0 * drops.y - 1.0);
     }
     const float white = v.much.x * much *
