@@ -1850,18 +1850,21 @@ float3 cloudScatter(CloudBody b, float density, float2 xz, float alt, float4 col
             const float2 rolls = QUENCH_CLOUD_CUT - detailTex.SampleLevel(detailSampler, p, 0.0).bg;
             hang = 0.75 * rolls.x + 0.35 * rolls.y;
         }
-        // Wisps alone draw long streaks overhead. Give rounder folds the same weight.
-        // Cut obliquely to avoid a level slice repeating every two kilometres. Blend
-        // the light of fixed slices so changes of weather cannot slide the folds.
+        // The wisps read as long streaks overhead. Keep them on the far banks and let
+        // smaller, rounder folds show nearby. Slanted slices avoid a visible repeat.
+        // Blend the readings so neither the camera nor the weather slides the folds.
         [branch] if (wet > 0.0) {
-            const float2 slant = float2(0.37, -0.53);
-            float3 q = p * float3(1.92, 0.64, 1.92);
-            q.y += dot(q.xz, slant);
-            const float2 body = shapeTex.SampleLevel(shapeSampler, q, 0.0).br;
-            const float folds = 0.061 * cloudDeviations(lerp(body.x, body.y, 0.4));
-            p.y += dot(p.xz, slant) + 0.12 * b.broad;
+            const float farBank = smoothstep(3350.0, 6200.0, distance);
+            float folds = 0.0;
+            [branch] if (farBank < 1.0) {
+                float3 q = p * float3(2.83, 0.72, 2.83);
+                q.y += dot(q.xz, float2(0.37, -0.53));
+                const float2 body = shapeTex.SampleLevel(shapeSampler, q, 0.0).br;
+                folds = 0.057 * cloudDeviations(lerp(body.x, body.y, 0.45));
+            }
+            p.y += dot(p.xz, float2(0.37, -0.53)) + 0.12 * b.broad;
             const float2 wisps = QUENCH_CLOUD_CUT - detailTex.SampleLevel(detailSampler, p, 0.0).rg;
-            hang = lerp(hang, 0.5 * (folds + 0.14 * wisps.x + 0.22 * wisps.y), wet);
+            hang = lerp(hang, lerp(folds, 0.14 * wisps.x + 0.22 * wisps.y, 0.2 + 0.8 * farBank), wet);
         }
         fold = exp2(3.4 * hang * closed * (1.0 - b.heaped) * (1.0 - smoothstep(9000.0, 30000.0, distance)));
     }

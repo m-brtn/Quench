@@ -427,8 +427,9 @@ with a mix of both between the types.
   a kilometre or two across with smaller ones among them, thick in their middles and thin along the seams. From a cover
   of 0.8 on its gaps close. A closed deck ends upward in swells of a kilometre and more, never at one height.
   In steady precipitation over the sea those bright seams fade. A slanted slice of the moving shape noise lowers
-  the base in patches. Broad banks filter the light. The folds below come equally from a finer slice of the
-  shape noise and the wisps in the detail volume. The blend follows the column even when an aircraft crosses the freezing
+  the base in patches. Broad banks filter the light. Nearby the folds below come mostly from a finer slice
+  of the shape noise. From 3.35 to 6.2 km they give way to the wisps of the detail volume.
+  The blend follows the column even when an aircraft crosses the freezing
   level. Dry rolls, individual showers under heaps and the storm bank keep their own shapes.
 - **The air cuts into the flanks**, as deep as a hundred metres and more: round billows with shallow creases between
   them on a growing cloud, torn wisps under its base and all over a dissolving one. Smaller billows sit on the crowns of
