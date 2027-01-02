@@ -36,15 +36,15 @@ struct Detail {
     float puffs;          // of one burst
 };
 
-constexpr float kDeep = 3.6f;  // how deep the drops of a burst are for the light, on the mean
-constexpr float kVeil = 1.3f;  // and its puffs
+constexpr float kDeep = 3.0f;   // how deep the drops of a burst are for the light, on the mean
+constexpr float kVeil = 1.3f;   // and its puffs
 constexpr float kLayers = 5.0f; // puffs over each other, on the mean
 
 Detail detailOf(Water quality) {
     switch (quality) {
-    case Water::Low: return {16, 8000.0f, 30000.0f, 1500.0f};
-    case Water::High: return {48, 90000.0f, 300000.0f, 6000.0f};
-    default: return {32, 36000.0f, 130000.0f, 3000.0f};
+    case Water::Low: return {16, 8000.0f, 16000.0f, 1200.0f};
+    case Water::High: return {48, 45000.0f, 110000.0f, 4500.0f};
+    default: return {32, 20000.0f, 45000.0f, 2000.0f};
     }
 }
 
@@ -498,7 +498,7 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
         u.launch = glm::vec4(fast, kSheetDrag, leanAlong, takes);
         u.wind = glm::vec4(wind, kFan);
         u.sums = glm::vec4(float(half_.x), float(half_.y), 1.0f / float(half_.x), 1.0f / float(half_.y));
-        // It tears while it falls: its life is the time that the top of its lobes is in the air.
+        // It tears while it falls: its life is the time that the top of its tongues is in the air.
         const float life = std::clamp(2.0f * 0.85f * fast * std::max(std::sin(climbs), 0.3f) / kGravity, 0.45f, 4.5f);
         u.fan = glm::vec4(climbs, spread, life, under);
 
@@ -563,15 +563,17 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
         const float covers =
             (2.0f * half + 2.0f * kFan * stood) * std::max(1.3f * stood * std::max(std::sin(climbs), 0.4f), 0.3f);
         const float metre = focal / std::max(d.away, 1.0f);
-        // A drop is as fine as a pixel, down to a centimetre, and there are as many as it takes to be so white together.
-        // From afar finer yet: a small burst there is a few pixels high, and drops of a whole pixel each were white dots.
-        const float finest = std::max(0.55f / metre, 0.010f);
+        // A drop is as fine as a pixel, down to a centimetre, and there are as many as it takes to be so white
+        // together. Where a burst is a few pixels high they are finer yet: drops of a whole pixel each were white dots.
+        const float fine = glm::mix(0.55f, 1.0f, std::clamp((stood * metre - 30.0f) / 60.0f, 0.0f, 1.0f));
+        const float finest = std::max(fine / metre, 0.010f);
         u.net.x = glm::clamp(kDeep * 3.0f * covers / (1.5f * 3.14159f * finest * finest), 1200.0f, detail.most);
         u.net.w = covers;
         u.field = u.target;
-        // The cells of its net are some to the height of the sheet, its lobes some a third of it wide.
+        // The cells of its net are some to its height, its tongues a seventh of it apart.
         u.look = glm::vec4(frame.white, std::clamp(0.30f * stood, 0.25f, 1.1f),
-                           std::clamp(std::round(2.0f * half / std::clamp(0.13f * stood, 0.15f, 0.9f)), 7.0f, 40.0f), -deepOf(fast));
+                           std::clamp(std::round(2.0f * half / std::clamp(0.13f * stood, 0.15f, 0.9f)), 7.0f, 40.0f),
+                           -deepOf(fast));
         drawn.push_back(d);
     }
     if (drawn.empty() || !makeNoise(commands) || !makeClumps(commands)) return image;
@@ -658,7 +660,8 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
             u.net.y = std::max({0.15f, 1.2f / metre, std::sqrt(kLayers * u.net.w / (u.net.x * 3.14159f))});
             // The fewer pixels high a burst is, the more of it is what the eye cannot part into drops.
             const float pixels = u.fan.z * u.launch.x * 0.42f * 2.0f * metre;
-            u.net.z = kVeil * (1.0f + 1.1f * std::clamp(1.5f - pixels / 60.0f, 0.0f, 1.0f)) * 3.0f * u.net.w / (u.net.x * 3.14159f);
+            u.net.z = kVeil * (1.0f + 1.1f * std::clamp(1.5f - pixels / 60.0f, 0.0f, 1.0f)) * 3.0f * u.net.w /
+                      (u.net.x * 3.14159f);
             u.field = {1.0f, 0.0f, u.sums.z, u.sums.w};
             u.view.y = 0.5f * focal;
             pass.pushUniforms(kVertex, 1, u);
@@ -680,8 +683,8 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
         pass.bindSamplers(kFragment, 0, read);
         for (const Drawn& d : drawn) {
             shader::SurfUniforms u = d.u;
-            // Clumps of some pixels make most of the body, where that is small beside the burst. Their own drops are the
-            // fine ones then. The rest of the white is single drops.
+            // Clumps of some pixels make most of the body, where that is small beside the burst. Their own drops are
+            // the fine ones then. The rest of the white is single drops.
             const float metre = focal / std::max(d.away, 1.0f), radius = std::max(0.07f, 8.0f / metre);
             const float stood = u.fan.z * u.launch.x * 0.42f;
             const float clumped = 0.78f * std::clamp(2.0f - radius / (0.045f * stood), 0.0f, 1.0f);

@@ -680,16 +680,21 @@ the flume's there.
   to some ten thousand a burst. Each has a number, from which follow its place on the struck line, the moment it leaves the
   stone and its velocity, and it flies on that one path until it is in the sea or behind a stone, however far the trough lies
   under the crest that struck. Nothing appears or fades in
-  the air, and nothing is stored. The numbers fill the line and the directions evenly, and smooth fields over them make the
-  broad lobes, each leaning to a side of its own so that the water opens like a crown, the points of the lip and the net of
-  holes that opens as the sheet grows. Towards the ends of the line the blow dies away. So any first thousand drops show the
+  the air, and nothing is stored.
+  The water goes up in tongues. Each has its foot on the line, its own way, speed and width. One stands highest and the others
+  fall off to both sides of it. Between them the crest only slops. A tongue is thick at the foot and ends in single drops at its
+  rim and its tip, and holes open in it as it grows. The numbers of the drops fill it evenly, so any first thousand show the
   same water as all of them, and their count follows the size on the screen without a jump.
-  Two kinds are added up and shaded once, with the sun and its shadows, the clouds' shadow, the sky's light and the haze. Soft
-  puffs at half the image's size are the white body. It falls as it rose, in one piece, its tongues thinner than its foot.
-  Where its puffs grow few it ends at a rim of its own and tears there, for a fade would leave mist behind. Clumps of a few
-  dozen fine drops and single drops, at the full size, stand at that rim. On the way down they break up into ever finer ones
-  and go over into the body, and so do those finer than a pixel. Before a wall the air stands, so the wind carries the drops
-  only a little and the finest spray a fifth of its way.
+  The body is made of the drops themselves, as fine as a pixel at every distance. Until 2027-01-02 it was made of soft round
+  puffs, which looked like steam from nearby and like blurred balls from afar. Close by most drops come in clumps of some
+  hundred and fifty out of a sheet, and single ones stand between those. A thin veil of puffs at half the image's size is the
+  finest spray, more of it where a burst is only few pixels high. Each drop is lit by the side of its tongue and of its strand on
+  which it flies, then all is shaded once, with the sun and its shadows, the clouds' shadow, the sky's light and the haze. Before
+  a wall the air stands, so the wind carries the drops only a little and the finest spray a fifth of its way.
+- **White water before the stone stands in heaps.** Water that has just been thrown about boils in domes of some metres with
+  lumps on them, which change within seconds: the surface rises and sinks there by up to some decimetres with the height of the
+  sea, and its foam takes the light by them. The pattern of that foam is filtered by the width of a pixel rather than by its
+  length, which from a boat is many times as long. By the length it was one smooth sheet.
 - **The path tracer** shows bursts in its live frame only. A mean that converges stays free of them, as of rain and particles.
 
 A game can throw up water of its own, for a hull that lands or a rock that falls:
@@ -705,17 +710,17 @@ scene.burstWater({.position = {at.x, sea.level, at.z}, // the middle of the stru
 `time` is the moment of the blow on `View::time`'s clock, by default the next frame's. The looks follow from these numbers, the
 `seed` and the age alone. Of more than 64 in the air the oldest are forgotten. It needs no steep shore and no `Surf`.
 
-The lobes and the net come from a noise of 64 x 64 x 64 texels. The renderer makes it in pieces of about a millisecond a frame, 94 of
+The net comes from a noise of 64 x 64 x 64 texels. The renderer makes it in pieces of about a millisecond a frame, 94 of
 them, from the first frame with a steep shore in reach on. Water that flies before it is ready (a burst without any shore) has
 the rest made at once, up to 0.1 s.
 
 | `RenderSettings::water` | The surf map, texels per side | Bursts in a frame | Puffs of a burst | Drops of a burst, of a frame |
 |---|---|---|---|---|
-| `Low` | 256 | 16 | 3,000 | 3,000, 20,000 |
-| `Medium` | 512 | 32 | 8,000 | 20,000, 120,000 |
-| `High` | 768 | 48 | 15,000 | 50,000, 300,000 |
+| `Low` | 256 | 16 | 1,500 | 8,000, 20,000 |
+| `Medium` | 512 | 32 | 3,000 | 24,000, 70,000 |
+| `High` | 768 | 48 | 6,000 | 50,000, 150,000 |
 
-Those are the most of a burst that fills the image. One of 100 pixels takes some hundred.
+Those are the most of a burst that fills the image. One of 100 pixels takes some thousand.
 
 `RenderStats::waterSurf` and `waterBursts` say what was drawn.
 
@@ -736,7 +741,8 @@ part of the bed changes its level of detail.
 
 ### What surf leaves out
 
-- **Nobody has judged it in a window yet.** It was looked at in offscreen films, frame by frame beside photographs.
+- **Nobody has judged the bursts of tongues and the heaps in a window yet.** They were looked at in offscreen stills and films
+  beside photographs.
 - **The depth at the foot decides how high a blow throws, not whether there is one.** In deep water before a wall a real sea
   mostly rises and sinks without a burst (EurOtop: below `h² / (Hs L)` of 0.23 some waves hit). Here the steepness of the front
   alone decides.
@@ -745,7 +751,7 @@ part of the bed changes its level of detail.
 - The waves that the stone sends back add to the height and bring no second set of crests.
 - The view from under the water and the sea that rays meet read the plain depth of the bed.
 - In a bounded water there is no surf, and its surface has no motion vectors.
-- The foam lies on the water, without a relief of its own.
+- The heaps of the white water are in the picture only: `water::Surface` does not know them.
 - The collar of shores farther off than `reach` ends with the surf. Raise `reach` where a camera looks at far rocks from the
   open sea.
 - The speed, the volume and the foam's life are estimates.

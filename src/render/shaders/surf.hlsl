@@ -6,18 +6,23 @@
 // seconds, a drop thrown with v has flown v (1 - exp(-k t)) / k and fallen g / k (t - (1 - exp(-k t)) / k). It flies on
 // until it is under the sea or behind a stone, where the depth hides it. So nothing comes or goes in the air.
 //
-// Thrown water is no cloud of dust: what flies side by side left the stone side by side. The numbers of the drops fill
-// the line and the velocities evenly (a low-discrepancy sequence), and what makes a splash of them are smooth fields over
-// those: broad lobes, points in the lip, and a pull that draws the water from the middle of its cells to their seams as
-// it opens. So it tears into a net and into tongues, all in one piece. Any first thousand drops show the same water as all
-// of them, so their count may follow the distance.
+// Thrown water is no cloud: it goes up in tongues. Each has a foot on the line, a way, a speed and a width of its own, one
+// stands highest and the others fall off to both sides of it, and between them the crest only slops. Most of the water of a
+// tongue is slow and near its middle, so it is thick at the foot and ends in single drops at its rim and its tip. A pull of
+// two sizes draws the water from the middle of its cells to their seams as it opens, so holes and strands come in it. The
+// numbers fill all that evenly (a low-discrepancy sequence): any first thousand drops show the same water as all of them, and
+// their count may follow the distance.
 //
-// Two kinds are drawn, added up in two targets and shaded once:
+// What makes it look like water are the drops: they are as fine as a pixel at every distance. A body of soft round puffs,
+// however many, is steam from nearby and a blurred ball from afar. Two kinds are drawn, added up in two targets and shaded
+// once:
 //
-//   puffs, at half the image's size: spray too fine for the eye, the white body. None hides much alone.
-//   drops, at its full size: clumps of some dozen of them out of a sheet that is made once (Surf.cpp), and single ones.
-//     The finer they are the more there are of them, as where a thrown sheet breaks up into threads and those into drops
-//     (Watanabe and Ingram 2016, https://doi.org/10.1098/rspa.2016.0423). They show at the rim, before what is dark.
+//   drops, at the image's full size: the body, the rim and the tips. Close by most of the body are clumps of some hundred
+//     and fifty of them out of a sheet that is made once (Surf.cpp), and single ones stand between those. From afar all are
+//     single. The finer they are the more there are of them, as where a thrown sheet breaks up into threads and those into
+//     drops (Watanabe and Ingram 2016, https://doi.org/10.1098/rspa.2016.0423).
+//   puffs, at half its size: the finest spray, a thin veil in the heart of the tongues. A burst that is few pixels high has
+//     more of it, for there the eye cannot part the water into drops.
 //
 //   surf_drop_vs/surf_drop_fs: both (3 vertices each). x: white, as an optical depth, y: z by its light, z: x by how near
 //                              to the eye it is in the burst, w: x by its distance
@@ -51,17 +56,6 @@ float2 sheetFlight(float t) { return flightOf(burst.launch.y, t) + float2(burst.
 
 // The line does not spring at once: the crest runs along it, from one end to the other.
 float startOf(float x) { return burst.launch.w * (0.5 + 0.5 * x); }
-
-// The broad lobes of the sheet, some a third of its height wide: how the fastest water at a place on the line (m from
-// its middle) and in a direction (rad) compares with the fastest of all, and which way the sheet leans there
-// (-0.5..0.5).
-float2 lobesAt(Texture3D<float4> noise, SamplerState s, float side, float climb, float u) {
-    const float number = burst.out_.w * 0.37;
-    const float2 n =
-        noise.SampleLevel(s, float3(burst.look.z * side + 0.3 * number, 0.55 * climb + 0.11, 0.35 * u + number), 2.6).rg -
-        0.5;
-    return float2(clamp(0.74 + 2.0 * n.x + 0.8 * n.y, 0.36, 1.0), 1.25 * n.y);
-}
 
 // The noise repeats. Cut at an odd angle to its axes it does so nowhere in the image.
 static const float3x3 kAskew = {0.38634, -0.18297, 0.90403,
@@ -194,13 +188,12 @@ float4 chance(uint n) {
 // them, no farther than `far` of that size. So holes open in it, and what was between them are the strands of a net.
 float3 drawn(float3 at, float size, float far) {
     const float3 p = mul(kAskew, at) / (4.0 * size) + 0.173 * burst.out_.w;
-    const float h = 1.0 / 16.0;
-    const float3 g = float3(noiseTex.SampleLevel(noiseSampler, p + float3(h, 0.0, 0.0), 2.0).r -
-                                noiseTex.SampleLevel(noiseSampler, p - float3(h, 0.0, 0.0), 2.0).r,
-                            noiseTex.SampleLevel(noiseSampler, p + float3(0.0, h, 0.0), 2.0).r -
-                                noiseTex.SampleLevel(noiseSampler, p - float3(0.0, h, 0.0), 2.0).r,
-                            noiseTex.SampleLevel(noiseSampler, p + float3(0.0, 0.0, h), 2.0).r -
-                                noiseTex.SampleLevel(noiseSampler, p - float3(0.0, 0.0, h), 2.0).r);
+    // The slope from the four corners of a tetrahedron around the place.
+    const float2 h = float2(1.0, -1.0) / 16.0;
+    const float3 g = h.xyy * 8.0 * noiseTex.SampleLevel(noiseSampler, p + h.xyy, 2.0).r +
+                     h.yyx * 8.0 * noiseTex.SampleLevel(noiseSampler, p + h.yyx, 2.0).r +
+                     h.yxy * 8.0 * noiseTex.SampleLevel(noiseSampler, p + h.yxy, 2.0).r +
+                     h.xxx * 8.0 * noiseTex.SampleLevel(noiseSampler, p + h.xxx, 2.0).r;
     return mul(g, kAskew) * (-far * size / (length(g) + 0.10));
 }
 
@@ -242,7 +235,7 @@ DropVaryings surf_drop_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     const float time = burst.place.w, life = burst.fan.z, half_ = burst.out_.z;
     // Puffs are the finest spray, a thin veil. Close by the first of the rest are clumps of many drops, the body. Single drops
     // stand between them, at the rims and at the tips. From afar all of them are single.
-    const bool puff = burst.field.x > 0.5, clump = !puff && float(iid) < burst.field.y, single = !puff && !clump;
+    const bool puff = burst.field.x > 0.5, clump = !puff && float(iid) < burst.field.y;
     // A fifth of the water has no tongue: it slops up all along the line.
     const bool low = iid % 5u == 2u;
 
@@ -274,12 +267,19 @@ DropVaryings surf_drop_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     const float far_ = sheetFlight(0.45 * life).x;
     const float3 start = float3(foot_ * half_, 0.0, 0.0), there = start + way * (speed * far_);
     const float size = burst.look.y;
-    const float3 big = drawn(there, size, 0.50), small_ = drawn(there + 7.7, 0.36 * size, 0.50);
+    const float opens = f.x / far_;
+    // What lies deep under the sea by now no pull brings back.
+    if (way.y * speed * f.x - burst.fan.w * sin(burst.fan.x) - f.y + size * opens + 0.3 < burst.look.w) return v;
+    const float3 big = drawn(there, size, 0.50);
+    float3 small_ = 0.0;
+    // From afar the finer holes are smaller than some pixels.
+    [branch] if (0.36 * size * burst.view.y > 5.0 * distance(burst.place.xyz, quenchFrame.cameraPos.xyz))
+        small_ = drawn(there + 7.7, 0.36 * size, 0.50);
     float3 own = big + small_;
     // The air takes the finest apart.
     const float fine = frac(e.w * 7.0);
     own += (e.xyz + chance(iid + 77777u).xyz - 1.0) * size * (puff ? 0.20 : 0.05 + 0.35 * fine * fine * fine);
-    const float opens = f.x / far_, light = puff ? 0.6 * e.w * e.w : 0.12 * e.w;
+    const float light = puff ? 0.6 * e.w * e.w : 0.12 * e.w;
     const float3 sunk = burst.fan.w * float3(0.0, sin(burst.fan.x), cos(burst.fan.x));
     // The wind hardly moves it: before a wall the air stands, and what is thrown there is heavy. With the whole wind the
     // burst slid aside in one piece as it fell.
