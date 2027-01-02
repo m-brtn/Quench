@@ -3,12 +3,17 @@
 //
 // Thrown water is no cloud: it goes up in tongues. Each has a foot on the struck line, a way, a speed and a width of its
 // own, one stands highest and the others fall off to both sides of it, and between them the crest only slops. Each tongue is
-// a card, some dozen to two dozen of them a burst. Its picture comes from a sheet that is made once, drop by drop
-// (Surf.cpp): what games do with the frames of a simulation, but without frames. A tile of the sheet holds the velocities
-// of a tongue's water. With a drag of k a drop thrown with v has flown v (1 - exp(-k t)) / k after t seconds and
-// fallen g / k (t - (1 - exp(-k t)) / k). Only the first of these depends on the drop, and by v alone. So a tile that grows
-// with (1 - exp(-k t)) / k and sinks by the fall moves every drop on its own true path. Nothing is stored or stepped, and
-// nothing comes or goes in the air: the water flies until it is under the sea or behind a stone, where the depth hides it.
+// a card, some dozen to two dozen of them a burst. What moves on a card are velocities: with a drag of k a drop thrown with
+// v has flown v (1 - exp(-k t)) / k after t seconds and fallen g / k (t - (1 - exp(-k t)) / k). Only the first of these
+// depends on the drop, and by v alone. So a card that grows with (1 - exp(-k t)) / k and sinks by the fall moves every
+// place on it along the true path of the water there.
+//
+// No picture is drawn larger with it. A picture that grows with the tongue loses its detail and becomes a blurred little cloud.
+// A sheet that is made once (Surf.cpp) only tells where a tongue has water and how it is lit. What one sees are single
+// drops, worked out at each pixel: each has its place on the card, and a width in metres that stays. Close together at
+// the stone they are one white body, and as the tongue grows they part, more and more of them, with edges as sharp as a
+// pixel at every distance. Nothing is stored or stepped, and nothing comes or goes in the air: the water flies until it is
+// under the sea or behind a stone, where the depth hides it.
 //
 //   surf_card_vs: a tongue's card, turned about its way to the eye (6 vertices each)
 //   surf_card_fs: its water, lit by the sun and its shadows, the clouds' shadow, the sky and the haze
@@ -27,17 +32,17 @@ cbuffer SurfBlock : QUENCH_UNIFORM(1) {
 
 static const float kGravity = 9.81;
 // The sheet (Surf.cpp, SurfRenderer::Sheet has the same numbers).
-static const float2 kTiles = float2(6.0, 4.0), kTile = float2(128.0, 256.0);
-static const float kGrainCells = 24.0, kGrainTexels = 256.0;
+static const float kTiles = 6.0;
+static const float2 kTile = float2(128.0, 256.0);
 static const float kLow = 0.06, kTop = 1.10; // what a tile holds under the foot and up to over the tip, of a tongue's height
-static const float kDropFirst = 0.0150, kDropStep = 1.640; // the radius of the drops in the first row, and how much finer the next is
 
 struct CardVaryings {
     float4 position : SV_Position;
     float4 at : TEXCOORD0;                   // xy: the place in the tile (0..1), z: how far ahead of the eye (m), w: up the tongue (0..1)
     float3 world : TEXCOORD1;
-    nointerpolation float4 tile : TEXCOORD2; // x: the tongue in the sheet, y: the row, z: what has gone of the water, w: how much wider it is than its tile, under 0 mirrored
-    nointerpolation float4 sun : TEXCOORD3;  // xyz: across the card, up it and out of it, w: how often the grain repeats over its height
+    nointerpolation float4 tile : TEXCOORD2; // x: the tongue in the sheet, y: how much of its water there is, z: how wide the card is to its height, w: 1 or -1 mirrored
+    nointerpolation float4 sun : TEXCOORD3;  // xyz: across the card, up it and out of it, w: how far the tongue is torn, 0 to 1
+    nointerpolation float4 drops : TEXCOORD4; // x: the finest drops' cells over the card's height, y: their radius in such cells now, z: that radius (m), w: a number of the tongue's own
 };
 
 #if defined(QUENCH_ENTRY_surf_card_vs)
@@ -63,6 +68,7 @@ CardVaryings surf_card_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     v.world = 0.0;
     v.tile = 0.0;
     v.sun = 0.0;
+    v.drops = 0.0;
     const float time = burst.place.w, life = burst.fan.z, half_ = burst.out_.z, drag = burst.launch.y;
     const float2 o = burst.out_.xy;
     const float3 eye = quenchFrame.cameraPos.xyz;
@@ -112,12 +118,19 @@ CardVaryings surf_card_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     const float ahead = dot(world - eye, quenchFrame.cameraFwd.xyz);
     v.at = float4(corner.x, 1.0 - corner.y, ahead, climbs);
     v.world = world;
-    // The more the tongue has grown the finer its drops are beside it.
-    const float row = log2(kDropFirst * max(grown, 1e-3) / burst.look.y) / log2(kDropStep);
-    v.tile = float4(floor(b.w * 5.999), clamp(row, 0.0, kTiles.y - 1.0), 1.0 - lerp(0.58, 1.0, hard) * (1.0 - 0.85 * smoothstep(0.50, 1.20, age / life)), (b.z < 0.5 ? 1.0 : -1.0) * wide / (0.5 * (kLow + kTop)));
+    v.tile = float4(floor(b.w * (kTiles - 0.001)), lerp(0.58, 1.0, hard), wide / (kLow + kTop), b.z < 0.5 ? 1.0 : -1.0);
     const float3 L = quenchFrame.sunDir.xyz;
     v.sun = float4(dot(L, right), dot(L, normalize(up - toEye * dot(up, toEye))), dot(L, toEye),
-                   grown * (kLow + kTop) / (kGrainCells * 1.1 * burst.look.y));
+                   smoothstep(0.10, 0.95, age / life));
+    // How far apart the finest drops are at the top of the flight (m): what the burst's size asks for, and from afar no less
+    // than the eye can part. From then on they only move apart. Their number is a power of two, so that it holds still while
+    // the camera moves, and not all tongues change it at once.
+    const float apart = max(2.4 * burst.look.y, 2.2 * max(dot(P - eye, quenchFrame.cameraFwd.xyz), 0.5) / burst.view.y);
+    const float highest = speed * (burst.cards.y + burst.fan.w / burst.launch.x) * (kLow + kTop);
+    const float cells = exp2(max(floor(log2(max(highest / apart, 1.0)) + 0.3 * (a.w - 0.5)), 2.0));
+    // As it falls the air takes them apart: they get smaller, they do not fade.
+    const float radius = 0.48 * apart * (1.0 - 0.50 * smoothstep(0.35, 1.0, age / life));
+    v.drops = float4(cells, radius * cells / max(grown * (kLow + kTop), 1e-3), radius, float(n) + 64.0 * burst.out_.w);
     return v;
 }
 #endif
@@ -135,21 +148,49 @@ Texture2DArray<float> sunMap : QUENCH_TEXTURE(2);
 SamplerState sunMapSampler : QUENCH_SAMPLER(2);
 Texture2D<float4> weatherMaps : QUENCH_TEXTURE(3);
 SamplerState weatherSampler : QUENCH_SAMPLER(3);
-Texture2D<float> grainTex : QUENCH_TEXTURE(4);
-SamplerState grainSampler : QUENCH_SAMPLER(4);
 
-// The grain at a place of a tile, 0..1. It sits still in the tile, so it flies with the water. It repeats twice as often whenever the
-// tongue has grown to twice its size, and never so often that a drop is under two pixels. `finer`: how many times twice as fine the
-// drops really are.
-float grainAt(float2 at, float often, float across, float texels, out float finer) {
-    const float seen = log2(kTile.y / (3.4 * kGrainCells * max(texels, 1e-4))), octave = clamp(min(log2(often), seen), -2.0, 9.0);
-    finer = max(log2(often) - seen, 0.0);
-    const float whole = floor(octave), part = octave - whole;
-    // Each octave has a shift of its own, the same whether it comes or goes: with another the drops jumped as one took over.
-    const float2 uv = at * float2(0.5 * across, 1.0) * exp2(whole);
-    const float level = log2(max(texels * exp2(whole) * kGrainTexels / kTile.y, 1e-4));
-    return lerp(grainTex.SampleLevel(grainSampler, uv + 0.37 * whole, max(level, 0.0)),
-                grainTex.SampleLevel(grainSampler, uv * 2.0 + 0.37 * (whole + 1.0), max(level + 1.0, 0.0)), part);
+
+uint scrambled(int2 c, uint seed) {
+    uint h = (uint(c.x) * 0x8da6b343u) ^ (uint(c.y) * 0xd8163841u) ^ seed;
+    h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
+    h = (h ^ (h >> 12u)) * 0x297a2d39u;
+    return h ^ (h >> 15u);
+}
+
+// Smooth lumps of about a unit: how high (0..1), and how that rises along x and y.
+float3 lumps(float2 at, uint seed) {
+    const float2 first = floor(at), f = at - first, u = f * f * (3.0 - 2.0 * f), rises = 6.0 * f * (1.0 - f);
+    const int2 c = int2(first);
+    const float4 held = float4(scrambled(c, seed) & 65535u, scrambled(c + int2(1, 0), seed) & 65535u,
+                               scrambled(c + int2(0, 1), seed) & 65535u, scrambled(c + int2(1, 1), seed) & 65535u) / 65535.0;
+    return float3(lerp(lerp(held.x, held.y, u.x), lerp(held.z, held.w, u.x), u.y),
+                  rises.x * lerp(held.y - held.x, held.w - held.z, u.y), rises.y * lerp(held.z - held.x, held.w - held.y, u.x));
+}
+
+// The drops of one size at a place, which is given in their cells: a height that is over 0.3 in them. `radius` in cells,
+// `share` how many of the cells hold one. Drops that touch run into each other.
+float dropsAt(float2 at, float radius, float share, uint seed) {
+    const float2 first = floor(at - 0.5), in_ = at - first;
+    const float near = min(1.5 * radius, 0.75);
+    // As they part they also leave the even order of the cells.
+    const float strays = clamp(2.0 - 2.0 * near, 0.5, 1.0);
+    float sum = 0.0;
+    [unroll] for (uint i = 0u; i < 4u; ++i) {
+        const float2 cell = float2(i & 1u, i >> 1u);
+        const uint h = scrambled(int2(first + cell), seed);
+        // Many small ones and few large ones.
+        const float own = float(h & 1023u) / 1023.0, size = float((h >> 10u) & 63u) / 63.0, big = near * lerp(0.42, 1.0, size * size * size);
+        const float2 d = in_ - cell - 0.5 - strays * (float2((h >> 16u) & 255u, h >> 24u) / 255.0 - 0.5);
+        const float k = own < share ? saturate(1.0 - dot(d, d) / (big * big)) : 0.0;
+        sum += k * k;
+    }
+    return sum;
+}
+
+// How much of a pixel lies over the edge at 0.3 of a height, where the drops are `pixels` in radius.
+float coverOf(float height, float pixels) {
+    const float edge = 0.5 / max(pixels, 0.8), low = max(0.3 - edge, 0.03);
+    return saturate((height - low) / (0.3 + edge - low));
 }
 
 struct CardOut {
@@ -160,22 +201,39 @@ struct CardOut {
 CardOut surf_card_fs(CardVaryings v) {
     const float2 at = float2(v.tile.w > 0.0 ? v.at.x : 1.0 - v.at.x, v.at.y);
     const float2 dx = ddx(v.at.xy) * kTile, dy = ddy(v.at.xy) * kTile;
-    // Sharper than smooth: the drops stay as fine as a pixel. From afar the more so, or the burst is a blurred ball there.
-    const float wide = 0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-6)), level = clamp(wide - lerp(0.6, 1.3, saturate(0.4 * wide + 0.4)), 0.0, 4.0);
+    const float level = clamp(0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-6)), 0.0, 4.0);
     const float2 rim = 0.5 * exp2(ceil(level)) / kTile, in_ = clamp(at, rim, 1.0 - rim);
-    const float row = floor(v.tile.y), next = min(row + 1.0, kTiles.y - 1.0);
-    const float4 water = lerp(sheetTex.SampleLevel(sheetSampler, (float2(v.tile.x, row) + in_) / kTiles, level),
-                              sheetTex.SampleLevel(sheetSampler, (float2(v.tile.x, next) + in_) / kTiles, level), v.tile.y - row);
-    // As it falls the air takes it apart. Less of it lies over the grain then, so its drops shrink, they do not fade. (Cut off
-    // at a level of its own it drew together into white threads.)
-    float white = water.r * (1.0 - v.tile.z);
-    [branch] if (white < 4e-3) discard;
-    // Its rim breaks into drops. What lies over the grain there is white, the rest a thin
-    // spray, the more so the finer the drops are beside a pixel.
-    float finer;
-    const float fine = grainAt(at, v.sun.w, abs(v.tile.w), exp2(wide), finer);
-    white = lerp(smoothstep(-0.12, 0.12, white - 1.0 + fine * 0.94 + 0.01), 1.0 - pow(1.0 - white, 1.0 + 0.8 * saturate(0.4 * finer)),
-                 lerp(0.08, 0.50, saturate(0.4 * finer)));
+    const float4 water = sheetTex.SampleLevel(sheetSampler, float2((v.tile.x + in_.x) / kTiles, in_.y), level);
+    [branch] if (water.r < 0.02) discard;
+    const float2 place = float2((v.at.x - 0.5) * v.tile.z, v.at.y) * v.drops.x + 64.0;
+    const float pixels = v.drops.z * burst.view.y / max(v.at.z, 0.1);
+    const uint seed = uint(v.drops.w * 64.0) * 0x9e3779b9u;
+    // Nothing in water lies in rows: the grid of the drops is bent, by so little that they stay round.
+    const float2 bent = place + 0.9 * float2(sin(0.17 * place.y + 2.3 * v.drops.w), sin(0.19 * place.x + 1.1 * v.drops.w));
+    // One white body at first. It tears from its thin places inwards, in lumps, and what has come off it flies in flocks.
+    const float2 turn = float2(0.80, 0.60);
+    const float3 great = lumps(bent / 6.5, seed + 11u), little = lumps(float2(dot(bent, turn), dot(bent, float2(-turn.y, turn.x))) / 2.3, seed + 23u);
+    const float2 slope = 0.62 * great.yz + 0.38 * (turn * little.y + float2(-turn.y, turn.x) * little.z);
+    const float torn = saturate(v.sun.w + 0.45 * v.at.w * smoothstep(0.0, 0.35, v.sun.w)), lump = 0.62 * great.x + 0.38 * little.x;
+    const float body = water.r * v.tile.y + 1.1 * (lump - 0.5) - lerp(0.15, 1.25, torn);
+    const float flock = lerp(1.0, 0.06 + 1.5 * smoothstep(0.44, 0.68, lump), saturate(1.6 * torn));
+    const float held = v.tile.y * smoothstep(0.04, 0.60, water.r) * flock;
+    // Drops of three sizes. The coarse ones are rare clots that shed drops and get smaller on their way, and none of them is so
+    // large that a small burst is made of balls.
+    float white = 0.0, highest = 0.0;
+    [unroll] for (int size = 0; size < 3; ++size) {
+        const float times = float(1 << size), wider = size == 0 ? 1.0 : size == 1 ? lerp(0.80, 0.44, torn) : lerp(0.66, 0.22, torn), turned = 0.5 + 0.9 * float(size);
+        const float2 way = float2(cos(turned), sin(turned));
+        const float2 there = float2(dot(bent, way), dot(bent, float2(-way.y, way.x))) / times;
+        const float share = held * (size == 0 ? 0.90 : size == 1 ? 0.26 : 0.07) * (size == 0 ? 1.0 : saturate((v.drops.x / times - 5.0) / 8.0));
+        const float height = dropsAt(there, v.drops.y * wider, share, seed + uint(size) * 0xcb1ab31fu);
+        white = max(white, coverOf(height, pixels * times * wider));
+        highest = max(highest, height);
+    }
+    // The body's rim is as rough as the drops that leave it, and as sharp as a pixel.
+    const float grit = lumps(float2(dot(bent, turn), dot(bent, float2(-turn.y, turn.x))) / 0.9 + 37.0, seed + 41u).x;
+    const float solid = 0.9 * body + 0.8 * min(highest, 0.8) + 0.45 * (grit - 0.5) - 0.34;
+    white = max(white, saturate(0.5 + solid / max(fwidth(solid), 0.02)));
     // The farther of this place and the one over it: the image's edges are smooth, the depth's are not, and along the top of a
     // wave a dark line of what is behind stood between the sea and the water over it.
     const float2 uv = v.position.xy * burst.target.zw;
@@ -184,20 +242,23 @@ CardOut surf_card_fs(CardVaryings v) {
     white *= saturate((scene - v.at.z) / 0.16 + 0.5) * smoothstep(0.4, 1.4, v.at.z);
     [branch] if (white < 4e-3) discard;
 
-    float3 face = float3((2.0 * water.g - 1.0) * sign(v.tile.w), 2.0 * water.b - 1.0, 0.0);
+    float3 face = float3((2.0 * water.g - 1.0) * v.tile.w, 2.0 * water.b - 1.0, 0.0);
+    // Its lumps have a side to the light and one away from it.
+    face.xy += 1.0 * float2(-slope.x, slope.y);
+    face.xy /= max(length(face.xy), 1.0);
     face.z = sqrt(saturate(1.0 - dot(face.xy, face.xy)));
     const float3 sight = normalize(v.world - quenchFrame.cameraPos.xyz);
     // The foot of it lies in the shade of the rest. Against the sun its thin places glow and what is thick is dark.
     const float foot = smoothstep(0.0, 0.5, v.at.w), sunny = smoothstep(-0.35, 1.15, dot(face, v.sun.xyz)) * lerp(0.65, 1.0, foot);
     const float through = smoothstep(0.2, 0.9, dot(sight, quenchFrame.sunDir.xyz));
     const float light = lerp(lerp(0.08, 1.05, sunny), 0.28 + 0.80 * (1.0 - water.r), through) * lerp(0.22, 1.0, water.a);
-    const float open = lerp(0.50, 1.0, 0.5 + 0.5 * face.y) * lerp(0.35, 1.0, water.a) * lerp(0.75, 1.0, foot);
+    const float sky = lerp(0.50, 1.0, 0.5 + 0.5 * face.y) * lerp(0.35, 1.0, water.a) * lerp(0.75, 1.0, foot);
     float shown = quenchFrame.sunDir.w * shadowFactor(sunMap, sunMapSampler, v.world, float3(0.0, 1.0, 0.0), 1);
     // What is white all round it keeps some of the light even in a cleft between stones.
     shown = lerp(0.30 * quenchFrame.sunDir.w, 1.0, shown);
     [branch] if (quenchFrame.cloudShadow.w > 0.0) shown *= quenchCloudShadow(weatherMaps, weatherSampler, v.world);
     const float3 color = burst.look.x * float3(0.985, 1.0, 1.01) *
-                         (quenchFrame.sunColor.rgb * (shown * light / QUENCH_PI) + quenchFrame.skyAmbient.rgb * open);
+                         (quenchFrame.sunColor.rgb * (shown * light / QUENCH_PI) + quenchFrame.skyAmbient.rgb * sky);
     const float4 fog = fogAt(v.world, quenchFrame.cameraPos.xyz);
     CardOut o;
     o.image = float4((color * (1.0 - fog.a) + fog.rgb * fog.a) * white, white);

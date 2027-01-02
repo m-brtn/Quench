@@ -466,6 +466,59 @@ QUENCH_TEST(renderer_water_burst_rises_and_falls) {
           changed(with, without, 0));
 }
 
+// Far scenery is softened by its depth. Water that flies before it has none of its own and has to stay as it was drawn.
+QUENCH_TEST(renderer_water_burst_stays_sharp_before_far_land) {
+    QUENCH_GPU_DEVICE(device);
+    Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::High));
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    Scene scene(device);
+    scene.setEnvironment(dimSky());
+    scene.addLight({.type = LightType::Directional,
+                    .color = glm::vec3(2.6f),
+                    .direction = glm::normalize(glm::vec3(0.25f, -1.0f, 0.35f))});
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 1.0f;
+    scene.setWater(desc);
+    // Land of one colour 200 m behind the water: softening it changes nothing of its own.
+    Result<MeshId> box = scene.addMesh(boxMesh({200.0f, 120.0f, 1.0f}).desc());
+    REQUIRE(box, "%s", box.error().c_str());
+    scene.addInstance({.mesh = *box,
+                       .material = scene.addMaterial({.baseColor = glm::vec4(0.1f, 0.14f, 0.1f, 1), .roughness = 1}),
+                       .transform = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, 200.0f))});
+    const View view{.view = glm::lookAt(glm::vec3(0.0f, 5.0f, -20.0f), glm::vec3(0.0f, 5.5f, 0.0f), glm::vec3(0, 1, 0)),
+                    .fovY = 0.5f,
+                    .nearPlane = 0.1f,
+                    .time = 10.6};
+    const auto shown = [&](bool softened, bool thrown) {
+        RenderSettings settings = plainSettings(Water::High);
+        settings.distanceDetail = {.start = 35.0f, .end = 110.0f, .blur = softened};
+        renderer->setSettings(settings);
+        scene.clearWaterSurf();
+        if (thrown)
+            scene.burstWater({.position = glm::vec3(0.0f, 1.0f, 0.0f),
+                              .out = {0.0f, -1.0f},
+                              .halfLength = 3.0f,
+                              .speed = 11.0f,
+                              .volume = 4.0f,
+                              .time = 10.0,
+                              .seed = 5});
+        return renderOnce(device, *renderer, scene, view, *target);
+    };
+    const std::vector<Rgba8> sharp = shown(false, true), soft = shown(true, true), land = shown(false, false);
+    int water = 0, lost = 0;
+    for (int y = 0; y < int(kSize) / 2; ++y)
+        for (int x = 0; x < int(kSize); ++x) {
+            if (std::abs(light(at(sharp, x, y)) - light(at(land, x, y))) < 60) continue;
+            ++water;
+            lost += std::abs(light(at(sharp, x, y)) - light(at(soft, x, y))) > 6 ? 1 : 0;
+        }
+    std::printf("  %d pixels of water before the land, %d of them softened\n", water, lost);
+    CHECK(water > 200, "water before the land: %d pixels", water);
+    CHECK(lost * 20 < water, "%d of %d pixels softened", lost, water);
+}
+
 // Any number of blows costs no more than the quality level's share of them, and temporal anti-aliasing does not keep
 // what flew through the picture.
 QUENCH_TEST(renderer_water_burst_budget) {
@@ -501,7 +554,7 @@ QUENCH_TEST(renderer_water_burst_budget) {
     const std::vector<Rgba8> full = renderOnce(device, *renderer, scene, view, *target);
     const RenderStats stats = renderer->stats();
     std::printf("  200 blows at Medium: %u drawn\n", stats.waterBursts);
-    CHECK(stats.waterBursts > 10 && stats.waterBursts <= 32, "%u bursts drawn of 200", stats.waterBursts);
+    CHECK(stats.waterBursts > 10 && stats.waterBursts <= 64, "%u bursts drawn of 200", stats.waterBursts);
     CHECK(changed(full, calm, 12) > kPixels / 20, "in the picture: %d pixels", changed(full, calm, 12));
     scene.clearWaterSurf();
     const std::vector<Rgba8> after = renderOnce(device, *renderer, scene, view, *target);

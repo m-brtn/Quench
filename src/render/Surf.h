@@ -69,9 +69,8 @@ private:
 
     gpu::Device* m_device = nullptr;
     gpu::GraphicsPipeline m_pipeline;
-    gpu::Sampler m_clamp, m_repeat;  // trilinear
+    gpu::Sampler m_clamp;            // trilinear
     gpu::Texture m_sheet;            // the tongues, from the stone to the fall
-    gpu::Texture m_grain;            // what the rim of the water breaks into
     gpu::Texture m_image;            // the frame, when TAA keeps its own
     gpu::Texture m_open;             // open()
     std::unique_ptr<Sheet> m_making; // until it is uploaded

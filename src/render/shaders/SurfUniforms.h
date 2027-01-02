@@ -23,7 +23,8 @@ struct QUENCH_ALIGN16 SurfUniforms {
     float4 fan;    // x: the middle of the directions that the water flies in (rad, 0 out to sea, a quarter turn up),
                    // y: how far they go to each side (rad), z: how long the top of the sheet is in the air (s), w: how
                    // far under the sea the line lies that it seems to come from (m)
-    float4 cards;  // x: how many cards: the tongues and what slops between them
+    float4 cards;  // x: how many cards: the tongues and what slops between them, y: how far the fastest water has flown at the
+                   // top of its flight, of its speed (s)
 };
 
 QUENCH_SHARED_END

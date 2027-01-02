@@ -486,6 +486,49 @@ QUENCH_TEST(water_surf_is_deterministic) {
     CHECK(std::abs(meanSpeed(slow) / meanSpeed(fast) - 1.0f) < 0.15f, "and about as hard");
 }
 
+// While the sea rises against a shore every piece of it slops, not only the few that a crest strikes at the moment:
+// with the blows alone the water flew in single heaps with bare stone between them. No timer does it either, and it
+// stays low.
+QUENCH_TEST(water_surf_slops_all_along_the_stone) {
+    const auto spills = [](const SurfDesc& desc, const SeaState& sea, double step, bool stands = false) {
+        const Waves waves(sea, {.cascades = 2, .resolution = 64});
+        Surface surface;
+        Surf surf(desc);
+        std::vector<SurfBlow> all;
+        for (double t = 0.0; t <= 40.0; t += step) {
+            surface.evaluate(waves, stands ? 10.0 + 1e-9 * t : 10.0 + t);
+            surf.update(waves, surface, {-20.0f, 4.0f, 0.0f});
+            all.insert(all.end(), surf.spills().begin(), surf.spills().end());
+        }
+        return all;
+    };
+    const SurfDesc desc = shore(1.5f);
+    const SeaState gale = seaToward(14.0f);
+    const std::vector<SurfBlow> all = spills(desc, gale, 1.0 / 60.0);
+    const Run struck = run(desc, gale, 40.0);
+    constexpr int kPieces = 20; // of 4 m
+    int counts[kPieces] = {};
+    float fastest = 0.0f, blown = 0.0f;
+    bool ordered = true;
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        const int piece = int(std::floor(all[i].position.z / 4.0f)) + kPieces / 2;
+        if (piece >= 0 && piece < kPieces) ++counts[piece];
+        fastest = std::max(fastest, all[i].speed);
+        ordered = ordered && all[i].serial == std::uint32_t(i + 1);
+    }
+    for (const SurfBlow& b : struck.blows) blown = std::max(blown, b.speed);
+    const auto [least, most] = std::ranges::minmax(counts);
+    std::printf("  in 40 s: %zu blows, %zu spills, %d to %d on each 4 m; %.1f m/s at most, a blow %.1f\n",
+                struck.blows.size(), all.size(), least, most, double(fastest), double(blown));
+    CHECK(least >= 6, "no piece of the shore stays bare: %d in 40 s", least);
+    CHECK(fastest < 0.9f * blown, "they are the small water");
+    CHECK(ordered, "counted on their own");
+    const float rate = float(spills(desc, gale, 1.0 / 30.0).size()) / float(spills(desc, gale, 1.0 / 120.0).size());
+    CHECK(rate > 0.75f && rate < 1.3f, "about as many at any frame rate: %.2f", double(rate));
+    CHECK(spills(desc, seaToward(0.0f), 1.0 / 60.0).empty(), "none in a calm");
+    CHECK(spills(desc, gale, 1.0 / 60.0, true).empty(), "none in a sea that stands");
+}
+
 // Breakwaters and quays come from the shelter's list, a pier on piles has no face, and the budget holds.
 QUENCH_TEST(water_surf_finds_walls) {
     SurfDesc desc;

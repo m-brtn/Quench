@@ -105,24 +105,21 @@ struct Cells {
 
 } // namespace
 
-// The sheet of tongues: kAcross tongues of thrown water side by side, each in kStages rows, the top row as it leaves
-// the stone, the last as it falls.
+// The sheet of tongues: kAcross tongues of thrown water side by side.
 //
 // A tile holds no picture of a moment but the velocities of the water: up its middle from 0 to the tongue's fastest.
 // Under one drag and one gravity a drop is at (its velocity) x (one way that all have gone) - (one fall that all have
-// fallen). So the tile, drawn larger and lower from frame to frame, is the flight of each of its drops, and needs no
-// frames of an animation nor anything to hide the steps between them. What does change is how wide a drop is beside the
-// tongue: that is what the rows are for. All of them hold the same drops at the same places, each row finer ones, and
-// the shader goes from one to the next.
+// fallen). So the tile, laid out larger and lower from frame to frame, is the flight of its water, and needs no frames
+// of an animation nor anything to hide the steps between them. It says where the water is and how it is lit, no more.
+// The drops themselves are the shader's (surf.hlsl): out of a picture they would grow with the tongue and blur.
 //
 // Red: how much of the texel is white. Green and blue: which way the water there faces, across and up the tile. Alpha:
 // how open it lies, dark in the clefts.
 struct SurfRenderer::Sheet {
-    static constexpr int kWide = 128, kHigh = 256, kAcross = 6, kStages = 4, kLevels = 5, kDrops = 9800;
+    static constexpr int kWide = 128, kHigh = 256, kAcross = 6, kLevels = 5, kDrops = 9800;
     static constexpr int kDropsPerStep = 400;
     static constexpr float kVeil = 0.16f;
-    // The mean radius of a drop in each row, of the tongue's height. Keep in step with surf.hlsl.
-    static constexpr std::array<float, kStages> kDrop{0.0150f, 0.0092f, 0.0056f, 0.0034f};
+    static constexpr float kDrop = 0.0092f; // the mean radius of a drop, of the tongue's height
     // What a tile holds (surf.hlsl has the same): from kLow under the foot to kTop over the tip, half as much across.
     static constexpr float kLow = 0.06f, kTop = 1.10f, kSpan = kLow + kTop;
 
@@ -132,87 +129,29 @@ struct SurfRenderer::Sheet {
         float near = 0.0f;
     };
     const Cells holes{4, 41}, lip{4, 57};
-    std::array<std::vector<Texel>, kStages> tiles;
+    std::vector<Texel> tile;
     std::array<std::vector<std::uint8_t>, kLevels> levels;
-    // The grain: what the rim of the water breaks into. A square that repeats, of drops whose heights are spread evenly
-    // from 0 to 1, so that as much of it lies over 1 - x as x says: first single drops, then drops that touch, then
-    // white with holes.
-    static constexpr int kGrain = 256, kGrainLevels = 6, kGrainCells = 24;
-    std::array<std::vector<std::uint8_t>, kGrainLevels> grain;
-    std::vector<float> heights = std::vector<float>(std::size_t(kGrain) * kGrain);
-    int grainRow = 0;
-    int tongue = 0, stage = 0, drop = 0;
+    int tongue = 0, drop = 0;
 
     Sheet() {
-        for (auto& tile : tiles) tile.resize(std::size_t(kWide) * kHigh);
+        tile.resize(std::size_t(kWide) * kHigh);
         for (int l = 0; l < kLevels; ++l)
-            levels[std::size_t(l)].resize(std::size_t(kWide * kAcross >> l) * std::size_t(kHigh * kStages >> l) * 4);
+            levels[std::size_t(l)].resize(std::size_t(kWide * kAcross >> l) * std::size_t(kHigh >> l) * 4);
     }
 
     // One more piece of the work, about a millisecond. False when there is none left.
     bool step() {
-        if (grainRow < kGrain) {
-            for (const int end = grainRow + 16; grainRow < end; ++grainRow) grainLine(grainRow);
-            if (grainRow == kGrain) grainDone();
-            return true;
-        }
         if (tongue == kAcross) return false;
         if (drop < kDrops) {
             for (const int end = std::min(drop + kDropsPerStep, kDrops); drop < end; ++drop) splash(drop);
             return true;
         }
         finish();
-        if (++stage == kStages) stage = drop = 0, ++tongue;
+        drop = 0, ++tongue;
         return true;
     }
 
 private:
-    void grainLine(int y) {
-        for (int x = 0; x < kGrain; ++x) {
-            float top = -1e9f;
-            for (int size = 1; size <= 2; ++size) {
-                const int cells = kGrainCells * size;
-                const glm::vec2 p = (glm::vec2(x, y) + 0.5f) * (float(cells) / float(kGrain));
-                const glm::ivec2 c(glm::floor(p));
-                for (int j = -1; j <= 1; ++j)
-                    for (int i = -1; i <= 1; ++i) {
-                        const int a = (c.x + i + cells) % cells, b = (c.y + j + cells) % cells;
-                        const glm::vec2 at =
-                            glm::vec2(c.x + i, c.y + j) + glm::vec2(hash(a, b, size, 3), hash(a, b, size, 5));
-                        const float big = 0.25f + 0.75f * std::pow(hash(a, b, size, 7), 1.5f);
-                        top = std::max(top, (big - glm::length(p - at)) / float(size));
-                    }
-            }
-            heights[std::size_t(y * kGrain + x)] = top;
-        }
-    }
-
-    void grainDone() {
-        constexpr int kBins = 4096;
-        const auto [low, high] = std::minmax_element(heights.begin(), heights.end());
-        const float from = *low, scale = float(kBins - 1) / std::max(*high - *low, 1e-6f);
-        std::vector<int> under(kBins + 1, 0);
-        for (const float h : heights) ++under[std::size_t((h - from) * scale) + 1];
-        for (int i = 0; i < kBins; ++i) under[std::size_t(i) + 1] += under[std::size_t(i)];
-        std::vector<float> now(heights.size());
-        for (std::size_t i = 0; i < now.size(); ++i)
-            now[i] = float(under[std::size_t((heights[i] - from) * scale)]) / float(now.size());
-        for (int l = 0, w = kGrain;; ++l, w /= 2) {
-            grain[std::size_t(l)].resize(now.size());
-            for (std::size_t i = 0; i < now.size(); ++i)
-                grain[std::size_t(l)][i] = std::uint8_t(now[i] * 255.0f + 0.5f);
-            if (l + 1 == kGrainLevels) break;
-            std::vector<float> next(now.size() / 4);
-            for (int y = 0; y < w / 2; ++y)
-                for (int x = 0; x < w / 2; ++x) {
-                    const auto at = [&](int i, int j) { return now[std::size_t((2 * y + j) * w + 2 * x + i)]; };
-                    next[std::size_t(y * (w / 2) + x)] = 0.25f * (at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1));
-                }
-            now = std::move(next);
-        }
-        heights = {};
-    }
-
     // A pull from the middle of cells `size` wide to the seams between them: holes open there, and the water between
     // them hangs in strands.
     glm::vec3 drawn(glm::vec3 at, float size, float far) const {
@@ -225,7 +164,7 @@ private:
 
     void splash(int n) {
         int count = n * 16;
-        const auto any = [&] { return hash(count++, tongue, 5, 91); }; // 0..1, the same in every row
+        const auto any = [&] { return hash(count++, tongue, 5, 91); }; // 0..1
         const auto own = [&](int i) { return hash(i, tongue, 9, 23); };
         // Most of the water is slow and near the middle. What flies at the rim lags, so the tip is round, and the lip
         // is cut into fingers.
@@ -265,8 +204,8 @@ private:
 
         const float per = float(kHigh) / kSpan; // texels
         const glm::vec2 middle(0.5f * float(kWide) + at.x * per, (kTop - at.y) * per);
-        for (int row = 0; row < kStages; ++row) {
-            const float radius = kDrop[std::size_t(row)] * size * glm::mix(1.10f, 0.55f, away);
+        {
+            const float radius = kDrop * size * glm::mix(1.10f, 0.55f, away);
             // (A smaller spot than that shows the texels, as stars.)
             const float r = std::max(radius * per, 1.5f), reach = r / slim + 1.0f;
             const glm::ivec2 low = glm::max(glm::ivec2(glm::floor(middle - reach)), glm::ivec2(1));
@@ -278,7 +217,7 @@ private:
                     const float along = glm::dot(e, way) * slim, across = (e.x * way.y - e.y * way.x) / slim;
                     const float inside = 1.0f - (along * along + across * across) / (r * r);
                     if (inside <= 0.0f) continue;
-                    Texel& t = tiles[std::size_t(row)][std::size_t(y) * kWide + std::size_t(x)];
+                    Texel& t = tile[std::size_t(y) * kWide + std::size_t(x)];
                     const float w = white * std::min(1.7f * inside, 1.0f), z = at.z + radius * std::sqrt(inside);
                     const float front = w * std::exp(22.0f * z);
                     t.white += w;
@@ -313,7 +252,7 @@ private:
 
     // The tile goes into the sheet, and its smaller sizes after it, each tile by itself, so none shines into another.
     void finish() {
-        std::vector<Texel>& tile = tiles[std::size_t(stage)];
+
         std::vector<glm::vec4> now(tile.size());
         std::vector<float> depth(tile.size()), white(tile.size());
         for (std::size_t i = 0; i < tile.size(); ++i) {
@@ -324,8 +263,7 @@ private:
         const std::vector<float> beside = spread(depth, 3), around = spread(spread(depth, 11), 11);
         // The finest spray hangs between the drops, too fine to be seen one by one.
         const std::vector<float> veil = spread(spread(spread(white, 4), 5), 4);
-        // How dense it is there. The drops themselves come from the grain, as fine as the eye can see them from where
-        // it is.
+        // How dense it is there.
         const std::vector<float> dense = spread(spread(white, 1), 1);
         // The light lies on the lumps of the water, not on its drops one by one.
         std::array<std::vector<float>, 3> lump;
@@ -353,8 +291,7 @@ private:
             for (int y = 0; y < h; ++y)
                 for (int x = 0; x < w; ++x) {
                     std::uint8_t* out =
-                        &levels[std::size_t(l)]
-                               [(std::size_t(stage * h + y) * std::size_t(wide) + std::size_t(tongue * w + x)) * 4];
+                        &levels[std::size_t(l)][(std::size_t(y) * std::size_t(wide) + std::size_t(tongue * w + x)) * 4];
                     const glm::vec4& v = now[std::size_t(y * w + x)];
                     for (int c = 0; c < 4; ++c) out[c] = std::uint8_t(v[c] * 255.0f + 0.5f);
                 }
@@ -409,18 +346,17 @@ bool SurfRenderer::init(gpu::Device& device, gpu::TextureFormat hdrFormat, std::
                                                        .addressV = gpu::AddressMode::ClampToEdge,
                                                        .addressW = gpu::AddressMode::ClampToEdge,
                                                        .name = "render surf sheet"});
-    Result<gpu::Sampler> repeat = device.createSampler({.name = "render surf grain"});
-    if (!clamp || !repeat ||
-        !make(m_pipeline, {.vertexShader = set.find("surf_card_vs"),
-                           .fragmentShader = set.find("surf_card_fs"),
-                           .colorTargets = targets,
-                           .name = "render surf"})) {
+
+    if (!clamp || !make(m_pipeline, {.vertexShader = set.find("surf_card_vs"),
+                                     .fragmentShader = set.find("surf_card_fs"),
+                                     .colorTargets = targets,
+                                     .name = "render surf"})) {
         m_pipeline = {};
         log::warning("render", "blows throw up no water (logged)");
         return false;
     }
     m_clamp = std::move(*clamp);
-    m_repeat = std::move(*repeat);
+
     return true;
 }
 
@@ -441,39 +377,29 @@ bool SurfRenderer::makeSheet(gpu::CommandBuffer& commands) {
 
 bool SurfRenderer::upload(gpu::CommandBuffer& commands) {
     const std::unique_ptr<Sheet> made = std::move(m_making);
-    constexpr std::uint32_t w = Sheet::kWide * Sheet::kAcross, h = Sheet::kHigh * Sheet::kStages, g = Sheet::kGrain;
+    constexpr std::uint32_t w = Sheet::kWide * Sheet::kAcross, h = Sheet::kHigh;
     std::size_t bytes = 0;
     for (const auto& level : made->levels) bytes += level.size();
-    for (const auto& level : made->grain) bytes += level.size();
+
     Result<gpu::Texture> sheet = m_device->createTexture({.format = gpu::TextureFormat::Rgba8Unorm,
                                                           .usage = gpu::TextureUsage::Sampled,
                                                           .width = w,
                                                           .height = h,
                                                           .mipLevels = Sheet::kLevels,
                                                           .name = "render surf sheet"});
-    Result<gpu::Texture> grain = m_device->createTexture({.format = gpu::TextureFormat::R8Unorm,
-                                                          .usage = gpu::TextureUsage::Sampled,
-                                                          .width = g,
-                                                          .height = g,
-                                                          .mipLevels = Sheet::kGrainLevels,
-                                                          .name = "render surf grain"});
     Result<gpu::TransferBuffer> transfer =
         m_device->createTransferBuffer({.size = std::uint32_t(bytes), .name = "render surf sheet"});
-    const std::span<std::byte> mapped = sheet && grain && transfer ? transfer->map() : std::span<std::byte>{};
+    const std::span<std::byte> mapped = sheet && transfer ? transfer->map() : std::span<std::byte>{};
     if (mapped.size() < bytes) {
         log::error("render", "the surf's sheet of {} bytes cannot be made; blows throw up no water", bytes);
         m_failed = true;
         return false;
     }
     std::size_t put = 0;
-    const auto write = [&](const auto& levels) {
-        for (const auto& level : levels) {
-            std::memcpy(mapped.data() + put, level.data(), level.size());
-            put += level.size();
-        }
-    };
-    write(made->levels);
-    write(made->grain);
+    for (const auto& level : made->levels) {
+        std::memcpy(mapped.data() + put, level.data(), level.size());
+        put += level.size();
+    }
     transfer->unmap();
     gpu::CopyPass copy = commands.beginCopyPass();
     if (!copy) return false;
@@ -482,13 +408,9 @@ bool SurfRenderer::upload(gpu::CommandBuffer& commands) {
         copy.upload(*transfer, from, {.texture = *sheet, .mipLevel = l, .width = w >> l, .height = h >> l});
         from += (w >> l) * (h >> l) * 4;
     }
-    for (std::uint32_t l = 0; l < std::uint32_t(Sheet::kGrainLevels); ++l) {
-        copy.upload(*transfer, from, {.texture = *grain, .mipLevel = l, .width = g >> l, .height = g >> l});
-        from += (g >> l) * (g >> l);
-    }
     copy.end();
     m_sheet = std::move(*sheet);
-    m_grain = std::move(*grain);
+
     return true;
 }
 
@@ -579,7 +501,7 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
         const float slops = std::clamp(std::round(2.0f * half / (0.16f * stood + 0.10f)), 3.0f, 12.0f);
         // How wide its drops are (m), on the mean. An estimate by photographs: a great burst has coarser ones.
         u.look = glm::vec4(frame.white, 0.004f + 0.0022f * stood, tongues, -deepOf(fast));
-        u.cards = glm::vec4(tongues + slops, 0.0f, 0.0f, 0.0f);
+        u.cards = glm::vec4(tongues + slops, stood / fast, 0.0f, 0.0f);
         drawn.push_back(d);
     }
     if (drawn.empty() || !makeSheet(commands)) return image;
@@ -635,7 +557,7 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
     pass.pushUniforms(kFragment, 0, fu);
     pass.bindPipeline(m_pipeline);
     const gpu::TextureSamplerBinding read[] = {
-        {*frame.depth, *frame.pointClamp}, {m_sheet, m_clamp}, frame.shadowMap, frame.weatherMaps, {m_grain, m_repeat}};
+        {*frame.depth, *frame.pointClamp}, {m_sheet, m_clamp}, frame.shadowMap, frame.weatherMaps};
     pass.bindSamplers(kFragment, 0, read);
     for (const Drawn& d : drawn) {
         pass.pushUniforms(kVertex, 1, d.u);
