@@ -1327,7 +1327,7 @@ bool WaterRenderer::simulateWakes(gpu::CommandBuffer& commands, const WakeFrame&
         ++count;
     }
     // Blows farther off than the map reaches leave no trace that could be seen from here.
-    std::erase_if(m_strikes, [&](const WaterStrike& blow) {
+    std::erase_if(m_strikes, [&](const Struck& blow) {
         const glm::vec2 from = glm::abs(blow.position - anchor);
         return std::max(from.x, from.y) > 0.5f * kWakeSide + 2.0f * std::max(blow.halfLength, blow.halfWidth);
     });
@@ -1408,18 +1408,28 @@ bool WaterRenderer::simulateWakes(gpu::CommandBuffer& commands, const WakeFrame&
         const double lag = m_wakeOwed + double(steps - pass - 1) * dt;
         if (m_trailHistory) ww.trail = glm::vec4(m_trailCentre, 1.0f / m_trailSide, 0.0f);
         ww.pulse = glm::vec4(float(std::fmod(frame.time - lag, 128.0)), float(lag), 0.f, 0.f);
-        // A blow falls into the first step after it and into no other: from there on its waves run by themselves.
+        // A blow drives the water down in the first step after it and in no other: from there on its waves run by
+        // themselves. Its foam comes up over a few steps, or a white patch would appear from one frame to the next.
         if (dt > 0.0 && !m_strikes.empty()) {
             for (std::size_t k = 0; k < m_strikes.size(); ++k) {
-                const WaterStrike& blow = m_strikes[k];
+                Struck& blow = m_strikes[k];
+                const bool first = blow.age == 0.0;
+                const auto risen = [&] {
+                    if (blow.rise <= 0.0f) return blow.age > 0.0 ? 1.0f : 0.0f;
+                    return glm::smoothstep(0.0f, blow.rise, float(blow.age));
+                };
                 const glm::vec2 half = glm::max(glm::vec2(blow.halfLength, blow.halfWidth), glm::vec2(1.5f * texel));
                 ww.strikeAt[k] = glm::vec4(blow.position, blow.along);
                 // Struck water swings like a wave as long as the hollow is wide: the speed that takes it `depth` down.
-                ww.strikeHow[k] = glm::vec4(half, blow.depth * std::sqrt(9.81f / std::min(half.x, half.y)), blow.foam);
+                const float down = first ? blow.depth * std::sqrt(9.81f / std::min(half.x, half.y)) : 0.0f;
+                ww.strikeHow[k] = glm::vec4(half, down, blow.foam);
+                const float before = risen();
+                blow.age += dt;
+                ww.strikeWhen[k] = glm::vec4(before, risen(), 0.0f, 0.0f);
+                if (first) ++stats.waterStrikes;
             }
             ww.pulse.z = float(m_strikes.size());
-            stats.waterStrikes += std::uint32_t(m_strikes.size());
-            m_strikes.clear();
+            std::erase_if(m_strikes, [](const Struck& blow) { return blow.age >= double(blow.rise); });
         }
         m_wakeCentre = centre;
         p.bindPipeline(m_wakePipeline);

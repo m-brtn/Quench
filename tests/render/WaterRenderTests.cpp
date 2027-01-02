@@ -2563,17 +2563,28 @@ QUENCH_TEST(renderer_water_takes_a_strike) {
         return most;
     };
     float early = 0.0f, late = 0.0f;
+    // The white water comes up over its 0.35 s: no patch of it stands there from one picture to the next.
+    const float dark = meanAround(still, at(0), at(0), 4).r;
+    float foam = 0.0f, leap = 0.0f;
     for (int frame = 0; frame < 75; ++frame) {
         view.time += 1.0 / 30.0;
         image = renderOnce(device, *renderer, scene, view, *target);
         struck += renderer->stats().waterStrikes;
         if (frame == 2) early = moved(3.0f, 5.0f);
         late = std::max(late, moved(3.0f, 5.0f));
-        if (frame == 2) {
+        if (frame <= 11) {
+            const float now = meanAround(image, at(0), at(0), 4).r - dark;
+            leap = std::max(leap, now - foam);
+            foam = now;
+        }
+        if (frame == 11) {
             const glm::vec3 white = meanAround(image, at(0), at(0), 4), before = meanAround(still, at(0), at(0), 4);
             std::printf("  the struck water %.0f %.0f %.0f, still %.0f %.0f %.0f\n", double(white.r), double(white.g),
                         double(white.b), double(before.r), double(before.g), double(before.b));
             CHECK(white.r > before.r + 40.0f, "foam where it struck");
+            std::printf("  of %.0f levels at most %.0f from one picture to the next\n", double(foam), double(leap));
+            CHECK(leap < 0.45f * foam, "it comes up over several pictures: %.0f of %.0f at once", double(leap),
+                  double(foam));
         }
     }
     std::printf("  3 to 5 m from the middle the picture changes by %.1f at first, %.1f later\n", double(early),

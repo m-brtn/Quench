@@ -188,10 +188,10 @@ public:
     // could not be made (logged once): no wakes.
     bool simulateWakes(gpu::CommandBuffer& commands, const WakeFrame& frame, std::span<const WakeStamp> stamps,
                        const gpu::Sampler& pointClamp, RenderStats& stats);
-    // A blow for the next step of the wake map.
+    // A blow for the next step of the wake map. Its foam comes up over the steps of its `rise`.
     void strike(const WaterStrike& strike) {
         if (m_strikes.size() >= QUENCH_WATER_STRIKES) m_strikes.erase(m_strikes.begin());
-        m_strikes.push_back(strike);
+        m_strikes.push_back({strike});
     }
     // Forgets every wake and its track.
     void dropWakes() {
@@ -342,9 +342,12 @@ private:
     glm::dvec2 m_wakeTravel{0.0};               // integrated flow, independent of camera scrolling
     float m_wakeTexel = 0.25f;
     double m_wakeTime = 0.0;
-    double m_wakeOwed = 0.0;            // time not simulated yet (less than a step)
-    std::vector<WaterStrike> m_strikes; // not stepped yet
-    double m_wakeQuiet = 0.0;           // time since a body last wrote into it
+    double m_wakeOwed = 0.0; // time not simulated yet (less than a step)
+    struct Struck : WaterStrike {
+        double age = 0.0; // s that the map has been stepped with it
+    };
+    std::vector<Struck> m_strikes; // whose foam is not all there yet
+    double m_wakeQuiet = 0.0;      // time since a body last wrote into it
     bool m_wakeHistory = false;
     bool m_wakeLive = false;
     bool m_wakeFailed = false;

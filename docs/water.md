@@ -1264,9 +1264,12 @@ scene.strikeWater({.position = {at.x, at.z}, .along = {bow.x, bow.z}, .halfLengt
 ```
 
 The water gives way in an ellipse and stands up in a ring around it, so that nothing is added to the sea. The waves of
-the wake map carry the ring outwards. `foam` whitens the ellipse, torn towards its rim, and leaves some air under it. With
+the wake map carry the ring outwards. `foam` whitens the ellipse, torn towards its rim, and leaves some air under it. The white
+water comes up over `rise` seconds (0.35), from the middle outwards: whole patches that stood there from one frame to the next
+caught the eye. Take longer for water that falls back over a while, and 0 to have all of it at once. With
 `depth` 0 the blow leaves foam alone, for thrown water that falls back. The blow goes into the map with the next frame
-that steps it, up to eight in a frame (`RenderStats::waterStrikes`). Of more that wait the oldest are forgotten. A blow
+that steps it. Up to 16 can wait or come up at a time, the oldest are forgotten for more. `RenderStats::waterStrikes` counts
+the new ones of a frame. A blow
 outside the wake map (64 m to each side of its centre) is not seen. It needs `RenderSettings::waterWakes`. Buoyancy does
 not read these waves.
 

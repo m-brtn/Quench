@@ -785,8 +785,11 @@ float4 water_wake_fs(FullscreenOut i) : SV_Target0 {
         speed += how.z * (0.2083 * ring * ring - pit * pit);
         const float torn = 0.42 * valueNoise(waterPos * 0.83 + 53.0) + 0.34 * valueNoise(waterPos * 2.3 + 17.0) +
                            0.24 * valueNoise(waterPos * 5.9 + 5.0);
-        white = max(white, how.w * smoothstep(0.0, 0.42, 1.18 + 2.1 * (torn - 0.5) - 0.86 * out2) *
-                               (0.55 + 0.45 * uneven));
+        // The foam comes up from the middle outwards. This step adds what is new of it since the last one.
+        const float2 come = ww.strikeWhen[blow].xy;
+        const float2 cover = how.w * (0.55 + 0.45 * uneven) * come *
+                             smoothstep(0.0, 0.42, 1.18 + 2.1 * (torn - 0.5) - 0.86 * out2 / lerp(0.4, 1.0, come));
+        white += saturate((cover.y - cover.x) / max(1.0 - cover.x, 0.01)) * (1.0 - white);
     }
     // Crossed shear fields are divergence-free. Only churned water needs the extra transport.
     [branch] if (ww.flow.z > 0.0 && foam + air > 0.0001) {

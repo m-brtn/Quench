@@ -266,6 +266,7 @@ struct WaterStrike {
     float halfWidth = 1.0f;      // m, across it. The ring stands up to twice as far out
     float depth = 0.3f;          // about how deep the water gives way (m), 0: only foam
     float foam = 0.6f;           // the share of the ellipse left white (0..1), torn towards its rim
+    float rise = 0.35f;          // s in which the white water comes up, from the middle outwards. 0: at once
 };
 
 // Water that a blow throws into the air (Scene::burstWater): a crest against a rock or a wall, a hull that lands beside

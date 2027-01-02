@@ -37,7 +37,7 @@
 #define QUENCH_WATER_WAKES 16
 #define QUENCH_WATER_JETS 4
 // Blows on the water in one step of the wake map (Scene::strikeWater).
-#define QUENCH_WATER_STRIKES 8
+#define QUENCH_WATER_STRIKES 16
 // Steps of a basin's fetch table (also quench/WaterField.h's; water::kFetchSteps).
 #ifndef QUENCH_WATER_FETCH_STEPS
 #define QUENCH_WATER_FETCH_STEPS 12
@@ -227,8 +227,11 @@ struct QUENCH_ALIGN16 WaterWakeUniforms {
     float4 trail;
     // Per blow: xy: its middle (world xz, m), zw: the way its long axis points (unit)
     float4 strikeAt[QUENCH_WATER_STRIKES];
-    // Per blow: xy: half its length and width (m), z: how fast it drives the middle down (m/s), w: the foam it leaves
+    // Per blow: xy: half its length and width (m), z: how fast it drives the middle down (m/s; 0 after its first step),
+    // w: the foam it leaves
     float4 strikeHow[QUENCH_WATER_STRIKES];
+    // Per blow: x, y: how much of its foam has come up before and after this step (0..1)
+    float4 strikeWhen[QUENCH_WATER_STRIKES];
 };
 
 // Uniform slot 1 of the trail map's step.
