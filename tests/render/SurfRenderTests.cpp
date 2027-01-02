@@ -553,7 +553,7 @@ QUENCH_TEST(renderer_water_surf_ends_out_of_reach) {
     CHECK(renderer->stats().waterSurf, "and drawn");
 }
 
-// The noise of the thrown water is made a piece a frame from the first sight of a steep shore on: the frame in which
+// The sheet of the thrown water is made a piece a frame from the first sight of a steep shore on: the frame in which
 // the first crest strikes takes no longer than the next ones.
 QUENCH_TEST(renderer_water_burst_costs_no_frame) {
     QUENCH_GPU_DEVICE(device);
@@ -598,7 +598,7 @@ QUENCH_TEST(renderer_water_burst_costs_no_frame) {
     std::sort(ahead.begin(), ahead.end());
     std::sort(later.begin(), later.end());
     std::printf(
-        "  processor time of a frame: %.1f ms while the noise is made (at most %.1f), %.1f with the first burst, "
+        "  processor time of a frame: %.1f ms while the sheet is made (at most %.1f), %.1f with the first burst, "
         "%.1f after it\n",
         double(ahead[ahead.size() / 2]), double(longest), double(first), double(later[later.size() / 2]));
     CHECK(first < later[later.size() / 2] + 20.0f, "the first burst's frame takes %.1f ms", double(first));

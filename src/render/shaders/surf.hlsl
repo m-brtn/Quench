@@ -27,7 +27,7 @@ cbuffer SurfBlock : QUENCH_UNIFORM(1) {
 
 static const float kGravity = 9.81;
 // The sheet (Surf.cpp, SurfRenderer::Sheet has the same numbers).
-static const float2 kTiles = float2(6.0, 4.0), kTile = float2(256.0, 512.0);
+static const float2 kTiles = float2(6.0, 4.0), kTile = float2(128.0, 256.0);
 static const float kGrainCells = 24.0, kGrainTexels = 256.0;
 static const float kLow = 0.06, kTop = 1.10; // what a tile holds under the foot and up to over the tip, of a tongue's height
 static const float kDropFirst = 0.0150, kDropStep = 1.640; // the radius of the drops in the first row, and how much finer the next is
@@ -77,8 +77,8 @@ CardVaryings surf_card_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     const float from = 1.9 * (frac((low ? float(before) * 0.6180340 : float(n - before) * 0.6180340) + blow.z) - 0.5);
     // Where the crest strikes hardest, and how far to both sides of it the water still goes up.
     const float off = (from - 0.9 * (blow.x - 0.5)) / lerp(0.45, 0.85, blow.y);
-    const float speed = burst.launch.x * (low ? lerp(0.20, 0.44, a.y) * (1.0 - 0.5 * smoothstep(0.5, 1.0, abs(from)))
-                                              : lerp(0.36, 1.12, exp(-off * off)) * lerp(0.70, 1.0, a.y));
+    const float speed = burst.launch.x * (low ? lerp(0.24, 0.50, a.y) * (1.0 - 0.5 * smoothstep(0.5, 1.0, abs(from)))
+                                              : lerp(0.44, 1.18, exp(-off * off)) * lerp(0.80, 1.0, a.y));
     const float age = time - burst.launch.w * (0.5 + 0.5 * from) - (low ? 0.0 : 0.10 * life * b.y * b.y);
     if (age <= 0.0) return v;
     const float flown = (1.0 - exp(-drag * age)) / drag, fallen = kGravity / drag * max(age - flown, 0.0);
@@ -143,17 +143,18 @@ float grainAt(float2 at, float often, float across, float texels, out float fine
     const float seen = log2(kTile.y / (3.4 * kGrainCells * max(texels, 1e-4))), octave = clamp(min(log2(often), seen), -2.0, 9.0);
     finer = max(log2(often) - seen, 0.0);
     const float whole = floor(octave), part = octave - whole;
+    // Each octave has a shift of its own, the same whether it comes or goes: with another the drops jumped as one took over.
     const float2 uv = at * float2(0.5 * across, 1.0) * exp2(whole);
     const float level = log2(max(texels * exp2(whole) * kGrainTexels / kTile.y, 1e-4));
-    return lerp(grainTex.SampleLevel(grainSampler, uv, max(level, 0.0)),
-                grainTex.SampleLevel(grainSampler, uv * 2.0 + 0.37, max(level + 1.0, 0.0)), part);
+    return lerp(grainTex.SampleLevel(grainSampler, uv + 0.37 * whole, max(level, 0.0)),
+                grainTex.SampleLevel(grainSampler, uv * 2.0 + 0.37 * (whole + 1.0), max(level + 1.0, 0.0)), part);
 }
 
 float4 surf_card_fs(CardVaryings v) : SV_Target0 {
     const float2 at = float2(v.tile.w > 0.0 ? v.at.x : 1.0 - v.at.x, v.at.y);
     const float2 dx = ddx(v.at.xy) * kTile, dy = ddy(v.at.xy) * kTile;
     // Sharper than smooth: the drops stay as fine as a pixel. From afar the more so, or the burst is a blurred ball there.
-    const float wide = 0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-6)), level = clamp(wide - lerp(0.6, 1.3, saturate(0.4 * wide)), 0.0, 5.0);
+    const float wide = 0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-6)), level = clamp(wide - lerp(0.6, 1.3, saturate(0.4 * wide + 0.4)), 0.0, 4.0);
     const float2 rim = 0.5 * exp2(ceil(level)) / kTile, in_ = clamp(at, rim, 1.0 - rim);
     const float row = floor(v.tile.y), next = min(row + 1.0, kTiles.y - 1.0);
     const float4 water = lerp(sheetTex.SampleLevel(sheetSampler, (float2(v.tile.x, row) + in_) / kTiles, level),
@@ -165,7 +166,8 @@ float4 surf_card_fs(CardVaryings v) : SV_Target0 {
     // spray, the more so the finer the drops are beside a pixel.
     float finer;
     const float fine = grainAt(at, v.sun.w, abs(v.tile.w), exp2(wide), finer);
-    white = lerp(smoothstep(-0.14, 0.14, white - 1.0 + fine * 0.94 + 0.03), white, lerp(0.22, 0.62, saturate(0.4 * finer)));
+    white = lerp(smoothstep(-0.14, 0.14, white - 1.0 + fine * 0.94 + 0.03), 1.0 - pow(1.0 - white, 1.0 + 0.8 * saturate(0.4 * finer)),
+                 lerp(0.22, 0.60, saturate(0.4 * finer)));
     const float scene = burst.view.x / max(depthTex.SampleLevel(depthSampler, v.position.xy * burst.target.zw, 0.0), 1e-7);
     white *= saturate((scene - v.at.z) / 0.16 + 0.5) * smoothstep(0.4, 1.4, v.at.z);
     [branch] if (white < 4e-3) discard;

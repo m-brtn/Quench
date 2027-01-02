@@ -118,7 +118,7 @@ struct Cells {
 // Red: how much of the texel is white. Green and blue: which way the water there faces, across and up the tile. Alpha:
 // how open it lies, dark in the clefts.
 struct SurfRenderer::Sheet {
-    static constexpr int kWide = 256, kHigh = 512, kAcross = 6, kStages = 4, kLevels = 6, kDrops = 14000;
+    static constexpr int kWide = 128, kHigh = 256, kAcross = 6, kStages = 4, kLevels = 5, kDrops = 9800;
     static constexpr int kDropsPerStep = 400;
     static constexpr float kVeil = 0.16f;
     // The mean radius of a drop in each row, of the tongue's height. Keep in step with surf.hlsl.
@@ -132,7 +132,7 @@ struct SurfRenderer::Sheet {
         float near = 0.0f;
     };
     const Cells holes{4, 41}, lip{4, 57};
-    std::vector<Texel> tile = std::vector<Texel>(std::size_t(kWide) * kHigh);
+    std::array<std::vector<Texel>, kStages> tiles;
     std::array<std::vector<std::uint8_t>, kLevels> levels;
     // The grain: what the rim of the water breaks into. A square that repeats, of drops whose heights are spread evenly
     // from 0 to 1, so that as much of it lies over 1 - x as x says: first single drops, then drops that touch, then
@@ -144,6 +144,7 @@ struct SurfRenderer::Sheet {
     int tongue = 0, stage = 0, drop = 0;
 
     Sheet() {
+        for (auto& tile : tiles) tile.resize(std::size_t(kWide) * kHigh);
         for (int l = 0; l < kLevels; ++l)
             levels[std::size_t(l)].resize(std::size_t(kWide * kAcross >> l) * std::size_t(kHigh * kStages >> l) * 4);
     }
@@ -156,13 +157,12 @@ struct SurfRenderer::Sheet {
             return true;
         }
         if (tongue == kAcross) return false;
-        // The wide drops of the first rows cover many texels each.
-        const int end = std::min(drop + (stage == 0 ? kDropsPerStep / 2 : kDropsPerStep * (1 + stage)), kDrops);
-        for (; drop < end; ++drop) splash(drop);
-        if (drop < kDrops) return true;
+        if (drop < kDrops) {
+            for (const int end = std::min(drop + kDropsPerStep, kDrops); drop < end; ++drop) splash(drop);
+            return true;
+        }
         finish();
-        drop = 0;
-        if (++stage == kStages) stage = 0, ++tongue;
+        if (++stage == kStages) stage = drop = 0, ++tongue;
         return true;
     }
 
@@ -235,7 +235,7 @@ private:
         const auto even = [&](double step_) {
             return float(std::fmod(0.5 + step_ * (clot + 1), 1.0));
         }; // (the R3 sequence)
-        const float share = glm::mix(0.04f, 1.0f, std::pow(even(0.8191725134), 0.80f));
+        const float share = glm::mix(0.04f, 1.0f, std::pow(even(0.8191725134), 0.62f));
         const float rim = 0.60f * std::sqrt(-std::log(1.0f - 0.985f * even(0.6710436067)));
         const float turn = 6.2831853f * even(0.5497004779);
         const glm::vec2 outward(std::cos(turn), std::sin(turn));
@@ -250,7 +250,6 @@ private:
         const float away = std::clamp(std::max(rim - 0.35f, 1.5f * (share - 0.55f)), 0.0f, 1.0f);
         const float size = std::clamp(0.60f * std::pow(std::max(any(), 1e-3f), -0.40f), 0.5f, 2.3f);
 
-        const float radius = kDrop[std::size_t(stage)] * size * glm::mix(1.10f, 0.55f, away);
         // Drawn out along its way, some more, some less.
         const float slim = glm::mix(0.55f, 0.95f, any());
         const glm::vec2 way = glm::normalize(glm::vec2(at.x + 0.5f * (any() - 0.5f) * at.y, at.y + 0.02f));
@@ -266,25 +265,28 @@ private:
 
         const float per = float(kHigh) / kSpan; // texels
         const glm::vec2 middle(0.5f * float(kWide) + at.x * per, (kTop - at.y) * per);
-        const float r = std::max(radius * per, 0.8f), reach = r / slim + 1.0f;
-        const glm::ivec2 low = glm::max(glm::ivec2(glm::floor(middle - reach)), glm::ivec2(2));
-        const glm::ivec2 high = glm::min(glm::ivec2(glm::ceil(middle + reach)), glm::ivec2(kWide - 2, kHigh - 2));
-        const float white = 2.4f * (radius * per / r) * (radius * per / r);
-        for (int y = low.y; y < high.y; ++y)
-            for (int x = low.x; x < high.x; ++x) {
-                const glm::vec2 d = glm::vec2(x, y) + 0.5f - middle, e(d.x, -d.y);
-                const float along = glm::dot(e, way) * slim, across = (e.x * way.y - e.y * way.x) / slim;
-                const float inside = 1.0f - (along * along + across * across) / (r * r);
-                if (inside <= 0.0f) continue;
-                Texel& t = tile[std::size_t(y) * kWide + std::size_t(x)];
-                const float w = white * std::min(1.7f * inside, 1.0f);
-                const float z = at.z + radius * std::sqrt(inside);
-                const float front = w * std::exp(22.0f * z);
-                t.white += w;
-                t.front += front;
-                t.face += front * (glm::vec2(face) + 0.55f * e / r);
-                t.near += front * z;
-            }
+        for (int row = 0; row < kStages; ++row) {
+            const float radius = kDrop[std::size_t(row)] * size * glm::mix(1.10f, 0.55f, away);
+            // (A smaller spot than that shows the texels, as stars.)
+            const float r = std::max(radius * per, 1.5f), reach = r / slim + 1.0f;
+            const glm::ivec2 low = glm::max(glm::ivec2(glm::floor(middle - reach)), glm::ivec2(1));
+            const glm::ivec2 high = glm::min(glm::ivec2(glm::ceil(middle + reach)), glm::ivec2(kWide - 1, kHigh - 1));
+            const float white = 2.4f * (radius * per / r) * (radius * per / r);
+            for (int y = low.y; y < high.y; ++y)
+                for (int x = low.x; x < high.x; ++x) {
+                    const glm::vec2 d = glm::vec2(x, y) + 0.5f - middle, e(d.x, -d.y);
+                    const float along = glm::dot(e, way) * slim, across = (e.x * way.y - e.y * way.x) / slim;
+                    const float inside = 1.0f - (along * along + across * across) / (r * r);
+                    if (inside <= 0.0f) continue;
+                    Texel& t = tiles[std::size_t(row)][std::size_t(y) * kWide + std::size_t(x)];
+                    const float w = white * std::min(1.7f * inside, 1.0f), z = at.z + radius * std::sqrt(inside);
+                    const float front = w * std::exp(22.0f * z);
+                    t.white += w;
+                    t.front += front;
+                    t.face += front * (glm::vec2(face) + 0.55f * e / r);
+                    t.near += front * z;
+                }
+        }
     }
 
     // The mean of a tile's values in a square of 2 `reach` + 1 texels round each.
@@ -311,6 +313,7 @@ private:
 
     // The tile goes into the sheet, and its smaller sizes after it, each tile by itself, so none shines into another.
     void finish() {
+        std::vector<Texel>& tile = tiles[std::size_t(stage)];
         std::vector<glm::vec4> now(tile.size());
         std::vector<float> depth(tile.size()), white(tile.size());
         for (std::size_t i = 0; i < tile.size(); ++i) {
@@ -318,12 +321,12 @@ private:
             white[i] = 1.0f - std::exp(-tile[i].white);
         }
         // How far the water stands behind what is around it: in the small clefts and in the great ones.
-        const std::vector<float> beside = spread(depth, 7), around = spread(spread(depth, 22), 22);
+        const std::vector<float> beside = spread(depth, 3), around = spread(spread(depth, 11), 11);
         // The finest spray hangs between the drops, too fine to be seen one by one.
-        const std::vector<float> veil = spread(spread(spread(white, 9), 9), 9);
+        const std::vector<float> veil = spread(spread(spread(white, 4), 5), 4);
         // How dense it is there. The drops themselves come from the grain, as fine as the eye can see them from where
         // it is.
-        const std::vector<float> dense = spread(spread(white, 3), 3);
+        const std::vector<float> dense = spread(spread(white, 1), 1);
         // The light lies on the lumps of the water, not on its drops one by one.
         std::array<std::vector<float>, 3> lump;
         for (int c = 0; c < 3; ++c) {
@@ -332,7 +335,7 @@ private:
                 const float w = std::min(tile[i].front, 2.0f) / std::max(tile[i].front, 1e-5f);
                 of[i] = c == 2 ? w * tile[i].front : w * tile[i].face[c];
             }
-            lump[std::size_t(c)] = spread(spread(of, 5), 5);
+            lump[std::size_t(c)] = spread(spread(of, 2), 3);
         }
         for (std::size_t i = 0; i < tile.size(); ++i) {
             const Texel& t = tile[i];
@@ -341,7 +344,7 @@ private:
                 glm::mix(own, 2.2f * glm::vec2(lump[0][i], lump[1][i]) / std::max(lump[2][i], 1e-5f), 0.75f);
             const float open =
                 std::exp(-7.0f * std::max(beside[i] - depth[i], 0.0f) - 9.0f * std::max(around[i] - depth[i], 0.0f));
-            now[i] = {std::min(0.30f * white[i] + 0.62f * dense[i] + kVeil * veil[i], 1.0f),
+            now[i] = {std::min(0.20f * white[i] + 0.72f * dense[i] + kVeil * veil[i], 1.0f),
                       glm::clamp(0.5f + 0.5f * face, 0.0f, 1.0f), open};
         }
         std::fill(tile.begin(), tile.end(), Texel{});
