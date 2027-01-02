@@ -666,7 +666,7 @@ the flume's there.
   the sheet of water stands on the stone and how high the stone is wet. Foam comes where a wave rises against the stone, in a
   collar of uneven width with gaps, and where a blow beats the water white or falls back into it. It runs back off the stone
   while the sheet drains, turns in eddies, goes with the wind and is gone within tens of seconds. It is drawn as
-  [wakes](#wakes) are. Beyond the map the collar stands for its average.
+  [wakes](#wakes) are. Beyond the map the collar stands for its average, and the way a shore faces is read over a whole texel of the bed map.
 - **Wet stone.** A pass over the image darkens the stone of the water bed as high as it is wet and gives it a broken shine, with
   white water where the sea beats against it. As soon as the wave drops away the water on the stone is clear: it runs down in
   low, long folds that glitter. Where the normals of the rock turn from pixel to pixel the film lies over them, smoother and

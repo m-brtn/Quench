@@ -58,8 +58,25 @@ float waterInlandLoss(float4 shore, float2 xz) {
     return max(-shore.z, 0.0) * (0.06 + 0.20 * valueNoise(xz * 0.47) + 0.10 * valueNoise(xz * 1.9));
 }
 
-// The way from the shore to the open water at a place (world xz, unit; 0 far from any shore).
+// The side of a texel of what waterShoreAt reads at a place (m). The shores are measured on 512 texels at most
+// (WaterRenderer::resolveBed).
+float waterShoreTexel(float2 xz) {
+    float texel = 0.0;
+    for (int layer = QUENCH_WATER_BED_SHORES - 1; layer >= 0; --layer) {
+        const float4 place = wd.bed[layer];
+        const float2 uv = (xz - place.xy) * place.z + 0.5;
+        const float2 edge = min(uv, 1.0 - uv);
+        const float inside = place.z > 0.0 ? saturate(min(edge.x, edge.y) * 16.0) : 0.0;
+        [branch] if (inside > 0.0) texel = lerp(texel, 1.0 / (place.z * clamp(wd.surf.w, 1.0, 512.0)), inside);
+    }
+    return texel;
+}
+
+// The way from the shore to the open water at a place (world xz, unit; 0 far from any shore), over at least a texel to
+// both sides: between the texels of a coarse layer the slope jumps from one to the next, and from afar the foam of a
+// mole's head stood in ribs.
 float2 waterSeaward(Texture2DArray<float4> map, SamplerState mapSampler, float2 xz, float span) {
+    span = max(span, waterShoreTexel(xz));
     const float2 e = float2(span, 0.0);
     const float2 d = float2(waterShoreAt(map, mapSampler, xz + e.xy).z - waterShoreAt(map, mapSampler, xz - e.xy).z,
                             waterShoreAt(map, mapSampler, xz + e.yx).z - waterShoreAt(map, mapSampler, xz - e.yx).z);
