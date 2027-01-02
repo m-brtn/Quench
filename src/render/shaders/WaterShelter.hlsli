@@ -33,6 +33,28 @@ float4 waterShelterAt(Texture2DArray<float4> map, SamplerState mapSampler, float
 // What such shares leave of the whole sea's height.
 float waterShelterHeight(float4 share) { return sqrt(dot(share * share, WATER_SHELTER.bands)); }
 
+// Behind a wall the long waves die out. The remaining chop gives away the square of the
+// shortest cascade every few metres. Read its slopes as in a basin, with the same shifts
+// for a reflected ray and for the eye. Keep the simulation, displacement and breakers intact.
+float2 waterLeeSlope(Texture2DArray<float4> slopes, SamplerState samplerOf, float2 slope, float2 rest,
+                     float scale, float3 uv, float2 dx, float2 dy, float height) {
+    const float mixIn = (1.0 - smoothstep(0.06, 0.35, height)) * smoothstep(1.0 / 16.0, 1.0 / 9.0, scale);
+    [branch] if (mixIn > 0.0) {
+        const QuenchWaterTaps t = quenchWaterTaps(rest, 1.0 / scale, int(uv.z));
+        float2 chop = float2(0.0, 0.0);
+        [branch] if (t.weights.x > 0.0)
+            chop += slopes.SampleGrad(samplerOf, uv + float3(t.shifts.xy, 0.0), dx, dy).xy * t.weights.x;
+        [branch] if (t.weights.y > 0.0)
+            chop += slopes.SampleGrad(samplerOf, uv + float3(t.shifts.zw, 0.0), dx, dy).xy * t.weights.y;
+        [branch] if (t.weights.z > 0.0)
+            chop += slopes.SampleGrad(samplerOf, uv + float3(t.shift.xy, 0.0), dx, dy).xy * t.weights.z;
+        // Preserve the slope variance through the mouth of the harbour.
+        const float2 weights = normalize(float2(1.0 - mixIn, mixIn));
+        slope = weights.x * slope + weights.y * chop;
+    }
+    return slope;
+}
+
 // ShelterField::paint: from deep blue (no waves) over green and yellow to red (the open sea), white over that.
 float3 waterShelterPaint(float4 share) {
     const int what = int(WATER_SHELTER.state.w);

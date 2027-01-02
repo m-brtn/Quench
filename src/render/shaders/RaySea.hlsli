@@ -192,6 +192,7 @@ float2 rtSeaSlope(float2 xz, float depth, float4 spread, float squall, float ima
     float2 slope = float2(0.0, 0.0);
     rough = rtHit.sea.z;
     const float4 lee = rtSeaLee(xz);
+    const float height = rtHit.seaShelter.state.x > 0.0 ? waterShelterHeight(lee) : 1.0;
     for (int c = 0; c < 4; ++c) {
         const float scale = rtHit.seaPatches[c];
         if (scale <= 0.0) continue;
@@ -200,8 +201,10 @@ float2 rtSeaSlope(float2 xz, float depth, float4 spread, float squall, float ima
         const float2 lod = log2(max(float2(shorter, longer) * (scale * modes), 1.0));
         const float2 seen = c < held ? saturate(1.0 - lod / log2(modes)) : float2(0.0, 0.0);
         [branch] if (seen.x > 0.05 && share > 0.0) {
-            const float2 d = rtWaves.SampleGrad(rtWavesSampler, float3(xz * scale + 0.5 / modes, float(c)),
-                                                spread.xy * scale, spread.zw * scale).xy;
+            const float3 uv = float3(xz * scale + 0.5 / modes, float(c));
+            const float2 dx = spread.xy * scale, dy = spread.zw * scale;
+            const float2 direct = rtWaves.SampleGrad(rtWavesSampler, uv, dx, dy).xy;
+            const float2 d = waterLeeSlope(rtWaves, rtWavesSampler, direct, xz, scale, uv, dx, dy, height);
             const float2 wave = d * share * waterWindSlope(squall, scale * modes);
             slope += wave;
             imageSlope += wave * waterImageKeep(scale, imageSpan);
