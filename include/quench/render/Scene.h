@@ -468,7 +468,7 @@ public:
     void setWaterSurf(const water::Surf& surf);
     void clearWaterSurf();
     bool waterSurf() const;
-    // One burst, whatever made it. Of more than 64 in the air the oldest are forgotten.
+    // One burst, whatever made it. Of more than 192 in the air the oldest are forgotten.
     void burstWater(const WaterBurst& burst);
     // Bodies share a 128 m square of waves and foam centred 32 m ahead of the camera by default.
     // For one moving planing hull nearby, the centre shifts up to 32 m astern of the hull.

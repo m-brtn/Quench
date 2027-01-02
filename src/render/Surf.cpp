@@ -410,7 +410,6 @@ bool SurfRenderer::upload(gpu::CommandBuffer& commands) {
     }
     copy.end();
     m_sheet = std::move(*sheet);
-
     return true;
 }
 

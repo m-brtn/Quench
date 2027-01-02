@@ -154,7 +154,6 @@ SamplerState sunMapSampler : QUENCH_SAMPLER(2);
 Texture2D<float4> weatherMaps : QUENCH_TEXTURE(3);
 SamplerState weatherSampler : QUENCH_SAMPLER(3);
 
-
 uint scrambled(int2 c, uint seed) {
     uint h = (uint(c.x) * 0x8da6b343u) ^ (uint(c.y) * 0xd8163841u) ^ seed;
     h = (h ^ (h >> 15u)) * 0x2c1b3c6du;

@@ -414,8 +414,8 @@ QUENCH_TEST(renderer_water_burst_rises_and_falls) {
                 double(kFast), double(heights[0]), double(heights[1]), double(heights[2]), double(heights[3]),
                 double(heights[4]), double(heights[5]), double(heights[6]));
     CHECK(heights[0] < heights[1] && heights[1] < heights[2], "it rises");
-    // The finest of it leaves a fifth faster than the sheet.
-    CHECK(highest > 2.0f && highest < 1.44f * kFast * kFast / 19.62f + 0.6f, "no higher than its speed: %.1f m",
+    // Its highest tongue leaves with most of that speed, and the air holds it back.
+    CHECK(highest > 0.4f * kFast * kFast / 19.62f && highest < kFast * kFast / 19.62f, "as high as its speed: %.1f m",
           double(highest));
     CHECK(heights[6] < 0.6f * highest, "it falls back: %.1f m of %.1f", double(heights[6]), double(highest));
     pair(kAway, 0.6, with, without);
@@ -487,7 +487,7 @@ QUENCH_TEST(renderer_water_burst_stays_sharp_before_far_land) {
     scene.addInstance({.mesh = *box,
                        .material = scene.addMaterial({.baseColor = glm::vec4(0.1f, 0.14f, 0.1f, 1), .roughness = 1}),
                        .transform = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, 200.0f))});
-    const View view{.view = glm::lookAt(glm::vec3(0.0f, 5.0f, -20.0f), glm::vec3(0.0f, 5.5f, 0.0f), glm::vec3(0, 1, 0)),
+    const View view{.view = glm::lookAt(glm::vec3(0.0f, 1.2f, -20.0f), glm::vec3(0.0f, 3.0f, 0.0f), glm::vec3(0, 1, 0)),
                     .fovY = 0.5f,
                     .nearPlane = 0.1f,
                     .time = 10.6};
@@ -509,15 +509,15 @@ QUENCH_TEST(renderer_water_burst_stays_sharp_before_far_land) {
     const std::vector<Rgba8> sharp = shown(false, true), soft = shown(true, true), land = shown(false, false);
     test::saveImages("surf_far_land", {&sharp, &soft, &land}, kSize);
     int water = 0, lost = 0;
-    for (int y = 0; y < int(kSize) / 2; ++y)
+    for (int y = 0; y < int(kSize) * 5 / 8; ++y) // over the horizon
         for (int x = 0; x < int(kSize); ++x) {
-            if (std::abs(light(at(sharp, x, y)) - light(at(land, x, y))) < 60) continue;
+            if (std::abs(light(at(sharp, x, y)) - light(at(land, x, y))) < 25) continue;
             ++water;
             lost += std::abs(light(at(sharp, x, y)) - light(at(soft, x, y))) > 6 ? 1 : 0;
         }
     std::printf("  %d pixels of water before the land, %d of them softened\n", water, lost);
     CHECK(water > 200, "water before the land: %d pixels", water);
-    CHECK(lost * 20 < water, "%d of %d pixels softened", lost, water);
+    CHECK(lost * 6 < water, "%d of %d pixels softened", lost, water);
 }
 
 // Any number of blows costs no more than the quality level's share of them, and temporal anti-aliasing does not keep

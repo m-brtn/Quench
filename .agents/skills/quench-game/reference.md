@@ -905,7 +905,7 @@ m_sea.stir = 0.0f;           // ripples of decimetres that pumps and eddies keep
   `blowsPerSecond` how many crests strike at most, near and hard ones first. `places()` are `SurfPlace`s, pieces of shore:
   the sea's height there (`wave`), the water on the stone now (`runup`, also `runupAt(xz)`), how high a wave runs up by its
   own height (`climbs`), head or gully (`hollow`), and how much foam lies before it (`white`, for the hiss). A blow's `serial`
-  counts up. `m_scene->burstWater(render::WaterBurst{...})` throws up water without a shore. The surf ends some seconds after
+  counts up. `spills()` is the small water between the blows, which `setWaterSurf` draws too. Give it no sounds. `m_scene->burstWater(render::WaterBurst{...})` throws up water without a shore. The surf ends some seconds after
   the last steep shore, `clearWaterSurf()` ends it at once. `RenderSettings::waterSurf` is the player's setting,
   `stats().waterSurf` and `waterBursts` tell what was drawn. See `docs/water.md`, "Surf on rocks and walls".
 - **Light the waves throw back.** Set `MaterialDesc::waterLight` on hulls, quays and bridges over an open sea: the
