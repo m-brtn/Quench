@@ -57,7 +57,10 @@ public:
     // Outside passes: the bursts in view. Returns the image that holds them.
     gpu::TextureRef draw(gpu::CommandBuffer& commands, const Frame& frame, std::span<const WaterBurst> bursts,
                          const shader::FrameUniforms& fu, RenderStats& stats);
-    void release() { m_image = {}; }
+    // How much of the image the water of the last draw leaves open (1: all of it, the image's size). What softens far
+    // scenery by its depth has to leave the water before it alone.
+    gpu::TextureRef open() const { return m_open; }
+    void release() { m_image = {}, m_open = {}; }
 
 private:
     struct Sheet;
@@ -70,6 +73,7 @@ private:
     gpu::Texture m_sheet;            // the tongues, from the stone to the fall
     gpu::Texture m_grain;            // what the rim of the water breaks into
     gpu::Texture m_image;            // the frame, when TAA keeps its own
+    gpu::Texture m_open;             // open()
     std::unique_ptr<Sheet> m_making; // until it is uploaded
     bool m_failed = false;
 };

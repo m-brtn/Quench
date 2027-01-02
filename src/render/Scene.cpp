@@ -755,24 +755,36 @@ void Scene::setWaterSurf(const water::Surf& surf) {
     }
     m_impl->surfStrength = std::clamp(m_impl->surfStrength, 0.0f, 1.0f);
     if (surf.count() < m_impl->surfSerial) m_impl->surfSerial = 0; // another water::Surf
-    for (const water::SurfBlow& blow : surf.blows()) {
-        if (blow.serial <= m_impl->surfSerial) continue;
-        m_impl->surfSerial = blow.serial;
+    const auto thrown = [&](const water::SurfBlow& blow, std::uint32_t seed, float wider) {
         burstWater({.position = blow.position,
                     .out = blow.out,
                     .way = blow.way,
-                    .halfLength = blow.halfLength,
+                    .halfLength = wider * blow.halfLength,
                     .speed = blow.speed,
                     .volume = blow.volume,
                     // Rubble throws it every way, a wall straight up.
                     .spread = glm::mix(0.46f, 0.26f, blow.upright),
                     .time = blow.time,
-                    .seed = blow.serial});
+                    .seed = seed});
+    };
+    const auto spills = surf.spills();
+    if (!spills.empty() && spills.back().serial < m_impl->spillSerial) m_impl->spillSerial = 0;
+    for (const water::SurfBlow& spill : spills) {
+        if (spill.serial <= m_impl->spillSerial) continue;
+        m_impl->spillSerial = spill.serial;
+        thrown(spill, spill.serial * 7u + 3u, 1.0f);
+    }
+    for (const water::SurfBlow& blow : surf.blows()) {
+        if (blow.serial <= m_impl->surfSerial) continue;
+        m_impl->surfSerial = blow.serial;
+        // Out to both sides it runs over into what its neighbours throw up.
+        thrown(blow, blow.serial, 1.5f);
     }
 }
 void Scene::clearWaterSurf() {
     m_impl->waterSurf = false;
     m_impl->surfSerial = 0;
+    m_impl->spillSerial = 0;
     m_impl->bursts.clear();
 }
 bool Scene::waterSurf() const { return m_impl->waterSurf; }

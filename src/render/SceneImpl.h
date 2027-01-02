@@ -30,7 +30,7 @@
 
 namespace quench::render::detail {
 
-inline constexpr std::size_t kMostBursts = 64; // Scene::burstWater
+inline constexpr std::size_t kMostBursts = 192; // Scene::burstWater
 
 struct MeshCluster {
     glm::vec3 center, halfExtent;
@@ -308,6 +308,7 @@ struct SceneImpl {
     float surfStrength = 0.0f; // of its white water: below 1 once no steep shore has been in reach for some seconds
     double surfSeen = 0.0, surfTime = 0.0; // on the water::Surf's clock: a steep shore in reach, the last call
     std::uint32_t surfSerial = 0;          // the last blow of the game's water::Surf that was taken
+    std::uint32_t spillSerial = 0;         // and the last of its spills
     std::vector<WaterBurst> bursts;        // in the air, or waiting for the next frame (time < 0)
     // The area lights' shapes (rect, disk, tube), made with the first light of each, and the scene's own entries
     // in the maps above.

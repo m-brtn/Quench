@@ -6447,7 +6447,11 @@ void RendererImpl::render(SceneImpl& scene, const View& view, gpu::CommandBuffer
         const auto drawTone = [&](gpu::RenderPass& pass) {
             pass.bindPipeline(*tonemap);
             pass.bindSamplers(kFragment, 0, bindings);
-            if (useDepth) pass.bindSampler(kFragment, 3, {depth, pointClamp});
+            if (useDepth) {
+                pass.bindSampler(kFragment, 3, {depth, pointClamp});
+                pass.bindSampler(kFragment, 4,
+                                 {stats.waterBursts > 0 ? surf.open() : gpu::TextureRef(white), pointClamp});
+            }
             pass.pushUniforms(kFragment, 1, tu);
             pass.draw(3);
         };

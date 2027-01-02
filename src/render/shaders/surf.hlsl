@@ -73,12 +73,14 @@ CardVaryings surf_card_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     const bool low = (n + 1u) * slops / count > before;
     const float4 a = chance(n * 7919u + 104729u), b = chance(n * 6007u + 224737u), blow = chance(31337u);
 
-    // Evenly along the line, in no order.
-    const float from = 1.9 * (frac((low ? float(before) * 0.6180340 : float(n - before) * 0.6180340) + blow.z) - 0.5);
+    // All along the line, in no order and at no even distance, which looked like teeth.
+    const float from = 1.9 * (frac((low ? float(before) * 0.6180340 : float(n - before) * 0.6180340) + blow.z + 0.16 * (b.w - 0.5)) - 0.5);
     // Where the crest strikes hardest, and how far to both sides of it the water still goes up.
-    const float off = (from - 0.9 * (blow.x - 0.5)) / lerp(0.45, 0.85, blow.y);
+    // What only slops up between the stones is a torn fringe of drops with hardly any body, no two tongues alike.
+    const float hard = smoothstep(3.5, 9.0, burst.launch.x);
+    const float off = (from - 0.9 * (blow.x - 0.5)) / (lerp(0.45, 0.85, blow.y) * lerp(1.5, 1.0, hard));
     const float speed = burst.launch.x * (low ? lerp(0.24, 0.50, a.y) * (1.0 - 0.5 * smoothstep(0.5, 1.0, abs(from)))
-                                              : lerp(0.44, 1.18, exp(-off * off)) * lerp(0.80, 1.0, a.y));
+                                              : lerp(0.40, 0.94, exp(-off * off)) * lerp(lerp(0.40, 0.72, hard), 1.0, a.y));
     const float age = time - burst.launch.w * (0.5 + 0.5 * from) - (low ? 0.0 : 0.10 * life * b.y * b.y);
     if (age <= 0.0) return v;
     const float flown = (1.0 - exp(-drag * age)) / drag, fallen = kGravity / drag * max(age - flown, 0.0);
@@ -112,7 +114,7 @@ CardVaryings surf_card_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     v.world = world;
     // The more the tongue has grown the finer its drops are beside it.
     const float row = log2(kDropFirst * max(grown, 1e-3) / burst.look.y) / log2(kDropStep);
-    v.tile = float4(floor(b.w * 5.999), clamp(row, 0.0, kTiles.y - 1.0), 0.80 * smoothstep(0.60, 1.30, age / life), (b.z < 0.5 ? 1.0 : -1.0) * wide / (0.5 * (kLow + kTop)));
+    v.tile = float4(floor(b.w * 5.999), clamp(row, 0.0, kTiles.y - 1.0), 1.0 - lerp(0.58, 1.0, hard) * (1.0 - 0.85 * smoothstep(0.50, 1.20, age / life)), (b.z < 0.5 ? 1.0 : -1.0) * wide / (0.5 * (kLow + kTop)));
     const float3 L = quenchFrame.sunDir.xyz;
     v.sun = float4(dot(L, right), dot(L, normalize(up - toEye * dot(up, toEye))), dot(L, toEye),
                    grown * (kLow + kTop) / (kGrainCells * 1.1 * burst.look.y));
@@ -150,7 +152,12 @@ float grainAt(float2 at, float often, float across, float texels, out float fine
                 grainTex.SampleLevel(grainSampler, uv * 2.0 + 0.37 * (whole + 1.0), max(level + 1.0, 0.0)), part);
 }
 
-float4 surf_card_fs(CardVaryings v) : SV_Target0 {
+struct CardOut {
+    float4 image : SV_Target0;
+    float4 open : SV_Target1; // takes from what the image shows of the scene (SurfRenderer::open)
+};
+
+CardOut surf_card_fs(CardVaryings v) {
     const float2 at = float2(v.tile.w > 0.0 ? v.at.x : 1.0 - v.at.x, v.at.y);
     const float2 dx = ddx(v.at.xy) * kTile, dy = ddy(v.at.xy) * kTile;
     // Sharper than smooth: the drops stay as fine as a pixel. From afar the more so, or the burst is a blurred ball there.
@@ -159,16 +166,21 @@ float4 surf_card_fs(CardVaryings v) : SV_Target0 {
     const float row = floor(v.tile.y), next = min(row + 1.0, kTiles.y - 1.0);
     const float4 water = lerp(sheetTex.SampleLevel(sheetSampler, (float2(v.tile.x, row) + in_) / kTiles, level),
                               sheetTex.SampleLevel(sheetSampler, (float2(v.tile.x, next) + in_) / kTiles, level), v.tile.y - row);
-    // As it falls the air takes it apart: its drops shrink, they do not fade.
-    float white = saturate((water.r - v.tile.z) / (1.0 - 0.9 * v.tile.z));
+    // As it falls the air takes it apart. Less of it lies over the grain then, so its drops shrink, they do not fade. (Cut off
+    // at a level of its own it drew together into white threads.)
+    float white = water.r * (1.0 - v.tile.z);
     [branch] if (white < 4e-3) discard;
     // Its rim breaks into drops. What lies over the grain there is white, the rest a thin
     // spray, the more so the finer the drops are beside a pixel.
     float finer;
     const float fine = grainAt(at, v.sun.w, abs(v.tile.w), exp2(wide), finer);
-    white = lerp(smoothstep(-0.14, 0.14, white - 1.0 + fine * 0.94 + 0.03), 1.0 - pow(1.0 - white, 1.0 + 0.8 * saturate(0.4 * finer)),
-                 lerp(0.22, 0.60, saturate(0.4 * finer)));
-    const float scene = burst.view.x / max(depthTex.SampleLevel(depthSampler, v.position.xy * burst.target.zw, 0.0), 1e-7);
+    white = lerp(smoothstep(-0.12, 0.12, white - 1.0 + fine * 0.94 + 0.01), 1.0 - pow(1.0 - white, 1.0 + 0.8 * saturate(0.4 * finer)),
+                 lerp(0.08, 0.50, saturate(0.4 * finer)));
+    // The farther of this place and the one over it: the image's edges are smooth, the depth's are not, and along the top of a
+    // wave a dark line of what is behind stood between the sea and the water over it.
+    const float2 uv = v.position.xy * burst.target.zw;
+    const float scene = burst.view.x / max(min(depthTex.SampleLevel(depthSampler, uv, 0.0),
+                                               depthTex.SampleLevel(depthSampler, uv, 0.0, int2(0, -1))), 1e-7);
     white *= saturate((scene - v.at.z) / 0.16 + 0.5) * smoothstep(0.4, 1.4, v.at.z);
     [branch] if (white < 4e-3) discard;
 
@@ -187,6 +199,9 @@ float4 surf_card_fs(CardVaryings v) : SV_Target0 {
     const float3 color = burst.look.x * float3(0.985, 1.0, 1.01) *
                          (quenchFrame.sunColor.rgb * (shown * light / QUENCH_PI) + quenchFrame.skyAmbient.rgb * open);
     const float4 fog = fogAt(v.world, quenchFrame.cameraPos.xyz);
-    return float4((color * (1.0 - fog.a) + fog.rgb * fog.a) * white, white);
+    CardOut o;
+    o.image = float4((color * (1.0 - fog.a) + fog.rgb * fog.a) * white, white);
+    o.open = float4(0.0, 0.0, 0.0, white);
+    return o;
 }
 #endif

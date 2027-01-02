@@ -500,6 +500,9 @@ SamplerState eyeSampler : QUENCH_SAMPLER(2);
 #if defined(QUENCH_ENTRY_tonemap_far_fs)
 Texture2D<float> focusDepth : QUENCH_TEXTURE(3);
 SamplerState focusSampler : QUENCH_SAMPLER(3);
+// What the water that blows throw up leaves open (SurfRenderer::open). It has no depth of its own.
+Texture2D<float> openTex : QUENCH_TEXTURE(4);
+SamplerState openSampler : QUENCH_SAMPLER(4);
 
 float farWeight(float d) {
     return smoothstep(0.0, 1.0, post.focus.x / max(d, 1e-10) - post.focus.y);
@@ -519,7 +522,7 @@ float3 farColour(float2 uv, float3 centre, float amount) {
         const float2 offset = i < 4 ? axis : float2(x,y);
         const float2 tap = clamp(origin + texel * offset, 0.5 * texel, 1.0 - 0.5 * texel);
         const float d = focusDepth.Load(int3(tap * post.focus.zw, 0));
-        const float weight = (i < 4 ? 2.0 : 1.0) * smoothstep(0.0, amount, farWeight(d));
+        const float weight = (i < 4 ? 2.0 : 1.0) * smoothstep(0.0, amount, farWeight(d)) * openTex.SampleLevel(openSampler, tap, 0.0);
         total += weight * src.SampleLevel(srcSampler, tap, 0).rgb;
         weights += weight;
     }
@@ -537,7 +540,8 @@ float4 tonemap_fs(FullscreenOut vin) : SV_Target0 {
     // Zero reversed depth is sky. Keep point sources sharp through twilight
     // without changing the filter or sharpening on distant geometry.
     const float depth = focusDepth.Load(int3(uv * post.focus.zw, 0));
-    const float amount = farWeight(depth);
+    // Water that flies before the scenery stays as sharp as it was drawn.
+    const float amount = farWeight(depth) * openTex.SampleLevel(openSampler, uv, 0.0);
     const float blur = depth == 0.0 ? amount * (1.0 - post.sky.x) : amount;
     [branch] if (blur > 0.0) c = farColour(uv, c, blur);
     sharpen *= 1.0 - amount;

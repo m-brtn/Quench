@@ -106,6 +106,11 @@ public:
     std::span<const SurfPlace> places() const;
     // The crests that struck in the last update.
     std::span<const SurfBlow> blows() const;
+    // The small water of the last update, within 220 m: what slops up between the stones all along a shore as long as
+    // the sea rises against it, and the crests that struck close beside a blow or over the budget. With these the water
+    // flies along the whole stone and not in single heaps. They are for the picture: a sound for each of them makes all
+    // waves alike. Their serials count on their own.
+    std::span<const SurfBlow> spills() const;
     // How many struck since the start.
     std::uint32_t count() const;
     // Surface::time of the last update.

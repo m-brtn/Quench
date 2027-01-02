@@ -28,7 +28,7 @@ constexpr float kFan = 0.22f;
 float deepOf(float speed) { return 1.2f + 0.04f * speed * speed; }
 
 // How many bursts are drawn in a frame.
-std::uint32_t burstsOf(Water quality) { return quality == Water::Low ? 16u : quality == Water::High ? 48u : 32u; }
+std::uint32_t burstsOf(Water quality) { return quality == Water::Low ? 32u : quality == Water::High ? 128u : 64u; }
 
 // How far a second's speed has gone after t seconds (s), and how far water has fallen (m).
 glm::vec2 flightOf(float drag, float t) {
@@ -389,7 +389,8 @@ bool SurfRenderer::init(gpu::Device& device, gpu::TextureFormat hdrFormat, std::
     const auto& set = shaders::render_surf;
     gpu::BlendState over = gpu::BlendState::premultiplied();
     over.writeMask = gpu::ColorWrite::R | gpu::ColorWrite::G | gpu::ColorWrite::B;
-    const gpu::ColorTargetDesc target{hdrFormat, over};
+    const gpu::ColorTargetDesc targets[] = {{hdrFormat, over},
+                                            {gpu::TextureFormat::R8Unorm, gpu::BlendState::premultiplied()}};
     const auto make = [&](gpu::GraphicsPipeline& out, gpu::GraphicsPipelineDesc desc) {
         if (!desc.vertexShader || !desc.fragmentShader) {
             log::error("render", "pipeline '{}': the shader is not in this build", desc.name);
@@ -412,7 +413,7 @@ bool SurfRenderer::init(gpu::Device& device, gpu::TextureFormat hdrFormat, std::
     if (!clamp || !repeat ||
         !make(m_pipeline, {.vertexShader = set.find("surf_card_vs"),
                            .fragmentShader = set.find("surf_card_fs"),
-                           .colorTargets = {&target, 1},
+                           .colorTargets = targets,
                            .name = "render surf"})) {
         m_pipeline = {};
         log::warning("render", "blows throw up no water (logged)");
@@ -590,6 +591,20 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
     }
     std::sort(drawn.begin(), drawn.end(), [](const Drawn& a, const Drawn& b) { return a.away > b.away; });
 
+    if (!m_open || m_open.desc().width != w || m_open.desc().height != h) {
+        m_open = {};
+        Result<gpu::Texture> open =
+            m_device->createTexture({.format = gpu::TextureFormat::R8Unorm,
+                                     .usage = gpu::TextureUsage::ColorTarget | gpu::TextureUsage::Sampled,
+                                     .width = w,
+                                     .height = h,
+                                     .name = "render surf open"});
+        if (!open) {
+            log::error("render", "surf open {} x {}: {}; no bursts", w, h, open.error());
+            return image;
+        }
+        m_open = std::move(*open);
+    }
     if (frame.keepImage) {
         if (!m_image || m_image.desc().width != w || m_image.desc().height != h ||
             m_image.desc().format != image.desc.format) {
@@ -611,7 +626,10 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
         copy.end();
         image = m_image;
     }
-    gpu::RenderPass pass = commands.beginRenderPass(gpu::ColorTarget{.texture = image, .load = gpu::LoadOp::Load});
+    const gpu::ColorTarget targets[] = {
+        {.texture = image, .load = gpu::LoadOp::Load},
+        {.texture = m_open, .load = gpu::LoadOp::Clear, .clear = {1.0f, 1.0f, 1.0f, 1.0f}}};
+    gpu::RenderPass pass = commands.beginRenderPass(targets);
     if (!pass) return image;
     pass.pushUniforms(kVertex, 0, fu);
     pass.pushUniforms(kFragment, 0, fu);

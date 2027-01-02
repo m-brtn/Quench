@@ -676,21 +676,23 @@ the flume's there.
   dries over minutes.
 - **The surface has motion vectors** (open seas, with temporal anti-aliasing or upscaling): each pixel of the water follows its
   waves, so the foam on a wave that rises is not drawn out into strokes.
-- **What a blow throws up** is drawn after temporal anti-aliasing and upscaling, so nothing smears it. It is made of drops, up
-  to some ten thousand a burst. Each has a number, from which follow its place on the struck line, the moment it leaves the
-  stone and its velocity, and it flies on that one path until it is in the sea or behind a stone, however far the trough lies
-  under the crest that struck. Nothing appears or fades in
-  the air, and nothing is stored.
-  The water goes up in tongues. Each has its foot on the line, its own way, speed and width. One stands highest and the others
-  fall off to both sides of it. Between them the crest only slops. A tongue is thick at the foot and ends in single drops at its
-  rim and its tip, and holes open in it as it grows. The numbers of the drops fill it evenly, so any first thousand show the
-  same water as all of them, and their count follows the size on the screen without a jump.
-  The body is made of the drops themselves, as fine as a pixel at every distance. Until 2027-01-02 it was made of soft round
-  puffs, which looked like steam from nearby and like blurred balls from afar. Close by most drops come in clumps of some
-  hundred and fifty out of a sheet, and single ones stand between those. A thin veil of puffs at half the image's size is the
-  finest spray, more of it where a burst is only few pixels high. Each drop is lit by the side of its tongue and of its strand on
-  which it flies, then all is shaded once, with the sun and its shadows, the clouds' shadow, the sky's light and the haze. Before
-  a wall the air stands, so the wind carries the drops only a little and the finest spray a fifth of its way.
+- **What a blow throws up** is drawn after temporal anti-aliasing and upscaling, so nothing smears it. The water goes up in
+  tongues. Each has its foot on the line, its own way, speed and width. One stands highest and the others fall off to both
+  sides of it. Between them the crest only slops. A tongue is one card that turns to the eye, 8 to 30 of them a burst.
+  Its picture comes from a sheet that is made once from some ten thousand drops a tongue, six tongues in all, also
+  mirrored. Games do this with the frames of a simulation ([Wukong's water](https://80.lv/articles/wukong-s-spinning-staff-water-vfx-powered-by-ue5-s-niagara-liquigen),
+  [splashes made ahead in Killzone 3](https://www.sidefx.com/community/guerrilla-games-killzone-3/)). Here the sheet has no frames.
+  A tile holds the **velocities** of the water. Under one drag and one gravity a drop has flown its velocity times one way that
+  is the same for all, less one fall that is the same for all. So the card that grows by the one and sinks by the other
+  moves every drop on its own true path, at any frame rate and without a step between two frames. What does change is how wide
+  a drop is beside the tongue. The four rows of the sheet are for that, from the stone to the fall.
+  The body is smooth and white, with a light and a shaded side. Its rim breaks into drops: what lies over a fine grain there is
+  white. The grain sits still in the tile and so flies with the water. It repeats twice as often each time the tongue
+  has grown to twice its size, and a drop is never under two pixels: finer ones go over into a thin spray. Nothing
+  appears in the air. Late in the flight the drops shrink, until the sea or a stone hides them.
+  The water takes the sun and its shadows, the clouds' shadow, the sky's light and the haze. Against the sun its thin places glow
+  and the thick ones are dark. Before a wall the air stands, so the wind carries it only a little.
+  Until 2027-01-02 a burst was made of soft round puffs, which looked like steam from nearby and like blurred balls from afar.
 - **White water before the stone stands in heaps.** Water that has just been thrown about boils in domes of some metres with
   lumps on them, which change within seconds: the surface rises and sinks there by up to some decimetres with the height of the
   sea, and its foam takes the light by them. The pattern of that foam is filtered by the width of a pixel rather than by its
@@ -710,17 +712,15 @@ scene.burstWater({.position = {at.x, sea.level, at.z}, // the middle of the stru
 `time` is the moment of the blow on `View::time`'s clock, by default the next frame's. The looks follow from these numbers, the
 `seed` and the age alone. Of more than 64 in the air the oldest are forgotten. It needs no steep shore and no `Surf`.
 
-The net comes from a noise of 64 x 64 x 64 texels. The renderer makes it in pieces of about a millisecond a frame, 94 of
-them, from the first frame with a steep shore in reach on. Water that flies before it is ready (a burst without any shore) has
-the rest made at once, up to 0.1 s.
+The sheet (768 x 1024 texels, 4 MB) and its grain are made in pieces of about half a millisecond a frame, 190 of them, from the first
+frame with a steep shore in reach on. Water that flies before they are ready (a burst without any shore) has the rest made at
+once, about 0.1 s by the sum of the pieces.
 
-| `RenderSettings::water` | The surf map, texels per side | Bursts in a frame | Puffs of a burst | Drops of a burst, of a frame |
-|---|---|---|---|---|
-| `Low` | 256 | 16 | 1,500 | 8,000, 20,000 |
-| `Medium` | 512 | 32 | 3,000 | 24,000, 70,000 |
-| `High` | 768 | 48 | 6,000 | 50,000, 150,000 |
-
-Those are the most of a burst that fills the image. One of 100 pixels takes some thousand.
+| `RenderSettings::water` | The surf map, texels per side | Bursts in a frame |
+|---|---|---|
+| `Low` | 256 | 16 |
+| `Medium` | 512 | 32 |
+| `High` | 768 | 48 |
 
 `RenderStats::waterSurf` and `waterBursts` say what was drawn.
 
@@ -743,6 +743,8 @@ part of the bed changes its level of detail.
 
 - **Nobody has judged the bursts of tongues and the heaps in a window yet.** They were looked at in offscreen stills and films
   beside photographs.
+- A tongue is flat. A camera that flies round it close by sees the card turn.
+- Where `DistanceDetail::blur` softens far scenery, it softens the thrown water before that scenery too, as it does rain.
 - **The depth at the foot decides how high a blow throws, not whether there is one.** In deep water before a wall a real sea
   mostly rises and sinks without a burst (EurOtop: below `h² / (Hs L)` of 0.23 some waves hit). Here the steepness of the front
   alone decides.
