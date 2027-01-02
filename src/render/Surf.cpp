@@ -36,14 +36,15 @@ struct Detail {
     float puffs;          // of one burst
 };
 
-constexpr float kDeep = 11.0f;   // how deep the body of a burst is for the light, on the mean
-constexpr float kLayers = 13.0f; // puffs over each other, on the mean
+constexpr float kDeep = 3.6f;  // how deep the drops of a burst are for the light, on the mean
+constexpr float kVeil = 1.3f;  // and its puffs
+constexpr float kLayers = 5.0f; // puffs over each other, on the mean
 
 Detail detailOf(Water quality) {
     switch (quality) {
-    case Water::Low: return {16, 3000.0f, 20000.0f, 3000.0f};
-    case Water::High: return {48, 50000.0f, 300000.0f, 15000.0f};
-    default: return {32, 20000.0f, 120000.0f, 8000.0f};
+    case Water::Low: return {16, 8000.0f, 30000.0f, 1500.0f};
+    case Water::High: return {48, 90000.0f, 300000.0f, 6000.0f};
+    default: return {32, 36000.0f, 130000.0f, 3000.0f};
     }
 }
 
@@ -141,10 +142,10 @@ std::vector<std::uint8_t> clumpsOfDrops() {
             return glm::vec3(middle + reach * t * glm::vec2(std::cos(turn), std::sin(turn)),
                              0.35f * std::sin(3.0f * t + heads));
         };
-        const int drops = 44 + int(40.0f * any());
+        const int drops = 130 + int(90.0f * any());
         for (int d = 0; d < drops; ++d) {
             // The finer they are the more there are of them. Some are drawn out, as they come off a thread.
-            const float r = std::min(0.022f * std::pow(std::max(any(), 1e-3f), -0.66f), 0.12f);
+            const float r = std::min(0.017f * std::pow(std::max(any(), 1e-3f), -0.55f), 0.085f);
             const float off = d % 4 == 0 ? 0.95f : 0.20f;
             glm::vec3 at = (d % 4 == 0 ? glm::vec3(0.0f) : strand(2.0f * any() - 1.0f)) +
                            off * glm::vec3(any() + any() - 1.0f, any() + any() - 1.0f, any() + any() - 1.0f);
@@ -562,12 +563,14 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
         const float covers =
             (2.0f * half + 2.0f * kFan * stood) * std::max(1.3f * stood * std::max(std::sin(climbs), 0.4f), 0.3f);
         const float metre = focal / std::max(d.away, 1.0f);
-        u.net.x = glm::clamp(0.20f * covers * metre * metre, 200.0f, detail.most);
+        // A drop is as fine as a pixel, down to a centimetre, and there are as many as it takes to be so white together.
+        const float finest = std::max(1.0f / metre, 0.010f);
+        u.net.x = glm::clamp(kDeep * 3.0f * covers / (1.5f * 3.14159f * finest * finest), 400.0f, detail.most);
         u.net.w = covers;
         u.field = u.target;
         // The cells of its net are some to the height of the sheet, its lobes some a third of it wide.
         u.look = glm::vec4(frame.white, std::clamp(0.30f * stood, 0.25f, 1.1f),
-                           std::clamp(0.71f * 2.0f * kGravity / (fast * fast), 0.045f, 0.75f), -deepOf(fast));
+                           std::clamp(std::round(2.0f * half / std::clamp(0.13f * stood, 0.15f, 0.9f)), 7.0f, 40.0f), -deepOf(fast));
         drawn.push_back(d);
     }
     if (drawn.empty() || !makeNoise(commands) || !makeClumps(commands)) return image;
@@ -652,7 +655,7 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
             u.net.x = std::floor(glm::clamp(1.2f * u.net.w * metre * metre, 600.0f, detail.puffs));
             // Wide enough to lie many over each other on a great burst too: a few apart would be seen as balls.
             u.net.y = std::max({0.15f, 1.2f / metre, std::sqrt(kLayers * u.net.w / (u.net.x * 3.14159f))});
-            u.net.z = kDeep * 3.0f * u.net.w / (u.net.x * 3.14159f);
+            u.net.z = kVeil * 3.0f * u.net.w / (u.net.x * 3.14159f);
             u.field = {1.0f, 0.0f, u.sums.z, u.sums.w};
             u.view.y = 0.5f * focal;
             pass.pushUniforms(kVertex, 1, u);
@@ -674,8 +677,16 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
         pass.bindSamplers(kFragment, 0, read);
         for (const Drawn& d : drawn) {
             shader::SurfUniforms u = d.u;
-            u.net.y = 0.075f;
+            // Clumps of some pixels make most of the body, where that is small beside the burst. Their own drops are the
+            // fine ones then. The rest of the white is single drops.
+            const float metre = focal / std::max(d.away, 1.0f), radius = std::max(0.07f, 8.0f / metre);
+            const float stood = u.fan.z * u.launch.x * 0.42f;
+            const float clumped = 0.78f * std::clamp(2.0f - radius / (0.045f * stood), 0.0f, 1.0f);
+            const float white = kDeep * 3.0f * u.net.w / (1.5f * 3.14159f);
             u.field.x = 0.0f;
+            u.field.y = std::min(std::floor(clumped * white / (radius * radius)), 0.5f * u.net.x);
+            u.net.y = std::sqrt((1.0f - clumped) * white / (u.net.x - u.field.y));
+            u.net.z = radius;
             pass.pushUniforms(kVertex, 1, u);
             pass.pushUniforms(kFragment, 1, u);
             pass.draw(3, std::uint32_t(u.net.x));

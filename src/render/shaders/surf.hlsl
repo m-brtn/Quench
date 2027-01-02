@@ -115,40 +115,22 @@ float4 surf_shade_fs(float4 position : SV_Position) : SV_Target0 {
                                depthTex.SampleLevel(depthSampler, uv - float2(rim.x, 0.0), 0.0)));
     const float scene = burst.view.x / max(away, 1e-7), at = puffs.w / max(puffs.x, 1e-4);
     puffs *= normalBelow((scene - at) / max(0.12, 1.5 * at / burst.view.y) + 0.5);
-    // One or two puffs alone are mist, and mist is no water. Where they grow few the body ends, with a rim of its own: it
-    // tears as it gets thin and does not fade.
-    puffs *= smoothstep(0.15, 1.35, puffs.x);
     const float4 field = puffs + drops;
     const float whole_ = 1.0 - exp(-field.x);
     [branch] if (whole_ < 2e-3) return 0.0;
     const float3 L = quenchFrame.sunDir.xyz;
-    // Against the sun it is the other way round: what is thick there lies in its own shade, and the gaps glow.
+    // Against the sun its thin places glow, and what is thick lies in its own shade.
     const float through = smoothstep(0.2, 0.9, dot(sight, L));
-    const float2 step_ = burst.field.zw;
-    // Its relief at four sizes: a drop, a piece, a clump and a fold of them. Each is lit on the side of the sun and dark in its hollows.
+    const float sunny = field.y / max(field.z, 1e-5);
+    // The gaps between its tongues are dark: of what stands behind the foremost little light comes out.
     const float here = skinAt(uv), metre = burst.view.y / max(field.w / field.x, 0.5); // pixels
-    const float4 reach = max(float4(0.03, 0.10, 0.28, 0.75) * metre, float4(1.5, 4.0, 10.0, 24.0));
-    float2 lean = 0.0;
-    float hollow = 0.0;
-    for (int i = 0; i < 4; ++i) {
-        const float turn = i & 1 ? 0.7071 : 0.0, r = reach[i];
-        const float2 u = float2(i & 1 ? 0.7071 : 1.0, turn), w = float2(-u.y, u.x);
-        const float a = skinAt(uv + u * r * step_), b = skinAt(uv - u * r * step_);
-        const float c = skinAt(uv + w * r * step_), d = skinAt(uv - w * r * step_);
-        const float wide = r / metre;
-        lean += float4(0.05, 0.16, 0.45, 0.70)[i] * clamp((u * (b - a) + w * (d - c)) / (2.0 * wide), -2.5, 2.5);
-        hollow += float4(0.04, 0.12, 0.35, 0.60)[i] * clamp((0.25 * (a + b + c + d) - here) / wide, -1.0, 1.0);
-    }
-    const float3 forward = quenchFrame.cameraFwd.xyz;
-    const float3 right = normalize(cross(forward, float3(0.0, 1.0, 0.0)) + float3(1e-5, 0.0, 0.0)), top = cross(right, forward);
-    const float3 N = normalize(right * lean.x - top * lean.y - 0.8 * forward);
-    const float deep = exp(-0.5 * max(hollow, 0.0)) * (1.0 + 0.10 * saturate(-hollow));
-    // Light that strays in the foam wraps round a clump. Against the sun its thin places glow.
-    const float facing = saturate((dot(N, L) + 0.45) / 1.45);
-    const float heap = field.y / max(field.z, 1e-5);
-    const float lump = heap * lerp(0.56 + 0.80 * facing, 0.72 + 0.55 * exp(-0.35 * field.x) + 0.25 * facing, through) * deep;
-    const float above = lerp(0.66, 1.05, saturate(0.5 + 0.5 * N.y)) * deep * deep;
-    const float light = lump, open = above;
+    const float r = max(0.45 * metre, 3.0);
+    const float2 step_ = burst.field.zw;
+    const float around = 0.25 * (skinAt(uv + float2(r, 0.0) * step_) + skinAt(uv - float2(r, 0.0) * step_) +
+                                 skinAt(uv + float2(0.0, r) * step_) + skinAt(uv - float2(0.0, r) * step_));
+    const float hollow = exp(-0.6 * clamp((around - here) * metre / r, 0.0, 1.5));
+    const float light = lerp(lerp(0.16, 1.20, sunny), 0.25 + 0.95 * exp(-0.5 * field.x), through) * hollow;
+    const float open = lerp(0.50, 1.0, sunny) * hollow;
     const float3 P = camera + sight * (max((puffs.w + 0.1 * drops.w) / (puffs.x + 0.1 * drops.x) - 0.3, burst.view.x) / ahead);
     // The light strays some decimetres in the water, so a shadow has no sharp edge on it.
     const float3 aside = normalize(float3(-sight.z, 0.0, sight.x) + float3(1e-4, 0.0, 0.0)) * 0.32, up = float3(0.0, 0.32, 0.0);
@@ -208,7 +190,7 @@ float4 chance(uint n) {
     return float4(v >> 8u) * (1.0 / 16777216.0);
 }
 
-// Where the water of a sheet draws together: away from the middle of the cells of one size (m) and to the seams between
+// Where the water of a tongue draws together: away from the middle of the cells of one size (m) and to the seams between
 // them, no farther than `far` of that size. So holes open in it, and what was between them are the strands of a net.
 float3 drawn(float3 at, float size, float far) {
     const float3 p = mul(kAskew, at) / (4.0 * size) + 0.173 * burst.out_.w;
@@ -222,6 +204,32 @@ float3 drawn(float3 at, float size, float far) {
     return mul(g, kAskew) * (-far * size / (length(g) + 0.10));
 }
 
+// One of the tongues that a blow throws up. The crest does not strike a stone evenly: where it is steepest, or finds a
+// gap, it shoots up, and beside that place it only slops. So one tongue of a burst is the highest, a few come near it,
+// and the rest stay low.
+struct Tongue {
+    float from;  // its foot on the line (-1..1)
+    float2 lean; // along the line, and in the fan (rad from the middle of it)
+    float speed; // of its fastest water, as a share of the fastest of all
+    float wide;  // rad, from its middle to its rim
+    float late;  // s after the line springs there
+};
+
+Tongue tongueOf(uint n) {
+    const float4 a = chance(n * 7919u + 104729u), b = chance(n * 6007u + 224737u);
+    const float count = burst.look.z;
+    Tongue t;
+    t.from = clamp((float(n) + 0.5 + 0.9 * (a.x - 0.5)) / count * 2.0 - 1.0, -1.0, 1.0);
+    // Where the crest strikes hardest, and how far to both sides of it the water still goes up.
+    const float2 blow = chance(31337u).xy;
+    const float off = (t.from - 0.9 * (blow.x - 0.5)) / lerp(0.45, 0.85, blow.y);
+    t.speed = lerp(0.32, 1.12, exp(-off * off)) * lerp(0.62, 1.0, a.y);
+    t.lean = float2(0.80 * (a.z - 0.5) + 0.35 * t.from, burst.fan.y * (1.9 * a.w - 0.95));
+    t.wide = lerp(0.12, 0.30, b.x);
+    t.late = 0.12 * burst.fan.z * b.y * b.y;
+    return t;
+}
+
 static const float kShutter = 0.008; // s
 DropVaryings surf_drop_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     DropVaryings v;
@@ -232,52 +240,53 @@ DropVaryings surf_drop_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     v.turn = 0.0;
     const float4 q = shareOf(iid), e = chance(iid);
     const float time = burst.place.w, life = burst.fan.z, half_ = burst.out_.z;
-    // Puffs of spray too fine for the eye make the body. Clumps of some dozen drops stand at its rim, and every second
-    // of those is a drop that has come off the rest.
-    const bool puff = burst.field.x > 0.5, single = !puff && (iid & 1u) == 1u;
+    // Puffs are the finest spray, a thin veil. Close by the first of the rest are clumps of many drops, the body. Single drops
+    // stand between them, at the rims and at the tips. From afar all of them are single.
+    const bool puff = burst.field.x > 0.5, clump = !puff && float(iid) < burst.field.y, single = !puff && !clump;
+    // A fifth of the water has no tongue: it slops up all along the line.
+    const bool low = iid % 5u == 2u;
 
-    const float line_ = 2.0 * q.x - 1.0, across = 2.0 * q.z - 1.0;
-    const float up = single ? sqrt(q.y) : puff ? 0.94 * q.y : 0.95 * pow(q.y, 0.68);
-    // The sheet has broad lobes, and its lip has points, each drawn out of the water below it.
-    const float2 lobes = lobesAt(noiseTex, noiseSampler, line_ * half_, burst.fan.x + across * burst.fan.y, 0.7);
-    const float point_ = noiseTex.SampleLevel(noiseSampler,
-        mul(kAskew, float3(line_ * half_, 0.6 * across, 3.1)) / (4.0 * burst.look.y) + 0.31 * burst.out_.w, 2.0).r - 0.5;
-    const float lip = lerp(0.05, 1.0, pow(up, 0.85));
-    // A wave strikes hardest in the middle of its line. Towards the ends the blow dies away and throws the water aside: with
-    // the same height all along, the burst would end like a wall.
-    const float end_ = smoothstep(0.35, 1.05, abs(line_));
-    float speed = 1.10 * burst.launch.x * lobes.x * lip * (1.0 - 0.18 * across * across) * (1.0 - 0.80 * end_);
-    speed *= 1.0 + 0.55 * point_ * up * up;
-    const float angle = burst.fan.x + burst.fan.y * (lobes.y + across * (0.55 + 0.45 * up));
-    const float3 way = float3(0.0, sin(angle), cos(angle));
-    // It leaves the stone over a while, the fastest first.
-    const float age = time - startOf(line_) - 0.10 * life * (1.0 - up);
+    const float count = burst.look.z;
+    const Tongue tongue = tongueOf(min(uint(q.x * count), uint(count) - 1u));
+    const float inside = frac(q.x * count); // evenly again from 0 to 1, within the tongue
+    const float foot_ = low ? 2.0 * q.x - 1.0 : clamp(tongue.from + (inside - 0.5) * 0.9 / count, -1.0, 1.0);
+    // From its slowest to its fastest water, and from its middle to its rim. Its tip is round: what flies at the rim lags.
+    // Most of it is slow, and round the middle: a tongue grows thin towards its tip and its rim and ends in single drops.
+    const float share = lerp(0.10, puff ? 0.88 : clump ? 0.94 : 1.0, pow(q.y, clump ? 1.0 : 0.85));
+    const float rimward = (clump ? 0.55 : 0.68) * sqrt(-log(1.0 - 0.985 * q.z));
+    const float turns = 2.0 * QUENCH_PI * q.w;
+    const float speed = burst.launch.x *
+                        (low ? lerp(0.12, 0.46, q.y) * (1.0 - 0.6 * smoothstep(0.35, 1.05, abs(foot_)))
+                             : tongue.speed * share * (1.0 - 0.20 * rimward * rimward));
+    const float age = time - startOf(foot_) - (low ? 0.0 : tongue.late) - 0.07 * life * (1.0 - share);
     if (age < 0.0) return v;
     const float2 f = sheetFlight(age), g = sheetFlight(max(age - kShutter, 0.0));
     const float t = age / life;
 
-    // The net is laid out where the water is in the middle of its flight, and it opens as the sheet grows.
+    const float angle = burst.fan.x + (low ? burst.fan.y * (1.8 * q.z - 0.9) : tongue.lean.y);
+    const float3 axis = normalize(float3(low ? 0.9 * (e.x - 0.5) + 0.4 * foot_ : tongue.lean.x + burst.launch.z, sin(angle), cos(angle)));
+    const float3 side = normalize(cross(axis, float3(1.0, 0.0, 0.0))), other = cross(axis, side);
+    const float3 outward = side * cos(turns) + other * sin(turns);
+    const float wide = low ? 0.16 : tongue.wide * (0.75 + 0.45 * share);
+    const float3 way = axis + outward * (wide * rimward);
+
+    // The net is laid out where the water is in the middle of its flight, and it opens as the tongue grows.
     const float far_ = sheetFlight(0.45 * life).x;
-    const float3 there = float3(line_ * (half_ + burst.wind.w * speed * far_), 0.0, 0.0) + way * (speed * far_);
+    const float3 start = float3(foot_ * half_, 0.0, 0.0), there = start + way * (speed * far_);
     const float size = burst.look.y;
-    float3 own = drawn(there, size, 0.34) + drawn(there + 7.7, 0.36 * size, 0.30);
-    const float3 stray = (e.xyz + chance(iid + 77777u).xyz - 1.0);
+    const float3 big = drawn(there, size, 0.50), small_ = drawn(there + 7.7, 0.36 * size, 0.50);
+    float3 own = big + small_;
     // The air takes the finest apart.
-    own += stray * size * (single ? 0.13 : puff ? 0.10 + 0.25 * smoothstep(0.25, 1.1, t) : 0.06);
-    const float opens = f.x / far_;
-    const float light = puff ? 0.6 * e.w * e.w : single ? 0.0 : 0.15 * e.w;
-    const float3 foot = burst.fan.w * float3(0.0, sin(burst.fan.x), cos(burst.fan.x));
+    const float fine = frac(e.w * 7.0);
+    own += (e.xyz + chance(iid + 77777u).xyz - 1.0) * size * (puff ? 0.20 : 0.05 + 0.35 * fine * fine * fine);
+    const float opens = f.x / far_, light = puff ? 0.6 * e.w * e.w : 0.12 * e.w;
+    const float3 sunk = burst.fan.w * float3(0.0, sin(burst.fan.x), cos(burst.fan.x));
     // The wind hardly moves it: before a wall the air stands, and what is thrown there is heavy. With the whole wind the
     // burst slid aside in one piece as it fell.
     const float3 blown = burst.wind.xyz * (lerp(0.04, 0.22, light) * (age - flightOf(burst.launch.y, age).x));
-    // Each lobe leans to a side of its own, and the higher the water goes the farther it parts: it opens like a crown.
-    const float leans = noiseTex.SampleLevel(noiseSampler,
-        mul(kAskew, float3(line_ * half_, 1.7, 0.4 * across)) / (9.0 * burst.look.y) + 0.53 * burst.out_.w, 3.0).r - 0.5;
-    const float aside = up * (1.3 * leans + 0.16 * (e.x + e.y - 1.0)) + line_ * 0.45 * end_ * e.y;
-    const float3 d0 = float3(line_ * burst.wind.w + aside, 0.0, 0.0) + way + float3(burst.launch.z, 0.0, 0.0);
-    float3 at = float3(line_ * half_, 0.0, 0.0) + d0 * (speed * f.x) - foot + blown + own * opens;
+    float3 at = start + way * (speed * f.x) - sunk + blown + own * opens;
     at.y -= f.y * (1.0 - 0.5 * light);
-    float3 gone = (d0 * speed + own / far_) * (f.x - g.x);
+    float3 gone = (way * speed + own / far_) * (f.x - g.x);
     gone.y -= (f.y - g.y) * (1.0 - 0.5 * light);
     if (at.y < burst.look.w) return v;
 
@@ -286,38 +295,41 @@ DropVaryings surf_drop_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     const float3 forward = quenchFrame.cameraFwd.xyz, sight = P - quenchFrame.cameraPos.xyz;
     const float ahead = dot(sight, forward), pixel = ahead / burst.view.y;
     if (ahead < 0.4) return v;
-    // How wide it is, and how white for that. A puff grows, and never hides what is behind it alone: no ball is seen.
-    const float mean = burst.net.y, pull = smoothstep(0.0, 0.7, t);
-    float radius = mean * (0.45 + 0.95 * e.w * e.w) * lerp(0.8, 1.7, smoothstep(0.1, 1.0, t)) * lerp(1.0, 0.6, up * up), much;
-    if (puff) radius = mean * (0.6 + 0.9 * e.w) * (lerp(0.7, 2.1, pull) + 0.5 * smoothstep(0.6, 1.2, t)) * lerp(1.15, 0.75, up * up);
-    if (single) radius = min(0.005 * pow(max(e.w, 1e-2), -0.6), 0.020);
-    const float rim = max(radius, 1.1 * pixel);
-    if (puff) much = min(burst.net.z / (rim * rim), 0.22) * smoothstep(1.0, 4.0, ahead);
-    else if (single) much = 2.5 * min(radius * radius / (rim * rim), 1.0);
+    // How wide it is, and how white for that.
+    const float mean = burst.net.y;
+    // The farther from the heart of its tongue the finer.
+    const float away = saturate(max(rimward - 0.35, 1.4 * (share - 0.55)));
+    float radius = mean * (0.70 + 0.8 * e.w * e.w * e.w) * lerp(1.0, 0.55, away), much = 1.0;
+    if (puff) radius = mean * (0.6 + 0.9 * e.w) * lerp(0.7, 1.4, smoothstep(0.0, 0.8, t));
+    if (clump) radius = burst.net.z * (0.6 + 0.8 * e.w);
+    const float rim = max(radius, (puff ? 1.1 : 0.95) * pixel);
+    // Where puffs lie alone each would be seen as a ball: there are none at the rims and the tips.
+    if (puff) much = burst.net.z / (rim * rim) * smoothstep(1.0, 4.0, ahead) * (low ? 0.0 : 1.5 * (1.0 - smoothstep(0.35, 0.85, rimward)) * (1.0 - smoothstep(0.45, 0.80, share)));
     else much = 1.5 * radius * radius / (rim * rim);
-    // The body falls as it rose, in one piece, and ends in the sea: it only gets thinner on the way. What has come off it
-    // breaks up into ever finer drops and goes over into it, or the last of a burst would be white flakes spread evenly.
-    const float falls = smoothstep(0.45, 1.05, t);
-    much *= (puff ? (1.0 - 0.85 * smoothstep(0.70, 1.20, t + 0.12 * up)) *
-                         (1.0 - 0.75 * smoothstep(0.45, 0.90, up) * smoothstep(0.15, 0.45, t)) : 1.0 - lerp(0.96, 0.55, e.x * e.x) * falls) *
-            smoothstep(0.0, 0.03, age);
-    // Finer than a pixel they are a part of the body and no dots on it.
-    if (!puff) much *= lerp(0.25, 1.0, smoothstep(0.3, 1.1, radius / pixel));
-    v.tile = float4(floor(float2(8.0 * e.x, 4.0 * e.y)), puff ? -1.0 : single ? 0.0 : 1.0 + 0.55 * smoothstep(0.25, 1.0, t), puff ? 0.5 * rim + 0.05 : 0.04);
+    // It thins out as it falls: the air takes the smallest drops out of it, and the rest drop into the sea.
+    much *= 1.0 - (puff ? 0.80 : lerp(0.70, 0.10, e.x)) * smoothstep(0.65, 1.25, t);
+    much *= smoothstep(0.0, 0.03, age);
+    v.tile = float4(floor(float2(8.0 * e.x, 4.0 * e.y)), puff ? -1.0 : clump ? 1.0 + 0.16 * smoothstep(0.35, 1.1, t) : 0.0,
+                    puff ? 0.5 * rim + 0.05 : 0.04);
     sincos(2.0 * QUENCH_PI * e.z, v.turn.y, v.turn.x);
     v.turn *= radius;
-    // Against the middle of the sheet at its height.
-    const float middle = cos(burst.fan.x) * (0.55 * burst.launch.x * f.x - burst.fan.w);
-    const float nearer = (at.z - middle) * -dot(float3(o.x, 0.0, o.y), forward) ;
-    // The side of the whole heap that looks at the sun.
+    // How near to the eye it is, against the middle of the burst.
+    const float3 middle = float3(0.0, 0.0, cos(burst.fan.x) * (0.5 * burst.launch.x * f.x - burst.fan.w));
+    const float3 eyeward = -float3(-o.y * forward.x + o.x * forward.z, forward.y, o.x * forward.x + o.y * forward.z);
+    const float nearer = dot(at - middle, eyeward);
+    // The side of its tongue that looks at the sun is bright. The other lies in the shade of the tongue, and the foot of all
+    // of them in that of the rest.
     const float3 L = quenchFrame.sunDir.xyz, toSun = float3(-o.y * L.x + o.x * L.z, L.y, o.x * L.x + o.y * L.z);
-    const float3 heap = float3(0.8 * line_, lip - 0.35, 0.9 * across * 0.8);
-    v.much = float4(much, saturate(0.62 + 0.42 * dot(heap, toSun)), ahead, nearer);
+    // So have the strands of its net: each drop was drawn to one from the side on which it lies now.
+    const float3 face = 0.55 * outward * min(rimward, 1.0) + axis * (0.9 * share - 0.45) + float3(0.25 * foot_, 0.0, 0.0) -
+                        0.65 * big / (length(big) + 0.05 * size) - 0.45 * small_ / (length(small_) + 0.02 * size);
+    const float sunny = smoothstep(-0.85, 0.95, dot(face, toSun)) * lerp(0.60, 1.0, smoothstep(0.1, 0.6, low ? 0.4 * q.y : share));
+    v.much = float4(much, sunny, ahead, nearer);
     const float3 right = normalize(cross(forward, float3(0.0, 1.0, 0.0)) + float3(1e-5, 0.0, 0.0)), top = cross(right, forward);
     // Drawn out along its way for as long as a shutter stands open.
     const float3 d = float3(-o.y * gone.x + o.x * gone.z, gone.y, o.x * gone.x + o.y * gone.z);
     float2 w = float2(dot(d, right), dot(d, top));
-    const float way_ = length(w), stretch = puff ? 0.7 * smoothstep(0.5, 1.0, t) : min(way_ / (2.0 * rim), 3.0);
+    const float way_ = length(w), stretch = puff || clump ? 0.0 : min(way_ / (2.0 * rim), 1.5);
     w = way_ > 1e-5 ? w / way_ : float2(0.0, 1.0);
     v.much.x *= 1.0 / (1.0 + 0.5 * stretch);
     const float2 corner = vid == 0u ? float2(0.0, 2.0) : float2(vid == 1u ? -1.7321 : 1.7321, -1.0);
@@ -354,7 +366,7 @@ float4 surf_drop_fs(DropVaryings v) : SV_Target0 {
         const float2 c = v.turn / deep, at = float2(v.at.x * c.x - v.at.y * c.y, v.at.x * c.y + v.at.y * c.x);
         const float level = log2(max(max(length(ddx(v.at)), length(ddy(v.at))) * 63.0, 1.0));
         const float2 drops = dropTex.SampleLevel(
-            dropSampler, (v.tile.xy + 0.5 + at * (0.5 * 126.0 / 128.0)) * float2(1.0 / 8.0, 1.0 / 4.0), min(level, 5.0)).rg;
+            dropSampler, (v.tile.xy + 0.5 + at * (0.5 * 126.0 / 128.0)) * float2(1.0 / 8.0, 1.0 / 4.0), clamp(level - 1.0, 0.0, 5.0)).rg;
         // On the way the drops of a clump go apart and thin out.
         much = max(drops.x - (v.tile.z - 1.0), 0.0) * 4.0;
         nearer += deep * (2.0 * drops.y - 1.0);
