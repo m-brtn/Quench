@@ -109,7 +109,9 @@ struct Detail {
 
 Detail detailOf(Water quality) {
     switch (quality) {
-    case Water::Low: return {64, 64, 0.5f, 256, 256, 512, 256};
+    // The waves of Medium: with half its modes the waves of a few metres stood about half as high, on cells too large
+    // for them, and a storm looked flatter than it threw a boat about. Low saves on the maps and on what the light does.
+    case Water::Low: return {128, 96, 0.5f, 256, 256, 512, 256};
     case Water::High: return {QUENCH_WATER_FFT_LINE, 256, 0.125f, 1024, 1024, 1024, 768};
     default: return {128, 128, 0.25f, 512, 512, 768, 512};
     }

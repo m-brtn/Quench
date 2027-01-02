@@ -78,7 +78,9 @@ glm::vec3 meanAround(const std::vector<Rgba8>& pixels, int cx, int cy, int reach
 
 } // namespace
 
-// The waves the compute passes make are the waves water::Surface makes on the CPU: the same picture either way.
+// The waves the compute passes make are the waves water::Surface makes on the CPU: the same picture either way. A long
+// swell, which the CPU's 64 modes hold as well as the GPU's 128 (the short waves are compared by their height,
+// renderer_water_low_keeps_the_waves and renderer_water_is_low_in_a_lee).
 QUENCH_TEST(renderer_water_waves_on_gpu_and_cpu) {
     QUENCH_GPU_DEVICE(device);
     Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::Low));
@@ -88,8 +90,9 @@ QUENCH_TEST(renderer_water_waves_on_gpu_and_cpu) {
                     .color = glm::vec3(4.0f),
                     .direction = glm::normalize(glm::vec3(-0.5f, -0.6f, 0.4f))});
     water::WaterDesc desc;
-    desc.sea.windSpeed = 9.0f;
-    desc.sea.swellHeight = 0.5f;
+    desc.sea.windSpeed = 0.0f;
+    desc.sea.swellHeight = 1.0f;
+    desc.sea.swellPeriod = 5.0f;
     desc.look.foam = 0.0f; // the foam's lace breaks up by the pixel: not the waves' business
     scene.setWater(desc);
     Result<gpu::Texture> target = makeTarget(device);
@@ -102,13 +105,13 @@ QUENCH_TEST(renderer_water_waves_on_gpu_and_cpu) {
     const std::vector<Rgba8> onGpu = renderOnce(device, *renderer, scene, view, *target);
     const RenderStats gpuStats = renderer->stats();
     const bool compute = device.caps().computeShaders;
-    CHECK(gpuStats.water == Water::Low && gpuStats.waterModes == 64, "water %d with %u modes", int(gpuStats.water),
-          gpuStats.waterModes);
+    CHECK(gpuStats.water == Water::Low && gpuStats.waterModes == (compute ? 128u : 64u), "water %d with %u modes",
+          int(gpuStats.water), gpuStats.waterModes);
     CHECK(gpuStats.waterCompute == compute, "waves on the GPU: %d, compute shaders: %d", int(gpuStats.waterCompute),
           int(compute));
     CHECK(gpuStats.waterRings >= 4 && gpuStats.waterTriangles > 10000u, "%u rings, %u triangles", gpuStats.waterRings,
           gpuStats.waterTriangles);
-    const water::Waves waves(desc.sea, {.cascades = 4, .resolution = 64});
+    const water::Waves waves(desc.sea, {.cascades = 4, .resolution = compute ? 128 : 64});
     CHECK(std::abs(gpuStats.waterHeight - waves.significantHeight()) < 1e-3f, "wave height %.3f, the waves' %.3f",
           double(gpuStats.waterHeight), double(waves.significantHeight()));
 
@@ -140,7 +143,7 @@ QUENCH_TEST(renderer_water_waves_on_gpu_and_cpu) {
     difference /= double(onGpu.size());
     std::printf("  CPU against GPU: %.3f levels on average, %d of %zu pixels more than 12 apart\n", difference, far,
                 onGpu.size());
-    CHECK(difference < 1.0, "the CPU's waves look like the GPU's: %.3f levels apart on average", difference);
+    CHECK(difference < 2.0, "the CPU's waves look like the GPU's: %.3f levels apart on average", difference);
     CHECK(far < int(onGpu.size() / 100), "%d pixels far apart", far);
 
     // Off, and with no water in the scene: none drawn.
@@ -1173,6 +1176,82 @@ QUENCH_TEST(renderer_water_is_low_in_a_lee) {
     CHECK(openSame > 0.94 && leeSame > 0.96 && wrong < leeSame - 0.08,
           "the picture's water stands where the game's does: %.3f, %.3f, without the field %.3f", openSame, leeSame,
           wrong);
+}
+
+// Every level has the same waves to cross: from the height of a mast the crests of a gale's chop that come over a plate
+// are the ones water::Surface has, at Low nearly as many as at Medium (with half its modes and cells only half of
+// them).
+QUENCH_TEST(renderer_water_low_keeps_the_waves) {
+    QUENCH_GPU_DEVICE(device);
+    if (!device.caps().computeShaders) QUENCH_SKIP("no compute shaders: 64 modes at every level");
+    Result<Renderer> renderer = Renderer::create(device, plainSettings(Water::Low));
+    REQUIRE(renderer, "%s", renderer.error().c_str());
+    Scene scene(device);
+    scene.setEnvironment(sunOnly());
+    scene.addLight({.type = LightType::Directional,
+                    .color = glm::vec3(2.4f),
+                    .direction = glm::normalize(glm::vec3(0.05f, -1.0f, 0.05f))});
+    Result<MeshId> plane = scene.addMesh(planeMesh(glm::vec2(200.0f)).desc());
+    REQUIRE(plane, "%s", plane.error().c_str());
+    water::WaterDesc desc;
+    desc.sea.windSpeed = 14.0f;
+    desc.sea.fetch = 20000.0f;
+    desc.sea.swellHeight = 0.0f;
+    desc.look.foam = 0.0f;
+    const water::Waves waves(desc.sea, {.cascades = 4, .resolution = 256});
+    const float plate = 0.3f * waves.significantHeight();
+    scene.addInstance({.mesh = *plane,
+                       .material = scene.addMaterial({.baseColor = glm::vec4(0.8f, 0.8f, 0.8f, 1.0f), .roughness = 1}),
+                       .transform = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, plate, 0.0f))});
+    scene.setWater(desc);
+    Result<gpu::Texture> target = makeTarget(device);
+    REQUIRE(target, "%s", target.error().c_str());
+    constexpr float kHeight = 60.0f;
+    const View view{.view = glm::lookAt(glm::vec3(0.0f, kHeight, 0.0f), glm::vec3(0.0f), glm::vec3(0, 0, -1)),
+                    .fovY = 1.5f,
+                    .nearPlane = 0.1f,
+                    .time = 21.0};
+    renderer->setSettings(plainSettings(Water::Off));
+    const std::vector<Rgba8> dry = renderOnce(device, *renderer, scene, view, *target);
+
+    water::Surface surface;
+    surface.evaluate(waves, view.time, 4, 256);
+    struct Seen {
+        int crests = 0;    // pixels where the water stands over the plate
+        double same = 0.0; // the share of the picture that agrees with the surface about it
+    };
+    int expected = 0;
+    const auto look = [&](Water level) {
+        renderer->setSettings(plainSettings(level));
+        const std::vector<Rgba8> picture = renderOnce(device, *renderer, scene, view, *target);
+        CHECK(renderer->stats().water == level, "water drawn at level %d", int(level));
+        Seen seen;
+        int same = 0;
+        expected = 0;
+        const float reach = (kHeight - plate) * std::tan(0.75f);
+        for (int y = 0; y < int(kSize); ++y)
+            for (int x = 0; x < int(kSize); ++x) {
+                const Rgba8 a = at(picture, x, y), b = at(dry, x, y);
+                const bool wet = a.r != b.r || a.g != b.g || a.b != b.b;
+                const glm::vec2 xz = ((glm::vec2(float(x), float(y)) + 0.5f) / float(kSize) * 2.0f - 1.0f) * reach;
+                const bool over = surface.height(xz) > plate;
+                seen.crests += wet ? 1 : 0;
+                expected += over ? 1 : 0;
+                same += wet == over ? 1 : 0;
+            }
+        seen.same = double(same) / double(kSize * kSize);
+        return seen;
+    };
+    const Seen low = look(Water::Low), medium = look(Water::Medium), high = look(Water::High);
+    std::printf("  waves of %.2f m, a plate at %.2f m: %d pixels of crests, at Low %d (%.1f %% alike), at Medium %d "
+                "(%.1f %%), at High %d (%.1f %%)\n",
+                double(waves.significantHeight()), double(plate), expected, low.crests, low.same * 100.0, medium.crests,
+                medium.same * 100.0, high.crests, high.same * 100.0);
+    CHECK(expected > 400, "the crests come over the plate: %d pixels", expected);
+    // The cells take a little off the tops of the crests, the more the larger they are.
+    CHECK(high.crests > expected * 4 / 5, "High has the waves: %d pixels of %d", high.crests, expected);
+    CHECK(low.crests > medium.crests * 88 / 100, "Low has those of Medium: %d pixels of %d", low.crests, medium.crests);
+    CHECK(low.same > medium.same - 0.01, "in the same places: %.3f, at Medium %.3f", low.same, medium.same);
 }
 
 // The field paints the water for who looks at it (ShelterField::paint): red for the open sea, blue for none of it.

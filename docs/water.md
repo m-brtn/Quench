@@ -1833,12 +1833,17 @@ went dark and came back. The cost of the longer loop was not measured.
 
 | `RenderSettings::water` | Modes per side of a cascade | Cells per side of a ring | The nearest cells | The bed map and the wake map, texels per side | The trail map | The scene's reflection | Caustics |
 |---|---|---|---|---|---|---|---|
-| `Low` | 64 | 64 | 0.5 m | 256 | 512 | none | none |
+| `Low` | 128 | 96 | 0.5 m | 256 | 512 | none | none |
 | `Medium` (the default) | 128 | 128 | 0.25 m | 512 | 768 | 12 steps | yes |
 | `High` | 256 | 256 | 0.125 m | 1024 | 1024 | 24 steps | yes |
 
-The levels change how short the shortest waves in the textures are; the roughness of the rest keeps the light the
-same on average. The foam follows the folds the textures show, so a lower level has somewhat less of it.
+Every level shows the waves that a boat has to cross: `Low` has the modes of `Medium` and saves on the maps and on what
+the light does in the water. Up to 0.47.2 it had 64 modes and 64 cells. All the waves were in its textures, but the
+shorter ones of each cascade with little more than two texels to a wave, which the filter halves, and on cells too large
+for them: seen from a boat in a storm the crests close by were lower and the middle distance was nearly flat
+(`renderer_water_low_keeps_the_waves`). The levels still change how short the shortest ripples are; the roughness of the
+rest keeps the light the same on average. The foam follows the folds the textures show, so a lower level has somewhat
+less of it. Without compute shaders every level has 64 modes.
 
 By device (`gpu::Caps`, `RendererEffects::water` and `waterCompute`, each fallback logged once):
 
@@ -1871,7 +1876,8 @@ settle, two runs; GPU busy time p50 in ms, `water_waves`: the spectrum, the tran
 their mips; `water`: the copies of the image and the depth and the surface's draw, a part of `hdr`). The lagoon's rows
 are with its shore: the bed map and the surf at every level, the scene's reflection and caustics at `Medium` and
 `High`. The table of the morning, before parts 2 to 4 (`water` 0.87, 1.18 and 2.19 ms over the lagoon), is in
-[Performance](performance.md#water).
+[Performance](performance.md#water). The rows of `Low` in this section are from before it had the modes of `Medium`. In a storm in
+the bay of Cruiser: Saltbay that took 0.3 ms more for `water_waves` and 0.5 ms more for `water` at 960 x 540 (2027-01-02).
 
 | Setting | Triangles | `water_waves` | `water` | The whole frame (`game`) with it, without it |
 |---|---|---|---|---|

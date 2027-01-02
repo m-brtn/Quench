@@ -36,7 +36,7 @@ expect water_compute == 0
 set compute 1
 set quality low
 wait 0.1
-expect water_modes == 64
+expect water_modes == 128
 set quality high
 wait 0.1
 expect water_modes == 256

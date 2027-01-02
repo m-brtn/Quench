@@ -802,9 +802,10 @@ const glm::vec3 up = m_surface.normal({boat.x, boat.z});
 m_renderer->render(*m_scene, {.view = view, .fovY = fov, .time = m_time}, frame.commands, frame.target);
 ```
 
-- `RenderSettings::water` is `Off`, `Low`, `Medium` (the default) or `High` (64, 128 or 256 modes per side of the
-  waves' cascades, and as many cells per side of the surface's rings); `waterCompute = false` evaluates the waves on
-  the CPU. `effects().water` and `fallbacks()` say what runs; `stats().water`, `waterModes`, `waterTriangles`,
+- `RenderSettings::water` is `Off`, `Low`, `Medium` (the default) or `High` (128, 128 or 256 modes per side of the
+  waves' cascades, 96, 128 or 256 cells per side of the surface's rings: the same waves to cross at every level, `Low`
+  without reflections of the scene and caustics); `waterCompute = false` evaluates the waves on the CPU with 64 modes.
+  `effects().water` and `fallbacks()` say what runs; `stats().water`, `waterModes`, `waterTriangles`,
   `waterHeight` what was drawn; the GPU ranges `water_waves` and `water` on the native backend. A scene without
   water costs nothing.
 - The water shows what is under it: a pale seabed makes shallows turquoise, deep water is blue by itself. Murkier
