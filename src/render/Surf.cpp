@@ -178,8 +178,8 @@ private:
         const float rim = 0.60f * std::sqrt(-std::log(1.0f - 0.985f * even(0.6710436067)));
         const float turn = 6.2831853f * even(0.5497004779);
         const glm::vec2 outward(std::cos(turn), std::sin(turn));
-        const float wide = glm::mix(0.15f, 0.21f, own(1)), bend = 0.16f * (own(2) - 0.5f);
-        const glm::vec2 off = outward * (rim * (0.035f + wide * share));
+        const float wide = glm::mix(0.110f, 0.155f, own(1)), bend = 0.12f * (own(2) - 0.5f);
+        const glm::vec2 off = outward * (rim * (0.080f + wide * share));
         const float cut = lip.waves({0.9f * off.x / wide + 0.13f * float(tongue), 0.31f, 0.9f * off.y / wide});
         glm::vec3 at(off.x + bend * share * share, share * (1.0f - 0.16f * rim * rim) * (0.90f + 0.55f * cut), off.y);
         const glm::vec3 big = drawn(at, 0.20f, 0.52f), small = drawn(at + 0.37f, 0.075f, 0.50f);
@@ -433,7 +433,9 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
         Drawn d{};
         shader::SurfUniforms& u = d.u;
         const glm::vec2 out = burst.out, along(-out.y, out.x);
-        const float half = std::max(burst.halfLength, 0.3f), fast = burst.speed;
+        const float fast = burst.speed;
+        // No narrower than it is high, or a small one stands on the edge of the wave like a post.
+        const float half = std::max({burst.halfLength, 0.3f, 0.4f * fast * fast / (2.0f * kGravity)});
         const float perMetre = std::clamp(burst.volume / (2.0f * half), 0.005f, 6.0f);
         const float rise = std::max(burst.way.y, 0.25f);
         const float leanAlong = std::clamp(glm::dot(glm::vec2(burst.way.x, burst.way.z), along) / rise, -1.2f, 1.2f);

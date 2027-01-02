@@ -40,7 +40,7 @@ struct CardVaryings {
     float4 position : SV_Position;
     float4 at : TEXCOORD0;                   // xy: the place in the tile (0..1), z: how far ahead of the eye (m), w: up the tongue (0..1)
     float3 world : TEXCOORD1;
-    nointerpolation float4 tile : TEXCOORD2; // x: the tongue in the sheet, y: how much of its water there is, z: how wide the card is to its height, w: 1 or -1 mirrored
+    nointerpolation float4 tile : TEXCOORD2; // x: the tongue in the sheet, y: how much of its water there is, z: how wide the card is to its height at the top of the flight, w: 1 or -1 mirrored
     nointerpolation float4 sun : TEXCOORD3;  // xyz: across the card, up it and out of it, w: how far the tongue is torn, 0 to 1
     nointerpolation float4 drops : TEXCOORD4; // x: the finest drops' cells over the card's height, y: their radius in such cells now, z: that radius (m), w: a number of the tongue's own
 };
@@ -86,7 +86,8 @@ CardVaryings surf_card_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     const float hard = smoothstep(3.5, 9.0, burst.launch.x);
     const float off = (from - 0.9 * (blow.x - 0.5)) / (lerp(0.45, 0.85, blow.y) * lerp(1.5, 1.0, hard));
     const float speed = burst.launch.x * (low ? lerp(0.20, 0.66, a.y * a.y * a.y) * (1.0 - 0.5 * smoothstep(0.5, 1.0, abs(from)))
-                                              : lerp(0.40, 0.94, exp(-off * off)) * lerp(lerp(0.40, 0.72, hard), 1.0, a.y));
+                                              : lerp(0.40, 0.94, exp(-off * off)) * lerp(lerp(0.40, 0.72, hard), 1.0, a.y) *
+                                                    (1.0 - 0.5 * smoothstep(0.35, 1.0, abs(from))));
     const float age = time - burst.launch.w * (0.5 + 0.5 * from) - (low ? 0.16 * b.y : 0.10 * b.y * b.y) * life;
     if (age <= 0.0) return v;
     const float flown = (1.0 - exp(-drag * age)) / drag, fallen = kGravity / drag * max(age - flown, 0.0);
@@ -111,14 +112,16 @@ CardVaryings surf_card_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     const float3 up = across / seen * max(seen, 0.55) + toEye * along, right = normalize(cross(up, toEye) + float3(1e-5, 0.0, 0.0));
 
     const float2 corner = float2(vid == 1u || vid == 2u || vid == 4u ? 1.0 : 0.0, vid == 2u || vid == 4u || vid == 5u ? 1.0 : 0.0);
-    const float wide = (low ? lerp(1.0, 2.0, b.x) : lerp(0.95, 1.40, b.x)) * 0.5 * (kLow + kTop);
+    // It leaves from a piece of the line, not from a point: from one the tongues came up as a row of posts.
+    const float peak = speed * (burst.cards.y + burst.fan.w / burst.launch.x), base = (low ? 0.6 : 0.4) * peak;
+    const float wide = (low ? lerp(1.0, 2.0, b.x) : lerp(0.95, 1.40, b.x)) * 0.5 * (kLow + kTop) * peak / (peak + base);
     const float climbs = lerp(-kLow, kTop, corner.y);
-    const float3 world = P + up * (grown * climbs) + right * (grown * wide * (corner.x - 0.5));
+    const float3 world = P + up * (grown * climbs) + right * ((grown + base) * wide * (corner.x - 0.5));
     v.position = mul(burst.viewProjStable, float4(world, 1.0));
     const float ahead = dot(world - eye, quenchFrame.cameraFwd.xyz);
     v.at = float4(corner.x, 1.0 - corner.y, ahead, climbs);
     v.world = world;
-    v.tile = float4(floor(b.w * (kTiles - 0.001)), lerp(0.58, 1.0, hard), wide / (kLow + kTop), b.z < 0.5 ? 1.0 : -1.0);
+    v.tile = float4(floor(b.w * (kTiles - 0.001)), lerp(0.58, 1.0, hard), (peak + base) * wide / (peak * (kLow + kTop)), b.z < 0.5 ? 1.0 : -1.0);
     const float3 L = quenchFrame.sunDir.xyz;
     v.sun = float4(dot(L, right), dot(L, normalize(up - toEye * dot(up, toEye))), dot(L, toEye),
                    smoothstep(0.18, 1.10, age / life));
@@ -126,7 +129,7 @@ CardVaryings surf_card_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     // than the eye can part. From then on they only move apart. Their number is a power of two, so that it holds still while
     // the camera moves, and not all tongues change it at once.
     const float apart = max(2.0 * burst.look.y, 1.6 * max(dot(P - eye, quenchFrame.cameraFwd.xyz), 0.5) / burst.view.y);
-    const float highest = speed * (burst.cards.y + burst.fan.w / burst.launch.x) * (kLow + kTop);
+    const float highest = peak * (kLow + kTop);
     // What hardly rises has no body: a few drops. With one it was a white knob on the edge of the wave.
     v.tile.y *= lerp(0.45, 1.0, smoothstep(0.4, 1.3, highest));
     const float cells = exp2(max(floor(log2(max(highest / apart, 1.0)) + 0.2 + 0.3 * (a.w - 0.5)), 2.0));
@@ -207,6 +210,8 @@ CardOut surf_card_fs(CardVaryings v) {
     const float2 rim = 0.5 * exp2(ceil(level)) / kTile, in_ = clamp(at, rim, 1.0 - rim);
     const float4 water = sheetTex.SampleLevel(sheetSampler, float2((v.tile.x + in_.x) / kTiles, in_.y), level);
     [branch] if (water.r < 0.02) discard;
+    // A few stray drops reach the end of the tile. Nothing may end there in a line.
+    const float ends = smoothstep(0.0, 0.14, min(min(at.x, 1.0 - at.x), 1.5 * at.y));
     const float2 place = float2((v.at.x - 0.5) * v.tile.z, v.at.y) * v.drops.x + 64.0;
     const float pixels = v.drops.z * burst.view.y / max(v.at.z, 0.1);
     const uint seed = uint(v.drops.w * 64.0) * 0x9e3779b9u;
@@ -217,9 +222,10 @@ CardOut surf_card_fs(CardVaryings v) {
     const float3 great = lumps(bent / 6.5, seed + 11u), little = lumps(float2(dot(bent, turn), dot(bent, float2(-turn.y, turn.x))) / 2.3, seed + 23u);
     float2 slope = 0.62 * great.yz + 0.38 * (turn * little.y + float2(-turn.y, turn.x) * little.z);
     const float torn = saturate(v.sun.w + 0.45 * v.at.w * smoothstep(0.0, 0.35, v.sun.w)), lump = 0.62 * great.x + 0.38 * little.x;
-    const float body = water.r * lerp(0.1, 1.0, v.tile.y) + 0.9 * (lump - 0.5) - lerp(0.0, 1.15, torn);
+    const float body = water.r * lerp(0.1, 1.0, v.tile.y) + 0.9 * (lump - 0.5) - lerp(0.0, 1.15, torn) -
+                       0.9 * (1.0 - ends * smoothstep(0.03, 0.36, water.r));
     const float flock = lerp(1.0, 0.06 + 1.5 * smoothstep(0.44, 0.68, lump), saturate(1.6 * torn));
-    const float held = v.tile.y * smoothstep(0.04, 0.60, water.r) * flock;
+    const float held = v.tile.y * smoothstep(0.05, 0.60, water.r) * ends * flock;
     // Drops of three sizes. The coarse ones are rare clots that shed drops and get smaller on their way, and none of them is so
     // large that a small burst is made of balls.
     float white = 0.0, highest = 0.0;
