@@ -1,8 +1,8 @@
 #pragma once
 
 // The water that blows throw into the air (Scene::burstWater, Scene::setWaterSurf; docs/water.md, "Surf on rocks and
-// walls"): each burst is some ten thousand drops, whose places follow from its age alone. They are added up in two
-// targets and shaded once. Drawn after TAA and upscaling, before the rain.
+// walls"): some dozen cards a burst, each a tongue of water out of a sheet that is made once from thousands of drops.
+// Where they are follows from the burst's age alone. Drawn after TAA and upscaling, before the rain.
 
 #include "shaders/SurfUniforms.h"
 
@@ -33,8 +33,8 @@ public:
 
     // False when a pipeline could not be made (logged): no bursts.
     bool init(gpu::Device& device, gpu::TextureFormat hdrFormat, std::uint32_t& pipelines);
-    bool ready() const { return static_cast<bool>(m_shadePipeline); }
-    // Every frame while a surf is in reach or water in the air, outside passes: a piece of the bursts' noise, about a
+    bool ready() const { return static_cast<bool>(m_pipeline); }
+    // Every frame while a surf is in reach or water in the air, outside passes: a piece of the bursts' sheet, about a
     // millisecond of work, until all of it is there. So it is as a rule ready before the first crest strikes.
     void prepare(gpu::CommandBuffer& commands);
 
@@ -57,26 +57,21 @@ public:
     // Outside passes: the bursts in view. Returns the image that holds them.
     gpu::TextureRef draw(gpu::CommandBuffer& commands, const Frame& frame, std::span<const WaterBurst> bursts,
                          const shader::FrameUniforms& fu, RenderStats& stats);
-    void release() {
-        m_image = {};
-        m_puffs = {};
-        m_drops = {};
-    }
+    void release() { m_image = {}; }
 
 private:
-    struct Noise;
-    bool makeNoise(gpu::CommandBuffer& commands);
+    struct Sheet;
+    bool makeSheet(gpu::CommandBuffer& commands);
     bool upload(gpu::CommandBuffer& commands);
-    bool makeClumps(gpu::CommandBuffer& commands);
 
     gpu::Device* m_device = nullptr;
-    gpu::GraphicsPipeline m_shadePipeline, m_dropPipeline;
-    gpu::Sampler m_sampler, m_clamp; // trilinear, repeating and clamped
-    gpu::Texture m_noise, m_clumps; // m_clumps: some dozen drops each, eight by four
+    gpu::GraphicsPipeline m_pipeline;
+    gpu::Sampler m_clamp, m_repeat;  // trilinear
+    gpu::Texture m_sheet;            // the tongues, from the stone to the fall
+    gpu::Texture m_grain;            // what the rim of the water breaks into
     gpu::Texture m_image;            // the frame, when TAA keeps its own
-    gpu::Texture m_puffs, m_drops;   // the water added up: the puffs at half the image's size, the drops at its full one
-    std::unique_ptr<Noise> m_making; // until it is uploaded
-    bool m_noiseFailed = false;
+    std::unique_ptr<Sheet> m_making; // until it is uploaded
+    bool m_failed = false;
 };
 
 } // namespace quench::render::detail
