@@ -651,6 +651,14 @@ float cloudFoot(float2 pa) {
     return 145.0 + dot(slow, float2(30.0, 30.0)) + dot(mid, float2(15.0, 15.0));
 }
 
+// Over the sea a closed sheet with steady precipitation loses the bright seams of individual cells.
+// Stratus receives half the weather's precipitation (quenchWeatherSample). Use the whole column,
+// so passing through the freezing level does not change the cloud seen from an aircraft.
+float cloudWetDeck(float cover, float heaped, float rain) {
+    if (cloud.march.w <= 0.1 || cloud.drift.z > 0.0) return 0.0;
+    return smoothstep(0.8, 1.0, cover) * (1.0 - heaped) * smoothstep(0.0, 0.5, rain);
+}
+
 // What the weather asks for over a place: the weather map, its cover thinned and thickened by the streets of a warm
 // sea, and in place of the cirrus amount the height of the clouds' base there (cloudFoot). It changes over kilometres,
 // so samples near each other share one reading. `from`: the cover from which on the streets count for what is asked
@@ -660,8 +668,17 @@ float4 cloudColumn(float2 xz, float from) {
     w.w = cloudFoot(xz - cloud.air.xy);
     // The rain cools and moistens the air under its cloud, whose base comes down there, unevenly.
     [branch] if (cloud.march.w > 0.1 && w.z > 0.0 && cloud.drift.z <= 0.0) {
-        const float2 sunk = cloudWave((xz - cloud.air.xy) * float2(0.0021, 0.0017) + float2(0.61, 0.09));
-        w.w -= saturate(w.z * 1.6) * (42.0 + 24.0 * (sunk.x + sunk.y));
+        const float2 pa = xz - cloud.air.xy;
+        const float2 sunk = cloudWave(pa * float2(0.0021, 0.0017) + float2(0.61, 0.09));
+        float drop = sunk.x + sunk.y;
+        // Under a continuous sheet the two crossed waves would be visible all the way to the horizon.
+        // Let the base descend in irregular patches carried with the air.
+        const float sheet = cloudWetDeck(w.x, smoothstep(0.08, 0.26, w.y), w.z);
+        [branch] if (sheet > 0.0) {
+            const float3 p = float3(pa / 2730.0, 0.32 + dot(pa, float2(0.00013, -0.00017)));
+            drop = lerp(drop, clamp(cloudDeviations(shapeTex.SampleLevel(shapeSampler, p, 0.0).b), -1.7, 1.7), sheet);
+        }
+        w.w -= saturate(w.z * 1.6) * (42.0 + 24.0 * drop);
     }
     [branch] if (cloud.march.w > 0.5 && (w.x > from || (w.x > 0.002 && w.y < 0.27))) {
         // Over a warm sea the wind draws the clouds out and lines them up in streets, with stretches of open water
@@ -1471,18 +1488,21 @@ CloudBody cloudBody(float2 xz, float alt, float4 w) {
     return b;
 }
 
-// The cloud above a place in a deck: a deck is a field of cells and rolls, a kilometre or two across with smaller ones
-// among them, thick and dark in their middles, thin along the seams between them, thicker here and thinner there over
-// kilometres. Its shade shows that from below.
+// The cloud above a place in a deck. Dry rolls have thin, bright seams. In rain the light comes
+// through broad banks of different depths with smaller, softer variations under them.
 float cloudAbove(CloudBody b) {
     const float deck = saturate((1.0 - b.heaped) * 1.25);
     [branch] if (deck <= 0.0) return max(b.over, 0.0);
     const float2 wind = cloud.air.zw;
     const float2 r = float2(dot(b.air.xz, wind), dot(b.air.xz, float2(-wind.y, wind.x)) * 0.72) +
                      b.broad * float2(310.0, -240.0);
-    const float large = cloudDeviations(shapeTex.SampleLevel(shapeSampler, float3(r / 15500.0, 0.21), 0.0).g);
-    const float small = cloudDeviations(shapeTex.SampleLevel(shapeSampler, float3(r.yx / 5900.0 + 0.43, 0.64), 0.0).g);
-    const float relief = 0.52 * large + 0.26 * small + 0.40 * b.broad;
+    const float wet = cloudWetDeck(b.cover, b.heaped, b.rain);
+    const float3 bank = shapeTex.SampleLevel(shapeSampler, float3(r / 15500.0, 0.21), 0.0).rgb;
+    const float3 low = shapeTex.SampleLevel(shapeSampler, float3(r.yx / 5900.0 + 0.43, 0.64), 0.0).rgb;
+    const float large = cloudDeviations(lerp(bank.g, bank.b, wet));
+    const float small = cloudDeviations(lerp(low.g, low.r, wet));
+    const float relief = lerp(0.52 * large + 0.26 * small + 0.40 * b.broad,
+                              0.39 * large + 0.16 * small + 0.14 * b.broad, wet);
     return max(b.over, 0.0) * lerp(1.0, clamp(exp2(relief * 1.15), 0.28, 3.2), deck);
 }
 
@@ -1823,9 +1843,20 @@ float3 cloudScatter(CloudBody b, float density, float2 xz, float alt, float4 col
     // The folds under a deck: what hangs lower has more cloud above it than the hollows between.
     float fold = 1.0;
     [branch] if (detail && closed * (1.0 - b.heaped) > 0.0) {
-        const float4 bellies =
-            detailTex.SampleLevel(detailSampler, b.air * cloud.shape.y * float3(0.62, 0.4, 0.62), 0.0);
-        const float hang = (QUENCH_CLOUD_CUT - bellies.b) * 0.75 + (QUENCH_CLOUD_CUT - bellies.g) * 0.35;
+        const float wet = cloudWetDeck(b.cover, b.heaped, b.rain);
+        float3 p = b.air * cloud.shape.y * float3(0.62, 0.4, 0.62);
+        float hang = 0.0;
+        [branch] if (wet < 1.0) {
+            const float2 rolls = QUENCH_CLOUD_CUT - detailTex.SampleLevel(detailSampler, p, 0.0).bg;
+            hang = 0.75 * rolls.x + 0.35 * rolls.y;
+        }
+        // A level slice repeats every two kilometres. Cut across the volume obliquely in rain.
+        // Mix the two readings, not their coordinates, so a change of weather cannot slide the folds.
+        [branch] if (wet > 0.0) {
+            p.y += dot(p.xz, float2(0.37, -0.53)) + 0.12 * b.broad;
+            const float2 folds = QUENCH_CLOUD_CUT - detailTex.SampleLevel(detailSampler, p, 0.0).rg;
+            hang = lerp(hang, 0.14 * folds.x + 0.22 * folds.y, wet);
+        }
         fold = exp2(3.4 * hang * closed * (1.0 - b.heaped) * (1.0 - smoothstep(9000.0, 30000.0, distance)));
     }
     const float above = cloudAbove(b);

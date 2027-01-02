@@ -2529,6 +2529,10 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
                 }
             }
             const float own = shares[c] * basin.shares[c] * follow[c];
+#if !defined(QUENCH_WATER_BOUNDED)
+            d.xy = waterLeeSlope(derivativesTex, derivativesSampler, d.xy, i.rest.xy, wd.patches[c],
+                                 t.uv[0], gx, gy, leeHeight);
+#endif
             // Fade in over the fine bands (spacing below half a metre).
             slope += d.xy * own * waterWindSlope(squall, texels);
             stretch += float3(d.z, d.w, e.x) * own;

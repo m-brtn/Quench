@@ -426,6 +426,10 @@ with a mix of both between the types.
   Zero Dawn"](https://advances.realtimerendering.com/s2015/), 2015). Stratocumulus is a field of closed cells and rolls,
   a kilometre or two across with smaller ones among them, thick in their middles and thin along the seams. From a cover
   of 0.8 on its gaps close. A closed deck ends upward in swells of a kilometre and more, never at one height.
+  In steady precipitation over the sea those bright seams fade. A slanted slice of the moving shape noise lowers
+  the base in patches. Broad banks filter the light and a second oblique slice through the detail volume gives
+  the wisps below. The blend follows the precipitation in the column even when an aircraft crosses the freezing
+  level. Dry rolls, individual showers under heaps and the storm bank keep their own shapes.
 - **The air cuts into the flanks**, as deep as a hundred metres and more: round billows with shallow creases between
   them on a growing cloud, torn wisps under its base and all over a dissolving one. Smaller billows sit on the crowns of
   the larger ones, and the hollows between stay calm. A finer reading adds still smaller billows, a third of them torn,

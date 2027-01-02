@@ -410,6 +410,13 @@ depths on a few squares of world xz and what stands in them, and gets a **field 
 the height of each cascade's waves arrives there. The queries of `water::Surface` and the renderer take the same field,
 so a boat floats on the calm water that the picture shows.
 
+Behind a breakwater the short chop may be the only band left. Its repeated square is then visible even
+from the pier. For patches shorter than 16 m in a lee below 35% of the open wave height, the eye and reflected
+rays blend in the slopes from three shifted readings on the basin's triangular grid (`quenchWaterTaps`).
+The weights preserve the variance of the slopes. This reaches full strength at 9 m and 6% height. Wave positions,
+breaking, foam and the height felt by the hull still come from the original simulation. Bounded basins already
+shift the whole wave and do not need a second blend.
+
 ```cpp
 #include <quench/water/Shelter.h>
 
