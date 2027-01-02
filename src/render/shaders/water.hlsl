@@ -1462,11 +1462,13 @@ WaterVaryings water_vs(uint vid : SV_VertexID) {
             waterShoreIn(waterShelterHeight(lee));
         }
         float3 face = float3(1.0, 1.0, 1.0);
+        float beaten = 0.0; // the white water before stone: it stands in heaps
         [branch] if (wd.surf.x > 0.5) {
             const float4 shore = waterShoreAt(vertexBedTex, vertexBedSampler, xz);
             shares = waterShoals(waterFeels(shore));
             lift = waterWashLift(shore.x) * (1.0 - shore.w);
             face = waterFaceAt(shore);
+            [branch] if (shore.w > 0.002 && shore.z < 30.0) beaten = waterCollar(shore, waterTall, xz, quenchFrame.cameraPos.w);
         } else if (wd.shore.w > 0.5) {
             const float depth = waterBedDepth(vertexBedTex, vertexBedSampler, xz);
             shares = waterShoals(depth);
@@ -1490,7 +1492,11 @@ WaterVaryings water_vs(uint vid : SV_VertexID) {
         }
         open *= left;
         moved *= left;
-        [branch] if (wd.surf.x > 0.5) moved *= float3(face.y, waterFaceGain(face, moved.y), face.y);
+        [branch] if (wd.surf.x > 0.5) {
+            moved *= float3(face.y, waterFaceGain(face, moved.y), face.y);
+            const float finer = saturate(2.0 - spacing);
+            [branch] if (beaten * finer > 0.01) moved.y += beaten * finer * waterBoils(xz, waterTall, quenchFrame.cameraPos.w);
+        }
         moved.y += lift;
         // The wakes' waves, where the grid is fine enough to show them.
         [branch] if (wd.wake.z > 0.0 && spacing < 4.0 * wd.wake.w) {
@@ -2727,6 +2733,11 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
     }
 #if !defined(QUENCH_WATER_BOUNDED)
     float surfCover = 0.0;
+    // The size of a pixel for the foam before stone. Seen from a boat a pixel is many times as long as it is wide. By its
+    // length all of the pattern would be finer than the pixel and the white water one smooth icing, so it counts for a
+    // third. What is too fine then the jitter of the temporal filter evens out.
+    const float foamSide = lerp(longSide, max(shortSide, 0.33 * longSide), stone.w);
+    float2 boiled = float2(0.0, 0.0);
     // Surf on a steep shore: what the surf map holds of it, and beyond the map what lies there on average.
     [branch] if (wd.surf.x > 0.5) {
         const float3 at = waterSurfPlace(i.rest.xy);
@@ -2742,10 +2753,18 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
         // The foam of a wake opens its bubbles early: below a half of it little is white. Here half of it covers half.
         wakeFoam += pow(saturate(1.02 * surf.x - 0.02), 0.45) * wd.surf.z;
         // Where its pattern is finer than the pixel, what it covers on average.
-        surfCover = saturate(0.92 * surf.x) * wd.surf.z * smoothstep(0.25, 0.9, longSide);
+        surfCover = saturate(0.92 * surf.x) * wd.surf.z * smoothstep(0.35, 1.2, foamSide);
         wakeCrest = max(wakeCrest, smoothstep(0.55, 0.92, surf.x)); // what has just broken closes up
         wakeAir = max(wakeAir, saturate(surf.y * wd.surf.z));
         variance *= 1.0 - 0.5 * saturate(surf.x);
+        // The heaps that the white water stands in (water_vs) take the light.
+        const float heaped = stone.w * smoothstep(0.15, 0.7, surf.x) * saturate(1.6 - 2.0 * foamSide);
+        [branch] if (heaped > 0.01) {
+            const float t = quenchFrame.cameraPos.w, e = max(0.18, foamSide);
+            const float h = waterBoils(i.rest.xy, waterTall, t);
+            boiled = heaped * float2(waterBoils(i.rest.xy + float2(e, 0.0), waterTall, t) - h,
+                                     waterBoils(i.rest.xy + float2(0.0, e), waterTall, t) - h) / e;
+        }
     }
 #endif
     variance = clamp(variance, 1e-5, 0.6);
@@ -3387,19 +3406,22 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
             const float2 p = lerp(i.world.xz, i.rest.xy, 0.33) - wd.wakeTravel.xy;
             const float body = saturate(wakeFoam * min(amount, 1.5));
             const float t = quenchFrame.cameraPos.w;
-            float4 froth = waterFroth(p, body, N.y, longSide, t);
+            #if defined(QUENCH_WATER_BOUNDED)
+            const float foamSide = longSide;
+#endif
+            float4 froth = waterFroth(p, body, N.y, foamSide, t);
             const float net_ = froth.x;
             // Thin foam lies as silk: soft strands that the water shines through.
             const float2 curl = float2(valueNoise(p * 1.8 + t * 0.53), valueNoise(p * 2.1 - t * 0.46)) - 0.5;
             const float2 q = p + 0.39 * curl;
             const float wisps = valueNoise(q * 15.8 + 0.26 * t);
             const float strewn = 0.22 + 0.44 * valueNoise(q * 2.9 + 3.1) + 0.58 * wisps;
-            const float clumps = body * lerp(strewn - 0.12, 0.60, smoothstep(0.18, 0.55, longSide));
+            const float clumps = body * lerp(strewn - 0.12, 0.60, smoothstep(0.18, 0.55, foamSide));
             const float film = body * (0.17 - 0.09 * body);
             // Strands gather into islands. Where they have gathered, keep the windows in the
             // bubble net open instead of filling every one again with the same fine film.
             const float weave = 0.62 - 0.38 * smoothstep(0.55, 1.0, body);
-            const float silk = film + weave * waterFoamLace(q * 3.8 + 9.1, min(clumps, 0.78), longSide);
+            const float silk = film + weave * waterFoamLace(q * 3.8 + 9.1, min(clumps, 0.78), foamSide);
             // Only the thickest patches hide the water. Leave gaps even in a freshly broken sheet.
             const float net = froth.x * lerp(0.32, 0.86, smoothstep(0.30, 0.95, clumps));
             const float breaking = wakeCrest * smoothstep(0.38, 0.91, body) * smoothstep(0.46, 0.85, strewn);
@@ -3417,6 +3439,9 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
                 const float deep_ = max(stone.x + i.world.y - wd.place.x, straight * max(abs(V.y), 0.35));
                 froth.x *= lerp(1.0, smoothstep(0.0, 0.03 + 0.14 * strewn, deep_), stone.w);
             }
+#endif
+#if !defined(QUENCH_WATER_BOUNDED)
+            froth.zw += boiled;
 #endif
             const float3 out_ = normalize(float3(N.x - froth.z, N.y, N.z - froth.w));
             const float toSun = dot(out_, quenchFrame.sunDir.xyz);

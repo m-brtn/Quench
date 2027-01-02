@@ -83,6 +83,15 @@ float waterCollar(float4 shore, float tall, float2 xz, float time) {
     return shore.w * smoothstep(0.03, 0.65, tall) * exp(-off * sqrt(off)) * (0.80 + 0.30 * smoothstep(0.5, 2.0, tall));
 }
 
+// The heaps that white water stands in before stone (m, about as far up as down), where the sea stands `tall` m high:
+// water that has just been thrown about boils in domes of some metres with lumps of a metre on them, and they change
+// within seconds. `xz` is the water's place.
+float waterBoils(float2 xz, float tall, float time) {
+    const float domes = valueNoise(xz * 0.62 + float2(0.37 * time, 11.0)) + valueNoise(xz * 0.71 + float2(5.0, -0.43 * time));
+    const float lumps = valueNoise(xz * 1.9 + float2(23.0, 0.9 * time)) + valueNoise(xz * 2.3 - float2(0.8 * time, 31.0));
+    return min(0.10 + 0.13 * tall, 0.45) * (0.75 * (domes - 1.0) + 0.40 * (lumps - 1.0));
+}
+
 // Where the surf map holds a place of the water at rest: its uv (xy) and how much of it shows there (z).
 float3 waterSurfPlace(float2 rest) {
     const float2 uv = (rest - wd.surfMap.xy) * wd.surfMap.z + 0.5;

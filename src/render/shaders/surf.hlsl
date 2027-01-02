@@ -223,7 +223,7 @@ Tongue tongueOf(uint n) {
     // Where the crest strikes hardest, and how far to both sides of it the water still goes up.
     const float2 blow = chance(31337u).xy;
     const float off = (t.from - 0.9 * (blow.x - 0.5)) / lerp(0.45, 0.85, blow.y);
-    t.speed = lerp(0.32, 1.12, exp(-off * off)) * lerp(0.62, 1.0, a.y);
+    t.speed = lerp(0.34, 1.16, exp(-off * off)) * lerp(0.72, 1.0, a.y);
     t.lean = float2(0.80 * (a.z - 0.5) + 0.35 * t.from, burst.fan.y * (1.9 * a.w - 0.95));
     t.wide = lerp(0.12, 0.30, b.x);
     t.late = 0.12 * burst.fan.z * b.y * b.y;

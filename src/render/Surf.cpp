@@ -564,8 +564,9 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
             (2.0f * half + 2.0f * kFan * stood) * std::max(1.3f * stood * std::max(std::sin(climbs), 0.4f), 0.3f);
         const float metre = focal / std::max(d.away, 1.0f);
         // A drop is as fine as a pixel, down to a centimetre, and there are as many as it takes to be so white together.
-        const float finest = std::max(1.0f / metre, 0.010f);
-        u.net.x = glm::clamp(kDeep * 3.0f * covers / (1.5f * 3.14159f * finest * finest), 400.0f, detail.most);
+        // From afar finer yet: a small burst there is a few pixels high, and drops of a whole pixel each were white dots.
+        const float finest = std::max(0.55f / metre, 0.010f);
+        u.net.x = glm::clamp(kDeep * 3.0f * covers / (1.5f * 3.14159f * finest * finest), 1200.0f, detail.most);
         u.net.w = covers;
         u.field = u.target;
         // The cells of its net are some to the height of the sheet, its lobes some a third of it wide.
@@ -655,7 +656,9 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
             u.net.x = std::floor(glm::clamp(1.2f * u.net.w * metre * metre, 600.0f, detail.puffs));
             // Wide enough to lie many over each other on a great burst too: a few apart would be seen as balls.
             u.net.y = std::max({0.15f, 1.2f / metre, std::sqrt(kLayers * u.net.w / (u.net.x * 3.14159f))});
-            u.net.z = kVeil * 3.0f * u.net.w / (u.net.x * 3.14159f);
+            // The fewer pixels high a burst is, the more of it is what the eye cannot part into drops.
+            const float pixels = u.fan.z * u.launch.x * 0.42f * 2.0f * metre;
+            u.net.z = kVeil * (1.0f + 1.1f * std::clamp(1.5f - pixels / 60.0f, 0.0f, 1.0f)) * 3.0f * u.net.w / (u.net.x * 3.14159f);
             u.field = {1.0f, 0.0f, u.sums.z, u.sums.w};
             u.view.y = 0.5f * focal;
             pass.pushUniforms(kVertex, 1, u);
