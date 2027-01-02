@@ -669,7 +669,9 @@ the flume's there.
   [wakes](#wakes) are. Beyond the map the collar stands for its average.
 - **Wet stone.** A pass over the image darkens the stone of the water bed as high as it is wet and gives it a broken shine, with
   white water where the sea beats against it. As soon as the wave drops away the water on the stone is clear: it runs down in
-  low, long folds that glitter. It works on what has been drawn, whatever shader drew it, and leaves alone what is not the
+  low, long folds that glitter. Where the normals of the rock turn from pixel to pixel the film lies over them, smoother and
+  duller than they are, and on a sheer face it has the shape that the bed map knows: each facet with a mirror of its own
+  glittered like crumpled foil. It works on what has been drawn, whatever shader drew it, and leaves alone what is not the
   bed (`InstanceDesc::waterBed`): a hull at the quay, a bollard, people. Stone that the bed map does not know stays dry. It
   dries over minutes.
 - **The surface has motion vectors** (open seas, with temporal anti-aliasing or upscaling): each pixel of the water follows its
@@ -683,9 +685,11 @@ the flume's there.
   holes that opens as the sheet grows. Towards the ends of the line the blow dies away. So any first thousand drops show the
   same water as all of them, and their count follows the size on the screen without a jump.
   Two kinds are added up and shaded once, with the sun and its shadows, the clouds' shadow, the sky's light and the haze. Soft
-  puffs at half the image's size are the white body. Clumps of a few dozen fine drops and single drops, at the full size, stand
-  at its rim. The clumps thin out into drops on the way down, and the puffs are gone before the last drops land. Before a wall
-  the air stands, so the wind carries the drops only a little and the finest spray a fifth of its way.
+  puffs at half the image's size are the white body. It falls as it rose, in one piece, its tongues thinner than its foot.
+  Where its puffs grow few it ends at a rim of its own and tears there, for a fade would leave mist behind. Clumps of a few
+  dozen fine drops and single drops, at the full size, stand at that rim. On the way down they break up into ever finer ones
+  and go over into the body, and so do those finer than a pixel. Before a wall the air stands, so the wind carries the drops
+  only a little and the finest spray a fifth of its way.
 - **The path tracer** shows bursts in its live frame only. A mean that converges stays free of them, as of rain and particles.
 
 A game can throw up water of its own, for a hull that lands or a rock that falls:
@@ -717,23 +721,25 @@ Those are the most of a burst that fills the image. One of 100 pixels takes some
 
 ### What surf costs
 
-Graphics time of the surf's own passes on an M4 Pro at 1920 x 1080 with `Water::High`, in a game's bay of 4 km with other work
-on the machine (`RenderStats` names them so):
+Graphics time on an M4 Pro at 1920 x 1080 with `Water::High`, in a game's bay of 4 km (`RenderStats` names the passes so). Each
+view was measured with the surf and without it in turns, and each number is a median of four or five turns:
 
-| | A mole from 15 m, 1.5 m of sea | The same from 55 m | The same, a usual day | A cliff from 40 m, a usual day |
+| | A mole from 15 m, 1.5 m of sea | The same from 55 m | A cliff from 35 m in a storm | A cliff from 40 m, a usual day |
 |---|---|---|---|---|
-| `water_surf`, the map | 0.13 ms | 0.12 ms | 0.12 ms | 0.19 ms |
-| `water_stone`, the wet stone | 1.48 ms | 0.43 ms | 0.32 ms | 0.65 ms |
-| `water_bursts`, in the mean | 0.17 ms | 0.15 ms | below 0.1 ms | 0.38 ms |
+| `water_surf`, the map | 0.29 ms | 0.27 ms | 0.27 ms | 0.33 ms |
+| `water_stone`, the wet stone | 1.28 ms | 0.39 ms | 0.94 ms | 0.55 ms |
+| `water_bursts` | 0.24 ms | 0.17 ms | 0.18 ms | 0.42 ms |
+| what it adds to `water` | 1.3 ms | 1.3 ms | 4.2 ms | 0.2 ms |
 
-The wet stone costs by what it covers of the image. The bed map works out its shores again where its squares move, and when a
+The wet stone costs by what it covers of the image, and the sea itself by the foam that it shades. The bed map works out its shores again where its squares move, and when a
 part of the bed changes its level of detail.
 
 ### What surf leaves out
 
 - **Nobody has judged it in a window yet.** It was looked at in offscreen films, frame by frame beside photographs.
-- **The depth at the foot does not decide how a wave strikes.** In deep water before a wall a real sea mostly rises and sinks
-  without a burst (EurOtop: below `h² / (Hs L)` of 0.23 some waves hit). Here the steepness of the front alone decides.
+- **The depth at the foot decides how high a blow throws, not whether there is one.** In deep water before a wall a real sea
+  mostly rises and sinks without a burst (EurOtop: below `h² / (Hs L)` of 0.23 some waves hit). Here the steepness of the front
+  alone decides.
 - `water::Surface` does not know surf. It fades the waves over a steep foot as over a beach and has none of the reflected
   height, so a body that floats at a quay's face moves less than the picture there. `Surf` corrects its own places.
 - The waves that the stone sends back add to the height and bring no second set of crests.

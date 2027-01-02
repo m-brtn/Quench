@@ -115,6 +115,9 @@ float4 surf_shade_fs(float4 position : SV_Position) : SV_Target0 {
                                depthTex.SampleLevel(depthSampler, uv - float2(rim.x, 0.0), 0.0)));
     const float scene = burst.view.x / max(away, 1e-7), at = puffs.w / max(puffs.x, 1e-4);
     puffs *= normalBelow((scene - at) / max(0.12, 1.5 * at / burst.view.y) + 0.5);
+    // One or two puffs alone are mist, and mist is no water. Where they grow few the body ends, with a rim of its own: it
+    // tears as it gets thin and does not fade.
+    puffs *= smoothstep(0.15, 1.35, puffs.x);
     const float4 field = puffs + drops;
     const float whole_ = 1.0 - exp(-field.x);
     [branch] if (whole_ < 2e-3) return 0.0;
@@ -234,7 +237,7 @@ DropVaryings surf_drop_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     const bool puff = burst.field.x > 0.5, single = !puff && (iid & 1u) == 1u;
 
     const float line_ = 2.0 * q.x - 1.0, across = 2.0 * q.z - 1.0;
-    const float up = single ? sqrt(q.y) : puff ? 0.84 * q.y : pow(q.y, 0.6);
+    const float up = single ? sqrt(q.y) : puff ? 0.94 * q.y : 0.95 * pow(q.y, 0.68);
     // The sheet has broad lobes, and its lip has points, each drawn out of the water below it.
     const float2 lobes = lobesAt(noiseTex, noiseSampler, line_ * half_, burst.fan.x + across * burst.fan.y, 0.7);
     const float point_ = noiseTex.SampleLevel(noiseSampler,
@@ -260,7 +263,7 @@ DropVaryings surf_drop_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     float3 own = drawn(there, size, 0.34) + drawn(there + 7.7, 0.36 * size, 0.30);
     const float3 stray = (e.xyz + chance(iid + 77777u).xyz - 1.0);
     // The air takes the finest apart.
-    own += stray * size * (single ? 0.40 : puff ? 0.10 + 0.40 * smoothstep(0.25, 1.1, t) : 0.06);
+    own += stray * size * (single ? 0.13 : puff ? 0.10 + 0.25 * smoothstep(0.25, 1.1, t) : 0.06);
     const float opens = f.x / far_;
     const float light = puff ? 0.6 * e.w * e.w : single ? 0.0 : 0.15 * e.w;
     const float3 foot = burst.fan.w * float3(0.0, sin(burst.fan.x), cos(burst.fan.x));
@@ -285,15 +288,21 @@ DropVaryings surf_drop_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     if (ahead < 0.4) return v;
     // How wide it is, and how white for that. A puff grows, and never hides what is behind it alone: no ball is seen.
     const float mean = burst.net.y, pull = smoothstep(0.0, 0.7, t);
-    float radius = mean * (0.45 + 0.95 * e.w * e.w) * lerp(0.8, 1.7, smoothstep(0.1, 1.0, t)), much;
-    if (puff) radius = mean * (0.6 + 0.9 * e.w) * lerp(0.7, 2.1, pull) * lerp(1.15, 0.5, up * up);
-    if (single) radius = min(0.005 * pow(max(e.w, 1e-2), -0.6), 0.028);
+    float radius = mean * (0.45 + 0.95 * e.w * e.w) * lerp(0.8, 1.7, smoothstep(0.1, 1.0, t)) * lerp(1.0, 0.6, up * up), much;
+    if (puff) radius = mean * (0.6 + 0.9 * e.w) * (lerp(0.7, 2.1, pull) + 0.5 * smoothstep(0.6, 1.2, t)) * lerp(1.15, 0.75, up * up);
+    if (single) radius = min(0.005 * pow(max(e.w, 1e-2), -0.6), 0.020);
     const float rim = max(radius, 1.1 * pixel);
     if (puff) much = min(burst.net.z / (rim * rim), 0.22) * smoothstep(1.0, 4.0, ahead);
     else if (single) much = 2.5 * min(radius * radius / (rim * rim), 1.0);
     else much = 1.5 * radius * radius / (rim * rim);
-    // The spray is gone before the last drops are down.
-    much *= (puff ? 1.0 - smoothstep(0.38, 0.95, t + 0.25 * up) : 1.0) * smoothstep(0.0, 0.03, age);
+    // The body falls as it rose, in one piece, and ends in the sea: it only gets thinner on the way. What has come off it
+    // breaks up into ever finer drops and goes over into it, or the last of a burst would be white flakes spread evenly.
+    const float falls = smoothstep(0.45, 1.05, t);
+    much *= (puff ? (1.0 - 0.85 * smoothstep(0.70, 1.20, t + 0.12 * up)) *
+                         (1.0 - 0.75 * smoothstep(0.45, 0.90, up) * smoothstep(0.15, 0.45, t)) : 1.0 - lerp(0.96, 0.55, e.x * e.x) * falls) *
+            smoothstep(0.0, 0.03, age);
+    // Finer than a pixel they are a part of the body and no dots on it.
+    if (!puff) much *= lerp(0.25, 1.0, smoothstep(0.3, 1.1, radius / pixel));
     v.tile = float4(floor(float2(8.0 * e.x, 4.0 * e.y)), puff ? -1.0 : single ? 0.0 : 1.0 + 0.55 * smoothstep(0.25, 1.0, t), puff ? 0.5 * rim + 0.05 : 0.04);
     sincos(2.0 * QUENCH_PI * e.z, v.turn.y, v.turn.x);
     v.turn *= radius;
@@ -308,7 +317,7 @@ DropVaryings surf_drop_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     // Drawn out along its way for as long as a shutter stands open.
     const float3 d = float3(-o.y * gone.x + o.x * gone.z, gone.y, o.x * gone.x + o.y * gone.z);
     float2 w = float2(dot(d, right), dot(d, top));
-    const float way_ = length(w), stretch = puff ? 0.0 : min(way_ / (2.0 * rim), 3.0);
+    const float way_ = length(w), stretch = puff ? 0.7 * smoothstep(0.5, 1.0, t) : min(way_ / (2.0 * rim), 3.0);
     w = way_ > 1e-5 ? w / way_ : float2(0.0, 1.0);
     v.much.x *= 1.0 / (1.0 + 0.5 * stretch);
     const float2 corner = vid == 0u ? float2(0.0, 2.0) : float2(vid == 1u ? -1.7321 : 1.7321, -1.0);
@@ -349,6 +358,11 @@ float4 surf_drop_fs(DropVaryings v) : SV_Target0 {
         // On the way the drops of a clump go apart and thin out.
         much = max(drops.x - (v.tile.z - 1.0), 0.0) * 4.0;
         nearer += deep * (2.0 * drops.y - 1.0);
+    } else if (v.tile.z < 0.0) {
+        // A puff has the broad shape of a clump, each another one: what is round shows as a ball where few of them are left.
+        const float2 c = normalize(v.turn), at = float2(v.at.x * c.x - v.at.y * c.y, v.at.x * c.y + v.at.y * c.x);
+        much *= 0.60 + 1.5 * dropTex.SampleLevel(
+            dropSampler, (v.tile.xy + 0.5 + at * (0.5 * 110.0 / 128.0)) * float2(1.0 / 8.0, 1.0 / 4.0), 2.8).r;
     }
     const float all = v.much.x * much * smoothstep(0.4, 1.4, v.much.z);
     const float white = all * saturate((scene - v.much.z) / v.tile.w + 0.5);

@@ -3449,8 +3449,13 @@ float4 water_fs(WaterVaryings i, bool front : SV_IsFrontFace) : SV_Target0 {
 
     const float4 fog = fogAt(i.world, camera);
     color = lerp(color, fog.rgb, fog.a);
-    // The water's edge on a shore: the first centimetres of depth fade in over what is behind.
+    // The water's edge on a shore: the first centimetres of depth fade in over what is behind. Over stone they are fewer: on
+    // the gentle side of a boulder the white water there lay as a wide veil.
+#if defined(QUENCH_WATER_BOUNDED)
     const float edge = saturate(straight * 12.0);
+#else
+    const float edge = saturate(straight * lerp(12.0, 50.0, stone.w));
+#endif
     float3 shore = behindTex.SampleLevel(behindSampler, uv, 0.0).rgb;
     // What the washes leave wet: the ground between the water's edge and the line they reach is darker (the water
     // in it keeps the light), the more the nearer the edge, and right behind a wash that drains a film of water
@@ -3784,7 +3789,7 @@ float3 stoneGrain(float3 p, float pixel, out float grain) {
             const float3 q = p * turns + 19.0 * float(k);
             const float here = stoneNoise(q);
             slope += seen * float3(stoneNoise(q + float3(0.4, 0, 0)) - here, stoneNoise(q + float3(0, 0.4, 0)) - here,
-                                   stoneNoise(q + float3(0, 0, 0.4)) - here) * (k == 0 ? 1.5 : 1.1);
+                                   stoneNoise(q + float3(0, 0, 0.4)) - here) * (k == 0 ? 0.45 : 0.60);
             grain += 0.5 * seen;
         }
     }
@@ -3840,14 +3845,30 @@ float4 water_stone_fs(FullscreenOut i) : SV_Target0 {
     // triangle, and then single triangles flash like mirrors. That one knows less of the stone, and the film shines less.
     float3 N = normalize(float3(falls.x, 1.0, falls.y));
     N = normalize(N + V * max(0.05 - dot(N, V), 0.0));
-    float film = 0.5;
+    float film = 0.5, strewn = 0.0;
     [branch] if (wd.surf.x > 1.5) {
         const float3 own = stoneNormalTex.SampleLevel(stoneNormalSampler, i.uv, 0.0).xyz;
         if (dot(own, own) > 0.25) {
             N = normalize(own);
             film = 1.0;
+            // Where the normals around it look every way, the pixel holds more facets than it can show. Each alone would
+            // mirror another bit of the sky, and the rock glitter like crumpled foil.
+            // And the water fills the finest of them.
+            static const float2 kOver[8] = {float2(1.4, 0.5), float2(-0.5, 1.4), float2(-1.4, -0.5), float2(0.5, -1.4),
+                                            float2(1.9, 2.7), float2(-2.7, 1.9), float2(-1.9, -2.7), float2(2.7, -1.9)};
+            float3 all = N;
+            [unroll] for (int k = 0; k < 8; ++k)
+                all += (k < 4 ? 0.9 : 0.5) * stoneNormalTex.SampleLevel(stoneNormalSampler, i.uv + texel * kOver[k], 0.0).xyz;
+            strewn = saturate(1.0 - length(all) / 6.6);
+            N = normalize(lerp(N, normalize(all), smoothstep(0.005, 0.08, strewn)));
         }
     }
+
+    // On a sheer face the film is thicker than the relief of the ground's surface is deep. That relief ends under the level
+    // besides, where the prepass writes the plain mesh for the floor of the sea: a trough bared its edge as a level line.
+    const float sheer = smoothstep(0.25, 0.60, 1.0 - rsqrt(1.0 + dot(falls, falls)));
+    N = normalize(lerp(N, normalize(float3(falls.x, 1.0, falls.y)), sheer));
+    strewn *= 1.0 - sheer;
 
     // The film lies over the grain of the stone, and its mirror breaks into many small ones.
     float grain;
@@ -3871,7 +3892,7 @@ float4 water_stone_fs(FullscreenOut i) : SV_Target0 {
     const float bare = smoothstep(-0.10 - 0.008 * off, 0.02, high - sea);
     // The upper edge of the sheet is the more torn the longer it has run down since the wave left it there.
     const float hangs = max(left.b - sea, 0.0);
-    const float torn_ = (0.6 * broad + 0.4 * fine - 0.5) * (0.12 + 0.75 * hangs);
+    const float torn_ = (0.6 * broad + 0.4 * fine - 0.5) * (0.30 + 0.75 * hangs);
     const float sheet = (1.0 - smoothstep(-0.05 - pixel, 0.05 + 0.25 * min(hangs, 0.5) + pixel, high + torn_ - left.b)) *
                         shore.w * bare;
 
@@ -3959,8 +3980,9 @@ float4 water_stone_fs(FullscreenOut i) : SV_Target0 {
     const float keeps = lerp(1.0, 0.44, wet);
     const float3 R = reflect(-V, N);
     // Full shine only under the sheet: what has run off leaves damp stone. The grain that is not seen makes it duller.
-    const float rough = lerp(lerp(0.68, lerp(0.50, 0.22, sheet), grain), 0.30, runs);
-    film *= lerp(0.55, 1.0, sheet);
+    const float polish = lerp(lerp(0.68, lerp(0.50, 0.22, sheet), grain), 0.30, runs);
+    const float rough = sqrt(sqrt(min(polish * polish * polish * polish + 2.5 * strewn, 1.0)));
+    film *= lerp(0.40, 1.0, sheet) * (1.0 - 0.70 * smoothstep(0.005, 0.06, strewn) * (1.0 - runs));
     const float fresnel = 0.02 + 0.98 * pow(1.0 - saturate(dot(N, V)), 5.0);
     // What lies flat mirrors the sky. A face or an edge that looks along the ground mirrors stone and water, and its rim
     // must not shine like a drawn line. The bed map says how flat: the normals of a coarse mesh are bent round its
@@ -3971,7 +3993,8 @@ float4 water_stone_fs(FullscreenOut i) : SV_Target0 {
     float3 shine = quenchSkyReflection(stoneSkyCube, stoneSkySampler, up, rough) * (min(fresnel, 0.34) * open * film);
     const float3 H = normalize(L + V);
     const float a2 = rough * rough * rough * rough, nh = saturate(dot(N, H)), q = nh * nh * (a2 - 1.0) + 1.0;
-    shine += sun * (NdotL * min(a2 / (QUENCH_PI * q * q), lerp(12.0, 2.0, runs)) * 0.02 * film * film);
+    // A sheer face has the normals of the bed map, and whole facets of it would flash at once as pale upright patches.
+    shine += sun * ((1.0 - 0.92 * sheer) * NdotL * min(a2 / (QUENCH_PI * q * q), lerp(lerp(12.0, 4.0, smoothstep(0.005, 0.06, strewn)), 2.0, runs)) * 0.02 * film * film);
     const float3 froth =
         wd.foam.rgb * ((sun * ((0.28 + 0.74 * saturate(dot(face, L))) / QUENCH_PI) + ambient) * thick);
     const float cover = saturate(white * min(wd.foam.w, 1.2));

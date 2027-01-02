@@ -26,18 +26,18 @@ constexpr gpu::TextureFormat kSumFormat = gpu::TextureFormat::Rgba16Float;
 constexpr float kSheetDrag = 0.42f;
 // How far the sheet fans out at its ends, as a share of its speed.
 constexpr float kFan = 0.22f;
-// How far under the line of a blow its water is followed (m). The crest that struck stands over the trough after it, the
-// higher the harder it struck: what falls is hidden by the sea itself, never by a floor over it.
+// How far under the line of a blow its water is followed (m). The crest that struck stands over the trough after it,
+// the higher the harder it struck: what falls is hidden by the sea itself, never by a floor over it.
 float deepOf(float speed) { return 1.2f + 0.04f * speed * speed; }
 
 struct Detail {
     std::uint32_t bursts; // drawn in a frame
-    float most, drops; // of one burst and of a frame
-    float puffs;       // of one burst
+    float most, drops;    // of one burst and of a frame
+    float puffs;          // of one burst
 };
 
-constexpr float kDeep = 7.0f; // how deep the body of a burst is for the light, on the mean
-constexpr float kLayers = 9.0f; // puffs over each other, on the mean
+constexpr float kDeep = 11.0f;   // how deep the body of a burst is for the light, on the mean
+constexpr float kLayers = 13.0f; // puffs over each other, on the mean
 
 Detail detailOf(Water quality) {
     switch (quality) {
@@ -120,8 +120,8 @@ struct Cells {
     }
 };
 
-// Clumps of drops, eight by four of kClump texels a side. Red: how much white water stands there, a quarter of it, 1/3 on
-// the mean of a clump's circle. Green: how far that stands towards the eye, from -1 to 1 of the clump's radius.
+// Clumps of drops, eight by four of kClump texels a side. Red: how much white water stands there, a quarter of it, 1/3
+// on the mean of a clump's circle. Green: how far that stands towards the eye, from -1 to 1 of the clump's radius.
 constexpr std::uint32_t kClump = 128, kAcross = 8, kDown = 4, kClumpLevels = 6;
 
 std::vector<std::uint8_t> clumpsOfDrops() {
@@ -138,7 +138,8 @@ std::vector<std::uint8_t> clumpsOfDrops() {
         const glm::vec2 middle = 0.35f * glm::vec2(any() - 0.5f, any() - 0.5f);
         const auto strand = [&](float t) { // t from -1 to 1
             const float turn = heads + bends * t;
-            return glm::vec3(middle + reach * t * glm::vec2(std::cos(turn), std::sin(turn)), 0.35f * std::sin(3.0f * t + heads));
+            return glm::vec3(middle + reach * t * glm::vec2(std::cos(turn), std::sin(turn)),
+                             0.35f * std::sin(3.0f * t + heads));
         };
         const int drops = 44 + int(40.0f * any());
         for (int d = 0; d < drops; ++d) {
@@ -293,9 +294,7 @@ SurfRenderer::~SurfRenderer() = default;
 SurfRenderer::SurfRenderer(SurfRenderer&&) noexcept = default;
 SurfRenderer& SurfRenderer::operator=(SurfRenderer&&) noexcept = default;
 
-float SurfRenderer::lifeOf(const WaterBurst& burst) {
-    return 3.2f * burst.speed / kGravity + 1.2f;
-}
+float SurfRenderer::lifeOf(const WaterBurst& burst) { return 3.2f * burst.speed / kGravity + 1.2f; }
 
 bool SurfRenderer::init(gpu::Device& device, gpu::TextureFormat hdrFormat, std::uint32_t& pipelines) {
     m_device = &device;
@@ -520,7 +519,8 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
         };
         const float reach_ = 1.4f * fast * f.x, top = reach_ - f.y;
         if (top > -deepOf(fast))
-            add(wind * (0.1f * (age - flightOf(kSheetDrag, age).x)), reach_, f.y, 1.6f * spread, 1.1f * (half + kFan * reach_));
+            add(wind * (0.1f * (age - flightOf(kSheetDrag, age).x)), reach_, f.y, 1.6f * spread,
+                1.1f * (half + kFan * reach_));
         if (low.x > high.x) continue;
         low.y = std::max(low.y, -deepOf(fast));
 
@@ -556,9 +556,11 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
             d.from = glm::min(d.from, at);
             d.to = glm::max(d.to, at);
         }
-        // Its water, drop by drop: as many as pixels that it will cover need, and as wide as to cover them some times over.
+        // Its water, drop by drop: as many as pixels that it will cover need, and as wide as to cover them some times
+        // over.
         const float stood = fast * flightOf(kSheetDrag, 0.5f * life).x;
-        const float covers = (2.0f * half + 2.0f * kFan * stood) * std::max(1.3f * stood * std::max(std::sin(climbs), 0.4f), 0.3f);
+        const float covers =
+            (2.0f * half + 2.0f * kFan * stood) * std::max(1.3f * stood * std::max(std::sin(climbs), 0.4f), 0.3f);
         const float metre = focal / std::max(d.away, 1.0f);
         u.net.x = glm::clamp(0.20f * covers * metre * metre, 200.0f, detail.most);
         u.net.w = covers;
@@ -645,7 +647,9 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
         for (const Drawn& d : drawn) {
             shader::SurfUniforms u = d.u;
             const float metre = 0.5f * focal / std::max(d.away, 1.0f);
-            u.net.x = std::floor(glm::clamp(0.5f * u.net.w * metre * metre, 200.0f, detail.puffs));
+            // Also from afar many small ones: of a few hundred each was a good part of the burst, and it stood there as
+            // a ball.
+            u.net.x = std::floor(glm::clamp(1.2f * u.net.w * metre * metre, 600.0f, detail.puffs));
             // Wide enough to lie many over each other on a great burst too: a few apart would be seen as balls.
             u.net.y = std::max({0.15f, 1.2f / metre, std::sqrt(kLayers * u.net.w / (u.net.x * 3.14159f))});
             u.net.z = kDeep * 3.0f * u.net.w / (u.net.x * 3.14159f);
@@ -685,11 +689,8 @@ gpu::TextureRef SurfRenderer::draw(gpu::CommandBuffer& commands, const Frame& fr
     pass.pushUniforms(kVertex, 0, fu);
     pass.pushUniforms(kFragment, 0, fu);
     {
-        const gpu::TextureSamplerBinding seen[] = {depth,
-                                                   {m_puffs, m_clamp},
-                                                   frame.shadowMap,
-                                                   frame.weatherMaps,
-                                                   {m_drops, m_clamp}};
+        const gpu::TextureSamplerBinding seen[] = {
+            depth, {m_puffs, m_clamp}, frame.shadowMap, frame.weatherMaps, {m_drops, m_clamp}};
         pass.bindPipeline(m_shadePipeline);
         pass.pushUniforms(kFragment, 1, drawn.front().u); // what all of them share
         pass.bindSamplers(kFragment, 0, seen);
