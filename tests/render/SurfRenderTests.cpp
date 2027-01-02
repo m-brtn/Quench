@@ -507,6 +507,7 @@ QUENCH_TEST(renderer_water_burst_stays_sharp_before_far_land) {
         return renderOnce(device, *renderer, scene, view, *target);
     };
     const std::vector<Rgba8> sharp = shown(false, true), soft = shown(true, true), land = shown(false, false);
+    test::saveImages("surf_far_land", {&sharp, &soft, &land}, kSize);
     int water = 0, lost = 0;
     for (int y = 0; y < int(kSize) / 2; ++y)
         for (int x = 0; x < int(kSize); ++x) {

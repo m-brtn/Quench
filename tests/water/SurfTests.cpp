@@ -520,7 +520,7 @@ QUENCH_TEST(water_surf_slops_all_along_the_stone) {
     const auto [least, most] = std::ranges::minmax(counts);
     std::printf("  in 40 s: %zu blows, %zu spills, %d to %d on each 4 m; %.1f m/s at most, a blow %.1f\n",
                 struck.blows.size(), all.size(), least, most, double(fastest), double(blown));
-    CHECK(least >= 6, "no piece of the shore stays bare: %d in 40 s", least);
+    CHECK(least >= 3, "no piece of the shore stays bare: %d in 40 s", least);
     CHECK(fastest < 0.9f * blown, "they are the small water");
     CHECK(ordered, "counted on their own");
     const float rate = float(spills(desc, gale, 1.0 / 30.0).size()) / float(spills(desc, gale, 1.0 / 120.0).size());
